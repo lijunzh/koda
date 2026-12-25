@@ -22,6 +22,8 @@ import {
   modeLabel,
   openRowsOf,
   outputNote,
+  replaced,
+  rowKey,
   runningTasks,
   showTask,
   stopTask,
@@ -82,9 +84,17 @@ describe('background tasks', () => {
   });
 
   it('opens the row of a task picked in the Activity panel, in its session alone', () => {
-    showTask('session-picked', '7');
-    expect([...openRowsOf('session-picked')]).toEqual(['7']);
+    const picked = task('7', 5);
+    showTask('session-picked', picked);
+    expect([...openRowsOf('session-picked')]).toEqual([rowKey(picked)]);
     expect([...openRowsOf('session-other')]).toEqual([]);
+  });
+
+  it('keeps a task apart from a later one with the same process id', () => {
+    const [first, later] = [task('7', 5), task('7', 900)];
+    expect(rowKey(first)).not.toBe(rowKey(later));
+    const tasks = { running: [later], finished: [{ ...first, endedAt: 10, ending: { kind: 'done' as const } }] };
+    expect([replaced(first, tasks), replaced(later, tasks)]).toEqual([true, false]);
   });
 
   it('shortens a home folder', () => {
@@ -92,6 +102,7 @@ describe('background tasks', () => {
       ['/Users/ana/repo/koda', '~/repo/koda'],
       ['/home/ana', '~'],
       ['/tmp/home/ana', '/tmp/home/ana'],
+      ['/Users/Shared/x', '/Users/Shared/x'],
     ]) {
       expect(homeShort(path), path).toBe(shown);
     }

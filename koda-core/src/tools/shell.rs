@@ -2273,6 +2273,18 @@ mod tests {
         assert_eq!(last.stderr, None, "it sent events");
         assert!(registry.take_exits().is_empty(), "no second, exit notice");
         assert!(!registry.has_monitor_notices(), "told once");
+
+        // The user reads both, stderr last: they come through two pipes.
+        let wanted = ("ready\nERROR disk full\nnoise\n".to_string(), false);
+        let start = std::time::Instant::now();
+        while registry.tail_for_the_user(pid, 1_000).as_ref() != Ok(&wanted) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(30),
+                "{:?}",
+                registry.tail_for_the_user(pid, 1_000)
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

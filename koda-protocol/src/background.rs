@@ -130,8 +130,8 @@ pub struct BackgroundTerminalsReadParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTerminalsReadResponse {
-    /// The end of its output, stdout and stderr as they came, as plain text;
-    /// empty when it printed nothing. Absent when Koda kept none: an ordinary
+    /// The end of its output, stdout and stderr as they came (a monitor's
+    /// stderr after its stdout), as plain text; empty when it printed nothing. Absent when Koda kept none: an ordinary
     /// command left the process running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,

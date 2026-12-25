@@ -505,7 +505,7 @@
       "description": "The answer to `session/backgroundTerminals/read`.",
       "properties": {
         "output": {
-          "description": "The end of its output, stdout and stderr as they came, as plain text;\nempty when it printed nothing. Absent when Koda kept none: an ordinary\ncommand left the process running.",
+          "description": "The end of its output, stdout and stderr as they came (a monitor's\nstderr after its stdout), as plain text; empty when it printed nothing. Absent when Koda kept none: an ordinary\ncommand left the process running.",
           "type": [
             "string",
             "null"

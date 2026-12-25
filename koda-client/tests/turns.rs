@@ -3545,7 +3545,7 @@ async fn background_processes_are_listed_and_stopped_through_the_client() {
 
 /// A client lists a background command by the model's description of it and
 /// reads what it printed, while it runs and after it has exited; the model
-/// still gets all of it.
+/// is still told of the exit, with its last lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_background_command_has_a_name_and_its_output_can_be_read() {
     let server = model(vec![
@@ -3604,7 +3604,6 @@ async fn a_background_command_has_a_name_and_its_output_can_be_read() {
         assert!(bad.message.contains("no background process"), "{bad:?}");
     }
 
-    // The turn that tells the model of the exit quotes the whole output.
     koda.until("turn/completed").await;
     let requests = chat_requests(&server).await;
     let told = requests.last().unwrap()["messages"].to_string();

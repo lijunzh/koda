@@ -186,25 +186,38 @@ export function useTasks(sessionId: string): Tasks {
   return useSyncExternalStore(watchStore, () => bySession.get(sessionId) ?? NONE);
 }
 
-/** The rows open in each session's Background tasks, by task id. */
+/** The rows open in each session's Background tasks, by `rowKey`. */
 const openRows = new Map<string, ReadonlySet<string>>();
 const NO_ROWS: ReadonlySet<string> = new Set();
+/** How many tasks were picked in each session's Activity panel. */
+const picks = new Map<string, number>();
+
+/** A task's row: a process's id can come back in a long session, for another command. */
+export function rowKey(task: Task): string {
+  return `${task.id}@${task.startedAt}`;
+}
+
+/** Whether a later task of the session took `task`'s id: the server answers for that one. */
+export function replaced(task: Task, { running, finished }: Tasks): boolean {
+  return [...running, ...finished].some((t) => t.id === task.id && t.startedAt > task.startedAt);
+}
 
 export function openRowsOf(sessionId: string): ReadonlySet<string> {
   return openRows.get(sessionId) ?? NO_ROWS;
 }
 
-function setRow(sessionId: string, id: string, open: boolean) {
+function setRow(sessionId: string, row: string, open: boolean) {
   const next = new Set(openRowsOf(sessionId));
-  if (open) next.add(id);
-  else next.delete(id);
+  if (open) next.add(row);
+  else next.delete(row);
   openRows.set(sessionId, next);
   for (const watch of watchers) watch();
 }
 
-/** Open task `id`'s row in Background tasks: it was picked in the Activity panel. */
-export function showTask(sessionId: string, id: string) {
-  setRow(sessionId, id, true);
+/** Open `task`'s row in Background tasks: it was picked in the Activity panel. */
+export function showTask(sessionId: string, task: Task) {
+  picks.set(sessionId, (picks.get(sessionId) ?? 0) + 1);
+  setRow(sessionId, rowKey(task), true);
 }
 
 /** How the session's tasks ended, as the server said or this window did, by id. */
@@ -294,33 +307,35 @@ interface Props {
 }
 
 export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
-  const { running, finished } = useTasks(sessionId);
+  const tasks = useTasks(sessionId);
+  const { running, finished } = tasks;
   const open = useSyncExternalStore(watchStore, () => openRowsOf(sessionId));
   const [groups, setGroups] = useState({ running: true, finished: true });
   const [shown, setShown] = useState(SHOWN);
   const now = useClock(running.length > 0);
 
   const stop = (task: Task) => stopTask(sessionId, task);
-  const toggle = (id: string) => setRow(sessionId, id, !open.has(id));
+  const toggle = (task: Task) => setRow(sessionId, rowKey(task), !open.has(rowKey(task)));
   // A task picked in the Activity panel shows even if its group was folded.
+  const picked = useSyncExternalStore(watchStore, () => picks.get(sessionId) ?? 0);
   useEffect(() => {
-    if (tasksOf(sessionId).running.some((t) => open.has(t.id))) setGroups((g) => (g.running ? g : { ...g, running: true }));
-  }, [sessionId, open]);
+    if (picked) setGroups((g) => (g.running ? g : { ...g, running: true }));
+  }, [sessionId, picked]);
 
   if (!running.length && !finished.length) {
     return <EmptyPane title="Nothing is running in the background." />;
   }
   const row = (task: Task, right: string, bad: boolean, live: boolean) => {
-    const opened = open.has(task.id);
     // An agent with a session opens it; anything else opens in place.
     const agent = task.kind === 'agent' && task.sessionId && onOpenAgent;
+    const opened = !agent && open.has(rowKey(task));
     return (
-      <li key={task.id} className="task" data-testid="background-task">
+      <li key={rowKey(task)} className="task" data-testid="background-task">
         <button
           className="task-row"
           aria-expanded={agent ? undefined : opened}
           title={agent ? 'Open in the sub-agent pane' : undefined}
-          onClick={() => (agent ? onOpenAgent(task) : toggle(task.id))}
+          onClick={() => (agent ? onOpenAgent(task) : toggle(task))}
         >
           <span className="chevron" aria-hidden>
             {opened ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
@@ -336,47 +351,50 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
         {opened && (
           <div className="task-detail">
             <TaskCommand task={task} />
-            {task.kind === 'command' && <TaskOutput sessionId={sessionId} id={task.id} live={live} />}
-            {live && <button onClick={() => stop(task)}>Stop</button>}
+            {task.kind === 'command' && <TaskOutput sessionId={sessionId} id={task.id} live={live} gone={replaced(task, tasks)} />}
+            {/* A blocking agent isn't the server's to stop: its own pane has its Stop. */}
+            {live && !task.blocking && <button onClick={() => stop(task)}>Stop</button>}
           </div>
         )}
       </li>
     );
   };
   return (
-    <div className="tasks" data-testid="background-pane">
+    // One list, so a task that ends moves to Finished as it is: what it
+    // printed, and how far that is scrolled back, stay as they were.
+    <ul className="tasks" data-testid="background-pane">
       {running.length > 0 && (
-        <section>
+        <li key="running">
           <button className="task-group" aria-expanded={groups.running} onClick={() => setGroups({ ...groups, running: !groups.running })}>
             {groups.running ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />} Running {running.length}
           </button>
-          {groups.running && <ul>{running.map((t) => row(t, workedFor(Math.max(0, now - t.startedAt)), false, true))}</ul>}
-        </section>
+        </li>
       )}
-      {finished.length > 0 && (
-        <section>
-          <button className="task-group" aria-expanded={groups.finished} onClick={() => setGroups({ ...groups, finished: !groups.finished })}>
-            {groups.finished ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />} Finished {finished.length}
+      {[
+        ...(groups.running ? running.map((t) => row(t, workedFor(Math.max(0, now - t.startedAt)), false, true)) : []),
+        finished.length > 0 && (
+          <li key="finished">
+            <button className="task-group" aria-expanded={groups.finished} onClick={() => setGroups({ ...groups, finished: !groups.finished })}>
+              {groups.finished ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />} Finished {finished.length}
+            </button>
+          </li>
+        ),
+        ...(groups.finished ? finished.slice(0, shown).map((t) => row(t, endLabel(t), failed(t), false)) : []),
+      ]}
+      {groups.finished && finished.length > shown && (
+        <li key="more">
+          <button className="task-more" onClick={() => setShown(shown + SHOWN)}>
+            Show more
           </button>
-          {groups.finished && (
-            <>
-              <ul>{finished.slice(0, shown).map((t) => row(t, endLabel(t), failed(t), false))}</ul>
-              {finished.length > shown && (
-                <button className="task-more" onClick={() => setShown(shown + SHOWN)}>
-                  Show more
-                </button>
-              )}
-            </>
-          )}
-        </section>
+        </li>
       )}
-    </div>
+    </ul>
   );
 }
 
 /** `path` with a home folder at its start as `~`: the page isn't told which is the user's. */
 export function homeShort(path: string): string {
-  return path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~');
+  return path.replace(/^\/(Users|home)\/(?!Shared(\/|$))[^/]+(?=\/|$)/, '~');
 }
 
 /** A command, or an agent's prompt: its first lines, and the rest on Show all. */
@@ -424,10 +442,11 @@ const READ_AGAIN_MS = 1000;
  * read again each second while it runs, and twice once it has ended, a
  * second apart, for the last of it. Only the rows that are open are read.
  */
-function TaskOutput({ sessionId, id, live }: { sessionId: string; id: string; live: boolean }) {
+function TaskOutput({ sessionId, id, live, gone: noLonger }: { sessionId: string; id: string; live: boolean; gone: boolean }) {
   const [read, setRead] = useState<BackgroundTerminalsReadResponse | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (noLonger) return setFailed(true);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let gone = false;
     const next = async (again: boolean) => {
@@ -447,7 +466,7 @@ function TaskOutput({ sessionId, id, live }: { sessionId: string; id: string; li
       gone = true;
       clearTimeout(timer);
     };
-  }, [sessionId, id, live]);
+  }, [sessionId, id, live, noLonger]);
 
   // Kept at its end as more comes, unless scrolled up to read.
   const box = useRef<HTMLDivElement>(null);
@@ -515,7 +534,7 @@ export function BackgroundCard({ sessionId, onTask }: { sessionId: string; onTas
               </button>
               {/* A blocking agent isn't the server's to stop here: its pane has its Stop. */}
               {!task.blocking && (
-                <button className="card-task-stop" aria-label="Stop" title="Stop" onClick={() => stopTask(sessionId, task)}>
+                <button className="card-task-stop" aria-label={`Stop ${task.title}`} title="Stop" onClick={() => stopTask(sessionId, task)}>
                   <StopIcon />
                 </button>
               )}

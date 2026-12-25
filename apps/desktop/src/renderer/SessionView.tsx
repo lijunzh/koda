@@ -276,7 +276,7 @@ export function SessionView({
   // command open in Background tasks.
   const openTask = (task: Task | null) => {
     if (task?.kind === 'agent' && task.sessionId) return openAgent(task);
-    if (task) showTask(selected.id, task.id);
+    if (task?.kind === 'command') showTask(selected.id, task);
     updatePanel((p) => ({ ...p, side: withPane(p.side, 'background'), shown: true }));
   };
   const running = transcript ? runningTurn(transcript) : undefined;

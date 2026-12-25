@@ -662,8 +662,8 @@ impl BgRegistry {
     }
 
     /// The end of what `pid` printed, for the user ([`BgOutput::tail`]):
-    /// any process's, whoever started it, running or not. A monitor that
-    /// printed nothing to stdout gives its stderr, which says why.
+    /// any process's, whoever started it, running or not. A monitor's
+    /// stderr, which is kept apart, comes after its stdout, half each.
     /// [`OutputLookup::NoOutput`] for one a foreground call left running.
     pub fn tail_for_the_user(
         &self,
@@ -673,11 +673,16 @@ impl BgRegistry {
         let guard = self.inner.lock().unwrap();
         let entry = guard.get(&pid).ok_or(OutputLookup::NotFound)?;
         let output = entry.output.as_ref().ok_or(OutputLookup::NoOutput)?;
-        let tail = output.tail(bytes);
-        Ok(match &entry.monitor {
-            Some(watch) if tail.0.is_empty() => watch.stderr_tail(bytes),
-            _ => tail,
-        })
+        let Some(watch) = &entry.monitor else {
+            return Ok(output.tail(bytes));
+        };
+        let (mut text, cut) = output.tail(bytes / 2);
+        let (stderr, stderr_cut) = watch.stderr_tail(bytes / 2);
+        if !text.is_empty() && !text.ends_with('\n') && !stderr.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&stderr);
+        Ok((text, cut || stderr_cut))
     }
 
     /// The model's own commands (not a sub-agent's) that have exited by
@@ -1133,6 +1138,24 @@ mod tests {
         let output = BgOutput::new(1);
         output.drain(reader).unwrap();
         (child.id().expect("pid"), child, output)
+    }
+
+    #[test]
+    fn the_user_is_told_apart_no_output_kept_and_no_such_process() {
+        let reg = BgRegistry::new();
+        // A group no process has: nothing here signals it.
+        let group = u32::MAX / 2;
+        reg.adopt(group, "serve &".into(), None);
+        assert_eq!(
+            reg.tail_for_the_user(group, 10),
+            Err(OutputLookup::NoOutput)
+        );
+        assert_eq!(
+            reg.tail_for_the_user(group + 1, 10),
+            Err(OutputLookup::NotFound)
+        );
+        // Forgotten, so the registry's drop has nothing to stop.
+        reg.inner.lock().unwrap().clear();
     }
 
     /// A process that left the group can hold the output open after the

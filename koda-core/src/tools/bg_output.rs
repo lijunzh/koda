@@ -241,7 +241,9 @@ impl BgOutput {
         let raw = state.all.last_bytes(bytes);
         drop(state);
         let cut = raw.len() < printed;
-        let text = plain_text(&raw);
+        // A cut can fall inside a character: leave the rest of it out.
+        let rest_of_one = raw.iter().take_while(|b| cut && **b & 0xC0 == 0x80);
+        let text = plain_text(&raw[rest_of_one.count()..]);
         match text.split_once('\n') {
             // A cut start is a partial line; leave it out, unless it is all there is.
             Some((_, rest)) if cut && !rest.is_empty() => (rest.to_string(), true),
@@ -355,6 +357,9 @@ mod tests {
             assert_eq!(output.tail(bytes), (text.to_string(), cut), "{bytes}");
         }
         assert_eq!(output.take().bytes, b"one\ntwo\nthree\n", "still unread");
+        let accents = BgOutput::new(1);
+        accents.push("éé".as_bytes());
+        assert_eq!(accents.tail(3), ("é".to_string(), true));
         // What the buffer itself dropped counts as left out.
         output.push(&vec![b'x'; MAX_OUTPUT_BYTES * 2]);
         assert!(output.tail(MAX_OUTPUT_BYTES * 4).1);

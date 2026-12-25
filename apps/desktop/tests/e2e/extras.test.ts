@@ -52,7 +52,7 @@ describe.skipIf(!koda)('session extras', () => {
     const background = page.getByTestId('background');
     await background.waitFor({ timeout: 30_000 });
     // The Activity panel has its name and time, not the script.
-    const row = background.getByRole('button', { name: /Watch the build/ });
+    const row = background.getByRole('button', { name: /^Watch the build/ });
     expect(await row.textContent()).toMatch(/^Watch the buildRunning · /);
     expect(await background.textContent()).not.toContain('first line');
 
@@ -72,10 +72,12 @@ describe.skipIf(!koda)('session extras', () => {
     await task.getByRole('button', { name: 'Show less' }).click();
     await expect.poll(height).toBe(cut);
 
-    // Stopped, it is among the finished, its output kept.
+    // Stopped, it is among the finished, open as it was, its output kept.
+    await task.getByRole('button', { name: 'Show all' }).click();
     await task.getByRole('button', { name: 'Stop' }).click();
     await page.getByTestId('background-pane').getByText('Finished 1').waitFor({ timeout: 30_000 });
     await expect.poll(() => output.textContent()).toBe('Outputfirst line\nsecond line\n');
+    await task.getByRole('button', { name: 'Show less' }).waitFor();
     await page.getByRole('button', { name: 'Hide side panel' }).click();
     await background.getByRole('button', { name: '1 finished' }).click();
     await task.waitFor();
@@ -88,8 +90,8 @@ describe.skipIf(!koda)('session extras', () => {
     await box.press('Enter');
     const background = page.getByTestId('background');
     // Without a description it goes by its command.
-    await background.getByRole('button', { name: /sleep 120/ }).waitFor({ timeout: 30_000 });
-    await background.getByRole('button', { name: 'Stop', exact: true }).click();
+    await background.getByRole('button', { name: /^sleep 120/ }).waitFor({ timeout: 30_000 });
+    await background.getByRole('button', { name: 'Stop sleep 120', exact: true }).click();
     await background.getByRole('button', { name: '1 finished' }).waitFor({ timeout: 30_000 });
     expect(await background.getByRole('button', { name: /sleep 120/ }).count()).toBe(0);
   });
