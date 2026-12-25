@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-25
+
 ### Fixed
 
 - **`--last` no longer opens a sub-agent's session.** With `koda resume`, `koda fork` and `koda exec resume`, a sub-agent that ended last was taken for your latest session, and your prompt went to it.
