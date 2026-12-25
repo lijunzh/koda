@@ -161,6 +161,16 @@ impl OpenAiCompatProvider {
         self
     }
 
+    /// The reply cap to send: the one in the settings, else the provider's
+    /// default, no larger than the model's window. vLLM refuses a request
+    /// that asks for more.
+    fn reply_cap(&self, settings: &crate::ModelSettings) -> Option<u32> {
+        settings.max_tokens.or_else(|| {
+            let window = u32::try_from(settings.max_context_tokens).unwrap_or(u32::MAX);
+            self.default_max_tokens.map(|cap| cap.min(window))
+        })
+    }
+
     fn reasoning_field(&self) -> ReasoningField {
         if self.reasoning_plain.load(Ordering::Relaxed) {
             ReasoningField::Reasoning
@@ -667,7 +677,7 @@ impl LlmProvider for OpenAiCompatProvider {
             settings,
             self.reasoning_field(),
         );
-        request.max_tokens = request.max_tokens.or(self.default_max_tokens);
+        request.max_tokens = self.reply_cap(settings);
 
         let mut req = self
             .client
@@ -747,7 +757,7 @@ impl LlmProvider for OpenAiCompatProvider {
             settings,
             self.reasoning_field(),
         );
-        request.max_tokens = request.max_tokens.or(self.default_max_tokens);
+        request.max_tokens = self.reply_cap(settings);
 
         let mut req = self
             .client

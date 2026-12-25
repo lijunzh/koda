@@ -117,14 +117,20 @@ async fn sent_max_tokens(
 #[tokio::test]
 async fn a_local_server_gets_the_default_reply_cap() {
     use koda_providers::openai_compat::LOCAL_REPLY_TOKEN_CAP;
-    let server = FakeLlmServer::spawn().await;
-    server.mount_chat_ok(ok_chat_body()).await;
-    let provider = OpenAiCompatProvider::new(&server.url(), None)
-        .with_default_max_tokens(LOCAL_REPLY_TOKEN_CAP);
-    assert_eq!(
-        sent_max_tokens(&provider, &server, &settings()).await,
-        json!(32_768)
-    );
+    // Never more than the window: vLLM refuses such a request.
+    for (window, cap) in [(131_072, 32_768), (16_384, 16_384)] {
+        let server = FakeLlmServer::spawn().await;
+        server.mount_chat_ok(ok_chat_body()).await;
+        let provider = OpenAiCompatProvider::new(&server.url(), None)
+            .with_default_max_tokens(LOCAL_REPLY_TOKEN_CAP);
+        let mut s = settings();
+        s.max_context_tokens = window;
+        assert_eq!(
+            sent_max_tokens(&provider, &server, &s).await,
+            json!(cap),
+            "{window}"
+        );
+    }
 }
 
 #[tokio::test]

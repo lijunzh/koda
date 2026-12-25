@@ -94,7 +94,7 @@ Ollama for a model with vision. If yours doesn't say, set `model_input_modalitie
 - **Slower turns:** minutes where a hosted model takes seconds.
 - **A reply that repeats itself is stopped,** and the model asked to go on. After five in a row
   the turn ends.
-- **A reply is cut at 32,768 tokens,** and the model asked to go on. `model_max_output_tokens`
-  changes that.
+- **A reply is cut at 32,768 tokens,** or at the context window if that is smaller, and the model
+  asked to go on. `model_max_output_tokens` changes that.
 - **A short `AGENTS.md` works better** ([Memory](./memory.md#keep-it-short)).
 - **Some things still leave your machine:** see [Privacy & data](./privacy.md).
