@@ -60,14 +60,19 @@ describe.skipIf(!koda)('session controls', () => {
     await page.keyboard.press('Control+T');
     await expect.poll(() => plan.textContent()).toContain('Read the code');
     planChecked.open();
-    // Done: the plan goes, and the details panel says how full the context is.
+    // Done: the plan goes, and the meter under the prompt box says how full the context is.
     await expect.poll(() => page.getByTestId('plan').count(), { timeout: 30_000 }).toBe(0);
+    const meter = page.getByTestId('context-meter');
+    await expect.poll(() => meter.getAttribute('aria-label')).toMatch(/^Context: \d+% used$/);
+    await meter.click();
     await expect.poll(() => page.getByTestId('context-left').textContent()).toMatch(/\d+% used/);
-    // What fills it, by category, as Claude Code's Context card lists it.
+    // What fills it, by category, as Claude Code lists it.
     const context = page.getByTestId('context');
     await expect.poll(() => context.textContent()).toContain('System prompt');
     await expect.poll(() => context.textContent()).toContain('Free space');
-    await expect.poll(() => page.getByTestId('context-updated').textContent()).toContain('Last updated just now');
+    // Esc closes it.
+    await page.keyboard.press('Escape');
+    await expect.poll(() => context.count()).toBe(0);
 
     // The mode, under the prompt box: Plan at once, Auto only after the system dialog says so.
     const mode = page.getByRole('button', { name: 'Mode', exact: true });

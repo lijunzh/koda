@@ -3,6 +3,7 @@
 // (`McpDialog.tsx`).
 import { describe, expect, it } from 'vitest';
 import type { McpServerStatus } from '../src/protocol/types.gen';
+import { mcpRows } from '../src/renderer/McpCard';
 import { mcpState, signButtons } from '../src/renderer/McpDialog';
 
 const server = (runtimeStatus: McpServerStatus['runtimeStatus'], toolsError?: string): McpServerStatus =>
@@ -25,5 +26,19 @@ describe('MCP rows', () => {
     expect(signButtons('oAuth', false)).toEqual(['Sign out']);
     expect(signButtons('oAuth', true)).toEqual(['Sign in', 'Sign out']);
     expect(signButtons('bearerToken', true)).toEqual([]);
+  });
+});
+
+describe("the Activity panel's servers", () => {
+  it('come with a problem first, and say what it is', () => {
+    const server = (name: string, runtimeStatus: string) => ({ name, runtimeStatus, tools: {} }) as unknown as McpServerStatus;
+    const servers = [server('maps', 'connected'), server('files', 'connected'), server('mail', 'failed'), server('db', 'starting')];
+    const startup = { db: { status: 'failed', error: 'no such host' } } as unknown as Parameters<typeof mcpRows>[1];
+    expect(mcpRows(servers, startup, { mail: 'unknown' })).toEqual([
+      { name: 'mail', problem: 'Sign in' },
+      { name: 'db', problem: 'Failed to connect' },
+      { name: 'maps', problem: null },
+      { name: 'files', problem: null },
+    ]);
   });
 });

@@ -1864,63 +1864,6 @@ textarea {
 .request-card {
   border-left: 1px solid var(--border);
 }
-.question {
-  margin: -12px -14px;
-}
-.question-text {
-  background: var(--raised);
-  padding: 14px 16px;
-  margin: 0;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  line-height: 1.45;
-}
-.choice {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  text-align: left;
-  background: none;
-  border-radius: 0;
-  border-bottom: 1px solid var(--border);
-  padding: 12px 16px;
-}
-.choice:hover:not(:disabled) {
-  background: var(--hover);
-}
-.choice.other {
-  padding: 8px 16px;
-  box-sizing: border-box;
-}
-.choice.other input {
-  flex: 1;
-  border: none;
-  background: none;
-  padding: 4px 0;
-}
-.choice.other input:focus-visible {
-  outline: none;
-}
-.radio-only {
-  background: none;
-  padding: 0;
-}
-.radio {
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  border: 1.5px solid var(--muted);
-  flex: none;
-  box-sizing: border-box;
-}
-[aria-checked='true'] > .radio {
-  border: 5px solid var(--accent);
-}
-.actions.end {
-  justify-content: flex-end;
-  padding: 10px 14px 12px;
-  margin: 0;
-}
 
 /* The plan, as a checklist card */
 .plan {
@@ -2158,7 +2101,7 @@ kbd {
   border-radius: 6px;
   text-align: left;
 }
-.env-row:hover,
+.env-row:hover:not(:disabled),
 .env-row[aria-expanded='true'] {
   background: var(--hover);
 }
@@ -3548,16 +3491,6 @@ button.link {
   background: var(--selected);
 }
 
-/* The Environment card's Instructions and Memory, as Claude Code's. */
-.env-links .env-row {
-  display: block;
-  width: 100%;
-  text-align: left;
-  margin: 2px 0;
-}
-.env-links p.env-row {
-  margin: 4px 0;
-}
 button.link {
   border: none;
   background: none;
@@ -3807,4 +3740,271 @@ button.link {
 }
 ::highlight(koda-find-current) {
   background: rgba(255, 150, 0, 0.75);
+}
+
+/* Under the prompt box: the folder at the left; at the right, after the
+   model and the mode, the context meter and what it opens. */
+.foot-left {
+  margin-right: auto;
+}
+.foot-left .menu-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.foot-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 200px;
+}
+.foot-right {
+  flex: none;
+}
+.context-meter {
+  position: relative;
+  display: inline-flex;
+}
+.meter-button {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+}
+.meter-track {
+  display: flex;
+  width: 28px;
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+  overflow: hidden;
+}
+.meter-track span {
+  min-width: 4px;
+  background: var(--accent);
+}
+.meter-track .empty {
+  min-width: 0;
+}
+.context-popover {
+  position: absolute;
+  z-index: 10;
+  right: 0;
+  bottom: calc(100% + 6px);
+  width: 330px;
+  max-width: calc(100cqw - 32px);
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  background: var(--menu);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.context-popover:focus {
+  outline: none;
+}
+.context-popover h2 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.context-popover p {
+  margin: 4px 0;
+}
+.context-popover .compact-row {
+  margin-top: 10px;
+}
+
+/* The Activity panel's rows: a name, and at the right a word about it */
+.env-side {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+}
+.env-side.failed {
+  color: var(--danger);
+}
+.env-more {
+  background: none;
+  color: var(--muted);
+  padding: 4px 0;
+}
+.env-more:hover:not(:disabled) {
+  background: none;
+  color: var(--text);
+}
+
+/* What came since the last visit: a line in the conversation, a dot in the list */
+.new-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+  color: var(--accent);
+  font-size: 13px;
+}
+.new-line::before,
+.new-line::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: currentColor;
+}
+.mark.unread {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* The model's question: as wide as its text, a lettered row per choice */
+.request-card.asks {
+  max-width: 480px;
+  box-sizing: border-box;
+  padding: 6px;
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.05);
+}
+.question-text {
+  padding: 8px 10px;
+  line-height: 1.45;
+}
+.choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+.choice:hover:not(:disabled) {
+  background: var(--hover);
+}
+.choice[aria-current='true'] {
+  background: var(--raised);
+}
+.choice-letter {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 13px;
+}
+.choice-text {
+  min-width: 0;
+}
+.choice-description {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+}
+.choice.other {
+  align-items: center;
+  cursor: text;
+}
+.choice.other input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  padding: 4px 0;
+}
+.choice.other input:focus-visible {
+  outline: none;
+}
+
+.needs-label {
+  border-radius: 999px;
+  padding: 2px 9px;
+  background: color-mix(in srgb, var(--amber) 13%, transparent);
+}
+
+/* The Instructions window */
+.instructions-dialog {
+  width: min(680px, calc(100vw - 80px));
+  max-height: calc(100vh - 80px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 22px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.instructions-dialog:focus {
+  outline: none;
+}
+.instructions-dialog > header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.instructions-dialog h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.instructions-dialog p {
+  margin: 0;
+}
+.instructions-text {
+  position: relative;
+  display: flex;
+  min-height: 0;
+}
+.instructions-text textarea {
+  flex: 1;
+  height: min(340px, calc(100vh - 320px));
+  resize: none;
+  border: none;
+  border-radius: 10px;
+  background: var(--field);
+  padding: 12px 14px;
+}
+.instructions-text button {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  background: var(--pill);
+}
+.instructions-file,
+.instructions-dialog > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.instructions-dialog > footer .meta {
+  flex: 1;
+}
+.instructions-file code {
+  color: var(--text);
+}
+.instructions-file .plain {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: none;
+  padding: 4px 0;
+  margin-left: auto;
+  font-size: 13px;
 }

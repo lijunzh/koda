@@ -40,7 +40,7 @@ export function relative(rel: unknown): string {
 }
 
 /** The absolute path of `rel` in the session's folder, after following links; refused outside it. */
-async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
+export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
   const s = sent as Record<string, unknown> | null;
   const folder = await folderFor(deps, { sessionId: s?.sessionId, folder: 'project' });
   const real = deps.realpath ?? realpath;
@@ -71,6 +71,11 @@ export async function listFolder(deps: FilesDeps, sent: unknown): Promise<FileEn
 /** A file in the session's folder, as text when it is. */
 export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<OpenedFile> {
   const { full, rel } = await inside(deps, sent, 'path', true);
+  return readText(deps, full, rel);
+}
+
+/** The file at `full`, checked by the caller, as the pane shows `rel`. */
+export async function readText(deps: Pick<FilesDeps, 'request'>, full: string, rel: string): Promise<OpenedFile> {
   const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number };
   if (!meta.isFile) throw new Error('refused: not a file');
   if ((meta.sizeBytes ?? 0) > MAX_EDIT_BYTES) return { path: rel, text: '', readOnly: 'tooLarge' };
@@ -92,7 +97,12 @@ export async function writeFileIn(deps: FilesDeps, sent: unknown): Promise<boole
   if (typeof text !== 'string') throw new Error('refused: a file is saved as text');
   if (base !== undefined && typeof base !== 'string') throw new Error('refused: the text the edits were made against is text');
   const { full } = await inside(deps, sent, 'path', false);
-  if (typeof base === 'string') {
+  return saveText(deps, full, text, base);
+}
+
+/** Write `text` to `full`, checked by the caller; with `base`, only while the file still has it (null: while there is none). */
+export async function saveText(deps: Pick<FilesDeps, 'request'>, full: string, text: string, base?: string | null): Promise<boolean> {
+  if (base !== undefined) {
     const now = await deps.request('fs/readFile', { path: full }).then(
       (answer) => Buffer.from((answer as { dataBase64: string }).dataBase64, 'base64').toString('utf8'),
       () => null,

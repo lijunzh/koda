@@ -10,6 +10,7 @@
 //! step: visit the page, then Enter. Esc cancels a form and declines a page,
 //! as in Codex.
 
+use koda_client::protocol::item::UserInputOption;
 use koda_client::protocol::mcp::{McpServerElicitationAction, McpServerElicitationRequestParams};
 use koda_client::protocol::rpc::RequestId;
 use serde_json::{Map, Value};
@@ -116,10 +117,10 @@ impl ElicitationForm {
     }
 
     /// The current step's numbered choices, if it has any.
-    pub(crate) fn options(&self) -> Vec<String> {
+    pub(crate) fn options(&self) -> Vec<UserInputOption> {
         match self.fields.get(self.index).map(|f| &f.kind) {
             Some(Kind::Boolean) => vec!["yes".into(), "no".into()],
-            Some(Kind::Choice(choices)) => choices.iter().map(|(_, l)| l.clone()).collect(),
+            Some(Kind::Choice(choices)) => choices.iter().map(|(_, l)| l.as_str().into()).collect(),
             _ => Vec::new(),
         }
     }
@@ -275,10 +276,10 @@ mod tests {
         assert!(form.question().contains("(1/4) count (a whole number)"));
         assert!(form.submit("two").unwrap_err().contains("whole number"));
         assert_eq!(form.submit("2"), Ok(None));
-        assert_eq!(form.options(), ["Bug", "Feature"]);
+        assert_eq!(form.options(), ["Bug".into(), "Feature".into()]);
         assert!(form.submit("3").unwrap_err().contains("choices"));
         assert_eq!(form.submit("2"), Ok(None));
-        assert_eq!(form.options(), ["yes", "no"]);
+        assert_eq!(form.options(), ["yes".into(), "no".into()]);
         assert_eq!(form.submit("1"), Ok(None));
         assert!(form.question().contains("Repository"));
         let content = form.submit("koda").unwrap().unwrap();

@@ -6,6 +6,7 @@ import { appAction } from './appActions';
 import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
 import { Composer } from './Composer';
+import { ContextMeter } from './ContextMeter';
 import type { ControlsState } from './controls';
 import { CodeReview, Conversation, type ReviewActions, ShowChange } from './Conversation';
 import { OpenFile } from './Markdown';
@@ -17,10 +18,11 @@ import { PlanPanel } from './Plan';
 import { PlanPane } from './PlanPane';
 import { Requests } from './RequestCards';
 import { asksBeforeCall, type Pending } from './requests';
-import { ChevronDownIcon, CloseIcon, ListIcon, PanelIcon } from './Icons';
+import { environmentRows } from './environment';
+import { ChevronDownIcon, CloseIcon, FolderIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel, type Walk } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
-import { SessionDetails } from './SessionDetails';
+import { FolderMenu, SessionDetails } from './SessionDetails';
 import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
 import { leavePanel, usePanel } from './sidePanels';
 import type { SideChat } from './sideChat';
@@ -30,11 +32,13 @@ import { FilesPane } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, showTask, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
-import { type ListedSession, title } from './sessions';
+import { folderName, type ListedSession, title } from './sessions';
 import { GoalIndicator } from './SessionExtras';
 import { AgentsDialog } from './AgentsDialog';
 import { McpDialog } from './McpDialog';
 import { folderInstructionFile } from './instructions';
+import { InstructionsDialog } from './InstructionsDialog';
+import { useNewSince } from './seen';
 import { RewindPicker } from './Rewind';
 import {
   lastGoalCheck,
@@ -122,7 +126,11 @@ export function SessionView({
   // A prompt that goes back into the box, as after a rewind.
   const [refill, setRefill] = useState<{ text: string; at: number } | null>(null);
   // The MCP servers dialog (`/mcp`), with every server's details open for `/mcp verbose`.
-  const [mcpOpen, setMcpOpen] = useState<'list' | 'verbose' | null>(null);
+  const [mcpOpen, setMcpOpen] = useState<{ verbose?: boolean; server?: string } | null>(null);
+  // What fills the context window, over the prompt box (`/context`, or a click on the meter).
+  const [contextOpen, setContextOpen] = useState(false);
+  // The Instructions window (the Activity panel's row, or `/memory`).
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   // A file the Files pane is asked to open, as the instruction file.
   const [filesOpen, setFilesOpen] = useState<{ path: string; at: number } | null>(null);
@@ -280,6 +288,9 @@ export function SessionView({
     updatePanel((p) => ({ ...p, side: withPane(p.side, 'background'), shown: true }));
   };
   const running = transcript ? runningTurn(transcript) : undefined;
+  const newSince = useNewSince(selected.id, transcript && !archived ? transcript.turns : null);
+  // The folder under the prompt box, with the Environment card's menu.
+  const folderRow = environmentRows({ folder, gitInfo: null, vault: null, mac: window.koda.platform === 'darwin' })[0];
   // The prompts listed to rewind to are the turns' as they were: a turn
   // starting or going closes the list, so a pick takes out what it said.
   const turnCount = transcript?.turns.length ?? 0;
@@ -298,8 +309,23 @@ export function SessionView({
   const shownStep = step && step.turnId !== closedStep ? step : null;
   const failed = (e: Error) => setError(e.message);
   // The folder's instruction file, as Claude Code's Instructions shows its
-  // `CLAUDE.md`: opened in Files to edit; with none, the model drafts one.
-  const instructionFile = folderInstructionFile(session?.instructionSources, folder);
+  // `CLAUDE.md`, or null. What the session opened with, until the folder has
+  // been asked: again after each turn, which may have written one, and a save.
+  const [instructionsSaved, setInstructionsSaved] = useState(0);
+  const [foundFile, setFoundFile] = useState<string | null | undefined>(undefined);
+  const opened = Boolean(session) && !archived;
+  useEffect(() => {
+    if (!opened || running) return;
+    let live = true;
+    window.koda.instructions({ sessionId: selected.id, scope: 'folder' }).then(
+      ({ file, text, readOnly }) => live && setFoundFile(text?.trim() || readOnly ? file : null),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [selected.id, opened, running?.id, instructionsSaved]);
+  const instructionFile = foundFile === undefined ? folderInstructionFile(session?.instructionSources, folder) : foundFile;
   const openInFiles = useCallback((file: string) => {
     setFilesOpen({ path: file, at: Date.now() });
     setSideState((state) => withPane(state, 'files'));
@@ -427,7 +453,6 @@ export function SessionView({
         sessionId={selected.id}
         folder={folder}
         gitInfo={session?.gitInfo ?? null}
-        controls={controls}
         transcript={transcript}
         diffs={diffs}
         working={working}
@@ -436,8 +461,8 @@ export function SessionView({
         archived={archived}
         floating={floating}
         instructionFile={instructionFile}
-        onInstructions={openInFiles}
-        onDraftInstructions={() => void draftInstructions()}
+        onInstructions={() => setInstructionsOpen(true)}
+        onMcpServer={(server) => setMcpOpen({ server })}
       />
     );
 
@@ -500,11 +525,11 @@ export function SessionView({
         return null;
       }
       case 'memory':
-        // The folder's instruction file, opened in Files to edit, as Claude
-        // Code's /memory opens its memory file; with none, how to get one.
+        // The folder's instruction file, to edit, as Claude Code's /memory
+        // opens its memory file.
         if (args) return '/memory takes no arguments.';
-        if (!instructionFile) return 'This folder has no instruction file: /init drafts one.';
-        openInFiles(instructionFile);
+        if (!folder) return 'This session has no folder.';
+        setInstructionsOpen(true);
         return null;
       case 'agents':
         // The sub-agents the model can call, as Claude Code's /agents.
@@ -588,10 +613,12 @@ export function SessionView({
           return null;
         }
         if (args && args !== 'verbose') return 'Use /mcp, /mcp verbose or /mcp reconnect.';
-        setMcpOpen(args === 'verbose' ? 'verbose' : 'list');
+        setMcpOpen({ verbose: args === 'verbose' });
+        return null;
+      case 'context':
+        setContextOpen(true);
         return null;
       case 'status':
-      case 'context':
         showDetails();
         return null;
       case 'goal': {
@@ -648,7 +675,22 @@ export function SessionView({
     <main className="session-view" data-testid="session-view" data-view={view} ref={view$}>
       {agentsOpen && <AgentsDialog sessionId={selected.id} onClose={() => setAgentsOpen(false)} />}
       {mcpOpen && (
-        <McpDialog sessionId={selected.id} startup={transcript?.mcp} verbose={mcpOpen === 'verbose'} onClose={() => setMcpOpen(null)} />
+        <McpDialog
+          sessionId={selected.id}
+          startup={transcript?.mcp}
+          verbose={mcpOpen.verbose}
+          server={mcpOpen.server}
+          onClose={() => setMcpOpen(null)}
+        />
+      )}
+      {instructionsOpen && folder && (
+        <InstructionsDialog
+          sessionId={selected.id}
+          folder={folderName(folder)}
+          onDraft={draftInstructions}
+          onSaved={() => setInstructionsSaved((n) => n + 1)}
+          onClose={() => setInstructionsOpen(false)}
+        />
       )}
       <div className={sideShown && expanded && transcript ? 'session-split side-expanded' : 'session-split'}>
         {/* The title bar spans the conversation (and the details beside it)
@@ -733,6 +775,7 @@ export function SessionView({
                   transcript={transcript}
                   view={view}
                   at={at}
+                  newSince={newSince}
                   after={
                     shownStep && <NextStepBox sessionId={selected.id} step={shownStep} onClose={() => setClosedStep(shownStep.turnId)} />
                   }
@@ -771,6 +814,16 @@ export function SessionView({
               refill={refill}
               onText={closeRewind}
               suggestion={suggestedPrompt(transcript)}
+              footLeft={
+                folderRow && (
+                  <FolderMenu row={folderRow} sessionId={selected.id} up onError={setError}>
+                    <FolderIcon size={16} />
+                    <span className="foot-folder" data-testid="foot-folder">
+                      {folderRow.name}
+                    </span>
+                  </FolderMenu>
+                )
+              }
               foot={
                 controls && (
                   <SessionControls
@@ -779,7 +832,16 @@ export function SessionView({
                     folder={folder}
                     onOpen={onOpen}
                     onError={setError}
-                  />
+                  >
+                    <ContextMeter
+                      sessionId={selected.id}
+                      folder={folder}
+                      controls={controls}
+                      transcript={transcript}
+                      open={contextOpen}
+                      onOpen={setContextOpen}
+                    />
+                  </SessionControls>
                 )
               }
             />

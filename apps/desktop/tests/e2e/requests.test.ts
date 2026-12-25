@@ -185,19 +185,32 @@ describe.skipIf(!koda)('requests', () => {
 
   it("answers the model's question with a choice", async () => {
     const { page } = await turn(
-      [{ tool: 'AskUser', args: { question: 'Which color?', options: ['red (Recommended)', 'blue'] } }, { text: 'Blue it is.' }],
+      [
+        {
+          tool: 'AskUser',
+          args: {
+            question: 'Which color?',
+            options: [
+              { label: 'red (Recommended)', description: 'Matches the door.' },
+              { label: 'blue', description: 'Matches the roof.' },
+            ],
+          },
+        },
+        { text: 'Blue it is.' },
+      ],
       'Paint it',
     );
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
     expect(await card.textContent()).toContain('Which color?');
     expect(await page.getByTestId('working').textContent()).toContain('Waiting for your answer');
-    // A choice per row, as Claude Code asks, the recommended one picked to start with.
+    // A lettered choice per row with what it means, as Claude Code asks, the recommended one marked.
     expect(await card.textContent()).toContain('Needs your input');
-    expect(await card.getByRole('radio', { name: 'red (Recommended)' }).getAttribute('aria-checked')).toBe('true');
-    await card.getByRole('radio', { name: 'blue' }).click();
-    expect(await card.getByRole('radio', { name: 'red (Recommended)' }).getAttribute('aria-checked')).toBe('false');
-    await card.getByRole('button', { name: /Submit/ }).click();
+    expect(await card.getByRole('button', { name: /^red/ }).textContent()).toBe('Ared (Recommended)Matches the door.');
+    expect(await card.getByRole('button', { name: /^red/ }).getAttribute('aria-current')).toBe('true');
+    expect(await card.getByRole('button', { name: /^blue/ }).getAttribute('aria-current')).toBeNull();
+    // A click answers.
+    await card.getByRole('button', { name: /^blue/ }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Blue it is.' }).waitFor({ timeout: 30_000 });
     expect(model!.bodies().at(-1)).toContain('blue');
   });
@@ -212,5 +225,27 @@ describe.skipIf(!koda)('requests', () => {
     await page.keyboard.press('Meta+Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'Red it is.' }).waitFor({ timeout: 30_000 });
     expect(model!.bodies().at(-1)).toContain('red (Recommended)');
+  });
+
+  it('takes an answer typed in its place, and a letter only outside a text box', async () => {
+    const question = { tool: 'AskUser', args: { question: 'Which color?', options: ['red', 'blue'] } };
+    const { page } = await turn([question, { ...question }, { text: 'Done.' }], 'Paint it');
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    // In the prompt box a letter is text.
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    await box.press('b');
+    expect(await box.inputValue()).toBe('b');
+    await box.fill('');
+    await card.getByRole('textbox', { name: 'Your answer' }).fill('blue-green');
+    await card.getByRole('textbox', { name: 'Your answer' }).press('Enter');
+    await expect.poll(() => model!.bodies().length, { timeout: 30_000 }).toBeGreaterThan(1);
+    expect(model!.bodies().at(-1)).toContain('blue-green');
+    // Asked again: with the keyboard on the card, B is the second choice.
+    await expect.poll(() => card.getByRole('textbox', { name: 'Your answer' }).inputValue(), { timeout: 30_000 }).toBe('');
+    await card.getByRole('button', { name: 'red' }).focus();
+    await page.keyboard.press('b');
+    await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
+    expect(model!.bodies().at(-1)).toMatch(/blue(?!-green)/);
   });
 });

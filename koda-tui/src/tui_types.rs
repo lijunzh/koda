@@ -243,7 +243,7 @@ pub enum MenuContent {
         /// The host's request this answers.
         id: koda_client::protocol::rpc::RequestId,
         question: String,
-        options: Vec<String>,
+        options: Vec<koda_client::protocol::item::UserInputOption>,
         /// An MCP server's form, asked a field at a time; `None` for the
         /// model's question.
         form: Option<Box<crate::elicitation_form::ElicitationForm>>,

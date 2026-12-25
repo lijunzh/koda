@@ -24,6 +24,7 @@
 //! Handled directly in `execute_tools_sequential` (needs `sink` + `cmd_rx`).
 
 use crate::providers::ToolDefinition;
+use koda_protocol::item::UserInputOption;
 use serde_json::json;
 
 /// What the model is told when the user answered a question with nothing.
@@ -48,7 +49,20 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 },
                 "options": {
                     "type": "array",
-                    "items": { "type": "string" },
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {
+                                "type": "string",
+                                "description": "The choice, in 1-5 words"
+                            },
+                            "description": {
+                                "type": "string",
+                                "description": "One short sentence on what picking it means or costs"
+                            }
+                        },
+                        "required": ["label", "description"]
+                    },
                     "description": "Answer choices, in display order. Put the recommended \
                         choice first and end its label with \" (Recommended)\"; it starts \
                         selected. Don't include an \"Other\" choice: the user can always \
@@ -58,6 +72,26 @@ pub fn definitions() -> Vec<ToolDefinition> {
             "required": ["question"]
         }),
     }]
+}
+
+/// The call's answer choices. One given as plain text, as a model may still
+/// send it, is a label with nothing to explain it; one without a label is
+/// left out.
+pub(crate) fn options(args: &serde_json::Value) -> Vec<UserInputOption> {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or("").trim().to_string();
+    args["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|option| match option {
+            serde_json::Value::String(label) => label.trim().into(),
+            option => UserInputOption {
+                label: text(&option["label"]),
+                description: text(&option["description"]),
+            },
+        })
+        .filter(|option| !option.label.is_empty())
+        .collect()
 }
 
 // =============================================================

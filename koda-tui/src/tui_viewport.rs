@@ -12,6 +12,7 @@ use crate::widgets::status_bar::StatusBar;
 
 use crate::composer::textarea::TextArea;
 use anyhow::Result;
+use koda_client::protocol::item::UserInputOption;
 use koda_client::protocol::state::TrustMode;
 use ratatui::{
     Terminal, TerminalOptions, Viewport,
@@ -719,29 +720,27 @@ fn loop_cap_lines() -> Vec<Line<'static>> {
 }
 
 /// The question, and its choices or how to answer.
-fn ask_user_lines(question: &str, options: &[String], suffix: &'static str) -> Vec<Line<'static>> {
-    let hint = if options.is_empty() {
-        "Type your answer and press Enter".to_string()
-    } else {
-        let choices = options
-            .iter()
-            .enumerate()
-            .map(|(i, o)| format!("[{}] {}", i + 1, o))
-            .collect::<Vec<_>>()
-            .join("  ");
-        format!("Choices: {choices}")
-    };
-    let lines = vec![
-        Line::from(vec![
-            Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
-            Span::styled(question.to_string(), Style::default().fg(Color::White)),
-        ]),
-        Line::from(vec![
+fn ask_user_lines(
+    question: &str,
+    options: &[UserInputOption],
+    suffix: &'static str,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(vec![
+        Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
+        Span::styled(question.to_string(), Style::default().fg(Color::White)),
+    ])];
+    for hint in ask_user_hints(options) {
+        lines.push(Line::from(vec![
             Span::styled("  ", Style::default()),
             Span::styled(hint, Style::default().fg(Color::DarkGray)),
-            Span::styled(suffix, Style::default().fg(Color::Rgb(80, 80, 80))),
-        ]),
-    ];
+        ]));
+    }
+    if let Some(last) = lines.last_mut() {
+        last.push_span(Span::styled(
+            suffix,
+            Style::default().fg(Color::Rgb(80, 80, 80)),
+        ));
+    }
     lines
 }
 
@@ -788,18 +787,27 @@ fn history_search_lines<'a>(
 
 // ── AskUser dynamic height (#1024) ─────────────────────
 
-/// Build the hint text for an AskUser menu, matching the renderer.
-fn build_ask_user_hint(options: &[String]) -> String {
+/// The lines under an AskUser menu's question: how to answer, or the
+/// choices, one to a line where the model says what they mean.
+fn ask_user_hints(options: &[UserInputOption]) -> Vec<String> {
     if options.is_empty() {
-        "Type your answer and press Enter".to_string()
+        return vec!["Type your answer and press Enter".to_string()];
+    }
+    let numbered = options.iter().enumerate().map(|(i, option)| {
+        let explained = if option.description.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", option.description)
+        };
+        format!("[{}] {}{explained}", i + 1, option.label)
+    });
+    if options.iter().any(|option| !option.description.is_empty()) {
+        numbered.collect()
     } else {
-        let choices = options
-            .iter()
-            .enumerate()
-            .map(|(i, o)| format!("[{}] {}", i + 1, o))
-            .collect::<Vec<_>>()
-            .join("  ");
-        format!("Choices: {choices}")
+        vec![format!(
+            "Choices: {}",
+            numbered.collect::<Vec<_>>().join("  ")
+        )]
     }
 }
 
@@ -808,10 +816,11 @@ fn build_ask_user_hint(options: &[String]) -> String {
 /// screen edge. Capped at half the viewport so the menu can never
 /// crowd out the history panel.
 ///
-/// The two rendered lines are:
+/// The rendered lines are:
 /// - `"  ❓ " + question` (prefix is 5 visual cols: 2 spaces + wide
 ///   emoji + 1 space).
-/// - `"  " + hint + "  · Esc to stop"` (prefix is 2 visual cols).
+/// - `"  " + hint`, one or a line per choice, `"  · Esc to stop"` after the
+///   last (prefix is 2 visual cols).
 ///
 /// We compute the wrap count of each by reusing
 /// [`crate::wrap_util::visual_line_count`] \u2014 the same word-wrap
@@ -846,7 +855,7 @@ fn ask_user_suffix(form: Option<&crate::elicitation_form::ElicitationForm>) -> &
 
 fn ask_user_menu_height(
     question: &str,
-    options: &[String],
+    options: &[UserInputOption],
     suffix: &str,
     viewport_width: u16,
     viewport_height: u16,
@@ -860,9 +869,14 @@ fn ask_user_menu_height(
     let q_text = format!("  \u{2753} {question}");
     let q_rows = visual_line_count(&q_text, viewport_width as usize);
 
-    let hint = build_ask_user_hint(options);
-    let h_text = format!("  {hint}{suffix}");
-    let h_rows = visual_line_count(&h_text, viewport_width as usize);
+    let mut hints = ask_user_hints(options);
+    if let Some(last) = hints.last_mut() {
+        last.push_str(suffix);
+    }
+    let h_rows: usize = hints
+        .iter()
+        .map(|hint| visual_line_count(&format!("  {hint}"), viewport_width as usize))
+        .sum();
 
     let total = (q_rows + h_rows) as u16;
 
@@ -1331,7 +1345,10 @@ mod panic_hook_tests {
 
 #[cfg(test)]
 mod ask_user_height_tests {
-    use super::{ask_user_menu_height, ask_user_suffix, outside_sandbox_request};
+    use super::{
+        UserInputOption, ask_user_lines, ask_user_menu_height, ask_user_suffix,
+        outside_sandbox_request,
+    };
 
     #[test]
     fn an_outside_sandbox_request_splits_into_command_and_reason() {
@@ -1394,11 +1411,36 @@ mod ask_user_height_tests {
     /// to the total height.
     #[test]
     fn many_options_grow_the_hint_row() {
-        let opts: Vec<String> = (0..12).map(|i| format!("option-{i}")).collect();
+        let opts: Vec<UserInputOption> = (0..12)
+            .map(|i| format!("option-{i}").as_str().into())
+            .collect();
         let h = ask_user_menu_height("Pick one:", &opts, ask_user_suffix(None), 80, 24);
         // Hint becomes "Choices: [1] option-0  [2] option-1  …" which is
         // > 80 chars → at least 2 hint rows + 1 question row.
         assert!(h >= 3, "many options must wrap the hint row, got {h}");
+    }
+
+    /// Choices the model explains go one to a line, each with what it means.
+    #[test]
+    fn explained_choices_take_a_line_each() {
+        let option = |label: &str, description: &str| UserInputOption {
+            label: label.into(),
+            description: description.into(),
+        };
+        let opts = [option("Keep it", "Nothing changes."), option("Drop it", "")];
+        let lines: Vec<String> = ask_user_lines("Which?", &opts, ask_user_suffix(None))
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            lines[1..],
+            [
+                "  [1] Keep it: Nothing changes.",
+                "  [2] Drop it  \u{00b7} Esc to stop"
+            ]
+        );
+        let h = ask_user_menu_height("Which?", &opts, ask_user_suffix(None), 80, 24);
+        assert_eq!(h, 3);
     }
 
     /// Hard cap: menu can never exceed half the viewport height, even

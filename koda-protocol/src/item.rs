@@ -675,7 +675,27 @@ pub struct UserInputParams {
     /// The question.
     pub question: String,
     /// Answer choices; empty for a free answer.
-    pub options: Vec<String>,
+    pub options: Vec<UserInputOption>,
+}
+
+/// One choice of a question, as Codex's `RequestUserInputQuestionOption`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UserInputOption {
+    /// The choice, which is the answer when picked.
+    pub label: String,
+    /// What picking it means, in a sentence; empty when the model gave none.
+    pub description: String,
+}
+
+impl From<&str> for UserInputOption {
+    /// A choice with nothing to explain.
+    fn from(label: &str) -> Self {
+        Self {
+            label: label.to_string(),
+            description: String::new(),
+        }
+    }
 }
 
 /// The answer to `item/tool/requestUserInput`.

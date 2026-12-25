@@ -102,7 +102,7 @@ export async function scriptedModel(replies: Reply[]): Promise<Model> {
 }
 
 /** A Koda config under `home` that runs new sessions on `model`. */
-export function useModel(home: string, model: Model) {
+export function useModel(home: string, model: Model, more = '') {
   mkdirSync(path.join(home, 'koda'), { recursive: true });
   writeFileSync(
     path.join(home, 'koda', 'config.toml'),
@@ -116,6 +116,7 @@ export function useModel(home: string, model: Model) {
       '',
       '[model_providers.lm-studio]',
       `base_url = "${model.url}"`,
+      more,
       '',
     ].join('\n'),
   );

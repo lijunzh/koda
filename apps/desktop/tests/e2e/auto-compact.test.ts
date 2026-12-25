@@ -1,4 +1,4 @@
-// The Context card's "Auto-compact at", as Claude Code's: Auto, the window
+// The context meter's "Auto-compact at", as Claude Code's: Auto, the window
 // and the steps below it; a pick writes Codex's `model_auto_compact_token_limit`
 // to config.toml, the open session takes it, and "until auto-compact" follows.
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -25,7 +25,7 @@ const configText = (home: string) => {
 };
 
 describe.skipIf(!koda)('auto-compact at', () => {
-  it('sets where the session compacts, from the Context card', async () => {
+  it('sets where the session compacts, from the context meter', async () => {
     const home = scratch();
     homes.push(home);
     const project = path.join(home, 'project');
@@ -44,6 +44,7 @@ describe.skipIf(!koda)('auto-compact at', () => {
     await prompt.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
 
+    await page.getByTestId('context-meter').click();
     const card = page.getByTestId('auto-compact');
     await card.waitFor({ timeout: 15_000 });
     expect(await page.getByTestId('auto-compact-limit').textContent()).toBe('Auto');

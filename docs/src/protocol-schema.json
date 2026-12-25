@@ -7530,6 +7530,24 @@
         }
       ]
     },
+    "UserInputOption": {
+      "description": "One choice of a question, as Codex's `RequestUserInputQuestionOption`.",
+      "properties": {
+        "description": {
+          "description": "What picking it means, in a sentence; empty when the model gave none.",
+          "type": "string"
+        },
+        "label": {
+          "description": "The choice, which is the answer when picked.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ],
+      "type": "object"
+    },
     "UserInputParams": {
       "description": "`item/tool/requestUserInput`: the model asked the user a question.",
       "properties": {
@@ -7540,7 +7558,7 @@
         "options": {
           "description": "Answer choices; empty for a free answer.",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/UserInputOption"
           },
           "type": "array"
         },

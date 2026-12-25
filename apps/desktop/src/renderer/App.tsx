@@ -13,9 +13,10 @@ import { ServerLine, UpdateBanner } from './ServerLine';
 import { dismissed, NO_NOTES, type ServerNotes, withServerNotes } from './serverNotes';
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewSession } from './NewSession';
-import { EMPTY, type SessionsState, title, withMessages, withPage, withSession } from './sessions';
+import { EMPTY, listedPage, type SessionsState, title, withMessages, withPage, withSession } from './sessions';
 import { applyPrefs, loadPrefs, type Prefs, savePrefs } from './prefs';
 import { Settings } from './Settings';
+import { seenStore, useLooking } from './seen';
 import { hearForPanels } from './sidePanels';
 import { hearForSideChats, rejoinSideChats } from './sideChat';
 import { Sidebar } from './Sidebar';
@@ -176,6 +177,8 @@ export function App() {
       // and their side chats (`sideChat.ts`).
       hearForPanels(batch);
       hearForSideChats(batch);
+      // What finished while nobody looked (`seen.ts`).
+      seenStore().hear(batch);
       for (const message of batch) {
         const params = message.params as { sessionId?: string } | undefined;
         if (!params?.sessionId) continue;
@@ -231,16 +234,18 @@ export function App() {
     if (everConnected.current) setReconnects((n) => n + 1);
     everConnected.current = true;
     setPending([]);
-    void call('session/list', { limit: PAGE, sortKey: 'updated_at' }).then((page) =>
-      setSessions((state) => withPage(state, page, true)),
-    );
+    void call('session/list', { limit: PAGE, sortKey: 'updated_at' }).then((page) => {
+      setSessions((state) => withPage(state, page, true));
+      seenStore().hearList(listedPage(page));
+    });
   }, [connected]);
 
   const more = useCallback(() => {
     if (!sessions.nextCursor) return;
-    void call('session/list', { limit: PAGE, sortKey: 'updated_at', cursor: sessions.nextCursor }).then((page) =>
-      setSessions((state) => withPage(state, page, false)),
-    );
+    void call('session/list', { limit: PAGE, sortKey: 'updated_at', cursor: sessions.nextCursor }).then((page) => {
+      setSessions((state) => withPage(state, page, false));
+      seenStore().hearList(listedPage(page));
+    });
   }, [sessions.nextCursor]);
 
   /** A deleted session's panes close; the last one is left empty. */
@@ -321,6 +326,9 @@ export function App() {
   const toggleSidebar = useCallback(() => setPrefs((p) => ({ ...p, sidebar: !p.sidebar })), []);
 
   // `/new` and `/key` in a prompt box, as Cmd+N and Cmd+, below.
+  // What is on screen is seen; the rest gets a dot as it finishes (`seen.ts`).
+  useLooking();
+  useEffect(() => seenStore().setViewing(panes.flatMap((p) => (p.id ? [p.id] : []))), [panes]);
   // Notifications, as Claude Code's: about a listed session not on screen;
   // a click opens it.
   useEffect(() => {

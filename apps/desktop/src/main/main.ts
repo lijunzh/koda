@@ -47,6 +47,7 @@ import { refusal } from './relay';
 import { clearNotesVault, type NotesVaultDeps, pickNotesVault, readNotesVault } from './notes-vault';
 import { readPromptSuggestions, setPromptSuggestions } from './prompt-suggestions';
 import { saveDefaultEffort, saveDefaultModel } from './default-model';
+import { readInstructions, writeInstructions } from './instructions';
 import { appendHistory, historyFile, readHistory } from './history';
 import { readAutoCompactLimit, setAutoCompactLimit } from './auto-compact';
 import { readNetworkHosts, removeNetworkHost } from './network-hosts';
@@ -565,6 +566,8 @@ async function main() {
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));
   ipcMain.handle('koda:fileWrite', guarded((sent: unknown) => writeFileIn(folderDeps, sent)));
+  ipcMain.handle('koda:instructions', guarded((sent: unknown) => readInstructions(folderDeps, sent)));
+  ipcMain.handle('koda:saveInstructions', guarded((sent: unknown) => writeInstructions(folderDeps, sent)));
   const fileWatches = new FileWatches();
   ipcMain.handle('koda:filesWatch', guarded((sent: unknown) => fileWatches.watch(folderDeps, sent)));
   ipcMain.handle('koda:filesUnwatch', guarded((watchId: unknown) => fileWatches.unwatch(folderDeps, watchId)));

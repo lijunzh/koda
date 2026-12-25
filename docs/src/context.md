@@ -22,7 +22,7 @@ summarizes earlier. Koda never waits past 90% of the window:
 model_auto_compact_token_limit = 300000
 ```
 
-The desktop app sets it in the Context card.
+The desktop app sets it behind the context meter, under the prompt box.
 
 **To compact as soon as a reply is in,** instead of when the next turn starts, give a share of
 the window:

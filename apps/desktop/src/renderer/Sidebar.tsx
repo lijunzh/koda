@@ -13,6 +13,7 @@ import { onAppAction } from './appActions';
 import { ArchiveIcon, GearIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton, MenuList } from './Menu';
 import { answered, asking, emptyLine, failed as searchFailed, type Found, IDLE, marked, SEARCH_DELAY_MS, SEARCH_LIMIT, type SearchState, searchTerm, unshown } from './search';
+import { useUnread } from './seen';
 import { byFolder, folderName, type ListedSession, listedPage, type SessionsState, statusLabel, title } from './sessions';
 
 /** How many archived sessions the list asks for: the most recent ones. */
@@ -167,6 +168,7 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
     </>
   );
 
+  const unread = useUnread();
   const entriesFor = (session: ListedSession): Entry[] => [
     { type: 'item', id: 'open', label: 'Open', onPick: () => onOpen(session.id, false) },
     {
@@ -310,6 +312,9 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
                       <span className="session-title">{title(session)}</span>
                       {label === 'working' && (
                         <span className="mark working" role="img" aria-label="working" title="Working" />
+                      )}
+                      {label !== 'working' && label !== 'needs you' && unread.has(session.id) && (
+                        <span className="mark unread" role="img" aria-label="new since you last looked" title="New since you last looked" />
                       )}
                       {label === 'needs you' && <span className="badge needs-you">needs you</span>}
                     </button>

@@ -227,14 +227,7 @@ pub(crate) async fn handle_ask_user(
     args: &serde_json::Value,
 ) -> Option<String> {
     let question = args["question"].as_str().unwrap_or("").to_string();
-    let options: Vec<String> = args["options"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let options = crate::tools::ask_user::options(args);
 
     let request_id = uuid::Uuid::new_v4().to_string();
     sink.emit(EngineEvent::AskUserRequest {
@@ -328,6 +321,7 @@ mod tests {
     use super::*;
     use crate::engine::sink::TestSink;
     use crate::tools::ToolEffect;
+    use koda_protocol::item::UserInputOption;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -446,7 +440,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let args = serde_json::json!({
             "question": "Continue?",
-            "options": ["yes", "no"]
+            "options": [{"label": "yes", "description": "Go on with the plan."}, "no"]
         });
 
         let sink2 = Arc::clone(&sink);
@@ -468,7 +462,12 @@ mod tests {
             .await
             .expect("no AskUserRequest emitted");
         assert_eq!(q, "Continue?");
-        assert_eq!(opts, vec!["yes", "no"]);
+        // A plain string is a choice too: a model may send one.
+        let yes = UserInputOption {
+            label: "yes".into(),
+            description: "Go on with the plan.".into(),
+        };
+        assert_eq!(opts, vec![yes, "no".into()]);
 
         drop(cmd_tx);
     }

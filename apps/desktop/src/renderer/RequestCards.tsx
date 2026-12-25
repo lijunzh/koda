@@ -44,9 +44,9 @@ function RequestCard({ request, onAnswer }: { request: Pending; onAnswer(result:
     <>
       <div className="needs-input">
         <span className="needs-dot" aria-hidden />
-        Needs your input
+        <span className="needs-label">Needs your input</span>
       </div>
-      <div className="request-card" ref={element}>
+      <div className={request.method === 'item/tool/requestUserInput' ? 'request-card asks' : 'request-card'} ref={element}>
         <CardElement.Provider value={element}>{card}</CardElement.Provider>
         {error && <p className="problem">{error}</p>}
       </div>
@@ -222,61 +222,71 @@ function Approval({ params, send }: { params: Extract<Pending, { method: 'item/t
   );
 }
 
+/** The letter a choice goes by: A, B, C… */
+const letter = (i: number) => String.fromCharCode(65 + i);
+
 /**
- * The model's question, as Claude Code's desktop app asks one: a choice per
- * row, "Other" to type one, Skip and Submit. The first choice, the one the
- * model recommends, starts picked, as in Codex's `request_user_input`, so
- * Cmd+Enter takes it.
+ * The model's question, as Claude Code's desktop app asks one: a lettered
+ * choice per row, each with what it means, and "Something else" to type an
+ * answer. A click answers. The first choice, the one the model recommends,
+ * starts marked, as in Codex's `request_user_input`, so Cmd+Enter takes it;
+ * a choice's letter answers too, except while typing. Esc skips.
  */
 function Question({ params, send }: { params: Extract<Pending, { method: 'item/tool/requestUserInput' }>['params']; send: Send }) {
   const options = params.options;
-  // The picked option's index; `options.length` is "Other".
-  const [picked, setPicked] = useState(0);
+  // The marked choice's index; `options.length` is "Something else".
+  const [marked, setMarked] = useState(0);
   const [other, setOther] = useState('');
-  const answer = picked < options.length ? options[picked] : other.trim();
-  const submit = () => {
-    if (answer) void send({ answer });
+  const answer = (text: string) => {
+    if (text) void send({ answer: text });
   };
   useEscape(() => void send({ answer: '' }));
-  // Cmd+Enter submits, from the same places Esc skips.
-  useCardKey((e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey), submit);
+  // Cmd+Enter takes the marked one, from the same places Esc skips.
+  useCardKey((e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey), () => answer(options[marked]?.label ?? other.trim()));
+  const pressed = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element))) return -1;
+    return options.findIndex((_, i) => letter(i) === e.key.toUpperCase());
+  };
+  const picked = useRef(-1);
+  useCardKey((e) => (picked.current = pressed(e)) >= 0, () => answer(options[picked.current].label));
   return (
     <div className="question">
-      <div className="request-head question-text">{params.question}</div>
-      <div role="radiogroup" aria-label={params.question}>
+      <div className="question-text">{params.question}</div>
+      <div role="group" aria-label={params.question}>
         {options.map((option, i) => (
-          <button key={option} role="radio" aria-checked={picked === i} className="choice" onClick={() => setPicked(i)}>
-            <span className="radio" aria-hidden />
-            {option}
+          <button
+            key={`${i}-${option.label}`}
+            className="choice"
+            aria-current={marked === i ? 'true' : undefined}
+            onFocus={() => setMarked(i)}
+            onClick={() => answer(option.label)}
+          >
+            <span className="choice-letter" aria-hidden>
+              {letter(i)}
+            </span>
+            <span className="choice-text">
+              {option.label}
+              {option.description && <span className="choice-description">{option.description}</span>}
+            </span>
           </button>
         ))}
-        <div className={options.length ? 'choice other' : 'choice other only'}>
+        <label className="choice other" aria-current={marked === options.length ? 'true' : undefined}>
           {options.length > 0 && (
-            <button role="radio" aria-checked={picked === options.length} aria-label="Other" className="radio-only" onClick={() => setPicked(options.length)}>
-              <span className="radio" aria-hidden />
-            </button>
+            <span className="choice-letter" aria-hidden>
+              {letter(options.length)}
+            </span>
           )}
           <input
             aria-label="Your answer"
-            placeholder={options.length ? 'Other' : 'Type your answer'}
+            placeholder={options.length ? 'Something else' : 'Type your answer'}
             value={other}
-            onFocus={() => setPicked(options.length)}
+            onFocus={() => setMarked(options.length)}
             onChange={(e) => setOther(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && other.trim() && !e.nativeEvent.isComposing) {
-                void send({ answer: other.trim() });
-              }
+              if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) answer(other.trim());
             }}
           />
-        </div>
-      </div>
-      <div className="actions end">
-        <button onClick={() => void send({ answer: '' })} title="Esc">
-          Skip
-        </button>
-        <button className="primary" disabled={!answer} onClick={submit}>
-          Submit<span className="key-hint"> ⌘↵</span>
-        </button>
+        </label>
       </div>
     </div>
   );

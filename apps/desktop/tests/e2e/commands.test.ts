@@ -106,11 +106,11 @@ describe.skipIf(!koda)('commands', () => {
     await expect.poll(() => agents.getByTestId('agent-row').allTextContents()).toContainEqual(expect.stringMatching(/^explore /));
     await agents.getByRole('button', { name: 'Close' }).click();
 
-    // `/memory` in a folder with no instruction file says how to get one.
+    // `/memory` in a folder with no instruction file: the window that makes one.
     await run('/memory');
-    await expect.poll(() => page.locator('.problem').allTextContents(), { timeout: 15_000 }).toContainEqual(
-      'This folder has no instruction file: /init drafts one.',
-    );
+    const instructions = page.getByRole('dialog', { name: /^Instructions for / });
+    await instructions.getByText('Created when you save').waitFor({ timeout: 15_000 });
+    await instructions.getByRole('button', { name: 'Close' }).click();
 
     // `/resume <id>` of no session says so.
     await run('/resume nope');

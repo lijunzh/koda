@@ -1,21 +1,19 @@
 // The session details panel, at the right of the conversation, as Claude
-// Code's desktop app has it: cards for where the session works, how full its
-// context is, what it changed and what runs in the background. MCP servers
-// are in the `/mcp` dialog (`McpDialog`), as in Claude Code's app. The goal shows above the prompt box (`GoalIndicator`), as Claude
-// Code shows its own. It replaces the bar that sat above the conversation.
+// Code's desktop app has it: where the session works, its MCP servers, and,
+// once there is something to show, what it changed and what runs in the
+// background. How full its context is shows under the prompt box
+// (`ContextMeter`), and the goal above it (`GoalIndicator`), as Claude Code
+// shows its own.
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
-import type { ContextBreakdown, GitInfo } from '../protocol/types.gen';
+import type { GitInfo } from '../protocol/types.gen';
 import { BackgroundCard, type Task } from './BackgroundTasks';
-import { call } from './bridge';
-import { autoCompactChoices, contextRows, lastCompactedAt, shownPath, tokenCount, untilAutoCompact, updatedAgo, usedPercent } from './context';
-import type { ControlsState } from './controls';
 import { parseDiff, type TurnDiffs, turnDiff } from './diffs';
 import { treeLabel, type WorkingTreeState } from './workingTree';
 import { environmentRows, type EnvironmentRow } from './environment';
-import { BranchIcon, ChevronDownIcon, FolderIcon } from './Icons';
-import { type Entry, MenuButton } from './Menu';
-import { folderName } from './sessions';
-import { PullRequests } from './PullRequests';
+import { BranchIcon, FileIcon, FolderIcon } from './Icons';
+import { McpCard } from './McpCard';
+import { MenuButton } from './Menu';
+import { PullRequests, useOpenedPullRequests } from './PullRequests';
 import type { TranscriptState } from './transcript';
 
 interface Props {
@@ -23,7 +21,6 @@ interface Props {
   folder: string | null;
   /** Where the folder's repository stood when the session opened. */
   gitInfo: GitInfo | null;
-  controls: ControlsState;
   transcript: TranscriptState | null;
   diffs: TurnDiffs;
   /** The working tree's changes, when the folder is a repository. */
@@ -36,18 +33,18 @@ interface Props {
   archived?: boolean;
   /** Over the conversation, as Claude's panel is while the side panel is open. */
   floating?: boolean;
-  /** The session folder's instruction file (`AGENTS.md`, say), if it has one. */
-  instructionFile?: string | null;
-  /** Open the instruction file, or ask the model to draft one. */
-  onInstructions?(file: string): void;
-  onDraftInstructions?(): void;
+  /** The session folder's instruction file (`AGENTS.md`, say), or null. */
+  instructionFile: string | null;
+  /** Open the Instructions window. */
+  onInstructions(): void;
+  /** Open the MCP servers dialog at a server. */
+  onMcpServer(name: string): void;
 }
 
 export function SessionDetails({
   sessionId,
   folder,
   gitInfo,
-  controls,
   transcript,
   diffs,
   working,
@@ -57,10 +54,8 @@ export function SessionDetails({
   floating,
   instructionFile,
   onInstructions,
-  onDraftInstructions,
+  onMcpServer,
 }: Props) {
-  const [error, setError] = useState<string | null>(null);
-
   // The working tree's changed files, as Claude's card lists them; outside a
   // repository, the files of the latest turn that changed something.
   const changed = useMemo(() => {
@@ -73,128 +68,50 @@ export function SessionDetails({
     return [];
   }, [working.tree, transcript, diffs, folder]);
 
-  // What fills the window, read again after each model call (its count
-  // comes with the token usage), a change of model and a compaction.
-  const [context, setContext] = useState<{ breakdown: ContextBreakdown; at: number } | null>(null);
-  // Where sessions compact (config.toml's `model_auto_compact_token_limit`):
-  // undefined until read, null for Koda's own. A change reads the card again.
-  const [limit, setLimit] = useState<number | null | undefined>(undefined);
-  const [limitSet, setLimitSet] = useState(0);
-  useEffect(() => {
-    void window.koda.autoCompactLimit().then(setLimit, () => setLimit(null));
-  }, []);
-  const pickLimit = (next: number | null) =>
-    void window.koda.setAutoCompactLimit(next).then((now) => {
-      setLimit(now);
-      setLimitSet((n) => n + 1);
-    }, (e: Error) => setError(e.message));
-  useEffect(() => {
-    if (archived) return;
-    let live = true;
-    call('session/context/read', { sessionId }).then(
-      (answer) => live && setContext({ breakdown: answer.context, at: Date.now() }),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [sessionId, archived, controls.tokens, controls.settings, limitSet]);
-
-  const used = controls.contextLeft === null ? null : 100 - controls.contextLeft;
+  // The pull requests the session opened are in Changes too.
+  const pullRequests = useOpenedPullRequests(sessionId, transcript);
   return (
     <aside className={floating ? 'details floating' : 'details'} data-testid="details" aria-label="Activity panel">
-      <EnvironmentCard sessionId={sessionId} folder={folder} gitInfo={gitInfo}>
-        {!archived && onInstructions && (
-          <div className="env-links" data-testid="env-instructions">
-            {instructionFile ? (
-              <button className="env-row" title={`Open ${instructionFile} in Files`} onClick={() => onInstructions?.(instructionFile)}>
-                Instructions <span className="meta">· {instructionFile}</span>
-              </button>
-            ) : (
-              <p className="env-row">
-                Instructions <span className="meta">· none</span>{' '}
-                <button className="link" onClick={onDraftInstructions}>
-                  Draft for me
-                </button>
-              </p>
-            )}
-          </div>
-        )}
-      </EnvironmentCard>
+      <EnvironmentCard
+        sessionId={sessionId}
+        folder={folder}
+        gitInfo={gitInfo}
+        instructions={archived || !folder ? undefined : { file: instructionFile, onOpen: onInstructions }}
+      />
 
-      <section className="card">
-        <h2>Context</h2>
-        {context ? (
-          <ContextCard
-            context={context.breakdown}
-            readAt={context.at}
-            folder={folder}
-            limit={limit}
-            onLimit={archived ? null : pickLimit}
-          />
-        ) : used === null ? (
-          <p className="meta">Known after the first reply.</p>
-        ) : (
-          <>
-            <p className="card-row between">
-              <span data-testid="context-left">{used}% used</span>
-              {controls.tokens !== null && controls.window !== null && (
-                <span className="meta">
-                  {tokenCount(controls.tokens)} / {tokenCount(controls.window)}
-                </span>
-              )}
+      {!archived && <McpCard sessionId={sessionId} startup={transcript?.mcp} onOpen={onMcpServer} />}
+
+      {(changed.length > 0 || pullRequests.length > 0) && (
+        <section className="card" data-testid="changes-card">
+          <h2>Changes</h2>
+          {working.tree && changed.length > 0 && (
+            <p className="meta card-note" data-testid="changes-base">
+              {treeLabel(working.tree)}
             </p>
-            <div className="meter" role="img" aria-label={`${used}% of the context window used`}>
-              <span style={{ width: `${used}%` }} />
-            </div>
-          </>
-        )}
-        {/* Claude's: what is left before the automatic compaction, beside
-            Compact session, and when the session last compacted. */}
-        <CompactRow
-          until={untilAutoCompact(context?.breakdown ?? null, controls.tokens, controls.window)}
-          compactedAt={transcript ? lastCompactedAt(transcript.turns) : null}
-          onCompact={
-            archived
-              ? null
-              : () => void call('session/compact/start', { sessionId }).then(() => setError(null), (e: Error) => setError(e.message))
-          }
-        />
-        {error && <p className="problem">{error}</p>}
-      </section>
-
-      <section className="card">
-        <h2>Changes</h2>
-        {working.tree && (
-          <p className="meta card-note" data-testid="changes-base">
-            {treeLabel(working.tree)}
-          </p>
-        )}
-        <PullRequests sessionId={sessionId} transcript={transcript} />
-        {changed.length === 0 ? (
-          <p className="meta">{working.tree ? 'No changes.' : 'No file changes yet.'}</p>
-        ) : (
-          <ul className="card-list">
-            {changed.map((file) => (
-              <li key={file.path}>
-                <button className="card-file" onClick={onChanges} title="Open in Changes">
-                  <code>{file.path}</code>
-                  <span>
-                    <span className="diff-add">+{file.added}</span> <span className="diff-del">−{file.removed}</span>
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+          )}
+          <PullRequests urls={pullRequests} transcript={transcript} />
+          {changed.length > 0 && (
+            <ul className="card-list">
+              {changed.map((file) => (
+                <li key={file.path}>
+                  <button className="card-file" onClick={onChanges} title="Open in Changes">
+                    <code>{file.path}</code>
+                    <span>
+                      <span className="diff-add">+{file.added}</span> <span className="diff-del">−{file.removed}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
       {!archived && <BackgroundCard sessionId={sessionId} onTask={onTask} />}
     </aside>
   );
 }
 
-/** The Context card's body, as Claude Code's: how much is used, a bar, a row per category, then the MCP tools and memory files. */
 /**
  * Where the session works, as Claude Code's Environment card shows it: its
  * folder, the branch, and the notes vault when one is set. Each row opens a
@@ -205,13 +122,13 @@ function EnvironmentCard({
   sessionId,
   folder,
   gitInfo,
-  children,
+  instructions,
 }: {
   sessionId: string;
   folder: string | null;
   gitInfo: GitInfo | null;
-  /** Instructions and Memory, as Claude Code's card shows them. */
-  children?: ReactNode;
+  /** The Instructions row; absent for an archived session. */
+  instructions?: { file: string | null; onOpen(): void };
 }) {
   const [vault, setVault] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -225,41 +142,31 @@ function EnvironmentCard({
       live = false;
     };
   }, [sessionId]);
-  const failed = (e: Error) => setError(e.message.replace(/^.*refused: /, ''));
   const rows = environmentRows({ folder, gitInfo, vault, mac: window.koda.platform === 'darwin' });
-  const act = (row: EnvironmentRow, action: EnvironmentRow['actions'][number]) => {
-    setError(null);
-    if (action === 'copy') {
-      void navigator.clipboard.writeText(row.copy).catch(failed);
-    } else if (row.folder) {
-      const target = { sessionId, folder: row.folder };
-      const done = action === 'reveal' ? window.koda.revealFolder(target) : window.koda.openTerminal(target);
-      void done.catch(failed);
-    }
-  };
   return (
     <section className="card environment" data-testid="environment">
       <h2>Environment</h2>
       {rows.map((row) => (
-        <MenuButton
-          key={row.key}
-          label={row.menuLabel}
-          className="env-row"
-          entries={row.actions.map((action) => ({
-            type: 'item' as const,
-            id: action,
-            label: ACTION_LABELS[action](row),
-            onPick: () => act(row, action),
-          }))}
-        >
+        <FolderMenu key={row.key} row={row} sessionId={sessionId} className="env-row" onError={setError}>
           {row.key === 'branch' ? <BranchIcon /> : <FolderIcon />}
           <span className="path" title={row.title}>
             {row.name}
             {row.detail && <span className="meta"> · {row.detail}</span>}
           </span>
-        </MenuButton>
+        </FolderMenu>
       ))}
-      {children}
+      {instructions && (
+        <button
+          className="env-row"
+          data-testid="env-instructions"
+          title={instructions.file ?? 'This folder has no instruction file'}
+          onClick={instructions.onOpen}
+        >
+          <FileIcon />
+          <span className="path">Instructions</span>
+          {instructions.file === null && <span className="env-side">Add</span>}
+        </button>
+      )}
       {error && <p className="problem">{error}</p>}
     </section>
   );
@@ -271,159 +178,45 @@ const ACTION_LABELS: Record<EnvironmentRow['actions'][number], (row: Environment
   terminal: () => 'Open in terminal',
 };
 
-/** "370K until auto-compact" and Compact session; then "Compacted 4 hours ago". */
-function CompactRow({ until, compactedAt, onCompact }: { until: number | null; compactedAt: number | null; onCompact: (() => void) | null }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(tick);
-  }, []);
-  if (until === null && !onCompact && compactedAt === null) return null;
-  return (
-    <>
-      <p className="card-row between compact-row">
-        {until !== null ? (
-          <span className="meta" data-testid="until-compact" title="Koda compacts the conversation once it reaches 85% of the window">
-            {tokenCount(until)} until auto-compact
-          </span>
-        ) : (
-          <span />
-        )}
-        {onCompact && (
-          <button title="Summarize the conversation so far, to free context" onClick={onCompact}>
-            Compact session
-          </button>
-        )}
-      </p>
-      {compactedAt !== null && (
-        <p className="meta context-note" data-testid="compacted-at">
-          Compacted {updatedAgo(Math.max(0, now - compactedAt))}
-        </p>
-      )}
-    </>
-  );
-}
-
-/**
- * Claude's "Auto-compact at" row: the limit in a menu, with what lowering it
- * does under it. Choices at or under what is used would compact at once.
- */
-function AutoCompactRow({ context, limit, onLimit }: { context: ContextBreakdown; limit: number | null; onLimit: (limit: number | null) => void }) {
-  const choices = autoCompactChoices(context.contextWindow, context.used, limit);
-  const shown = choices.find((choice) => choice.checked)?.label ?? 'Auto';
-  const entries: Entry[] = choices.map((choice) => ({
-    type: 'item',
-    id: choice.limit === null ? 'auto' : String(choice.limit),
-    label: choice.label,
-    detail: choice.wouldCompactNow ? 'Would compact now' : undefined,
-    checked: choice.checked,
-    disabled: choice.wouldCompactNow,
-    onPick: () => onLimit(choice.limit),
-  }));
-  return (
-    <div className="auto-compact" data-testid="auto-compact">
-      <p className="card-row between">
-        <span>Auto-compact at</span>
-        <MenuButton label="Auto-compact at" entries={entries} right className="menu-button auto-compact-button">
-          <span data-testid="auto-compact-limit">{shown}</span>
-          <ChevronDownIcon size={14} />
-        </MenuButton>
-      </p>
-      <p className="meta auto-compact-note">Lower sends less with each request. Koda summarizes older messages sooner.</p>
-    </div>
-  );
-}
-
-function ContextCard({
-  context,
-  readAt,
-  folder,
-  limit,
-  onLimit,
+/** A folder or branch, and what can be done with it: in the Environment card, and the folder under the prompt box. */
+export function FolderMenu({
+  row,
+  sessionId,
+  className,
+  up,
+  onError,
+  children,
 }: {
-  context: ContextBreakdown;
-  readAt: number;
-  folder: string | null;
-  limit?: number | null;
-  onLimit?: ((limit: number | null) => void) | null;
+  row: EnvironmentRow;
+  sessionId: string;
+  className?: string;
+  up?: boolean;
+  onError(message: string | null): void;
+  children: ReactNode;
 }) {
-  // "Last updated", kept current while the card shows.
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(tick);
-  }, []);
-  const rows = contextRows(context);
-  const percent = usedPercent(context);
-  const window = context.contextWindow;
+  const failed = (e: Error) => onError(e.message.replace(/^.*refused: /, ''));
+  const act = (action: EnvironmentRow['actions'][number]) => {
+    onError(null);
+    if (action === 'copy') {
+      void navigator.clipboard.writeText(row.copy).catch(failed);
+      return;
+    }
+    const target = { sessionId, folder: row.folder };
+    void (action === 'reveal' ? window.koda.revealFolder(target) : window.koda.openTerminal(target)).catch(failed);
+  };
   return (
-    <div className="context" data-testid="context">
-      <p className="card-row between">
-        <span data-testid="context-left">{percent}% used</span>
-        <span
-          className="meta"
-          title={
-            context.lastCallInputTokens != null
-              ? `Estimated, scaled to the provider's count of the last call (${tokenCount(context.lastCallInputTokens)})`
-              : 'Estimated from the request'
-          }
-        >
-          {tokenCount(context.used)} / {tokenCount(window)}
-        </span>
-      </p>
-      <div className="context-bar" role="img" aria-label={`${percent}% of the context window used`}>
-        {rows
-          .filter((row) => row.inWindow && row.tokens > 0)
-          .map((row) => (
-            <span key={row.key} style={{ width: `${(row.tokens * 100) / Math.max(1, window)}%`, background: row.colour }} />
-          ))}
-      </div>
-      {onLimit && limit !== undefined && <AutoCompactRow context={context} limit={limit} onLimit={onLimit} />}
-      <ul className="context-rows">
-        {rows.map((row) => (
-          <li key={row.key} className={row.deferred ? 'deferred' : undefined}>
-            <span className="context-dot" style={{ background: row.colour }} />
-            <span className="context-label">{row.label}</span>
-            <span className="context-num">{tokenCount(row.tokens)}</span>
-            <span className="context-num">{row.share}</span>
-          </li>
-        ))}
-      </ul>
-      {context.mcpTools.length > 0 && (
-        <details className="context-items">
-          <summary>
-            <span>MCP tools</span>
-            <span className="meta">{context.mcpTools.length}</span>
-          </summary>
-          <ul>
-            {context.mcpTools.map((tool) => (
-              <li key={tool.name} className={tool.deferred ? 'deferred' : undefined} title={tool.deferred ? 'Found through tool search, loaded only when found' : undefined}>
-                <code>{tool.name}</code>
-                <span className="context-num">{tokenCount(tool.tokens)}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {context.memoryFiles.length > 0 && (
-        <details className="context-items">
-          <summary>
-            <span>Memory files</span>
-            <span className="meta">{context.memoryFiles.length}</span>
-          </summary>
-          <ul>
-            {context.memoryFiles.map((file) => (
-              <li key={file.name} title={file.name}>
-                <code>{shownPath(file.name, folder)}</code>
-                <span className="context-num">{tokenCount(file.tokens)}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      <p className="meta context-note" data-testid="context-updated">
-        Last updated {updatedAgo(now - readAt)}. Refreshes after each model call.
-      </p>
-    </div>
+    <MenuButton
+      label={row.menuLabel}
+      className={className}
+      up={up}
+      entries={row.actions.map((action) => ({
+        type: 'item' as const,
+        id: action,
+        label: ACTION_LABELS[action](row),
+        onPick: () => act(action),
+      }))}
+    >
+      {children}
+    </MenuButton>
   );
 }

@@ -50,13 +50,15 @@ interface Props {
   startup: Record<string, McpStartup> | undefined;
   /** `/mcp verbose`: every server's details open. */
   verbose?: boolean;
+  /** A server picked in the Activity panel: its details open. */
+  server?: string;
   onClose(): void;
 }
 
-export function McpDialog({ sessionId, startup, verbose, onClose }: Props) {
+export function McpDialog({ sessionId, startup, verbose, server: picked, onClose }: Props) {
   const [servers, setServers] = useState<McpServerStatus[] | null>(null);
   const [auth, setAuth] = useState<Record<string, McpAuthStatus | undefined>>({});
-  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set(picked ? [picked] : []));
   const [status, setStatus] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const startupKey = JSON.stringify(startup ?? {});

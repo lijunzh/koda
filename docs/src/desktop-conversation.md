@@ -3,12 +3,16 @@
 ## The conversation
 
 What Koda does between two messages folds into one line, such as "Read 3 files, ran
-2 commands, edited 1 file". Click it to see each call and what it printed; click a
+2 commands, edited 1 file", or what a single command did. Click it to see each call and what it printed; click a
 file's counts to see its change. Ctrl+O cycles three views: Normal, Thinking (with
 the model's reasoning) and Verbose (every call).
 
 While a turn runs, the model's plan shows above the prompt box. ⌘F finds in the
 conversation.
+
+A session that finishes while you are elsewhere, in another session or another app,
+has a blue dot in the list. When you come back to it, a **New** line shows where what
+you haven't seen begins. Your next prompt puts it away.
 
 ## The prompt box
 
@@ -17,9 +21,12 @@ to it, and Stop or Esc ends the turn. A message the turn didn't get to comes bac
 box. ⌘↵ queues a message for after the turn, which is the way to send one with files, an
 image or a skill; ↑ in the empty box brings its text back.
 
-Under the box are the session's **model** with its effort, and its **mode**. A
-session keeps its provider, so another provider's model opens a new session.
-Switching to Auto asks once to confirm.
+Under the box are the session's folder, its **model** with its effort, and its
+**mode**. A session keeps its provider, so another provider's model opens a new
+session. Switching to Auto asks once to confirm.
+
+The small meter beside them fills with the session's context. Click it to see what
+takes the space, to set where Koda compacts by itself, or to **Compact session** now.
 
 ### Commands and skills
 
@@ -28,9 +35,9 @@ TUI's [slash commands](./commands.md), and mean the same here. Some open what th
 app has for them:
 
 - `/diff` opens Changes (instead of `/diff review`, use `/review`), `/memory` the
-  folder's instruction file in Files, `/key` the settings, and `/mcp` a dialog with
+  folder's [instructions](#the-panes), `/key` the settings, and `/mcp` a dialog with
   each server's state, tools and sign-in.
-- `/status` and `/context` show the Activity panel.
+- `/context` opens the context meter, and `/status` the Activity panel.
 - `/resume` goes to the session list's search.
 - `/review` brings its findings as a card ([below](#code-review)).
 
@@ -60,9 +67,10 @@ to the session's model. **Settings > Conversation** turns them off, as
 
 A card marked **Needs your input** appears above the prompt box when Koda needs an
 approval, asks a question, reaches its step limit, or an MCP server wants something.
-The answer Koda recommends comes first and is picked, so ⌘↵ takes it; **Other** lets
-you type your own. Esc on an approval stops the turn. A sub-agent's approval is
-refused alone.
+A question's choices each say what they mean; click one to answer, or type your own
+under **Something else**. The one Koda recommends comes first and is marked, so ⌘↵
+takes it, and Esc skips the question. Esc on an approval stops the turn. A sub-agent's
+approval is refused alone.
 
 If the session is open in the TUI too, the first answer counts. A system
 notification tells you when the app isn't in front.
@@ -110,9 +118,13 @@ Drag tabs to reorder them. The Terminal, Browser and Side chat can be minimized 
 corner; Changes, Files and the Terminal can pop out into a window.
 
 **The Activity panel** (the button at the top right) shows the session's folder and
-branch, how full the context is and with what, the changes, and what runs in the
-background: click a task to open it in the side panel. **Compact session** and the
-auto-compact limit are on its Context card.
+branch and its MCP servers, and once there are any, the changes and what runs in the
+background: click a task to open it in the side panel.
+
+**Instructions,** in that panel, opens the folder's
+[instruction file](./memory.md) in a window to edit. Where there is none,
+**Draft for me** has Koda write one from the folder's files. **Personal instructions**
+there are your own, for every folder.
 
 A pull request that Koda opens on github.com with `gh pr create` is at the top of the
 Changes card, with the state of its checks. Click it to open it in your browser. Its title and checks are read with
