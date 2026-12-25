@@ -2,8 +2,9 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
-import { commentInput, ownWords, placed, promptParts } from './comments';
+import { commentInput, placed, promptParts, textIn } from './comments';
 import { editDraft, takeComments } from './drafts';
+import { withDropped } from './steers';
 import { appAction } from './appActions';
 import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
@@ -244,7 +245,7 @@ export function SessionView({
   const [error, setError] = useState<string | null>(null);
   const session = selected.session;
   const firstPrompt = transcript?.turns.flatMap((turn) => turn.items).find((item) => item.type === 'userMessage');
-  const prompted = firstPrompt?.type === 'userMessage' ? ownWords(firstPrompt.content) : '';
+  const prompted = firstPrompt?.type === 'userMessage' ? textIn(firstPrompt.content) : '';
   const name = title({
     name: listed?.name ?? session?.name,
     preview: listed?.preview || session?.preview || prompted || '',
@@ -474,23 +475,27 @@ export function SessionView({
       />
     );
 
+  /** Start a turn with the words that followed `/plan`, once in Plan mode, the comments that wait ahead of them. */
+  const planWith = async (words: string) => {
+    const id = selected.id;
+    // Those there are as the command is sent, not one begun since.
+    const comments = words ? takeComments(id) : [];
+    try {
+      await window.koda.setMode(id, 'plan');
+      if (!words) return;
+      const said = commentInput(await placed(comments, (file) => fileText(id, file)));
+      await call('turn/start', { sessionId: id, input: [...said, ...promptParts(words)] });
+    } catch (e) {
+      // All back in the box, the command to try again.
+      if (words) editDraft(id, (d) => ({ ...d, text: withDropped([`/plan ${words}`], d.text), comments: [...comments, ...d.comments] }));
+      throw e;
+    }
+  };
   /**
    * A command typed at the start of the prompt, as the TUI's does it, or by
    * opening the control the app has for it, as Claude's app runs its own.
    * Returns why it couldn't run, or null.
    */
-  /** Start a turn with the words that followed a command, the comments that wait ahead of them. */
-  const sendWords = async (words: string) => {
-    const id = selected.id;
-    const comments = takeComments(id);
-    try {
-      const said = commentInput(await placed(comments, (file) => fileText(id, file)));
-      await call('turn/start', { sessionId: id, input: [...said, ...promptParts(words)] });
-    } catch (e) {
-      editDraft(id, (d) => ({ ...d, comments: [...comments, ...d.comments] }));
-      throw e;
-    }
-  };
   const runCommand = (command: Command, args: string): string | null => {
     const id = selected.id;
     const shown = (p: Promise<unknown>) => void p.catch(failed);
@@ -520,11 +525,7 @@ export function SessionView({
         return null;
       }
       case 'plan':
-        shown(
-          window.koda.setMode(id, 'plan').then(() => {
-            if (args) return sendWords(args);
-          }),
-        );
+        shown(planWith(args));
         return null;
       case 'compact':
         shown(call('session/compact/start', { sessionId: id }));

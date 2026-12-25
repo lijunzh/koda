@@ -7,7 +7,7 @@
 // asked for on its own (`session/list` with `archived`).
 import type { Session, SessionListResponse, SessionStatus } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
-import { ownWords } from './comments';
+import { textIn } from './comments';
 
 export interface ListedSession {
   id: string;
@@ -152,5 +152,5 @@ export function folderName(folder: string | null): string {
 function firstPrompt(turn: unknown): string {
   const items = (turn as { items?: Array<{ type: string; content?: Array<{ type: string; text?: string }> }> } | undefined)?.items;
   const message = items?.find((item) => item.type === 'userMessage');
-  return ownWords(message?.content ?? []);
+  return textIn(message?.content ?? []).trim();
 }

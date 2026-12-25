@@ -13,13 +13,13 @@ import {
   followAll,
   type FileLines,
   locate,
-  ownWords,
   placed,
   type Words,
   promptParts,
   quotesIn,
   removeComment,
   startComment,
+  textIn,
   whereOf,
 } from '../src/renderer/comments';
 import { followLines, type LineRange } from '../src/renderer/fileLines';
@@ -116,18 +116,12 @@ describe('the message', () => {
     expect(typed('First\nlook at a.ts:3\n> x')[0]).toEqual(['First\nlook at a.ts:3', true]);
   });
 
-  it('names a session by what the user wrote, not what they quoted', () => {
-    const parts = commentInput([comment('error: boom', 'What is this?')]) as Array<{ type: string; text: string }>;
-    expect(ownWords(parts)).toBe('What is this?');
-    expect(ownWords([{ type: 'text', text: '> error: boom\n\nWhy?' }])).toBe('Why?');
-    expect(ownWords([{ type: 'text', text: '> only this' }])).toBe('> only this');
-    expect(ownWords([{ type: 'image' }])).toBe('');
-  });
-
   it('shows with a blank line between its texts, as the model gets it', () => {
     const content = [{ type: 'text', text: '> one' }, { type: 'text', text: 'Why?' }, { type: 'skill', name: 'review', path: 'p' }];
     const turn = { id: 't', status: 'completed', items: [{ type: 'userMessage', id: 'u', content, clientUserMessageIds: [] }] };
     expect(promptOf(turn as unknown as TurnView)).toBe('> one\n\nWhy? $review');
+    // The same for the name of a session it started, until the server gives it one.
+    expect(textIn(content)).toBe('> one\n\nWhy?');
   });
 });
 

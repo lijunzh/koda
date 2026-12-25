@@ -478,7 +478,8 @@ export function Composer({
             // ⌘↩ while a turn runs queues the prompt for after it.
             if (e.key === 'Enter' && e.metaKey && !e.nativeEvent.isComposing && running) {
               e.preventDefault();
-              queue();
+              // Held: the press that came first queued it, or sent a comment from its box.
+              if (!e.repeat) queue();
               return;
             }
             if (recallHistory.key(e, text)) return;

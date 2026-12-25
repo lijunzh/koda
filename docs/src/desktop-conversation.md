@@ -53,7 +53,7 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
 
 - **Enter** adds the comment to the prompt box. Several can wait there, and they go with
   your next message, ahead of what you type.
-- **⌘↵** sends them now, with what is in the prompt box. While a turn runs, they are
+- **⌘↵** sends them now, with what is in the prompt box unless that is a command. While a turn runs, they are
   added to it. In a Files window whose session isn't on screen, they wait instead.
 - A click elsewhere keeps what you wrote; Esc drops it.
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.

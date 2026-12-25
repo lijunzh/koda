@@ -212,10 +212,9 @@ export function promptParts(text: string): UserInput[] {
   return quotesIn(text).map((p): UserInput => (p.quote ? { type: 'text', text: p.text } : { type: 'text', text: p.text, typed: true }));
 }
 
-/** What the user wrote in a message with these `parts`: its first words that aren't a quote, for a session's name. */
-export function ownWords(parts: ReadonlyArray<{ type: string; text?: string }>): string {
-  const text = parts.flatMap((p) => (p.type === 'text' && p.text ? [p.text] : [])).join('\n\n');
-  return (quotesIn(text).find((p) => !p.quote)?.text ?? text).trim();
+/** The text of a message with these `parts`, as the model gets it and the server names a session by it. */
+export function textIn(parts: ReadonlyArray<{ type: string; text?: string }>): string {
+  return parts.flatMap((p) => (p.type === 'text' && p.text ? [p.text] : [])).join('\n\n');
 }
 
 /** A quote's text as the conversation shows it, without the ">" of each line. */

@@ -527,7 +527,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('goes with the words after /plan, and in a side chat stays in the side chat', async () => {
-    const { page, prompt, reply, model } = await session([{ text: REPLY }, { text: 'Side answer.' }, { text: 'Side done.' }, { text: 'Planned.' }]);
+    const { page, prompt, reply, model, app } = await session([{ text: REPLY }, { text: 'Side answer.' }, { text: 'Side done.' }, { text: 'Planned.' }]);
     await drag(page, reply, '214 tests');
     await button(page).click();
     await note(page).fill('Which ones?');
@@ -548,7 +548,15 @@ describe.skipIf(!koda)('comments', () => {
     expect(asked(model, 2)).toBe('> Side answer\n\nIs it?');
     expect(await chips(page).allTextContents()).toEqual(['Which ones?214 tests']);
 
+    // A send that fails gives back both the words and the comment.
+    const held = await holdRequests(app, 'turn/start');
     await prompt.fill('/plan Do what I say');
+    await prompt.press('Escape');
+    await prompt.press('Enter');
+    await expect.poll(() => held.waiting(), { timeout: 30_000 }).toBe(1);
+    await held.fail('no server');
+    await expect.poll(() => prompt.inputValue(), { timeout: 30_000 }).toBe('/plan Do what I say');
+    expect(await chips(page).count()).toBe(1);
     await prompt.press('Escape');
     await prompt.press('Enter');
     await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(4);
