@@ -408,7 +408,7 @@ pub enum EngineEvent {
     },
 
     /// The server's real context window differs from the one Koda assumed,
-    /// learned from its context-overflow error.
+    /// learned from a request it refused.
     ///
     /// The engine uses `tokens` for the rest of the turn. Clients that keep
     /// a config across turns (the TUI) adopt it too; the notice for the user

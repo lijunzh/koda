@@ -22,6 +22,9 @@ pub enum ProviderErrorKind {
     Network,
     /// The request is too large for the model's window.
     ContextOverflow,
+    /// The longest reply asked for is larger than the model's window (vLLM).
+    /// The prompt itself may fit.
+    ReplyLimit,
     /// The model or endpoint refuses image input.
     ImageRejected,
     /// Anything else, such as auth, a bad request, or an exhausted quota.
@@ -43,7 +46,7 @@ pub struct ProviderError {
     pub kind: ProviderErrorKind,
     /// The wait the server asked for, if it named one.
     pub retry_after: Option<Duration>,
-    /// The model's window, if an overflow error stated it.
+    /// The model's window, if the refusal of a request stated it.
     pub context_limit: Option<usize>,
     message: String,
 }
@@ -71,9 +74,12 @@ impl ProviderError {
         Self {
             kind,
             retry_after: retry_after(headers),
-            context_limit: (kind == ProviderErrorKind::ContextOverflow)
-                .then(|| context_limit(body))
-                .flatten(),
+            context_limit: matches!(
+                kind,
+                ProviderErrorKind::ContextOverflow | ProviderErrorKind::ReplyLimit
+            )
+            .then(|| context_limit(body))
+            .flatten(),
             message,
         }
     }
@@ -96,6 +102,13 @@ impl ProviderError {
             context_limit: None,
             message,
         }
+    }
+
+    /// Whether an overflow counts the longest reply asked for on top of the
+    /// prompt, which may fit: vLLM before 0.32 says "you requested 20000
+    /// output tokens and your prompt contains at least 9000 input tokens".
+    pub fn counts_the_reply(&self) -> bool {
+        self.message.contains("output tokens and your prompt")
     }
 
     /// The provider failure behind `err`, if it is one.
@@ -142,11 +155,16 @@ fn classify(status: u16, body: &str) -> ProviderErrorKind {
         // counting against the window LM Studio loaded
         // (`loaded_context_length`, see `providers::openai_compat`).
         _ if is_overflow(&body) => ProviderErrorKind::ContextOverflow,
+        _ if body.contains(VLLM_REPLY_LIMIT) => ProviderErrorKind::ReplyLimit,
         500..=599 => ProviderErrorKind::ServerError,
         _ if is_image_rejection(&body) => ProviderErrorKind::ImageRejected,
         _ => ProviderErrorKind::Other,
     }
 }
+
+/// vLLM's refusal of a `max_tokens` above the window, which follows:
+/// "max_tokens=32768 cannot be greater than max_model_len=16384."
+const VLLM_REPLY_LIMIT: &str = "cannot be greater than max_model_len=";
 
 /// The billing limit, not a throttle: it resets in hours, if at all.
 fn is_quota_exhausted(body: &str) -> bool {
@@ -178,18 +196,20 @@ fn is_image_rejection(body: &str) -> bool {
         || (body.contains("multimodal") && denied)
 }
 
-/// The server's context window, when its overflow error states one:
+/// The server's context window, when its refusal of a request states one:
 /// - llama.cpp: `{"error":{"type":"exceed_context_size_error","n_ctx":4096,…}}`
 /// - OpenAI and vLLM: "This model's maximum context length is 8192 tokens."
+/// - vLLM, for the reply asked for: "…cannot be greater than max_model_len=8192."
 ///
 /// `None` when no limit is stated (Anthropic's "prompt is too long",
 /// LM Studio) or the number is zero.
 fn context_limit(body: &str) -> Option<usize> {
-    static PATTERNS: std::sync::LazyLock<[regex::Regex; 3]> = std::sync::LazyLock::new(|| {
+    static PATTERNS: std::sync::LazyLock<[regex::Regex; 4]> = std::sync::LazyLock::new(|| {
         [
             regex::Regex::new(r#""n_ctx"\s*:\s*(\d+)"#).unwrap(),
             regex::Regex::new(r"maximum context length is (\d+)").unwrap(),
             regex::Regex::new(r"available context size \((\d+) tokens\)").unwrap(),
+            regex::Regex::new(r"cannot be greater than max_model_len=(\d+)").unwrap(),
         ]
     });
     PATTERNS
@@ -290,6 +310,18 @@ mod tests {
             assert_eq!(err.kind, ContextOverflow, "{body}");
             assert_eq!(err.context_limit, want, "{body}");
         }
+    }
+
+    /// vLLM 0.35's body for a reply limit above the window: not an overflow,
+    /// which would compact a conversation that fits.
+    #[test]
+    fn a_reply_limit_above_the_window_states_it() {
+        let err = error(
+            400,
+            r#"{"error":{"message":"max_tokens=32768 cannot be greater than max_model_len=16384. Please request fewer output tokens. (parameter=max_tokens, value=32768)","type":"BadRequestError","param":"max_tokens","code":400}}"#,
+        );
+        assert_eq!(err.kind, ReplyLimit);
+        assert_eq!(err.context_limit, Some(16384));
     }
 
     #[test]
