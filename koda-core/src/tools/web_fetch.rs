@@ -498,13 +498,14 @@ pub(crate) fn html_to_markdown(html: &str) -> String {
         .unwrap_or_default()
 }
 
-/// [`html_to_markdown`], with a link's text but not its address, and an
-/// image's description alone.
+/// [`html_to_markdown`], with a link's text in brackets but not its address,
+/// and an image's description alone.
 fn html_without_addresses(html: &str) -> String {
     use htmd::element_handler::{Element, Handlers};
     markdown_converter()
         .add_handler(vec!["a"], |handlers: &dyn Handlers, link: &Element| {
-            Some(handlers.walk_children(link.node, link.context))
+            let text = handlers.walk_children(link.node, link.context).content;
+            (!text.trim().is_empty()).then(|| format!("[{text}]").into())
         })
         .add_handler(vec!["img"], |handlers: &dyn Handlers, image: &Element| {
             // `![description](address)`, as the usual handler writes it.
@@ -526,36 +527,26 @@ fn markdown_converter() -> htmd::HtmlToMarkdownBuilder {
 
 /// A page's text from its body, and an HTML page's [`html_without_addresses`].
 ///
-/// One with nothing to read fails, as an HTTP error does: a site that blocks
-/// Koda often answers 200 with only a script and a frame, which was taken for
-/// a page that says nothing.
+/// An HTML page with nothing to read fails, as an HTTP error does: a site that
+/// blocks Koda often answers 200 with only a script and a frame, which was
+/// taken for a page that says nothing.
 fn readable(body: String, html: bool, status: u16) -> Result<(String, Option<String>)> {
-    let bytes = body.len();
-    let (text, without_addresses) = if html {
-        let without_addresses = html_without_addresses(&body);
-        (html_to_markdown(&body), Some(without_addresses))
-    } else {
-        (body, None)
-    };
-    let empty = match &without_addresses {
-        Some(words) => !words.chars().any(char::is_alphanumeric),
-        None => text.trim().is_empty(),
-    };
-    if empty {
+    if !html {
+        return Ok((body, None));
+    }
+    let words = html_without_addresses(&body);
+    if words.trim().is_empty() {
         anyhow::bail!(
-            "The server returned HTTP {status}, but there is no text to read in the {bytes} \
-             bytes it sent{}. The site may be blocking automated requests, or the page may need \
-             JavaScript to show its text. Don't take it for a blank page, or for a page that \
-             doesn't have what you looked for: it couldn't be read. Try another source, and say \
-             so if the answer needed this one.",
-            if html {
-                ", only things such as scripts or frames"
-            } else {
-                ""
-            }
+            "The server returned HTTP {status}, but there is no text to read in the {} bytes of \
+             HTML it sent, only things such as scripts, frames or images. The site may be \
+             blocking automated requests, or the page may need JavaScript to show its text. \
+             Don't take it for a blank page, or for a page that doesn't have what you looked \
+             for: it couldn't be read. Try another source, and say so if the answer needed \
+             this one.",
+            body.len()
         );
     }
-    Ok((text, without_addresses))
+    Ok((html_to_markdown(&body), Some(words)))
 }
 
 /// Download `url`'s page, or what stands in for it.
@@ -1047,6 +1038,9 @@ async fn answer(
         }
         Fetched::Page(page) => page,
     };
+    if page.bytes == 0 {
+        return Ok(("The URL returned an empty file: 0 bytes.".to_string(), None));
+    }
     if page.binary {
         return Ok((
             format!(
@@ -1104,7 +1098,7 @@ async fn answer(
     if shortened {
         answer.push_str(
             "\n[WebFetch note: this page is long, so it was read without the addresses of its \
-             links and images.]",
+             links and images. For those, use curl through Bash.]",
         );
     }
     if end < total {
@@ -1254,23 +1248,28 @@ mod tests {
     }
 
     /// A page with nothing to read says that it may be blocked: Incapsula's
-    /// block page is a script and a frame, and it passed for a blank page. An
-    /// answer that is short but whole is still one.
-    #[test]
-    fn a_page_with_nothing_to_read_says_it_may_be_blocked() {
+    /// block page is a script and a frame, and it passed for a blank page.
+    /// One that says little is still read, and an empty file is just that.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_page_with_nothing_to_read_says_it_may_be_blocked() {
         let blocked = "<html><head><script src=\"/_Incapsula_Resource?x=1\"></script></head>\
              <body style=\"margin:0px\"><iframe id=\"main-iframe\" src=\"/_Incapsula_Resource?y=2\">\
              Request unsuccessful. Incapsula incident ID: 1</iframe></body></html>";
         let app = "<html><body><div id=\"root\"></div><noscript>Turn on JavaScript</noscript>\
              <img src=\"https://x.dev/pixel1.png\"></body></html>";
-        for (body, html) in [(blocked, true), (app, true), ("", false), (" \n", false)] {
-            let refused = readable(body.into(), html, 200).unwrap_err().to_string();
+        for body in [blocked, app, ""] {
+            let refused = readable(body.into(), true, 200).unwrap_err().to_string();
             assert!(refused.contains("HTTP 200"), "{body}: {refused}");
             assert!(refused.contains("may be blocking"), "{body}: {refused}");
         }
-        for (body, html) in [("<p>7</p>", true), ("[]", false)] {
+        for (body, html) in [("<p>\u{2714}</p>", true), ("[]", false), ("", false)] {
             assert!(readable(body.into(), html, 200).is_ok(), "{body}");
         }
+        let empty = page("", "text/plain");
+        let (said, _) = answer("https://x.dev/__init__.py", "q", 0, empty, None)
+            .await
+            .unwrap();
+        assert!(said.contains("empty file"), "{said}");
     }
 
     /// A page too long for its reader is read without its links' addresses,

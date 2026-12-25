@@ -667,10 +667,10 @@ async fn apply_choice(
     let resumed = resume.is_some();
     let saved = crate::config_file::values(loaded);
     if !resumed {
-        choice = crate::settings::with_agents(choice, config);
         choice = crate::settings::with_saved(choice, &saved);
     }
-    let alias = crate::settings::apply_start(config, &choice, &saved.model_providers).await?;
+    let endpoints = crate::config_file::endpoints(loaded, config);
+    let alias = crate::settings::apply_start(config, &choice, &endpoints).await?;
     crate::settings::detect_model(config).await;
     // The file's effort, window, retries and timeouts, now that the
     // provider is known, before the provider is asked for its window.

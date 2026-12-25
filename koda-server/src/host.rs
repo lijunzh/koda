@@ -1088,13 +1088,14 @@ impl Host {
         self.context.config.koda_home.as_deref()
     }
 
-    /// The endpoints the config file gives providers, as it is now; none if
-    /// it can't be read, which starting a session reports.
+    /// The endpoints the config file and the agent give providers, as the
+    /// file is now; none if it can't be read, which starting a session
+    /// reports.
     fn saved_endpoints(
         &self,
     ) -> std::collections::BTreeMap<String, koda_protocol::config::ModelProviderConfigValue> {
         crate::config_file::load(&self.context.config_file)
-            .map(|loaded| crate::config_file::values(&loaded).model_providers)
+            .map(|loaded| crate::config_file::endpoints(&loaded, &self.context.config))
             .unwrap_or_default()
     }
 

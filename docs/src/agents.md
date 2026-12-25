@@ -42,10 +42,6 @@ project's agent wins over yours of the same name, and yours over a built-in one.
 | `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the session's |
 | `provider`, `base_url` | Its own provider, by its name in the [`--provider` column](./providers.md). With a name Koda doesn't know the agent doesn't start. For another OpenAI-compatible server, give `base_url`, `model` and the provider it is like, such as `llama-cpp`. Without one, Koda [goes by the address](./providers.md#any-openai-compatible-server). Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes. Examples: [Mixing local and remote models](./mixing-models.md) |
 
-**`koda --agent` runs where the file says.** An agent with a `provider` or `base_url` uses
-them, and its `model`, whatever your `config.toml` has as its choice. `--provider`,
-`--base-url` and `--model` win over the file.
-
 **`trust` doesn't set the mode of `koda --agent`.** A session you run as an agent has the
 session's mode, Auto unless you say otherwise. For a read-only one, add `--mode plan`.
 But an agent whose file has no `trust` lacks `Write` and `Edit` there too, unless

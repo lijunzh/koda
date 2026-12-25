@@ -206,18 +206,6 @@ pub enum AgentIsolation {
     Worktree,
 }
 
-/// What an agent's file says of where it runs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NamedByAgent {
-    /// It names a provider or an address: it runs there, whatever the config
-    /// file's own choice is.
-    pub endpoint: bool,
-    /// It names the address.
-    pub base_url: bool,
-    /// It names the model.
-    pub model: bool,
-}
-
 /// Runtime configuration assembled from CLI args, env vars, and agent JSON.
 #[derive(Debug, Clone)]
 pub struct KodaConfig {
@@ -233,10 +221,11 @@ pub struct KodaConfig {
     pub provider_type: ProviderType,
     /// API base URL.
     pub base_url: String,
+    /// Whether the agent's file names `base_url`: then it wins over the one
+    /// the config file gives the provider.
+    pub agent_base_url: bool,
     /// Model identifier.
     pub model: String,
-    /// Which of these the agent's file names, rather than Koda's defaults.
-    pub named_by_agent: NamedByAgent,
     /// Max context window tokens.
     pub max_context_tokens: usize,
     /// A window the user pinned (`--max-context-tokens`, `model_context_window`
@@ -421,11 +410,7 @@ impl KodaConfig {
             }
         };
 
-        let named_by_agent = NamedByAgent {
-            endpoint: agent.provider.is_some() || agent.base_url.is_some(),
-            base_url: agent.base_url.is_some(),
-            model: agent.model.is_some(),
-        };
+        let agent_base_url = agent.base_url.is_some();
         // A local server's address comes from the agent, else the config
         // file's `[model_providers.<id>] base_url`, which the host applies.
         let base_url = agent
@@ -538,8 +523,8 @@ impl KodaConfig {
             disallowed_tools,
             provider_type,
             base_url,
+            agent_base_url,
             model: model.clone(),
-            named_by_agent,
             max_context_tokens,
             context_override,
             output_cap_override: agent.max_tokens,
@@ -994,9 +979,9 @@ impl KodaConfig {
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
             base_url: provider_type.default_base_url().to_string(),
+            agent_base_url: false,
             model,
             provider_type,
-            named_by_agent: NamedByAgent::default(),
             max_context_tokens,
             context_override: None,
             output_cap_override: None,

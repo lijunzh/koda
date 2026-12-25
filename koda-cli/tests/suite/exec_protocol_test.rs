@@ -866,9 +866,9 @@ async fn exec_resume_skips_a_sub_agent_and_keeps_its_provider() {
     );
 }
 
-/// `--agent` runs where the agent's file says. An address saved for its
-/// provider, or another provider saved as the choice, got the prompt instead.
-/// What the command line names still wins.
+/// `--agent` runs at the address the agent's file names. The one saved for the
+/// same provider got the prompt instead. The command line still wins, and a
+/// saved `model_provider` still decides over the agent's.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_runs_at_its_own_address() {
     let hello = |_: &Value| plain(json!({"role": "assistant", "content": "hello"}));
@@ -877,50 +877,42 @@ async fn an_agent_runs_at_its_own_address() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("koda");
     std::fs::create_dir_all(home.join("agents")).unwrap();
-    let agent = |name: &str, more: Value| {
-        let mut agent = json!({"name": name, "system_prompt": "Help."});
-        agent
-            .as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        let file = home.join(format!("agents/{name}.json"));
-        std::fs::write(file, agent.to_string()).unwrap();
+    let named = json!({
+        "name": "named", "system_prompt": "Help.",
+        "provider": "lm-studio", "base_url": own.url(), "model": "own-model",
+    });
+    std::fs::write(home.join("agents/named.json"), named.to_string()).unwrap();
+    let address = |provider: &str| {
+        let url = saved.url();
+        format!("[model_providers.{provider}]\nbase_url = \"{url}\"\n")
     };
-    agent(
-        "addressed",
-        json!({"provider": "lm-studio", "base_url": own.url(), "model": "own-model"}),
+    let only_address = address("lm-studio");
+    let same = format!("model_provider = \"lm-studio\"\n{only_address}");
+    let other = format!(
+        "model_provider = \"vllm\"\nmodel = \"m\"\n{}",
+        address("vllm")
     );
-    agent(
-        "placed",
-        json!({"provider": "lm-studio", "model": "own-model"}),
-    );
-    let saved_address = format!(
-        "[model_providers.lm-studio]\nbase_url = \"{}\"\n",
-        saved.url()
-    );
-    let saved_choice = format!(
-        "model_provider = \"vllm\"\nmodel = \"saved-model\"\n\
-         [model_providers.vllm]\nbase_url = \"{}\"\n\
-         [model_providers.lm-studio]\nbase_url = \"{}\"\n",
-        saved.url(),
-        own.url()
-    );
-    let elsewhere = [
-        "--provider",
-        "vllm",
-        "--base-url",
-        &saved.url(),
-        "--model",
-        "m",
+    let for_run = format!("model_providers.lm-studio.base_url={}", saved.url());
+    let cases: [(&str, &[&str], &FakeLlmServer, &str); 7] = [
+        (&only_address, &[], &own, "own-model"),
+        (&same, &[], &own, "own-model"),
+        (&only_address, &["--model", "m"], &own, "m"),
+        (
+            &only_address,
+            &["--provider", "lm-studio"],
+            &own,
+            "own-model",
+        ),
+        (&only_address, &["-c", &for_run], &saved, "own-model"),
+        (
+            &only_address,
+            &["--base-url", &saved.url()],
+            &saved,
+            "own-model",
+        ),
+        (&other, &[], &saved, "m"),
     ];
-    let cases: [(&str, &str, &[&str], &str, &str); 4] = [
-        ("addressed", &saved_address, &[], "own", "own-model"),
-        ("addressed", &saved_choice, &[], "own", "own-model"),
-        // No address of its own: the one saved for its provider.
-        ("placed", &saved_choice, &[], "own", "own-model"),
-        ("addressed", &saved_address, &elsewhere, "saved", "m"),
-    ];
-    for (agent, config, args, reached, model) in cases {
+    for (config, args, reached, model) in cases {
         std::fs::write(home.join("config.toml"), config).unwrap();
         let before = [
             chat_bodies(&own).await.len(),
@@ -928,7 +920,7 @@ async fn an_agent_runs_at_its_own_address() {
         ];
         let mut command = tokio::process::Command::new(koda_bin());
         command
-            .args(["exec", "Hi", "--json", "--agent", agent])
+            .args(["exec", "Hi", "--json", "--agent", "named"])
             .args(args)
             .arg("--project-root")
             .arg(tmp.path())
@@ -936,14 +928,18 @@ async fn an_agent_runs_at_its_own_address() {
             .stdin(Stdio::null())
             .kill_on_drop(true);
         let run = finish(command).await;
-        assert!(run.output.status.success(), "{}", run.stdout);
-        let after = [chat_bodies(&own).await, chat_bodies(&saved).await];
-        let new = [after[0].len() - before[0], after[1].len() - before[1]];
-        let expected = if reached == "own" { [1, 0] } else { [0, 1] };
-        assert_eq!(new, expected, "{agent}, {args:?}, with\n{config}");
-        let body = after[usize::from(reached == "saved")].last().unwrap();
-        let body: Value = serde_json::from_str(body).unwrap();
-        assert_eq!(body["model"], model, "{agent}, {args:?}, with\n{config}");
+        assert!(run.output.status.success(), "{args:?}: {}", run.stdout);
+        let after = [
+            chat_bodies(&own).await.len(),
+            chat_bodies(&saved).await.len(),
+        ];
+        let at_own = reached.url() == own.url();
+        let expected = [usize::from(at_own), usize::from(!at_own)];
+        let new = [after[0] - before[0], after[1] - before[1]];
+        assert_eq!(new, expected, "{args:?}, with\n{config}");
+        let bodies = chat_bodies(reached).await;
+        let body: Value = serde_json::from_str(bodies.last().unwrap()).unwrap();
+        assert_eq!(body["model"], model, "{args:?}, with\n{config}");
     }
 }
 

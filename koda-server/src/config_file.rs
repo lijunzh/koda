@@ -124,6 +124,24 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
     }
 }
 
+/// The addresses sessions use for providers that name none: the ones the file
+/// gives them, with the one the agent's own file names for its provider over
+/// that, and `-c` over both. The file's won over the agent's once, and the
+/// prompt went to another server than the agent names.
+pub(crate) fn endpoints(
+    loaded: &Loaded,
+    host: &KodaConfig,
+) -> std::collections::BTreeMap<String, ModelProviderConfigValue> {
+    let mut endpoints = values(loaded).model_providers;
+    let provider = host.provider_type.to_string();
+    let for_run = format!("model_providers.{provider}.base_url");
+    if host.agent_base_url && loaded.flag_value(&for_run).is_none() {
+        let own = endpoints.entry(provider).or_default();
+        own.base_url = Some(host.base_url.clone());
+    }
+    endpoints
+}
+
 /// The mode the file gives a new session, if any.
 pub(crate) fn mode(loaded: &Loaded) -> Option<koda_core::trust::TrustMode> {
     loaded.config.mode
