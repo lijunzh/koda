@@ -32,9 +32,16 @@ Name the provider it is like, and its address:
 koda --provider llama-cpp --base-url http://192.168.1.20:9931/v1
 ```
 
-The address alone is enough for a server on your own machine, where Koda goes by the port:
-9931 or 8080 is llama.cpp, 11434 Ollama, 8000 vLLM, and any other LM Studio. Elsewhere, an address
-Koda doesn't know counts as OpenAI, and gets your OpenAI key.
+With the address alone, Koda goes by the host: `api.groq.com` is Groq, and gets your Groq key. An
+address that belongs to none of the providers above counts as a server of your own, and Koda goes by
+the port: 9931 or 8080 is llama.cpp, 11434 Ollama, 8000 vLLM, and any other LM Studio. It gets none
+of your providers' keys, only `KODA_API_KEY` if you set that.
+
+**For a gateway that takes your OpenAI key,** name the provider:
+
+```bash
+koda --provider openai --base-url https://gateway.example.com/v1
+```
 
 In the TUI, `/provider llama-cpp` asks for the address and remembers it; clear it to go back to the
 usual one. For a provider that takes a key, set another address by hand, as here. To go

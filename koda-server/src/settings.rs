@@ -272,9 +272,11 @@ pub(crate) async fn list_models(
     endpoints: &BTreeMap<String, ModelProviderConfigValue>,
     params: ModelListParams,
 ) -> Result<ModelListResponse, ErrorObject> {
-    let ptype = match &params.model_provider {
-        Some(id) => provider(id)?,
-        None => host.provider_type,
+    let ptype = match (&params.model_provider, &params.base_url) {
+        (Some(id), _) => provider(id)?,
+        // As for a session: the host's own provider's key isn't for it.
+        (None, Some(url)) => ProviderType::from_url(url),
+        (None, None) => host.provider_type,
     };
     let mut config = host.clone();
     config.provider_type = ptype;
@@ -654,40 +656,48 @@ mod tests {
     }
 
     /// A provider's models are listed from the endpoint a session started on
-    /// it uses, whichever provider is the host's.
+    /// it uses, whichever provider is the host's. An address given alone names
+    /// its provider: this one isn't Anthropic's, so its key and models stay out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_configured_endpoint_is_asked_for_its_models() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut asked = [0u8; 4096];
-            let read = stream.read(&mut asked).await.unwrap();
-            assert!(asked[..read].starts_with(b"GET /v1/models "));
-            let body = r#"{"data":[{"id":"mine"},{"id":"text-embedding-nomic-embed-text-v1.5"}]}"#;
-            let head = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-                body.len()
-            );
-            stream.write_all((head + body).as_bytes()).await.unwrap();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut asked = [0u8; 4096];
+                let read = stream.read(&mut asked).await.unwrap();
+                assert!(asked[..read].starts_with(b"GET /v1/models "));
+                let body =
+                    r#"{"data":[{"id":"mine"},{"id":"text-embedding-nomic-embed-text-v1.5"}]}"#;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all((head + body).as_bytes()).await.unwrap();
+            }
         });
 
         let host = KodaConfig::default_for_testing(ProviderType::Anthropic);
         let endpoints = BTreeMap::from([(
             "llama-cpp".to_string(),
             ModelProviderConfigValue {
-                base_url: Some(url),
+                base_url: Some(url.clone()),
                 ..Default::default()
             },
         )]);
-        let params = ModelListParams {
-            model_provider: Some("llama-cpp".into()),
-            base_url: None,
-        };
-        let listed = list_models(&host, &endpoints, params).await.unwrap();
-        let ids: Vec<&str> = listed.data.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(ids, ["mine"], "and no model that can't chat");
+        for (model_provider, base_url) in [(Some("llama-cpp".into()), None), (None, Some(url))] {
+            let params = ModelListParams {
+                model_provider,
+                base_url,
+            };
+            let listed = list_models(&host, &endpoints, params.clone())
+                .await
+                .unwrap();
+            let ids: Vec<&str> = listed.data.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, ["mine"], "and no model that can't chat: {params:?}");
+        }
     }
 
     /// `koda exec --model claude-haiku` runs Anthropic's Haiku whatever

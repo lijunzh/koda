@@ -18,8 +18,8 @@
 //! 3. (Optional) Add a name alias in `from_name()` if the
 //!    provider has common alternate spellings (e.g. `claude` →
 //!    `Anthropic`).
-//! 4. Add its host to `from_url()`, or its key isn't the one sent to its
-//!    address when that is given alone.
+//! 4. Add its host to `from_url()`, or no key is sent to its address when
+//!    that is given alone.
 //! 5. Add a row to `koda-core/tests/suite/snapshot_test.rs` so the
 //!    metadata gets pinned by regression test.
 //!
@@ -267,19 +267,20 @@ impl ProviderType {
         format!("unknown provider {name:?}; Koda offers {}", ids.join(", "))
     }
 
-    /// The provider whose server is at `url`: by its host, or by its port on
-    /// this machine. Any other address is a server that speaks OpenAI's API.
+    /// The provider whose server is at `url`, by its host. Any other address,
+    /// on this machine or not, is a server the user runs, told by its port.
     ///
     /// The provider's key goes to that server, so the host has to be the
     /// provider's domain or a name under it: `relax.ai` isn't `x.ai`, and a
-    /// provider's name in the path says nothing.
+    /// provider's name in the path says nothing. A server the user runs gets
+    /// no provider's key, only `KODA_API_KEY`.
     pub fn from_url(url: &str) -> Self {
         // As the request reads it, `https:/host` included. An address may come
         // without its scheme (`localhost:1234/v1`): then it has no host yet.
         let parse = |url: &str| reqwest::Url::parse(url).ok().filter(|u| u.has_host());
         let url = url.trim();
         let Some(url) = parse(url).or_else(|| parse(&format!("http://{url}"))) else {
-            return Self::OpenAI;
+            return Self::LMStudio;
         };
         let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
         let host = host.trim_end_matches('.');
@@ -287,20 +288,8 @@ impl ProviderType {
             host.strip_suffix(domain)
                 .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
         };
-        let address = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
-        if under("localhost")
-            || host == "localhost.localdomain"
-            || address.is_ok_and(|ip| ip.is_loopback())
-        {
-            return match url.port() {
-                Some(11434) => Self::Ollama,
-                Some(8000) => Self::Vllm,
-                // llama.cpp's port, and the one its older versions took.
-                Some(9931 | 8080) => Self::LlamaCpp,
-                _ => Self::LMStudio,
-            };
-        }
-        [
+        let known = [
+            (Self::OpenAI, "openai.com"),
             (Self::Anthropic, "anthropic.com"),
             (Self::Gemini, "generativelanguage.googleapis.com"),
             (Self::Groq, "groq.com"),
@@ -318,8 +307,15 @@ impl ProviderType {
             (Self::Fireworks, "fireworks.ai"),
         ]
         .into_iter()
-        .find(|(_, domain)| under(domain))
-        .map_or(Self::OpenAI, |(provider, _)| provider)
+        .find(|(_, domain)| under(domain));
+        match (known, url.port()) {
+            (Some((provider, _)), _) => provider,
+            (None, Some(11434)) => Self::Ollama,
+            (None, Some(8000)) => Self::Vllm,
+            // llama.cpp's port, and the one its older versions took.
+            (None, Some(9931 | 8080)) => Self::LlamaCpp,
+            (None, _) => Self::LMStudio,
+        }
     }
 }
 
@@ -451,7 +447,8 @@ mod tests {
 
     /// An address given without its provider is known by its host, which
     /// decides whose key is sent there. A provider's own address has to name
-    /// that provider: MiniMax's was taken for OpenAI's and got its key.
+    /// that provider, and any other address none that has a key: they were
+    /// taken for OpenAI's and got its key.
     #[test]
     fn a_provider_is_known_by_the_host_of_its_address() {
         for provider in ProviderType::OFFERED {
@@ -474,15 +471,27 @@ mod tests {
             ("http://localhost.localdomain:1234", ProviderType::LMStudio),
             ("http://[::1]:11434", ProviderType::Ollama),
             ("localhost:8000/v1", ProviderType::Vllm),
+            ("https://eu.api.openai.com/v1", ProviderType::OpenAI),
+            // A server elsewhere is told by its port, as on this machine.
+            ("http://192.168.1.20:11434/v1", ProviderType::Ollama),
+            ("http://studio.local:8000/v1", ProviderType::Vllm),
+            ("http://10.0.0.2:9931/v1", ProviderType::LlamaCpp),
+            ("https://gateway.example.com/v1", ProviderType::LMStudio),
             // Not that provider's host, so not its key.
-            ("https://api.relax.ai/v1", ProviderType::OpenAI),
-            ("https://notgroq.com/v1", ProviderType::OpenAI),
-            ("http://localhost.example.com:1234", ProviderType::OpenAI),
-            ("https://deepseek.com.example.net", ProviderType::OpenAI),
-            ("https://example.com/anthropic.com", ProviderType::OpenAI),
-            ("https://example.com/localhost:11434", ProviderType::OpenAI),
-            ("https://x.ai@example.com/v1", ProviderType::OpenAI),
-            ("not an address", ProviderType::OpenAI),
+            ("https://notopenai.com/v1", ProviderType::LMStudio),
+            ("https://api.openai.com.example.net", ProviderType::LMStudio),
+            ("https://example.com/api.openai.com", ProviderType::LMStudio),
+            ("https://api.relax.ai/v1", ProviderType::LMStudio),
+            ("https://notgroq.com/v1", ProviderType::LMStudio),
+            ("http://localhost.example.com:1234", ProviderType::LMStudio),
+            ("https://deepseek.com.example.net", ProviderType::LMStudio),
+            ("https://example.com/anthropic.com", ProviderType::LMStudio),
+            (
+                "https://example.com/localhost:11434",
+                ProviderType::LMStudio,
+            ),
+            ("https://x.ai@example.com/v1", ProviderType::LMStudio),
+            ("not an address", ProviderType::LMStudio),
         ] {
             assert_eq!(ProviderType::from_url(url), provider, "{url}");
         }

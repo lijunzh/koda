@@ -82,6 +82,8 @@ pub struct OpenAiCompatProvider {
     /// The reply cap sent when the settings have none
     /// ([`LOCAL_REPLY_TOKEN_CAP`] for a local server).
     default_max_tokens: Option<u32>,
+    /// What to say when the server wants a key and none was sent.
+    missing_key_hint: Option<&'static str>,
 }
 
 /// How long a server gets to list its models when a session opens, only to
@@ -161,7 +163,25 @@ impl OpenAiCompatProvider {
             api_key,
             reasoning_plain: Arc::new(AtomicBool::new(false)),
             default_max_tokens: None,
+            missing_key_hint: None,
         }
+    }
+
+    /// Say `hint` when the server wants a key and none was sent.
+    pub fn with_missing_key_hint(mut self, hint: &'static str) -> Self {
+        self.missing_key_hint = Some(hint);
+        self
+    }
+
+    /// `err`, a failed request, with the hint where it applies.
+    fn explained(&self, mut err: anyhow::Error) -> anyhow::Error {
+        if self.api_key.is_none()
+            && let Some(hint) = self.missing_key_hint
+            && let Some(refused) = err.downcast_mut::<super::error::ProviderError>()
+        {
+            refused.hint_if_unauthorized(hint);
+        }
+        err
     }
 
     /// Send `cap` as the reply cap when the settings have none.
@@ -700,7 +720,9 @@ impl LlmProvider for OpenAiCompatProvider {
         super::trace_request("openai-compat", &request);
         let resp_req = req.json(&request);
         let turn = wait_for_turn(&self.base_url).await?;
-        let chat_resp: ChatResponse = super::http::send_and_parse_json(resp_req, "LLM").await?;
+        let chat_resp: ChatResponse = super::http::send_and_parse_json(resp_req, "LLM")
+            .await
+            .map_err(|e| self.explained(e))?;
         drop(turn);
 
         let choice = chat_resp
@@ -779,7 +801,9 @@ impl LlmProvider for OpenAiCompatProvider {
 
         super::trace_request("openai-compat", &request);
         let turn = wait_for_turn(&self.base_url).await?;
-        let resp = super::http::send_or_bail(req.json(&request), "LLM").await?;
+        let resp = super::http::send_or_bail(req.json(&request), "LLM")
+            .await
+            .map_err(|e| self.explained(e))?;
 
         let collector = super::stream_collector::spawn_sse_collector(
             resp,

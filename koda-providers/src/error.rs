@@ -48,6 +48,8 @@ pub struct ProviderError {
     pub retry_after: Option<Duration>,
     /// The model's window, if the refusal of a request stated it.
     pub context_limit: Option<usize>,
+    /// The HTTP status, if there was a response.
+    status: Option<u16>,
     message: String,
 }
 
@@ -80,7 +82,16 @@ impl ProviderError {
             )
             .then(|| context_limit(body))
             .flatten(),
+            status: Some(status),
             message,
+        }
+    }
+
+    /// Say `hint` after the message, if the server refused the request for
+    /// its key or the lack of one.
+    pub(crate) fn hint_if_unauthorized(&mut self, hint: &str) {
+        if self.status == Some(401) {
+            self.message = format!("{}\n{hint}", self.message.trim_end());
         }
     }
 
@@ -90,6 +101,7 @@ impl ProviderError {
             kind: ProviderErrorKind::Network,
             retry_after: None,
             context_limit: None,
+            status: None,
             message,
         }
     }
@@ -100,6 +112,7 @@ impl ProviderError {
             kind: ProviderErrorKind::Other,
             retry_after: None,
             context_limit: None,
+            status: None,
             message,
         }
     }

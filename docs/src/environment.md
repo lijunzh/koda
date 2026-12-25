@@ -19,7 +19,7 @@ your proxy, logging and where Koda's folder is. A variable for a setting, such a
 | OpenRouter | `OPENROUTER_API_KEY` |
 | Together AI | `TOGETHER_API_KEY` |
 | Fireworks AI | `FIREWORKS_API_KEY` |
-| A local server that wants a key | `KODA_API_KEY` |
+| A server of your own that wants a key | `KODA_API_KEY` |
 | Brave Search, for [web search](./tools.md#web-search) | `BRAVE_API_KEY` |
 
 You don't need these, but for `KODA_API_KEY`: `/key` saves a key in Koda's database. A variable

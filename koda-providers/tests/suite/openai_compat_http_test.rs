@@ -204,6 +204,36 @@ async fn chat_returns_error_on_4xx_unauthorized() {
     assert!(msg.contains("401"), "error must mention status: {msg}");
 }
 
+/// A gateway given by its address alone gets no provider's key: its refusal
+/// says how to send one. With a key sent, or on another failure, there is
+/// nothing to add.
+#[tokio::test]
+async fn a_refusal_for_want_of_a_key_says_how_to_send_one() {
+    for (status, key, hinted) in [
+        (401, None, true),
+        (401, Some("bad"), false),
+        (404, None, false),
+    ] {
+        let server = FakeLlmServer::spawn().await;
+        server.mount_chat_status(status, r#"{"error":"no"}"#).await;
+        let provider = OpenAiCompatProvider::new(&server.url(), key.map(String::from))
+            .with_missing_key_hint("Name the provider.");
+        let whole = provider.chat(&[user_msg("hi")], &[], &settings()).await;
+        let streamed = provider
+            .chat_stream(&[user_msg("hi")], &[], &settings())
+            .await;
+        for err in [whole.err().unwrap(), streamed.err().unwrap()] {
+            let msg = format!("{err:#}");
+            assert!(msg.contains(&status.to_string()), "{msg}");
+            assert_eq!(
+                msg.contains("Name the provider."),
+                hinted,
+                "{status} {key:?}: {msg}"
+            );
+        }
+    }
+}
+
 // ── chat_stream() ─────────────────────────────────────────────────────────
 
 #[tokio::test]

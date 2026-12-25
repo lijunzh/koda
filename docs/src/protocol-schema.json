@@ -3493,7 +3493,7 @@
           ]
         },
         "modelProvider": {
-          "description": "The provider, by id. Without one, the host's.",
+          "description": "The provider, by id. Without one, the one `baseUrl` names, as for\n`session/start`, else the host's.",
           "type": [
             "string",
             "null"
@@ -5585,7 +5585,7 @@
           "description": "Who answers the session's requests. Without one, the client does."
         },
         "baseUrl": {
-          "description": "The provider's endpoint, for a local server or a gateway. Without\none, the provider's default, or a resumed session's own. Given\nwithout `modelProvider` for a new session, it names the provider\ntoo, by its host or local port, as `koda --base-url` does.",
+          "description": "The provider's endpoint, for a local server or a gateway. Without\none, the provider's default, or a resumed session's own. Given\nwithout `modelProvider` for a new session, it names the provider\ntoo, as `koda --base-url` does: by its host, else by its port, as a\nserver of the user's own, which gets no provider's key.",
           "type": [
             "string",
             "null"

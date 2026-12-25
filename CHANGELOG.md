@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Your OpenAI key no longer goes to an address Koda doesn't know.** Given without its provider (`--base-url`, `/provider <address>`, or an agent file with a `base_url` and no `provider`), such an address counted as OpenAI and got the key. It now counts as a server of your own, wherever it is: Koda goes by the port, as on your own machine, takes the first model the server lists if you name none, and sends `KODA_API_KEY` if that is set, else no key.
+  - **For a gateway that takes your OpenAI key,** add `--provider openai`. Naming the provider sends its key to the address you give, as before. Without it the gateway's refusal now says so.
+  - **What was saved before keeps sending the key:** a session started that way, and the `base_url` that `/provider` saved under `[model_providers.openai]` in `config.toml`. If the address shouldn't have your key, remove that `base_url`, don't reopen the session, and replace the key.
+
 ## [0.9.9] - 2026-12-25
 
 ### Fixed
