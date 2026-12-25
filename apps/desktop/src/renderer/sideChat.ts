@@ -17,6 +17,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { SIDE_BOUNDARY } from '../protocol/side.gen';
 import type { UserInput } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
+import { promptParts } from './comments';
 import { draftOf, dropDraft, editDraft } from './drafts';
 import { fromSession, type TranscriptState, withEvents } from './transcript';
 
@@ -113,7 +114,7 @@ function prepareFor(sessionId: string, input: UserInput[]): UserInput[] {
 export function startSideChat(sessionId: string, question?: string): void {
   const ask = (id: string) => {
     if (!question?.trim()) return;
-    const input = prepareFor(sessionId, [{ type: 'text', text: question.trim(), typed: true }]);
+    const input = prepareFor(sessionId, promptParts(question.trim()));
     void call('turn/start', { sessionId: id, input }).catch((e: Error) =>
       setChat(sessionId, (s) => (s.id === id ? { ...s, error: e.message } : s)),
     );

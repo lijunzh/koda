@@ -4,6 +4,7 @@ import { onAppAction } from './appActions';
 import type { Section } from './Settings';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
 import { hearForDrafts, type QueueDeps } from './drafts';
+import { fileText } from './FilesPane';
 import { type Listener, Pane } from './Pane';
 import { PoppedPanes } from './PoppedPanes';
 import { forSession, type Pending, withRequests, without } from './requests';
@@ -64,6 +65,7 @@ let nextPlace = 1;
 const QUEUE_DEPS: QueueDeps = {
   turns: async (sessionId) => (await call('session/read', { sessionId, includeTurns: true })).session.turns ?? [],
   start: (sessionId, input) => call('turn/start', { sessionId, input }),
+  read: fileText,
 };
 
 export function App() {

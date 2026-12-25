@@ -7,6 +7,7 @@
 // `SendMessage` reaches a background agent: `turn/steer` to its session.
 import { useEffect, useState } from 'react';
 import { call, type RpcMessage } from './bridge';
+import { promptParts } from './comments';
 import { Conversation } from './Conversation';
 import type { Task } from './BackgroundTasks';
 import { fromSession, overRead, runningTurn, type TranscriptState, type View, withEvents } from './transcript';
@@ -49,7 +50,7 @@ export function SubAgentPane({ task, view }: Props) {
     const message = text.trim();
     if (!message || !running) return;
     setError(null);
-    call('turn/steer', { sessionId, expectedTurnId: running.id, input: [{ type: 'text', text: message, typed: true }] }).then(
+    call('turn/steer', { sessionId, expectedTurnId: running.id, input: promptParts(message) }).then(
       () => {
         setText('');
         setSent(message);

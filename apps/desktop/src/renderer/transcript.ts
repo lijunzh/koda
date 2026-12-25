@@ -663,9 +663,12 @@ const baseName = (p: string) => p.split('/').pop() || p;
 function userRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'user' }> {
   // A side chat's first question carries Codex's boundary: not what was typed.
   const text = withoutBoundary(
-    item.content
-      .flatMap((part) => (part.type === 'text' ? [part.text] : part.type === 'skill' ? [`$${part.name}`] : []))
-      .join(' '),
+    item.content.reduce((said, part, i) => {
+      if (part.type !== 'text' && part.type !== 'skill') return said;
+      // The model gets a message's texts with a blank line between them.
+      const gap = !said ? '' : part.type === 'text' && item.content[i - 1].type === 'text' ? '\n\n' : ' ';
+      return said + gap + (part.type === 'text' ? part.text : `$${part.name}`);
+    }, ''),
   );
   const attached: SentAttachment[] = [];
   for (const part of item.content) {

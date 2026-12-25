@@ -3,8 +3,9 @@
 // edits' own diffs; parsed into files and lines with their numbers, so a
 // line can carry a comment. Changes a command or a sub-agent made aren't in
 // it, as the protocol says of `turn/diff/updated`.
-import type { FileUpdateChange } from '../protocol/types.gen';
+import type { FileUpdateChange, UserInput } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
+import { promptParts } from './comments';
 import type { TurnView } from './transcript';
 
 export interface DiffLine {
@@ -117,11 +118,18 @@ export interface LineComment {
   comment: string;
 }
 
-/** The comments as one message to Koda, as Claude Code sends review comments together. */
-export function reviewMessage(comments: readonly LineComment[]): string {
-  const parts = comments.map((c) => {
+/**
+ * The comments as one message to Koda, as Claude Code sends review comments
+ * together: each line quoted, then its comment, which alone is marked as the
+ * user's words (`comments.ts`).
+ */
+export function reviewInput(comments: readonly LineComment[]): UserInput[] {
+  return comments.flatMap((c, i): UserInput[] => {
     const where = `${c.path}:${c.line}${c.side === 'old' ? ' (removed line)' : ''}`;
-    return `${where}\n> ${c.text.trim()}\n${c.comment.trim()}`;
+    const quote = `${where}\n> ${c.text.trim()}`;
+    return [
+      { type: 'text', text: i ? quote : `Comments on your changes:\n\n${quote}` },
+      ...promptParts(c.comment.trim()),
+    ];
   });
-  return `Comments on your changes:\n\n${parts.join('\n\n')}`;
 }

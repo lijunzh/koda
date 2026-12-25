@@ -2,6 +2,9 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
+import { commentInput, placed, promptParts, textIn } from './comments';
+import { editDraft, takeComments } from './drafts';
+import { withDropped } from './steers';
 import { appAction } from './appActions';
 import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
@@ -24,11 +27,11 @@ import { ReviewPanel, type Walk } from './ReviewPanel';
 import { SessionControls } from './SessionControls';
 import { FolderMenu, SessionDetails } from './SessionDetails';
 import { type PaneKind, type SideState, SidePanel, withPane } from './SidePanel';
-import { leavePanel, usePanel } from './sidePanels';
+import { leavePanel, poppedWindow, usePanel } from './sidePanels';
 import type { SideChat } from './sideChat';
 import { SideChatPane } from './SideChatPane';
 import { TerminalPane } from './TerminalPane';
-import { FilesPane } from './FilesPane';
+import { FilesPane, fileText } from './FilesPane';
 import { BrowserPane } from './BrowserPane';
 import { BackgroundTasks, ClearFinished, showTask, type Task, updateBlocking, useBackgroundTracking, useTasks } from './BackgroundTasks';
 import { SubAgentPane } from './SubAgentPane';
@@ -242,8 +245,7 @@ export function SessionView({
   const [error, setError] = useState<string | null>(null);
   const session = selected.session;
   const firstPrompt = transcript?.turns.flatMap((turn) => turn.items).find((item) => item.type === 'userMessage');
-  const prompted =
-    firstPrompt?.type === 'userMessage' ? (firstPrompt.content.find((p) => p.type === 'text') as { text?: string })?.text : '';
+  const prompted = firstPrompt?.type === 'userMessage' ? textIn(firstPrompt.content) : '';
   const name = title({
     name: listed?.name ?? session?.name,
     preview: listed?.preview || session?.preview || prompted || '',
@@ -334,6 +336,13 @@ export function SessionView({
   // A file path clicked in the conversation opens in Files, as in Claude
   // Code's desktop app.
   const openFile = useMemo(() => ({ open: openInFiles, folder }), [openInFiles, folder]);
+  /** Files, where it is: it opens the file of the comment being edited itself. */
+  const showCommented = () => {
+    const popped = poppedWindow(selected.id, 'files');
+    if (popped) return popped.view.focus();
+    setSideState((state) => withPane(state, 'files'));
+    setSideShown(true);
+  };
   /** `/init`'s prompt, the TUI's words; null, or why it couldn't start. */
   // Code reviews' cards and their walk through Changes, as Claude Code's:
   // the findings dismissed (kept by review), and the review being walked.
@@ -466,6 +475,22 @@ export function SessionView({
       />
     );
 
+  /** Start a turn with the words that followed `/plan`, once in Plan mode, the comments that wait ahead of them. */
+  const planWith = async (words: string) => {
+    const id = selected.id;
+    // Those there are as the command is sent, not one begun since.
+    const comments = words ? takeComments(id) : [];
+    try {
+      await window.koda.setMode(id, 'plan');
+      if (!words) return;
+      const said = commentInput(await placed(comments, (file) => fileText(id, file)));
+      await call('turn/start', { sessionId: id, input: [...said, ...promptParts(words)] });
+    } catch (e) {
+      // All back in the box, the command to try again.
+      if (words) editDraft(id, (d) => ({ ...d, text: withDropped([`/plan ${words}`], d.text), comments: [...comments, ...d.comments] }));
+      throw e;
+    }
+  };
   /**
    * A command typed at the start of the prompt, as the TUI's does it, or by
    * opening the control the app has for it, as Claude's app runs its own.
@@ -500,11 +525,7 @@ export function SessionView({
         return null;
       }
       case 'plan':
-        shown(
-          window.koda.setMode(id, 'plan').then(() => {
-            if (args) return call('turn/start', { sessionId: id, input: [{ type: 'text', text: args, typed: true }] });
-          }),
-        );
+        shown(planWith(args));
         return null;
       case 'compact':
         shown(call('session/compact/start', { sessionId: id }));
@@ -776,6 +797,7 @@ export function SessionView({
                   view={view}
                   at={at}
                   newSince={newSince}
+                  commentBox={archived ? null : selected.id}
                   after={
                     shownStep && <NextStepBox sessionId={selected.id} step={shownStep} onClose={() => setClosedStep(shownStep.turnId)} />
                   }
@@ -812,6 +834,7 @@ export function SessionView({
               commands={COMMANDS}
               onCommand={runCommand}
               refill={refill}
+              onCommentedFile={showCommented}
               onText={closeRewind}
               suggestion={suggestedPrompt(transcript)}
               footLeft={
@@ -878,7 +901,7 @@ export function SessionView({
               kind === 'browser' ? (
                 <BrowserPane key={selected.id} sessionId={selected.id} folder={folder} />
               ) : kind === 'files' ? (
-                <FilesPane key={selected.id} sessionId={selected.id} openPath={filesOpen} />
+                <FilesPane key={selected.id} sessionId={selected.id} openPath={filesOpen} comments={!archived} />
               ) : kind === 'terminal' ? (
                 <TerminalPane key={selected.id} sessionId={selected.id} onActions={terminalActions} />
               ) : kind === 'side' ? (

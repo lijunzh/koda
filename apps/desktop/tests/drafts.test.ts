@@ -23,6 +23,7 @@ function server(ended: Record<string, Turn['status']>, refuse = false) {
       started.push({ sessionId, input });
       return {};
     },
+    read: async () => '',
   };
   return { deps, started };
 }
@@ -54,6 +55,15 @@ describe('kept prompt boxes', () => {
     expect(draftOf('b').queued.map((q) => q.text)).toEqual(['b only']);
     dropDraft('a');
     dropDraft('b');
+  });
+
+  it('sends a queued prompt’s comments ahead of it, on the lines they are on by then', async () => {
+    const at = { path: 'a.txt', before: 'a line to follow\n', lines: [1, 1] as const, now: [1, 1] as const, quote: 'a line to follow' };
+    editDraft('a', (d) => ({ ...d, queued: [{ id: queuedId(), text: 'go', input: text('go'), comments: [{ ...at, id: 'c', note: 'Why?' }] }] }));
+    const { deps, started } = server({});
+    hearForDrafts([idle('a')], { ...deps, read: async (id, path) => (id === 'a' && path === 'a.txt' ? 'new\na line to follow\n' : '') });
+    await settled();
+    expect(started.map((s) => s.input.map((p) => (p as { text: string }).text))).toEqual([['a.txt:2\n> a line to follow', 'Why?', 'go']]);
   });
 
   it('leaves a session on screen to its prompt box', async () => {

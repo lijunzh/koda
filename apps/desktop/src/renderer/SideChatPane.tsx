@@ -28,7 +28,7 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
     <div className="side-chat" data-testid="side-chat" data-request-scope>
       {chat.error && <p className="problem">{chat.error}</p>}
       {transcript && own.turns.length > 0 ? (
-        <Conversation transcript={own} view={view} />
+        <Conversation transcript={own} view={view} commentBox={chat.id} />
       ) : (
         <p className="side-chat-empty">{chat.opening ? 'Opening a side chat…' : 'No messages yet'}</p>
       )}

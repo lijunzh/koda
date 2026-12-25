@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseDiff, reviewMessage, turnDiff, withDiffs } from '../src/renderer/diffs';
+import { quotesIn } from '../src/renderer/comments';
+import { parseDiff, reviewInput, turnDiff, withDiffs } from '../src/renderer/diffs';
 import type { TurnView } from '../src/renderer/transcript';
 
 const DIFF = `diff --git a/src/a.rs b/src/a.rs
@@ -87,14 +88,20 @@ describe('turnDiff', () => {
   });
 });
 
-describe('reviewMessage', () => {
-  it('quotes each line with its comment', () => {
-    const message = reviewMessage([
+describe('reviewInput', () => {
+  it('quotes each line, then its comment, and marks only the comment as typed', () => {
+    const input = reviewInput([
       { path: 'src/a.rs', line: 4, side: 'new', text: 'let b = 3;', comment: 'Why 3?' },
       { path: 'src/a.rs', line: 4, side: 'old', text: 'let b = 2;', comment: ' Keep this. ' },
     ]);
-    expect(message).toBe(
-      'Comments on your changes:\n\nsrc/a.rs:4\n> let b = 3;\nWhy 3?\n\nsrc/a.rs:4 (removed line)\n> let b = 2;\nKeep this.',
-    );
+    expect(input).toEqual([
+      { type: 'text', text: 'Comments on your changes:\n\nsrc/a.rs:4\n> let b = 3;' },
+      { type: 'text', text: 'Why 3?', typed: true },
+      { type: 'text', text: 'src/a.rs:4 (removed line)\n> let b = 2;' },
+      { type: 'text', text: 'Keep this.', typed: true },
+    ]);
+    // Shown apart in the conversation, as comments on a reply are.
+    const text = (input as Array<{ text: string }>).map((p) => p.text).join('\n\n');
+    expect(quotesIn(text).map((p) => p.quote)).toEqual([false, true, false, true, false]);
   });
 });

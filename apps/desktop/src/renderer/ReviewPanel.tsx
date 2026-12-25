@@ -22,7 +22,7 @@ import { keptBySession } from './kept';
 import { onPaneEnd } from './sidePanels';
 import { call } from './bridge';
 import type { Finding } from './codeReview';
-import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewMessage, type TurnDiffs, turnDiff } from './diffs';
+import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewInput, type TurnDiffs, turnDiff } from './diffs';
 import { type Entry, MenuButton } from './Menu';
 import { runningTurn, type TranscriptState } from './transcript';
 import { findMatches, type Match, pieces } from './find';
@@ -241,7 +241,7 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
 
   const send = async (all: LineComment[]) => {
     if (!all.length) return;
-    const input = [{ type: 'text' as const, text: reviewMessage(all) }];
+    const input = reviewInput(all);
     const running = runningTurn(transcript);
     try {
       if (running) {

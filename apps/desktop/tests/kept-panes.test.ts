@@ -13,11 +13,14 @@ const koda = {
   closeSideChat: vi.fn(async () => {}),
   request: vi.fn(async () => ({})),
   fileWrite: vi.fn(async (_target: unknown) => true),
+  fileRead: vi.fn(async (_target: unknown) => ({ path: 'a.txt', text: 'on\r\ndisk\r\n', readOnly: null })),
 };
 (globalThis as unknown as { window: unknown }).window = { koda };
+let autoSave = true;
+vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ autoSave }) });
 
 const { closeSideChat, hearForSideChats, openingDraftKey, sideChatOf, startSideChat } = await import('../src/renderer/sideChat');
-const { flushSave, keptFiles, saveFile, saveLater } = await import('../src/renderer/FilesPane');
+const { fileText, flushSave, keptFiles, saveFile, saveLater } = await import('../src/renderer/FilesPane');
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 const event = (method: string, params: Record<string, unknown>): RpcMessage => ({ jsonrpc: '2.0', method, params });
@@ -69,6 +72,19 @@ describe('a kept side chat', () => {
 describe('a kept Files pane', () => {
   const open = (text: string) =>
     keptFiles.set('s', (v) => ({ ...v, file: { path: 'a.txt', text, readOnly: null }, base: 'on disk', saved: 'unsaved' }));
+
+  it('is read for a comment as it is on disk, once what auto save holds is written', async () => {
+    open('edited');
+    expect(await fileText('s', 'a.txt')).toBe('on\ndisk\n');
+    expect(koda.fileWrite).toHaveBeenCalledWith(expect.objectContaining({ path: 'a.txt', text: 'edited' }));
+    // Edits the user saves by hand aren't on disk for Koda to read.
+    koda.fileWrite.mockClear();
+    autoSave = false;
+    open('edited again');
+    expect(await fileText('s', 'a.txt')).toBe('on\ndisk\n');
+    expect(koda.fileWrite).not.toHaveBeenCalled();
+    autoSave = true;
+  });
 
   it('is saved once written, if it still shows what was written', async () => {
     open('edited');

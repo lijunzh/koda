@@ -6,7 +6,8 @@
 // "+" button, a drop, a paste, or `@` (`Attachments.tsx`). `/` and `$` open
 // Claude's menu of skills and commands (`CommandMenu.tsx`), and a command
 // typed at the start runs in the app. What is typed, attached and queued is
-// the session's, kept while another session is on screen (`drafts.ts`).
+// the session's, kept while another session is on screen (`drafts.ts`), and
+// so are the comments on replies and files that go with the next prompt.
 import { type ReactNode, type SetStateAction, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
@@ -15,8 +16,11 @@ import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
+import { CommentChips } from './CommentLayer';
+import { commentInput, labelOf, placed } from './comments';
+import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
-import { type Draft, queuedId, showDraft, useDraft, withQueuedBack } from './drafts';
+import { type Draft, draftOf, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withQueuedBack } from './drafts';
 import { settle, steerId, withDropped } from './steers';
 import { stopTurn } from './stop';
 import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
@@ -62,6 +66,8 @@ interface Props {
    * box, which Tab or → puts in it to edit or send.
    */
   suggestion?: string | null;
+  /** Show Files, which opens the file of the comment being edited. */
+  onCommentedFile?(): void;
 }
 
 /** How soon a second Esc must follow the first to open the rewind list, as the TUI's. */
@@ -111,6 +117,7 @@ export function Composer({
   refill,
   onText,
   suggestion,
+  onCommentedFile,
 }: Props) {
   // What is typed and queued is the session's, kept while it is off screen
   // (`drafts.ts`); the side chat's under its fork's id (`sideChat.ts`).
@@ -141,6 +148,8 @@ export function Composer({
   // one before completes; a turn stopped or failed gives them all back. One
   // whose turn ends while the session is off screen goes from `drafts.ts`.
   const queued = draft.queued;
+  // Whether a comment waits, or one being written says something.
+  const commented = draft.comments.length > 0 || Boolean(draft.commenting?.note.trim());
   const setQueued = fieldSetter(edit, 'queued');
   const box = useRef<HTMLTextAreaElement>(null);
   // `/rewind`, which Esc twice runs, where the box offers it.
@@ -187,20 +196,30 @@ export function Composer({
     if (running) void stopTurn(call, sessionId, running.id).catch(() => {});
   };
 
-  const deliver = async (prompt: string) => {
-    const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
-    if (!input.length) return;
-    setText('');
+  const readFile = (path: string) => fileText(sessionId, path);
+  const lastRead = useRef<Promise<unknown>>(Promise.resolve());
+
+  /** Send `prompt`, the comments ahead of it; `alone`, only the comments, and the box keeps its text. */
+  const deliver = async (prompt: string, alone = false) => {
+    const own = alone ? [] : [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
+    const comments = takeComments(key);
+    if (!comments.length && !own.length) return;
+    if (!alone) setText('');
     setError(null);
-    const held = attach.clear();
+    const held = alone ? { attachments: [], mentions: [] } : attach.clear();
     try {
+      // After the message before it, whose files may still be being read.
+      const reading = lastRead.current.then(() => placed(comments, readFile));
+      lastRead.current = reading;
+      const input = [...commentInput(await reading), ...own];
       if (running) {
         try {
           const id = steerId(running.id);
           await call('turn/steer', { sessionId, expectedTurnId: running.id, input, clientUserMessageId: id });
           // Kept once the server has it: one it refused starts the next turn below.
           const names = held.attachments.map((a) => a.name).join(', ');
-          setSteers((sent) => [...sent, { id, turnId: running.id, text: prompt || names }]);
+          const text = alone ? '' : prompt || names;
+          setSteers((sent) => [...sent, { id, turnId: running.id, text, comments }]);
           return;
         } catch {
           // The turn ended meanwhile: this starts the next one.
@@ -208,8 +227,12 @@ export function Composer({
       }
       await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
     } catch (e) {
-      setText(prompt);
-      attach.restore(held);
+      if (!alone) {
+        // In front of what was typed since.
+        setText((draft) => withDropped([prompt], draft));
+        attach.restore(held);
+      }
+      edit((d) => ({ ...d, comments: [...comments, ...d.comments] }));
       setError((e as Error).message);
     }
   };
@@ -217,12 +240,13 @@ export function Composer({
   /** ⌘↩: hold what is typed for after the running turn. */
   const queue = () => {
     const prompt = text.trim();
+    const comments = takeComments(key);
     const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
-    if (!input.length) return;
+    if (!comments.length && !input.length) return;
     if (prompt) recallHistory.remember(prompt, sessionId);
     const held = attach.clear();
     const names = held.attachments.map((a) => a.name).join(', ');
-    setQueued((now) => [...now, { id: queuedId(), text: prompt || names, input }]);
+    setQueued((now) => [...now, { id: queuedId(), text: prompt || names, input, comments }]);
     setText('');
     setError(null);
   };
@@ -244,7 +268,11 @@ export function Composer({
     if (turn.status === 'completed') {
       const next = queued[0];
       setQueued((now) => now.filter((q) => q.id !== next.id));
-      void call('turn/start', { sessionId, input: prepare ? prepare(next.input) : next.input }).catch((e: Error) => {
+      const start = async () => {
+        const input = await queuedInput(next, readFile);
+        await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
+      };
+      void start().catch((e: Error) => {
         setQueued((now) => [next, ...now]);
         setError(e.message);
       });
@@ -260,12 +288,14 @@ export function Composer({
     if (!steers.length) return;
     const { waiting, dropped } = settle(steers, turns);
     if (waiting.length !== steers.length) setSteers(waiting);
-    if (dropped.length) setText((draft) => withDropped(dropped, draft));
+    if (!dropped.length) return;
+    setText((draft) => withDropped(dropped.map((steer) => steer.text), draft));
+    edit((d) => ({ ...d, comments: [...dropped.flatMap((steer) => steer.comments ?? []), ...d.comments] }));
   }, [steers, turns]);
 
   const send = () => {
     const prompt = text.trim();
-    if (!prompt && !attach.any) return;
+    if (!prompt && !attach.any && !commented) return;
     if (prompt) recallHistory.remember(prompt, sessionId);
     const typed = attach.any ? null : commandOf(prompt, commands);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
@@ -292,6 +322,15 @@ export function Composer({
     }
     void deliver(prompt);
   };
+
+  // ⌘↩ in a comment's box sends the comments with what is typed here; a
+  // command typed here stays, for its own Enter.
+  const sendWithComments = useRef(send);
+  sendWithComments.current = () => {
+    if (attach.any || !commandOf(text.trim(), commands)) send();
+    else if (ready) void deliver('', true);
+  };
+  useEffect(() => onSendComments(key, () => sendWithComments.current()), [key]);
 
   // The session is open: what was sent while it opened goes now, once. Editing
   // the text or Esc took `pending` back, so the text is the one Enter was pressed on.
@@ -325,7 +364,7 @@ export function Composer({
   };
 
   // Shown only in an empty box with nothing attached, while no turn runs.
-  const offered = !running && !text && !attach.any && suggestion ? suggestion : null;
+  const offered = !running && !text && !attach.any && !commented && suggestion ? suggestion : null;
   return (
     <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>
       {pending && !running && !failed && (
@@ -357,7 +396,7 @@ export function Composer({
         <ul className="queued" data-testid="queued" aria-label="Queued: each goes out once the turn before it completes">
           {queued.map((q) => (
             <li key={q.id}>
-              <span className="queued-text">{q.text}</span>
+              <span className="queued-text">{labelOf(q.comments ?? [], q.text)}</span>
               <button
                 className="icon-button"
                 aria-label="Remove queued message"
@@ -373,7 +412,7 @@ export function Composer({
       {waitingSteers.length > 0 && (
         <ul className="steers-waiting" data-testid="steers-waiting" aria-label="Koda reads these at its next step">
           {waitingSteers.map((steer) => (
-            <li key={steer.id}>{steer.text}</li>
+            <li key={steer.id}>{labelOf(steer.comments ?? [], steer.text)}</li>
           ))}
         </ul>
       )}
@@ -382,7 +421,8 @@ export function Composer({
       <CommandList menu={menu} onPick={pickItem} />
       <AttachmentChips attach={attach} />
       {recallHistory.search}
-      <div className="composer-row">
+      <div className={`composer-row${draft.comments.length ? ' commented' : ''}`}>
+        <CommentChips box={key} onFile={onCommentedFile} />
         <AttachButton attach={attach} />
         <textarea
           ref={box}
@@ -428,6 +468,7 @@ export function Composer({
               const last = queued[queued.length - 1];
               setQueued(queued.slice(0, -1));
               setText(last.text);
+              if (last.comments?.length) edit((d) => ({ ...d, comments: [...last.comments!, ...d.comments] }));
               setCursorAt(last.text.length);
               return;
             }
@@ -437,7 +478,8 @@ export function Composer({
             // ⌘↩ while a turn runs queues the prompt for after it.
             if (e.key === 'Enter' && e.metaKey && !e.nativeEvent.isComposing && running) {
               e.preventDefault();
-              queue();
+              // Held: the press that came first queued it, or sent a comment from its box.
+              if (!e.repeat) queue();
               return;
             }
             if (recallHistory.key(e, text)) return;
@@ -461,7 +503,7 @@ export function Composer({
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
               stop();
-            } else if (e.key === 'Escape' && !e.repeat && !running && !waiting && rewind && onCommand && !text.trim() && !attach.any) {
+            } else if (e.key === 'Escape' && !e.repeat && !running && !waiting && rewind && onCommand && !text.trim() && !attach.any && !commented) {
               // Esc twice on the empty box: `/rewind`, as if typed, as Claude Code's.
               const now = Date.now();
               if (firstEsc !== null && now - firstEsc <= DOUBLE_ESC_MS) {
@@ -478,7 +520,7 @@ export function Composer({
             <span className="stop-square" aria-hidden />
           </button>
         ) : (
-          <button className="send" aria-label="Send" title="Send (Enter)" onClick={send} disabled={!ready || (!text.trim() && !attach.any)}>
+          <button className="send" aria-label="Send" title="Send (Enter)" onClick={send} disabled={!ready || (!text.trim() && !attach.any && !commented)}>
             <ReturnIcon />
           </button>
         )}

@@ -22,10 +22,12 @@
 // are each session's own: the pane drawn again shows them as they were,
 // and a save waiting on auto save goes once, whether or not a pane is drawn.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { draftOf } from './drafts';
 import { keptBySession } from './kept';
 import { onPaneEnd } from './sidePanels';
 import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
+import { OpenCommented } from './CommentLayer';
 import { ChevronDownIcon, ChevronRightIcon, CollapseAllIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { useReconnects } from './reconnects';
@@ -138,6 +140,17 @@ function cancelSave(sessionId: string) {
   saving.delete(sessionId);
 }
 
+/**
+ * The text on disk of `path` in session `sessionId`'s folder, which is what
+ * Koda reads: edits that auto save holds are written first. Its lines end as
+ * the editor's do.
+ */
+export async function fileText(sessionId: string, path: string): Promise<string> {
+  if (keptFiles.get(sessionId).file?.path === path) await flushSave(sessionId, loadFilesPrefs(localStorage).autoSave);
+  const { text } = await window.koda.fileRead({ sessionId, path });
+  return text.replace(/\r\n?/g, '\n');
+}
+
 /** Auto save: `text` goes to `path` once typing rests, unless more comes first. */
 export function saveLater(sessionId: string, path: string, text: string): void {
   cancelSave(sessionId);
@@ -213,9 +226,11 @@ interface Props {
   sessionId: string;
   /** A file to open, by its path in the session's folder; `at` tells two asks apart. */
   openPath?: { path: string; at: number } | null;
+  /** Whether its lines can be commented on: the session has a prompt box to send from. */
+  comments?: boolean;
 }
 
-export function FilesPane({ sessionId, openPath }: Props) {
+export function FilesPane({ sessionId, openPath, comments }: Props) {
   const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs(localStorage));
   // Each folder's entries, by its path ('' is the session's folder), as loaded.
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
@@ -307,8 +322,13 @@ export function FilesPane({ sessionId, openPath }: Props) {
   );
 
   // Asked from elsewhere, as the Environment card's Instructions.
+  const drawn = useRef(false);
   useEffect(() => {
-    if (openPath) void open(openPath.path);
+    // A comment opened from the prompt box may have brought the pane up: its
+    // file is the one to show, not what was asked for before.
+    const commented = drawn.current ? null : draftOf(sessionId).commenting;
+    drawn.current = true;
+    if (openPath && !(commented && 'path' in commented)) void open(openPath.path);
     // `open` reads only the session, the path and auto save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPath]);
@@ -316,13 +336,20 @@ export function FilesPane({ sessionId, openPath }: Props) {
   // Open `path`. What auto save holds for the file open is written first;
   // if it can't be, that file stays open with the warning or the error.
   // `discard` is the warning's Discard: the edits go, the disk's text comes.
+  // Returns whether it opened.
   const open = async (path: string, { discard = false } = {}) => {
     setError(null);
     if (discard) cancelSave(sessionId);
-    else if (!(await flushSave(sessionId, prefs.autoSave))) return;
-    await window.koda.fileRead({ sessionId, path }).then(
-      (opened) => setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false })),
-      (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
+    else if (!(await flushSave(sessionId, prefs.autoSave))) return false;
+    return window.koda.fileRead({ sessionId, path }).then(
+      (opened) => {
+        setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false }));
+        return true;
+      },
+      (e: Error) => {
+        setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, ''));
+        return false;
+      },
     );
   };
 
@@ -460,6 +487,7 @@ export function FilesPane({ sessionId, openPath }: Props) {
 
   return (
     <div className="files-pane" data-testid="files-pane" ref={pane}>
+      {comments && <OpenCommented box={sessionId} path={file?.path ?? null} open={(path) => open(path)} />}
       <Watch sessionId={sessionId} path="" onChange={() => void load('')} />
       {[...expanded].map((dir) => (
         <Watch key={dir} sessionId={sessionId} path={dir} onChange={() => void load(dir)} />
@@ -533,7 +561,14 @@ export function FilesPane({ sessionId, openPath }: Props) {
         {file ? (
           <>
             {!file.readOnly && (
-              <CodeEditor path={file.path} text={file.text} wrap={prefs.wrap} tabSize={prefs.tabSize} onChange={edit} />
+              <CodeEditor
+                path={file.path}
+                text={file.text}
+                wrap={prefs.wrap}
+                tabSize={prefs.tabSize}
+                onChange={edit}
+                commentBox={comments ? sessionId : null}
+              />
             )}
           </>
         ) : (

@@ -1,6 +1,7 @@
 // A session's prompt box, kept while the session isn't on screen: what is
-// typed and attached, the prompts queued with ⌘↩, the text added to a
-// running turn, and why the last send failed. Claude Code's desktop app
+// typed and attached, the comments that go with it (`comments.ts`), the
+// prompts queued with ⌘↩, the text added to a running turn, and why the last
+// send failed. Claude Code's desktop app
 // keeps a session's draft and queue when you switch to another session and
 // back. A pane makes its composer again for each session it shows, so this
 // state can't live in the component: it lives here, by session id, and goes
@@ -15,6 +16,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import type { Turn, UserInput } from '../protocol/types.gen';
 import type { Attachment, Mentioned } from './attach';
 import type { RpcMessage } from './bridge';
+import { added, type Comment, commentInput, type Commented, placed } from './comments';
 import type { SentSteer } from './steers';
 
 /** A prompt queued for after the running turn: what shows, and what goes. */
@@ -23,10 +25,12 @@ export interface Queued {
   text: string;
   /** The prompt's parts, with what was attached to it when it was queued. */
   input: UserInput[];
+  /** The comments that go ahead of it, on the lines they are on when it goes. */
+  comments?: Comment[];
 }
 
 /** One session's prompt box. */
-export interface Draft {
+export interface Draft extends Commented {
   text: string;
   attachments: Attachment[];
   mentions: Mentioned[];
@@ -35,7 +39,7 @@ export interface Draft {
   error: string | null;
 }
 
-export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], queued: [], steers: [], error: null };
+export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], queued: [], steers: [], comments: [], commenting: null, error: null };
 
 const drafts = new Map<string, Draft>();
 const watchers = new Map<string, Set<() => void>>();
@@ -56,7 +60,7 @@ export function draftOf(key: string): Draft {
 }
 
 function emptied(draft: Draft): boolean {
-  return !draft.text && !draft.attachments.length && !draft.mentions.length && !draft.queued.length && !draft.steers.length && !draft.error;
+  return !draft.text && !draft.attachments.length && !draft.mentions.length && !draft.queued.length && !draft.steers.length && !draft.comments.length && !draft.commenting && !draft.error;
 }
 
 /** Change session `key`'s prompt box; one left empty isn't kept. */
@@ -111,7 +115,37 @@ export function useDraft(key: string): [Draft, (change: (draft: Draft) => Draft)
 export function withQueuedBack(draft: Draft): Draft {
   if (!draft.queued.length) return draft;
   const text = [...draft.queued.map((q) => q.text), draft.text].filter((t) => t.trim()).join('\n\n');
-  return { ...draft, queued: [], text };
+  return { ...draft, queued: [], text, comments: [...draft.queued.flatMap((q) => q.comments ?? []), ...draft.comments] };
+}
+
+/**
+ * Take session `key`'s comments to send them, the one being written with
+ * them: as the box holds them now, since one may have come from Files.
+ */
+export function takeComments(key: string): Comment[] {
+  const { comments } = added(draftOf(key));
+  editDraft(key, (d) => (d.comments.length || d.commenting ? { ...d, comments: [], commenting: null } : d));
+  return comments;
+}
+
+/** How each prompt box on screen sends its comments, by session. */
+const senders = new Map<string, () => void>();
+
+/** Session `key`'s prompt box sends with `send`. Returns the way to say it no longer does. */
+export function onSendComments(key: string, send: () => void): () => void {
+  senders.set(key, send);
+  return () => {
+    if (senders.get(key) === send) senders.delete(key);
+  };
+}
+
+/**
+ * Send session `key`'s comments now, with what is typed. Without its prompt
+ * box on screen (Files in a window of its own), they wait in it.
+ */
+export function sendComments(key: string): void {
+  editDraft(key, added);
+  senders.get(key)?.();
 }
 
 /** What sending a session's queue off screen needs from the server. */
@@ -120,6 +154,13 @@ export interface QueueDeps {
   turns(sessionId: string): Promise<readonly Turn[]>;
   /** Start a turn in session `sessionId` with `input`. */
   start(sessionId: string, input: UserInput[]): Promise<unknown>;
+  /** The text of a file of session `sessionId`'s folder. */
+  read(sessionId: string, path: string): Promise<string>;
+}
+
+/** What queued prompt `next` sends, as its files are now; `read` gives a file's text. */
+export async function queuedInput(next: Queued, read: (path: string) => Promise<string>): Promise<UserInput[]> {
+  return [...commentInput(await placed(next.comments ?? [], read)), ...next.input];
 }
 
 /**
@@ -154,7 +195,7 @@ async function sendQueued(id: string, deps: QueueDeps): Promise<void> {
     const next = draftOf(id).queued[0];
     editDraft(id, (d) => ({ ...d, queued: d.queued.filter((q) => q.id !== next.id), error: null }));
     try {
-      await deps.start(id, next.input);
+      await deps.start(id, await queuedInput(next, (path) => deps.read(id, path)));
     } catch (e) {
       // Kept at the front, with why, for when the session is on screen again.
       editDraft(id, (d) => ({ ...d, queued: [next, ...d.queued], error: (e as Error).message }));
