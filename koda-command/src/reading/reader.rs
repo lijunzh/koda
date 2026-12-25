@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::options::parse;
 use super::programs::{Act, Done, FINDS, INSIDE, Kind, act_of, find_starts, git_runs, git_setting};
 use super::{Finding, PHRASE, listed, phrase, quoted};
 use crate::bash_safety::{
@@ -181,24 +182,29 @@ impl Reader {
     }
 
     fn expanded_once(&self, word: &str) -> Vec<String> {
-        for (name, variable) in &self.scope.variables {
-            for form in [format!("${{{name}}}"), format!("${name}")] {
-                let Some(at) = word.find(&form) else {
-                    continue;
-                };
-                // `$d` isn't in `$dir`.
-                let after = word.get(at + form.len()..).unwrap_or_default();
-                if !form.ends_with('}')
-                    && after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    continue;
-                }
+        let mut from = 0;
+        while let Some(at) = word.get(from..).and_then(|rest| rest.find('$')) {
+            let at = from + at;
+            let rest = word.get(at + 1..).unwrap_or_default();
+            let inner = rest.strip_prefix('{').unwrap_or(rest);
+            let name: String = inner
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            // `$d`, or `${d}`; not `${d%/}`.
+            let braced = rest.len() != inner.len();
+            let closed = !braced || inner.get(name.len()..).is_some_and(|r| r.starts_with('}'));
+            if closed && let Some(variable) = self.scope.variables.get(&name) {
+                let end = at + 1 + name.len() + if braced { 2 } else { 0 };
+                let before = word.get(..at).unwrap_or_default();
+                let after = word.get(end..).unwrap_or_default();
                 return variable
                     .values
                     .iter()
-                    .map(|value| word.replacen(&form, value, 1))
+                    .map(|value| format!("{before}{value}{after}"))
                     .collect();
             }
+            from = at + 1;
         }
         vec![word.to_string()]
     }
@@ -245,6 +251,8 @@ impl Reader {
             return;
         }
         let (rest, bodies) = safety::without_heredocs(command);
+        // Before `$((…))` is taken out of it.
+        self.note_arithmetic(&rest);
         let split = split_substitutions(&rest);
         if let Some((outer, _)) = &split {
             self.note_assignments(outer);
@@ -364,6 +372,18 @@ impl Reader {
                 && !self.assigned.insert(name.clone())
             {
                 self.unsure.insert(name.clone());
+            }
+        }
+    }
+
+    /// `((D = 7))` and `$((D++))` set `D`: no name in one is sure.
+    fn note_arithmetic(&mut self, script: &str) {
+        for part in script.split("((").skip(1) {
+            let part = part.split("))").next().unwrap_or(part);
+            for name in part.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if is_name(name) {
+                    self.unsure.insert(name.to_string());
+                }
             }
         }
     }
@@ -571,6 +591,14 @@ impl Reader {
             return;
         };
         let wrappers = &tokens[..tokens.len() - inner.len()];
+        let moves =
+            |w: &String| w.starts_with("--chdir") || w.starts_with("-C") && !w.starts_with("--");
+        if wrappers.first().is_some_and(|w| basename(w) == "env") && wrappers.iter().any(moves) {
+            let folder = std::mem::replace(&mut self.scope.folder, Folder::Unknown);
+            self.command(inner, depth + 1, fed);
+            self.scope.folder = folder;
+            return;
+        }
         if let Some(at) = wrappers.iter().position(|t| basename(t) == "xargs") {
             let words = with_handed(&wrappers[at + 1..], inner);
             let handed = phrase("what the command before it lists");
@@ -578,6 +606,24 @@ impl Reader {
             self.command(&words, depth + 1, fed);
             self.handed = before;
             return;
+        }
+        if first.starts_with('$') {
+            let known = match self.expanded(first).as_slice() {
+                [known] if !known.contains('$') => shlex::split(known),
+                _ => None,
+            };
+            if let Some(words) = known.filter(|words| !words.is_empty()) {
+                let words: Vec<String> = words.iter().chain(&inner[1..]).cloned().collect();
+                self.command(&words, depth + 1, fed);
+                return;
+            }
+            // `$SUDO rm x` with an unknown one: it may run what comes after.
+            if let Some(next) = inner.get(1).filter(|next| !next.starts_with(['-', '$'])) {
+                let act = act_of(next, &normalised(&inner[1..]));
+                if !act.done.is_empty() {
+                    self.command(&inner[1..], depth + 1, fed);
+                }
+            }
         }
         let name = basename(first);
         if self.changes_folder(name, inner) {
@@ -587,11 +633,20 @@ impl Reader {
             push_new(&mut self.programs, name.to_string());
             self.find(Finding::Admin, vec![name.to_string()]);
             let before = std::mem::replace(&mut self.under_sudo, true);
+            let folder = self.scope.folder.clone();
+            if inner.iter().any(|w| {
+                ["--chdir", "--chroot"].iter().any(|o| w.starts_with(o))
+                    || w.starts_with("-D")
+                    || w.starts_with("-R")
+            }) {
+                self.scope.folder = Folder::Unknown;
+            }
             match under {
                 Inner::Words(words) => self.command(&words, depth + 1, fed),
                 Inner::Script(script) => self.shell(&script, depth + 1),
             }
             self.under_sudo = before;
+            self.scope.folder = folder;
             return;
         }
         let script = match name {
@@ -693,8 +748,8 @@ impl Reader {
                 Finding::Elsewhere
             };
             self.find(finding, vec![place.clone()]);
-            if ssh_runs_here(argv) {
-                self.cannot_see("ssh with a program of its own".into());
+            if ssh_goes_its_own_way(argv) {
+                self.cannot_see(phrase("settings of its own for `ssh`"));
             }
         }
         let place_before = self.place.replace(place);
@@ -752,18 +807,9 @@ impl Reader {
             return;
         }
         if argv[0].starts_with('$') {
-            match self.expanded(&argv[0]).as_slice() {
-                [known] if !known.starts_with('$') => {
-                    let mut argv = argv.to_vec();
-                    argv[0].clone_from(known);
-                    return self.record(&argv);
-                }
-                _ => {
-                    self.beside_sudo |= !self.under_sudo;
-                    let what = format!("a program named by {}", quoted(&argv[0]));
-                    return self.cannot_see(phrase(what));
-                }
-            }
+            self.beside_sudo |= !self.under_sudo;
+            let what = format!("a program named by {}", quoted(&argv[0]));
+            return self.cannot_see(phrase(what));
         }
         if argv[0].contains(HANDED) || argv[0].contains(safety::SUBSTITUTION) {
             self.beside_sudo |= !self.under_sudo;
@@ -922,19 +968,33 @@ fn with_handed(options: &[String], inner: &[String]) -> Vec<String> {
 fn with_other_rights(name: &str, argv: &[String]) -> Option<Inner> {
     let args = &argv[1..];
     if name == "su" {
-        let at = args
-            .iter()
-            .position(|a| a == "--command" || a.starts_with('-') && a.ends_with('c'));
-        let script = at.and_then(|at| args.get(at + 1)).cloned();
-        return Some(Inner::Script(script.unwrap_or_default()));
+        let parsed = parse(args, "cgGsTw", "", &["command=", "shell=", "group="]);
+        let script = parsed.value(&["-c", "--command"]).unwrap_or_default();
+        return Some(Inner::Script(script.to_string()));
     }
     if name != "sudo" && name != "doas" {
         return None;
     }
     let takes_value = [
-        "-u", "-g", "-h", "-p", "-C", "-T", "-U", "-D", "-R", "-r", "-t", "--user", "--group",
-        "--host", "--prompt", "--chdir", "--chroot", "--role", "--type",
+        "--user",
+        "--group",
+        "--host",
+        "--prompt",
+        "--chdir",
+        "--chroot",
+        "--role",
+        "--type",
+        "--close-from",
+        "--command-timeout",
+        "--other-user",
     ];
+    // `-nu root`: the last of a few can take a value.
+    let takes_next = |word: &str| {
+        takes_value.contains(&word)
+            || !word.starts_with("--")
+                && word.chars().skip(1).position(|c| "ughpCTUDRrt".contains(c))
+                    == word.chars().count().checked_sub(2)
+    };
     let mut at = 0;
     let mut shell = false;
     while let Some(word) = args.get(at) {
@@ -953,11 +1013,7 @@ fn with_other_rights(name: &str, argv: &[String]) -> Option<Inner> {
                     std::iter::once("touch".to_string()).chain(files).collect(),
                 ));
             }
-            at += if takes_value.contains(&word.as_str()) {
-                2
-            } else {
-                1
-            };
+            at += if takes_next(word) { 2 } else { 1 };
         } else {
             break;
         }
@@ -973,11 +1029,49 @@ fn with_other_rights(name: &str, argv: &[String]) -> Option<Inner> {
 /// `ssh`'s options that take a value.
 const SSH_VALUES: &str = "bcDEeFIiJLlmOopQRSWw";
 
-/// Whether `ssh`'s own options run a program on this machine, or take them
-/// from a file.
-fn ssh_runs_here(argv: &[String]) -> bool {
+/// Settings `ssh -o` may give without running a program here or going to
+/// another place.
+const SSH_SETTINGS: &[&str] = &[
+    "batchmode",
+    "compression",
+    "connectionattempts",
+    "connecttimeout",
+    "forwardagent",
+    "identitiesonly",
+    "loglevel",
+    "passwordauthentication",
+    "port",
+    "requesttty",
+    "serveralivecountmax",
+    "serveraliveinterval",
+    "stricthostkeychecking",
+    "tcpkeepalive",
+    "user",
+    "userknownhostsfile",
+];
+
+pub(super) fn ssh_setting_is_harmless(setting: &str) -> bool {
+    let name = setting.split(['=', ' ']).next().unwrap_or_default();
+    SSH_SETTINGS.contains(&name.to_lowercase().as_str())
+}
+
+/// Whether `ssh`'s own options can run a program on this machine, go to
+/// another one than is named, or take such settings from a file.
+fn ssh_goes_its_own_way(argv: &[String]) -> bool {
     let mut words = argv[1..].iter();
-    while let Some(word) = words.next().filter(|word| word.starts_with('-')) {
+    let mut named = false;
+    loop {
+        // It takes options after the host too.
+        let Some(word) = words.next() else {
+            return false;
+        };
+        if !word.starts_with('-') {
+            if named {
+                return false;
+            }
+            named = true;
+            continue;
+        }
         let mut chars = word.chars().skip(1);
         while let Some(c) = chars.next() {
             if !SSH_VALUES.contains(c) {
@@ -989,13 +1083,12 @@ fn ssh_runs_here(argv: &[String]) -> bool {
             } else {
                 attached
             };
-            if c == 'F' || c == 'I' || c == 'o' && value.to_lowercase().contains("command") {
+            if c == 'F' || c == 'I' || c == 'o' && !ssh_setting_is_harmless(&value) {
                 return true;
             }
             break;
         }
     }
-    false
 }
 
 /// The command `orb`, `ssh` or `docker exec` runs, and where.
@@ -1015,7 +1108,17 @@ fn elsewhere(argv: &[String]) -> Option<(String, Inner)> {
         }
         at = 2;
     }
-    while let Some(word) = argv.get(at).filter(|w| w.starts_with('-')) {
+    // `ssh` takes options after the host too.
+    let mut host = None;
+    while let Some(word) = argv.get(at) {
+        if !word.starts_with('-') {
+            if program != "ssh" || host.is_some() {
+                break;
+            }
+            host = Some(word.clone());
+            at += 1;
+            continue;
+        }
         // `-tp 22`: the last of a few can take a value, unless one before it
         // took the rest.
         let takes_next = long.contains(&word.as_str())
@@ -1036,10 +1139,7 @@ fn elsewhere(argv: &[String]) -> Option<(String, Inner)> {
     }
     let rest = argv.get(at..).unwrap_or_default();
     match program {
-        "ssh" => {
-            let (host, command) = rest.split_first()?;
-            Some((host.clone(), Inner::Script(command.join(" "))))
-        }
+        "ssh" => Some((host?, Inner::Script(rest.join(" ")))),
         "docker" | "podman" => {
             let (container, command) = rest.split_first()?;
             Some((container.clone(), Inner::Words(command.to_vec())))

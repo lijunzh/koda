@@ -1147,6 +1147,14 @@ impl Placed {
 /// the yes then belongs to: with Koda opened on a folder of repositories,
 /// each has its own. `None` too for a `cd` to a folder outside any.
 fn placed_commands(command: &str, project_root: &Path) -> Option<Placed> {
+    // A carriage return and the like are part of a word to the shell, and
+    // blank to the eye and to what trims.
+    if command
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return None;
+    }
     // `2>&1` and `2>/dev/null` write nothing.
     let command = koda_command::bash_safety::strip_redirections(command);
     let (folder, rest) = match leading_cd(&command, project_root) {
@@ -1178,8 +1186,17 @@ fn leading_cd<'a>(command: &'a str, project_root: &Path) -> Option<(std::path::P
         .iter()
         .filter_map(|sep| Some((command.find(sep)?, sep.len())))
         .min()?;
-    let head = command.get(..at)?.trim();
-    let named = head.strip_prefix("cd ")?.trim();
+    // Only what the shell takes for blank: a folder's name can end in a
+    // no-break space.
+    let blank = [' ', '\t'];
+    let head = command.get(..at)?.trim_matches(blank);
+    let named = head.strip_prefix("cd ")?.trim_matches(blank);
+    if named
+        .chars()
+        .any(|c| c.is_whitespace() && !blank.contains(&c))
+    {
+        return None;
+    }
     let (named, home) = match named.strip_prefix("~/") {
         Some(rest) => (rest, Some(std::env::var_os("HOME")?)),
         None => (named, None),
@@ -2166,6 +2183,10 @@ mod tests {
             "cd a/src/.. && git push",
             "cd plain && make",
             "cd missing && git push",
+            // The shell goes to a folder whose name ends in it.
+            "cd a\u{a0} && git push",
+            "cd a\r\ngit push",
+            "cd a\u{b} && git push",
             "cd a && cd ../b && git push",
             "cd $X && git push",
             "cd - && git push",
@@ -2516,7 +2537,7 @@ mod tests {
             (
                 "ssh myhost 'cd app && make'",
                 &["ssh", "myhost", "cd app && make"],
-                Some(vec!["ssh myhost 'cd app && make' …"]),
+                Some(vec!["ssh myhost 'cd app && make'"]),
             ),
             ("git add a && git status", commit, None),
             // It would run what comes before it.

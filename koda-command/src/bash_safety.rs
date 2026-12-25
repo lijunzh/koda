@@ -1233,9 +1233,12 @@ pub(crate) fn segment_tokens(segment: &str) -> Option<Vec<String>> {
         .trim_start_matches(['(', '{'])
         .trim();
     let mut seg = case_arm(seg).trim();
-    // An escaped `\;` ends `find -exec`; only a bare one closes a group.
+    // An escaped `\;` ends `find -exec`; only a bare one closes a group. A `}`
+    // closes one only as a word: the one in `rm {a,b}` is the name's.
     while let Some(rest) = seg.strip_suffix([')', '}', ';']) {
-        if rest.ends_with('\\') {
+        let in_word = seg.ends_with('}')
+            && !(rest.is_empty() || rest.ends_with(|c: char| c.is_whitespace() || c == ';'));
+        if rest.ends_with('\\') || in_word {
             break;
         }
         seg = rest.trim_end();
@@ -1604,7 +1607,13 @@ fn lex_with_heredocs(command: &str) -> (Vec<(usize, char, Lex)>, Vec<Heredoc>) {
             '<' if chars.get(i + 1).is_some_and(|&(_, n)| n == '<') => {
                 // Herestring `<<<`: step past all three so the trailing
                 // `<<` isn't read as a heredoc.
-                out.extend(chars[i..i + 3].iter().map(|&(b, c)| (b, c, Lex::Code)));
+                out.extend(
+                    chars
+                        .iter()
+                        .skip(i)
+                        .take(3)
+                        .map(|&(b, c)| (b, c, Lex::Code)),
+                );
                 i += 3;
                 continue;
             }

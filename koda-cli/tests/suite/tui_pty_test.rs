@@ -627,8 +627,8 @@ fn outside_bash(command: &str, prefix_rule: &[&str]) -> ResponseTemplate {
 #[tokio::test(flavor = "multi_thread")]
 async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
     let server = scripted_model(vec![
-        outside_bash("touch a.txt", &["touch"]),
-        outside_bash("touch b.txt", &["touch"]),
+        outside_bash("make a.txt", &["make"]),
+        outside_bash("make b.txt", &["make"]),
         outside_bash("mkdir build", &["mkdir"]),
         bash("rm -rf build"),
     ])
@@ -636,12 +636,13 @@ async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
 
+    std::fs::write(home.path().join("Makefile"), "%.txt:\n\ttouch $@\n").unwrap();
     tui.submit("first prompt");
     // `s` says what it covers: the prefix.
-    tui.wait_for_screen("[s] `touch …` this session");
+    tui.wait_for_screen("[s] `make …` this session");
     tui.type_text("s");
 
-    // `touch b.txt` runs unasked, so the next prompt is another prefix's.
+    // `make b.txt` runs unasked, so the next prompt is another prefix's.
     tui.wait_for_screen("Changes `build`");
     tui.wait_for_screen("[n] reject");
     assert!(home.path().join("b.txt").exists(), "{}", tui.screen());

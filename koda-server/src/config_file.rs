@@ -617,25 +617,32 @@ pub(crate) fn save_commands(
 ) -> Result<(), ErrorObject> {
     use koda_protocol::config::{ConfigEdit, MergeStrategy};
     let file = &ConfigFile::new(file.path());
-    let mut commands = load(file)?.config.sandbox.commands;
-    let kept = commands.entry(repository.to_string()).or_default();
-    for rule in rules {
-        if !kept.contains(&rule) {
-            kept.push(rule);
+    // Another write in between is taken in, not written over.
+    for last in [false, false, true] {
+        let loaded = load(file)?;
+        let mut commands = loaded.config.sandbox.commands;
+        let kept = commands.entry(repository.to_string()).or_default();
+        for rule in &rules {
+            if !kept.contains(rule) {
+                kept.push(rule.clone());
+            }
+        }
+        let written = write(
+            file,
+            ConfigBatchWriteParams {
+                edits: vec![ConfigEdit {
+                    key_path: "sandbox.commands".into(),
+                    value: json!(commands),
+                    merge_strategy: MergeStrategy::Replace,
+                }],
+                expected_version: Some(loaded.version),
+            },
+        );
+        if written.is_ok() || last {
+            return written.map(|_| ());
         }
     }
-    write(
-        file,
-        ConfigBatchWriteParams {
-            edits: vec![ConfigEdit {
-                key_path: "sandbox.commands".into(),
-                value: json!(commands),
-                merge_strategy: MergeStrategy::Replace,
-            }],
-            expected_version: None,
-        },
-    )
-    .map(|_| ())
+    Ok(())
 }
 
 fn unknown_key(key_path: &str) -> ErrorObject {

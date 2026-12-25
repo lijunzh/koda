@@ -214,7 +214,8 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # "api.github.com" = "allow"
 
 # Commands that leave the sandbox without asking, by repository: word for
-# word, or with " *" at the end every command that starts so.
+# word, or with " *" at the end every command that starts so, for the few
+# commands the manual lists under "Not being asked again".
 # [sandbox.commands]
 # "/home/you/project" = ["git commit *", "git push"]
 

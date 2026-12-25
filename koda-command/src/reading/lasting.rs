@@ -3,8 +3,12 @@
 //! The words after an allowed start are free, and some of them change what
 //! the command is: `git fetch --upload-pack=…` runs a program, `git push
 //! <address>` goes to another place, `make -C ../b` works in another folder.
-//! So for `git` only options from a list count, and for any other program a
-//! word that leads out of the folder or names a program doesn't.
+//! And some programs run whatever they are given: `timeout`, `ssh`, `find`,
+//! `docker run`. So only the commands named here can be allowed by their
+//! start: a few of `git`'s with options from a list, and the usual ones that
+//! build, test, install and open pull requests, unless a word leads out of the
+//! folder or Koda reads something in the command that its start doesn't have.
+//! Any other is allowed word for word.
 
 use super::options::Known;
 
@@ -32,7 +36,7 @@ const GIT: &[(&str, Known)] = &[
         "commit",
         Known {
             flags: "aeinoqsvz",
-            values: "CcFm",
+            values: "Ccm",
             attached: "Su",
             longs: &[
                 "all",
@@ -43,7 +47,6 @@ const GIT: &[(&str, Known)] = &[
                 "cleanup=",
                 "date=",
                 "dry-run",
-                "file=",
                 "fixup=",
                 "gpg-sign",
                 "include",
@@ -139,13 +142,47 @@ const GIT: &[(&str, Known)] = &[
     ),
 ];
 
-/// Whether a start allowed for `argv`'s program covers `argv` too, by the
-/// words after it. `is_remote` tells whether a name is one of the
+/// The other commands a start can be allowed for: a program and its
+/// subcommands, or none for a program whose every use is of one kind.
+const OTHERS: &[(&str, &[&str])] = &[
+    (
+        "cargo",
+        &[
+            "add", "bench", "build", "check", "clippy", "doc", "fetch", "fmt", "nextest", "run",
+            "test", "update",
+        ],
+    ),
+    ("npm", &["add", "ci", "i", "install", "run", "test"]),
+    ("pnpm", &["add", "i", "install", "run", "test"]),
+    ("yarn", &["add", "install", "run", "test"]),
+    ("bun", &["add", "install", "run", "test"]),
+    ("go", &["build", "get", "mod", "test", "vet"]),
+    ("swift", &["build", "package", "test"]),
+    ("uv", &["add", "lock", "sync"]),
+    ("pip", &["install"]),
+    ("pip3", &["install"]),
+    ("brew", &["install", "upgrade"]),
+    ("gh", &["issue", "pr", "release", "run", "workflow"]),
+    ("make", &[]),
+    ("just", &[]),
+    ("pytest", &[]),
+    ("tox", &[]),
+    ("xcodebuild", &[]),
+];
+
+/// Whether `start`, once allowed, covers `argv` too, by the words after it.
+/// `is_remote` tells whether a name is one of the
 /// repository's remotes: git takes any other for an address or a folder.
-pub fn stays_what_it_is(argv: &[String], is_remote: &dyn Fn(&str) -> bool) -> bool {
+pub fn covers(start: &[String], argv: &[String], is_remote: &dyn Fn(&str) -> bool) -> bool {
+    if start.is_empty() || !argv.starts_with(start) {
+        return false;
+    }
     let words: Vec<&str> = argv.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["git", sub, ..] => {
+            if start.len() < 2 {
+                return false;
+            }
             let Some((_, known)) = GIT.iter().find(|(name, _)| name == sub) else {
                 return false;
             };
@@ -163,9 +200,35 @@ pub fn stays_what_it_is(argv: &[String], is_remote: &dyn Fn(&str) -> bool) -> bo
         }
         ["git"] | [] => false,
         [program, rest @ ..] => {
-            !program.is_empty() && !rest.iter().any(|word| leads_elsewhere(program, word))
+            let listed = OTHERS.iter().any(|(name, subs)| {
+                name == program
+                    && (subs.is_empty() || start.get(1).is_some_and(|sub| subs.contains(&&**sub)))
+            });
+            // `npm run` would be every script, `gh pr` a merge too.
+            let whole = start.len() > 2
+                || !(rest.first() == Some(&"run") && *program != "cargo" || *program == "gh");
+            listed
+                && whole
+                && !rest.iter().any(|word| leads_elsewhere(program, word))
+                && reads_the_same(start, argv)
         }
     }
+}
+
+/// Whether Koda reads nothing in `argv` that `start` by itself doesn't have.
+fn reads_the_same(start: &[String], argv: &[String]) -> bool {
+    let read = |words: &[String]| {
+        let command = shlex::try_join(words.iter().map(String::as_str)).ok()?;
+        Some(super::read(&command, None))
+    };
+    let (Some(start), Some(whole)) = (read(start), read(argv)) else {
+        return false;
+    };
+    whole.unseen.len() <= start.unseen.len()
+        && whole
+            .findings
+            .iter()
+            .all(|(finding, _)| start.has(*finding))
 }
 
 /// Whether `argv` works on something other than the repository it runs in, by

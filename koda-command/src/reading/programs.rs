@@ -192,29 +192,33 @@ const PROGRAM_FOLDERS: &[&str] = &[
 struct Args<'a>(&'a [String]);
 
 impl Args<'_> {
+    /// The words before `--`: after it, `-n` is a name.
+    fn options(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().take_while(|a| *a != "--")
+    }
+
     fn at(&self, at: usize) -> &str {
         self.0.get(at).map_or("", String::as_str)
     }
 
     /// Whether one of `flags` stands there word for word.
     fn has(&self, flags: &[&str]) -> bool {
-        self.0.iter().any(|a| flags.contains(&a.as_str()))
+        self.options().any(|a| flags.contains(&a.as_str()))
     }
 
     /// Whether the short option `c` is there, alone or among others: `-rf`.
     fn short(&self, c: char) -> bool {
-        self.0
-            .iter()
+        self.options()
             .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c))
     }
 
     /// Whether the long option `full` is there, cut short or not.
     fn long(&self, full: &str) -> bool {
-        self.0.iter().any(|a| long_option_is(a, full))
+        self.options().any(|a| long_option_is(a, full))
     }
 
     fn starts(&self, start: &str) -> bool {
-        self.0.iter().any(|a| a.starts_with(start))
+        self.options().any(|a| a.starts_with(start))
     }
 
     /// The words that are no options, `--` taken into account.
@@ -364,7 +368,12 @@ fn file_program(name: &str, args: &Args<'_>) -> Option<Act> {
         "chmod" | "chown" | "chflags" => {
             Act::touches(F::ChangesFiles, args.names().into_iter().skip(1).collect())
         }
-        "cp" | "ln" | "ditto" | "install" => Act::touches(F::ChangesFiles, args.last()),
+        "cp" | "ln" | "ditto" | "install" => {
+            let parsed = parse(args.0, "t", "", &["target-directory="]);
+            let to = parsed.value(&["-t", "--target-directory"]);
+            let to = to.map_or_else(|| args.last(), |to| vec![to.to_string()]);
+            Act::touches(F::ChangesFiles, to)
+        }
         "touch" | "mkdir" | "mv" | "tee" | "truncate" => {
             Act::touches(F::ChangesFiles, args.names())
         }
@@ -442,8 +451,17 @@ pub(super) fn find_starts(args: &[String]) -> Vec<String> {
 fn sed(name: &str, args: &[String]) -> Act {
     let parsed = parse(args, "ef", "iI", &["expression=", "file="]);
     if parsed.has(&["-i", "-I", "--in-place"]) {
-        let file = parsed.operands.last().cloned();
-        return Act::touches(Finding::ChangesFiles, file.into_iter().collect());
+        // The first word is the script, unless an option gave it; on macOS
+        // `-i ''` takes a word more.
+        let given = parsed.has(&["-e", "-f", "--expression", "--file"]);
+        let mut files = parsed.operands.clone();
+        if files.first().is_some_and(String::is_empty) {
+            files.remove(0);
+        }
+        if !given && files.len() > 1 {
+            files.remove(0);
+        }
+        return Act::touches(Finding::ChangesFiles, files);
     }
     let quiet = ["-n", "-E", "-r", "-u", "-z", "-s", "-l", "-a", "-e"];
     let quiet_long = [
@@ -488,13 +506,21 @@ fn sed(name: &str, args: &[String]) -> Act {
 /// `w` writes a file and `e` runs a command, on their own or after an `s`.
 fn sed_only_prints(script: &str) -> bool {
     let mut chars = script.chars().peekable();
-    // Skip up to and with the next `end` that isn't escaped.
+    // Skip up to and with the next `end` that isn't escaped. In a bracket,
+    // `[/]`, some take it for a character and some don't.
     let skip = |chars: &mut std::iter::Peekable<std::str::Chars<'_>>, end: char| -> bool {
+        let mut bracket = false;
         while let Some(c) = chars.next() {
             if c == '\\' {
                 chars.next();
             } else if c == end {
-                return true;
+                return !bracket;
+            } else if c == '[' {
+                bracket = true;
+                chars.next_if_eq(&'^');
+                chars.next_if_eq(&']');
+            } else if c == ']' {
+                bracket = false;
             }
         }
         false
@@ -561,6 +587,16 @@ fn awk(name: &str, args: &[String]) -> Act {
 /// Whether an `awk` program only prints. Its strings are left out first; then
 /// a `>` or `|` after a `print` is a file or a command it writes to.
 fn awk_only_prints(program: &str) -> bool {
+    // In a program with a `/`, a quote can stand in a pattern and a pattern
+    // can hold a `;`, so nothing is left out and nothing taken apart.
+    if program.contains('/') {
+        return !["system", "getline", "@", "|&"]
+            .iter()
+            .any(|w| program.contains(w))
+            && program
+                .split_once("print")
+                .is_none_or(|(_, rest)| !rest.contains(['>', '|']));
+    }
     let mut code = String::with_capacity(program.len());
     let mut chars = program.chars();
     while let Some(c) = chars.next() {
@@ -624,7 +660,15 @@ fn system_program(name: &str, args: &Args<'_>) -> Option<Act> {
         "defaults" if matches!(sub, "read" | "find" | "domains") => Act::reads(),
         "defaults" => Act::does(F::Machine, [format!("defaults {sub}")]),
         "security" | "ssh-keygen" | "ssh-add" | "gpg" => Act::does(F::Credentials, [name]),
-        "sysctl" if !args.short('w') && !args.0.iter().any(|a| a.contains('=')) => Act::reads(),
+        "sysctl"
+            if args.0.iter().all(|a| {
+                !a.contains('=')
+                    && (!a.starts_with('-')
+                        || ["-a", "-b", "-e", "-h", "-n", "-N", "-x", "-A"].contains(&a.as_str()))
+            }) =>
+        {
+            Act::reads()
+        }
         "sysctl" => Act::does(F::Machine, [name]),
         "orb" | "orbctl" => match sub {
             "list" | "status" | "info" | "version" | "logs" | "doctor" => Act::reads_outside(),
@@ -640,7 +684,10 @@ fn system_program(name: &str, args: &Args<'_>) -> Option<Act> {
 fn tool_program(name: &str, args: &Args<'_>) -> Option<Act> {
     use Finding as F;
     let (sub, sub2) = (args.at(0), args.at(1));
-    let version = args.0.len() == 1 && ["--version", "-V", "-v", "version"].contains(&sub);
+    // `python3 -v` goes on to run what it is given.
+    let verbose = name.starts_with("python") || name == "lua" || name == "ruby";
+    let version =
+        args.0.len() == 1 && (["--version", "-V"].contains(&sub) || sub == "-v" && !verbose);
     let rest = || args.from(1).names();
     let project = |what: String| Act::unseen(phrase(format!("the project's own code ({what})")));
     Some(match name {
@@ -727,7 +774,7 @@ fn tool_program(name: &str, args: &Args<'_>) -> Option<Act> {
             let options = &args.0[..first.unwrap_or(args.0.len())];
             match first {
                 // `bash -n script` only checks it.
-                Some(_) if options.iter().any(|a| a == "-n") => Act::reads(),
+                Some(_) if options == ["-n"] => Act::reads(),
                 Some(at) if !Args(options).short('s') => Act::unseen(args.at(at)),
                 _ => Act::unseen(phrase("what is piped into a shell")),
             }
@@ -778,6 +825,7 @@ fn git(all: &[String]) -> Act {
         "--exec",
         "--open-files-in-pager",
         "--extcmd",
+        "--tool",
     ];
     let named = |full: &str| {
         // Cut short, as git takes it, but not to where it is another's.
@@ -841,7 +889,8 @@ fn git(all: &[String]) -> Act {
         "rm" if args.long("--cached") => changes(),
         "rm" => Act::touches(F::Deletes, names),
         "reset" if ["--hard", "--merge", "--keep"].iter().any(|o| args.long(o)) => discards(),
-        "clean" if args.short('n') || args.long("--dry-run") => Act::reads(),
+        // `-enode_modules` keeps those; it is no `-n`.
+        "clean" if parse(args.0, "e", "", &["exclude="]).has(&["-n", "--dry-run"]) => Act::reads(),
         "clean" => discards(),
         "restore" if args.long("--staged") && !args.long("--worktree") && !args.short('W') => {
             changes()
@@ -864,9 +913,53 @@ fn git(all: &[String]) -> Act {
         "prune" => discards(),
         "push" => git_push(all),
         "commit" => only(F::Commits),
-        _ => changes(),
+        _ if GIT_CHANGES.contains(&sub) => changes(),
+        // It can be an alias, which runs anything.
+        _ => Act::unseen(format!("git {sub}")),
     }
 }
+
+/// `git` commands that change a repository in a way worth no more words.
+const GIT_CHANGES: &[&str] = &[
+    "add",
+    "am",
+    "apply",
+    "archive",
+    "bisect",
+    "bundle",
+    "cherry-pick",
+    "clone",
+    "commit-tree",
+    "fetch",
+    "format-patch",
+    "gc",
+    "hash-object",
+    "init",
+    "maintenance",
+    "merge",
+    "mv",
+    "notes",
+    "pack-refs",
+    "pull",
+    "read-tree",
+    "rebase",
+    "remote",
+    "repack",
+    "reset",
+    "restore",
+    "revert",
+    "rm",
+    "sparse-checkout",
+    "stash",
+    "submodule",
+    "switch",
+    "symbolic-ref",
+    "tag",
+    "update-index",
+    "update-ref",
+    "worktree",
+    "write-tree",
+];
 
 /// What `git branch` does when it doesn't delete one.
 fn git_branch(args: &Args<'_>) -> Act {
@@ -917,7 +1010,7 @@ fn git_checkout(args: &Args<'_>) -> Act {
         .rsplit('/')
         .next()
         .is_some_and(|last| last.is_empty() || last.contains('.'));
-    if args.has(&["--", "."])
+    if args.0.iter().any(|a| a == "--" || a == ".")
         || args.short('f')
         || args.short('p')
         || args.long("--force")
@@ -1045,6 +1138,19 @@ fn gh(args: &[String]) -> Act {
             Act::does(F::Credentials, named())
         }
         ("search" | "status" | "version" | "--version" | "help" | "", _) => Act::reads(),
+        // `gh release delete-asset`, `gh repo deploy-key delete`,
+        // `gh pr close --delete-branch`, `gh repo sync --force`.
+        _ if args
+            .iter()
+            .skip(1)
+            .take(2)
+            .any(|word| word.contains("delete") || word.contains("remove"))
+            || Args(args).starts("--delete")
+            || verb == "close" && Args(args).short('d')
+            || (sub, verb) == ("repo", "sync") && Args(args).long("--force") =>
+        {
+            Act::does(F::ChangesGitHub, named())
+        }
         (
             "pr" | "issue" | "gist" | "label" | "run" | "workflow" | "repo" | "release" | "project"
             | "cache" | "ruleset" | "org",
@@ -1165,6 +1271,23 @@ fn curl(args: &[String]) -> Act {
     if parsed.has(&["-K", "--config"]) {
         return Act::unseen("curl --config");
     }
+    // These send a request somewhere else than its address says.
+    let elsewhere = [
+        "-x",
+        "--proxy",
+        "--preproxy",
+        "--connect-to",
+        "--resolve",
+        "--unix-socket",
+        "--abstract-unix-socket",
+        "--doh-url",
+    ]
+    .into_iter()
+    .find(|option| parsed.has(&[option]))
+    .or_else(|| {
+        let socks = |(name, _): &&(String, Option<String>)| name.starts_with("--socks");
+        parsed.options.iter().find(socks).map(|_| "--socks")
+    });
     let urls = parsed
         .options
         .iter()
@@ -1198,6 +1321,10 @@ fn curl(args: &[String]) -> Act {
         .collect();
     let named = parsed.has(&["-O", "--remote-name", "--remote-name-all"]);
     let method = parsed.value(&["-X", "--request"]).unwrap_or("GET");
+    let urls = match elsewhere {
+        Some(option) => vec![phrase(format!("the place {} sets", quoted(option)))],
+        None => urls,
+    };
     web(&urls, method, sends, written, named)
 }
 
@@ -1260,14 +1387,18 @@ fn web(urls: &[String], method: &str, sends: bool, written: Vec<String>, named: 
     use Finding as F;
     let mut hosts: Vec<String> = Vec::new();
     for url in urls {
-        let host = host_of(url);
+        let host = if url.starts_with(super::PHRASE) {
+            url.clone()
+        } else {
+            host_of(url)
+        };
         if !host.is_empty() && !hosts.contains(&host) {
             hosts.push(host);
         }
     }
     let method = method.to_uppercase();
     let mut act = if method == "DELETE" {
-        let at = |host: &String| phrase(format!("something at {}", quoted(host)));
+        let at = |host: &String| phrase(format!("something at {}", super::marked(host)));
         Act::does(F::Deletes, hosts.iter().map(at))
     } else if sends || !["GET", "HEAD", "OPTIONS"].contains(&method.as_str()) {
         Act::does(F::Sends, hosts)
@@ -1277,7 +1408,7 @@ fn web(urls: &[String], method: &str, sends: bool, written: Vec<String>, named: 
         Act {
             unseen: hosts
                 .iter()
-                .map(|host| phrase(format!("a download from {}", quoted(host))))
+                .map(|host| phrase(format!("a download from {}", super::marked(host))))
                 .collect(),
             ..Act::default()
         }
@@ -1327,6 +1458,31 @@ fn copies_away(name: &str, args: &[String]) -> Act {
                 "info=",
                 "out-format=",
                 "password-file=",
+                "address=",
+                "block-size=",
+                "checksum-choice=",
+                "compress-choice=",
+                "compress-level=",
+                "contimeout=",
+                "groupmap=",
+                "iconv=",
+                "log-file-format=",
+                "max-alloc=",
+                "max-delete=",
+                "modify-window=",
+                "only-write-batch=",
+                "outbuf=",
+                "protocol=",
+                "read-batch=",
+                "remote-option=",
+                "skip-compress=",
+                "sockopts=",
+                "stop-after=",
+                "stop-at=",
+                "usermap=",
+                "write-batch=",
+                "zc=",
+                "zl=",
             ],
         )
     } else {
@@ -1342,18 +1498,18 @@ fn copies_away(name: &str, args: &[String]) -> Act {
             "-e" | "--rsh" => !plain_ssh(value),
             "--rsync-path" => true,
             "-S" | "-F" | "-D" => name != "rsync",
-            "-o" => name != "rsync" && value.to_lowercase().contains("command"),
+            "-o" => name != "rsync" && !super::reader::ssh_setting_is_harmless(value),
             _ => false,
         }
     });
     let remote = |word: &String| {
-        word.starts_with("rsync://")
+        word.contains("://")
             || word
                 .split_once(':')
                 .is_some_and(|(host, _)| !host.is_empty() && !host.contains('/'))
     };
-    let host = |word: &String| match word.strip_prefix("rsync://") {
-        Some(rest) => host_of(rest),
+    let host = |word: &String| match word.split_once("://") {
+        Some((_, rest)) => host_of(rest),
         None => host_of(word.split(':').next().unwrap_or(word)),
     };
     let (sources, to) = match parsed.operands.split_last() {

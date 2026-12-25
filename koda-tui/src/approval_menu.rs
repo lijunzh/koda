@@ -55,8 +55,9 @@ impl AboutCommand {
 
     /// The rows above the keys, and above what `s` covers. Dangers come before
     /// the model's own reason, which can be long. `short` leaves that out, for
-    /// a small screen, and most of a long question.
-    pub fn rows(&self, short: bool) -> Vec<Line<'static>> {
+    /// a small screen, and most of a long question; `danger` is how many
+    /// characters of each danger are shown then.
+    pub fn rows(&self, short: bool, most_danger: usize) -> Vec<Line<'static>> {
         let dim = Style::default().fg(Color::DarkGray);
         let mut rows = vec![Line::from(Span::styled(
             format!(
@@ -72,7 +73,7 @@ impl AboutCommand {
         ))];
         let line = |(tone, text): &(CommandReadingTone, String)| match tone {
             CommandReadingTone::Warning => Line::from(Span::styled(
-                format!("  \u{26a0} {text}"),
+                format!("  \u{26a0} {}", cut(text, most_danger)),
                 Style::default().fg(Color::Red),
             )),
             CommandReadingTone::Plain => {
@@ -91,6 +92,14 @@ impl AboutCommand {
         }
         rows.extend(self.lines.iter().filter(|l| !danger(l)).map(line));
         rows
+    }
+
+    /// How many dangers it has.
+    pub fn dangers(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|(tone, _)| *tone == CommandReadingTone::Warning)
+            .count()
     }
 
     /// The command, for the conversation, once.

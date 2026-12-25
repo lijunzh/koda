@@ -87,13 +87,15 @@ marked answer; where Koda found something that can do harm, none is marked.
 
 - **A command outside the sandbox,** as the prompt shows it. A yes to `git commit …`
   covers every later `git commit`, whatever its message says in quotes; one without `…`
-  covers only that exact command. A prefix that would cover any program (`bash`, `sudo`,
-  `git` alone) isn't offered.
-- **What `…` leaves out.** `git add`, `commit`, `fetch`, `pull` and `push` ask again with an
-  option Koda doesn't know to be harmless, or with an address instead of one of the
-  repository's remotes. No other `git` command is allowed by its start. Any other program
-  asks again when a word leads out of the folder (`..`, a path from `/`), to an address or
-  another repository, or to settings of its own (`--config`).
+  covers only that exact command.
+- **Few commands get a `…`:** `git add`, `commit`, `fetch`, `pull` and `push`, `gh` for pull
+  requests, issues and runs, and the usual ones that build, test and install (`cargo`,
+  `npm`, `go`, `make`, `pip` and the like). Any other is allowed word for word, since its
+  other words can make it do anything.
+- **What `…` leaves out.** Those `git` commands ask again with an option Koda doesn't know to
+  be harmless, or with an address instead of one of the repository's remotes. The others ask
+  again when a word leads out of the folder (`..`, a path from `/`), to an address or another
+  repository, or to settings of its own (`--config`).
 - **Commands joined** by `&&`, `||`, `;`, `|` or a line break, outside the sandbox: each
   command in it, up to five. The prompt lists them, but for a `head`, `tail` or `sort` that
   only shortens what the others print. A later joined command runs without asking when each

@@ -34,6 +34,14 @@ fn quoted(name: &str) -> String {
     format!("`{}`", name.replace('`', "'"))
 }
 
+/// `name` in a sentence: as code, or as the words it is.
+fn marked(name: &str) -> String {
+    match name.strip_prefix(PHRASE) {
+        Some(words) => words.to_string(),
+        None => quoted(name),
+    }
+}
+
 /// How many names one line lists before it counts the rest.
 const MAX_NAMED: usize = 4;
 
@@ -328,10 +336,6 @@ fn listed_up_to(names: &[String], most: usize) -> String {
         let (name, place) = match name.split_once(IN_PLACE) {
             Some((name, place)) => (name, Some(place)),
             None => (name.as_str(), None),
-        };
-        let marked = |name: &str| match name.strip_prefix(PHRASE) {
-            Some(words) => words.to_string(),
-            None => quoted(name),
         };
         match place {
             Some(place) => format!("{} in {}", marked(name), marked(place)),

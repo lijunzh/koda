@@ -50,11 +50,9 @@ pub(crate) fn rule(words: &[String], any: bool) -> Option<String> {
 /// Whether every command that starts with `start`, allowed for `repository`,
 /// covers `argv`: not when its other words make it something else.
 pub(crate) fn start_covers(start: &[String], argv: &[String], repository: Option<&Path>) -> bool {
-    !start.is_empty()
-        && argv.starts_with(start)
-        && koda_command::reading::lasting::stays_what_it_is(argv, &|name| {
-            repository.is_some_and(|at| has_remote(at, name))
-        })
+    koda_command::reading::lasting::covers(start, argv, &|name| {
+        repository.is_some_and(|at| has_remote(at, name))
+    })
 }
 
 /// Whether `repository`'s own settings have a remote called `name`. Read from

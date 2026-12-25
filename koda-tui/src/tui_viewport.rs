@@ -595,9 +595,11 @@ fn approval_rows(menu: &MenuContent, width: u16, most: u16) -> Vec<Line<'static>
     else {
         return Vec::new();
     };
-    let request =
-        |short| approval_request_lines(tool_name, detail, about.as_ref(), agent.as_deref(), short);
-    let mut lines = request(false);
+    let request = |short, most_danger| {
+        let limits = (short, most_danger);
+        approval_request_lines(tool_name, detail, about.as_ref(), agent.as_deref(), limits)
+    };
+    let mut lines = request(false, usize::MAX);
     let mut keys: Vec<Line<'static>> = session_commands
         .iter()
         .map(|command| {
@@ -616,10 +618,22 @@ fn approval_rows(menu: &MenuContent, width: u16, most: u16) -> Vec<Line<'static>
         *background,
     ));
     let room = usize::from(most).saturating_sub(wrapped_height(&keys, width));
-    if about.is_some() && wrapped_height(&lines, width) > room {
-        lines = request(true);
-        while lines.len() > 1 && wrapped_height(&lines, width) + 1 > room {
+    if let Some(about) = about
+        && wrapped_height(&lines, width) > room
+    {
+        // Each danger keeps its place: a long one is cut, and never left out.
+        let first = lines.len() - about.rows(false, usize::MAX).len();
+        let keep = first + 1 + about.dangers();
+        let mut most_danger = 2_000;
+        lines = request(true, most_danger);
+        while lines.len() > keep && wrapped_height(&lines, width) + 1 > room {
             lines.pop();
+        }
+        while most_danger > 40 && wrapped_height(&lines, width) + 1 > room {
+            most_danger = most_danger * 3 / 4;
+            let kept = lines.len();
+            lines = request(true, most_danger);
+            lines.truncate(kept);
         }
         lines.push(Line::from(Span::styled(
             "  \u{2026} [c] shows the whole command",
@@ -637,14 +651,14 @@ fn approval_request_lines(
     detail: &str,
     about: Option<&crate::approval_menu::AboutCommand>,
     agent: Option<&str>,
-    short: bool,
+    (short, most_danger): (bool, usize),
 ) -> Vec<Line<'static>> {
     // A request to leave the sandbox gets the warning and the
     // model's reason on lines of their own, so neither is cut off
     // behind a long command.
     let outside = outside_sandbox_request(detail);
     let mut lines = match (about, outside) {
-        (Some(about), _) => about.rows(short),
+        (Some(about), _) => about.rows(short, most_danger),
         (None, Some((command, reason))) => vec![
             Line::from(vec![
                 Span::styled("  ", Style::default()),
@@ -1846,6 +1860,28 @@ mod approval_tests {
         }
         assert_eq!(about.print().len(), 2);
         assert!(about.print().is_empty(), "once");
+
+        // A delete of many long names is cut, not left out.
+        let reading = params.reading.as_mut().expect("a reading");
+        let short = reading.lines[0].text.clone();
+        let names: Vec<String> = (0..30)
+            .map(|n| format!("`/a/long/folder/name/{n}`"))
+            .collect();
+        reading.lines[0].text = format!("Deletes {}", names.join(", "));
+        let long = menu(crate::approval_menu::AboutCommand::of(&params));
+        let rows = approval_rows(&long, 80, 24 - AROUND_APPROVAL);
+        assert!(wrapped_height(&rows, 80) <= usize::from(24 - AROUND_APPROVAL));
+        let text: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        assert!(
+            text.iter()
+                .any(|row| row.contains("Deletes `/a/long/folder/name/0`")),
+            "{text:?}"
+        );
+        assert!(
+            text.last().is_some_and(|row| row.contains("[y] delete")),
+            "{text:?}"
+        );
+        params.reading.as_mut().expect("a reading").lines[0].text = short;
 
         // However long the model's words are, the danger and the keys show.
         params.question = Some("Remove it? ".repeat(100));
