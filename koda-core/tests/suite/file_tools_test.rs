@@ -130,3 +130,32 @@ async fn test_edit_replace_all_single_occurrence_no_count_label() {
     // Single occurrence: no "(N occurrences replaced)" label needed
     assert!(!result.contains("occurrences replaced"), "{result}");
 }
+
+/// #2193: Read refuses another tool's `offset`/`limit` names (Read would
+/// otherwise ignore them and return lines from the start of the file).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_refuses_offset_and_limit() {
+    use koda_core::tools::validate::validate_tool_call;
+    let root = std::path::Path::new(".");
+    let refused = json!({"file_path": "src/countries.rs", "offset": 2016, "limit": 115});
+    let err = validate_tool_call("Read", &refused, root, None, None, None)
+        .await
+        .unwrap_or_default();
+    assert!(
+        err.contains("start_line") && err.contains("num_lines"),
+        "got: {err:?}"
+    );
+    // Read's own forms, alone or with `path`, still pass.
+    for ok in [
+        json!({"file_path": "a.rs", "start_line": 2016, "num_lines": 115}),
+        json!({"path": "a.rs", "start_line": 2016}),
+        json!({"file_path": "a.rs", "num_lines": 3}),
+    ] {
+        assert!(
+            validate_tool_call("Read", &ok, root, None, None, None)
+                .await
+                .is_none(),
+            "{ok}"
+        );
+    }
+}

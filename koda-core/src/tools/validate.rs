@@ -10,6 +10,7 @@
 //! - **Edit**: file exists, `old_str` is found, `old_str` is unique
 //!   (unless `replace_all: true`), `new_str` does not contain omission
 //!   placeholders (e.g. `// rest of code ...`)
+//! - **Read**: `offset` and `limit` (other tools' names) are refused
 //! - **Bash**: command is non-empty
 //!
 //! Validation errors are returned as tool results (not panics), so the
@@ -84,8 +85,25 @@ async fn validate_tool_call_in(
         "Edit" => validate_edit(args, scope, read_cache, last_writer, last_bash).await,
         "Write" => validate_write(args, scope, read_cache).await,
         "Bash" => validate_bash(args),
+        "Read" => validate_read(args),
         _ => None,
     }
+}
+
+/// Read: refuse another tool's parameter names (`offset`, `limit`). Read
+/// ignores unknown keys, so the call would silently return lines from the
+/// start of the file instead of the lines the model asked for (#2193).
+fn validate_read(args: &serde_json::Value) -> Option<String> {
+    for wrong in ["offset", "limit"] {
+        if args.get(wrong).is_some() {
+            return Some(format!(
+                "Unknown argument '{wrong}' for Read. Read takes 'file_path', \
+                 'start_line' (the first line to show, 1-based) and 'num_lines' \
+                 (how many lines to show)."
+            ));
+        }
+    }
+    None
 }
 
 /// DRY wrapper: pull the three caches from a `ToolRegistry` and run
