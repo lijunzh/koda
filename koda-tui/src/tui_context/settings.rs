@@ -279,9 +279,24 @@ impl TuiContext {
         let usual = self.providers.find(&self.settings.model_provider);
         match usual.is_some_and(|p| p.base_url == self.settings.base_url) {
             true => String::new(),
-            false => format!(" at {}", self.settings.base_url),
+            false => format!(" at {}", without_login(&self.settings.base_url)),
         }
     }
+}
+
+/// `address` as a message may show it: without a user name, a password or a
+/// query, which can hold a key.
+fn without_login(address: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(address) else {
+        return address.to_string();
+    };
+    if url.username().is_empty() && url.password().is_none() && url.query().is_none() {
+        return address.to_string();
+    }
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.to_string()
 }
 
 /// What the command line named for a new session (`--provider`,
@@ -445,4 +460,28 @@ pub(crate) async fn set_web_search_key(
         .await
         .map(|_| ())
         .map_err(host_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_login;
+
+    #[test]
+    fn a_shown_address_has_no_login() {
+        for (address, shown) in [
+            ("http://localhost:9944/v1", "http://localhost:9944/v1"),
+            ("http://localhost:9944", "http://localhost:9944"),
+            (
+                "https://me:secret@proxy.example/v1",
+                "https://proxy.example/v1",
+            ),
+            ("https://token@proxy.example/v1", "https://proxy.example/v1"),
+            (
+                "https://proxy.example/v1?key=secret",
+                "https://proxy.example/v1",
+            ),
+        ] {
+            assert_eq!(without_login(address), shown);
+        }
+    }
 }

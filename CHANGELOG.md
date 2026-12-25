@@ -9,8 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **`Read` refuses `offset` and `limit` from Claude models too.** 0.9.7 checked for them only once a reply was complete, and a Claude model's reads mostly run before that: the model still got the file from its first line.
-- **`/provider` says which address it uses when that isn't the provider's usual one.** Since 0.9.7 it goes to the address you saved. To go back to the usual one of a provider that takes a key, give it: `/provider https://api.openai.com/v1`.
-- **A server that doesn't list its models no longer holds up a session's start.** Since 0.9.7 Koda asks every OpenAI-compatible server for its list as a session opens, to learn a context window, and waited for it as long as for a reply. It now waits five seconds.
+- **`/provider` says which address it uses when that isn't the provider's usual one.** Since 0.9.7 it goes to the address you saved. To go back to the usual one, remove its `base_url` from `config.toml`, or for OpenAI type `/provider https://api.openai.com/v1`.
+- **A server that is slow to list its models no longer holds up a session's start.** Since 0.9.7 Koda asks every OpenAI-compatible server for its list as a session opens, to learn a context window, and waited for it as long as for a reply. It now waits five seconds.
 - **A chat model with `embedded` in its name is offered again.** 0.9.7 took it for an embedding model.
 
 ## [0.9.7] - 2026-12-24
