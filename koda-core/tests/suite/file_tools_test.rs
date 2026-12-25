@@ -2,10 +2,13 @@
 //!
 //! Tests path safety, file CRUD, and directory listing.
 
+use koda_core::engine::EngineEvent;
+use koda_core::providers::ToolCall;
 use koda_core::tools::FileReadCache;
 use koda_core::tools::file_tools;
 use koda_core::tools::safe_resolve_path;
 use koda_sandbox::fs::LocalFileSystem;
+use koda_test_utils::{Env, MockProvider, MockResponse};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -131,31 +134,65 @@ async fn test_edit_replace_all_single_occurrence_no_count_label() {
     assert!(!result.contains("occurrences replaced"), "{result}");
 }
 
-/// #2193: Read refuses another tool's `offset`/`limit` names (Read would
-/// otherwise ignore them and return lines from the start of the file).
+/// #2193: `Read` refuses another tool's `offset` and `limit`, and the model
+/// reads which names it takes. It ignored them and returned the file from its
+/// first line. Anthropic's calls run while the reply streams, past the check
+/// that the others get.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_refuses_offset_and_limit() {
-    use koda_core::tools::validate::validate_tool_call;
-    let root = std::path::Path::new(".");
-    let refused = json!({"file_path": "src/countries.rs", "offset": 2016, "limit": 115});
-    let err = validate_tool_call("Read", &refused, root, None, None, None)
-        .await
-        .unwrap_or_default();
-    assert!(
-        err.contains("start_line") && err.contains("num_lines"),
-        "got: {err:?}"
-    );
-    // Read's own forms, alone or with `path`, still pass.
-    for ok in [
-        json!({"file_path": "a.rs", "start_line": 2016, "num_lines": 115}),
-        json!({"path": "a.rs", "start_line": 2016}),
-        json!({"file_path": "a.rs", "num_lines": 3}),
-    ] {
-        assert!(
-            validate_tool_call("Read", &ok, root, None, None, None)
-                .await
-                .is_none(),
-            "{ok}"
-        );
+    let cases = [
+        (json!({"file_path": "a.txt", "offset": 2}), Err("offset")),
+        (json!({"file_path": "a.txt", "limit": 1}), Err("limit")),
+        (
+            json!({"file_path": "a.txt", "start_line": 2, "num_lines": 1}),
+            Ok("     2\ttwo"),
+        ),
+        (
+            json!({"path": "a.txt", "start_line": 3}),
+            Ok("     3\tthree"),
+        ),
+        (
+            json!({"file_path": "a.txt", "num_lines": 1}),
+            Ok("     1\tone"),
+        ),
+        // No value: as if it weren't there.
+        (
+            json!({"file_path": "a.txt", "start_line": 3, "limit": null}),
+            Ok("     3\tthree"),
+        ),
+    ];
+    let routes: [fn(Vec<ToolCall>) -> MockResponse; 2] =
+        [MockResponse::ToolCalls, MockResponse::ToolCallsEager];
+    for reply in routes {
+        for (args, expected) in &cases {
+            let env = Env::new().await;
+            std::fs::write(env.root.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+            env.insert_user_message("go").await;
+            let read = ToolCall {
+                id: "read".into(),
+                function_name: "Read".into(),
+                arguments: args.to_string(),
+                thought_signature: None,
+            };
+            let provider =
+                MockProvider::new(vec![reply(vec![read]), MockResponse::Text("Done.".into())]);
+            let events = env.run_inference(&provider).await;
+            let output = events
+                .iter()
+                .find_map(|event| match event {
+                    EngineEvent::ToolCallResult { output, .. } => Some(output.as_str()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no result for {args}: {events:?}"));
+            match expected {
+                Ok(start) => assert!(output.starts_with(start), "{args}: {output}"),
+                Err(wrong) => {
+                    let why = format!("Unknown argument '{wrong}' for Read");
+                    assert!(output.contains(&why), "{args}: {output}");
+                    assert!(output.contains("start_line"), "{args}: {output}");
+                    assert!(output.contains("num_lines"), "{args}: {output}");
+                }
+            }
+        }
     }
 }
