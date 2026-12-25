@@ -130,9 +130,12 @@ function set(sessionId: string, tasks: Tasks) {
 /** The list now has `running`: the tasks that left it finished, ending as `endings` say. */
 export function update(sessionId: string, running: Task[], endings: ReadonlyMap<string, FinishedTask['ending']>, now = Date.now()) {
   const before = bySession.get(sessionId) ?? NONE;
-  const rows = new Set(running.map(rowKey));
+  // An agent that goes on with a new prompt starts again under its id, and
+  // hasn't ended; a process's id with another start is another process.
+  const same = (t: Task) => (t.kind === 'agent' ? t.id : rowKey(t));
+  const still = new Set(running.map(same));
   const ended = before.running
-    .filter((t) => !t.blocking && !rows.has(rowKey(t)))
+    .filter((t) => !t.blocking && !still.has(same(t)))
     .map((t): FinishedTask => ({ ...t, endedAt: now, ending: endings.get(t.id) ?? { kind: 'done' } }));
   const blocking = before.running.filter((t) => t.blocking);
   set(sessionId, { running: [...blocking, ...running], finished: [...ended, ...before.finished] });
@@ -461,7 +464,7 @@ const READ_AGAIN_MS = 1000;
  * The end of what a command printed (`session/backgroundTerminals/read`):
  * read again each second while it runs, and twice once it has ended, a
  * second apart, for the last of it. Only the rows that are open are read,
- * and while the command runs only when the pane is in view.
+ * and only while the pane is in view: what came meanwhile is read then.
  */
 function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task: Task; tasks: Tasks; live: boolean }) {
   const { id } = task;
@@ -478,9 +481,13 @@ function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task:
     let timer: ReturnType<typeof setTimeout> | undefined;
     let gone = false;
     const next = async (again: boolean) => {
-      // Behind another pane, or in the hidden panel, nobody sees it.
-      const seen = !live || whole.current?.offsetParent != null;
-      if (seen) try {
+      // Behind another pane, or in the hidden panel, it can't be seen, nor
+      // scrolled: it is read once it shows.
+      if (whole.current?.offsetParent == null) {
+        timer = setTimeout(() => void next(again), READ_AGAIN_MS);
+        return;
+      }
+      try {
         const answer = await call('session/backgroundTerminals/read', { sessionId, processId: id });
         if (gone) return;
         // New text would clear a selection, and once the start is left out
@@ -505,18 +512,9 @@ function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task:
 
   // Kept there as more comes, and as its row moves in the list, which
   // scrolls it back to its start.
-  const settle = () => {
+  useLayoutEffect(() => {
     if (box.current) box.current.scrollTop = atEnd.current ? box.current.scrollHeight : top.current;
-  };
-  useLayoutEffect(settle, [read, tasks]);
-  // And as its pane shows again: hidden, it has no size and can't be scrolled.
-  const printed = Boolean(read?.output);
-  useEffect(() => {
-    if (!box.current) return;
-    const watch = new ResizeObserver(settle);
-    watch.observe(box.current);
-    return () => watch.disconnect();
-  }, [printed]);
+  }, [read, tasks]);
   return (
     <div ref={whole} data-testid="task-output">
       <p className="task-label">

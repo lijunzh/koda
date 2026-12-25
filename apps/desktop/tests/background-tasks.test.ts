@@ -127,6 +127,15 @@ describe('background tasks', () => {
     expect(endLabel(tasksOf(s).finished[0])).toBe('1m 0s');
   });
 
+  it('keeps an agent that goes on with a new prompt as one running task', () => {
+    const s = 'session-resumed';
+    const agent = (startedAt: number): Task => ({ ...task('a1', startedAt), kind: 'agent' });
+    update(s, [agent(5)], new Map(), 10);
+    update(s, [agent(900)], new Map(), 1000);
+    expect(tasksOf(s).running.map((t) => t.startedAt)).toEqual([900]);
+    expect(tasksOf(s).finished).toEqual([]);
+  });
+
   it('says why there is no output to show', () => {
     const none = { output: '', truncated: false };
     expect(outputNote(null, false, true)).toBe('Reading…');

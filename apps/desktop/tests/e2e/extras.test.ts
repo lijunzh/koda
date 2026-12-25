@@ -45,9 +45,10 @@ describe.skipIf(!koda)('session extras', () => {
     const page = await session(
       [
         { tool: 'Bash', args: { command: `${lines}; until [ -e go ]; do sleep 0.1; done`, description: 'Build it', background: true } },
-        { tool: 'Bash', args: { command: 'sleep 120', description: 'Serve it', background: true } },
+        { tool: 'Bash', args: { command: `echo serving; until [ -e stop ]; do sleep 0.1; done; ${lines}`, description: 'Serve it', background: true } },
         { text: 'Started both.' },
         { text: 'It is built.' },
+        { text: 'It has stopped.' },
       ],
       (folder) => (project = folder),
     );
@@ -76,13 +77,18 @@ describe.skipIf(!koda)('session extras', () => {
     await pane.getByText('Finished 1').waitFor({ timeout: 30_000 });
     expect(await top()).toBe(700);
 
-    // At its end while another pane is in front, it is there when it shows again.
-    await output.evaluate((el) => el.scrollTo(0, el.scrollHeight));
-    const end = await top();
-    const side = page.getByTestId('side-panel');
-    await side.getByRole('button', { name: 'Hide side panel' }).click();
+    // What another prints as it ends with the panel hidden is there when it
+    // shows again, at its end.
+    const served = pane.getByTestId('background-task').filter({ hasText: 'Serve it' });
+    await served.getByRole('button', { name: /^Serve it/ }).click();
+    await served.getByText('serving').waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'Hide side panel' }).click();
+    writeFileSync(path.join(project, 'stop'), '');
+    await background.getByRole('button', { name: '2 finished' }).waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: 'Side panel', exact: true }).click();
-    await expect.poll(top, { timeout: 30_000 }).toBe(end);
+    await served.getByText('line 200').waitFor({ timeout: 30_000 });
+    const belowIt = () => served.getByRole('region', { name: 'Output' }).evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await expect.poll(belowIt, { timeout: 30_000 }).toBeLessThan(2);
   });
 
   it('lists a background command by name, shows its output as it comes, and stops it', async () => {
