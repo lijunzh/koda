@@ -5151,7 +5151,7 @@
           "description": "Who answers the session's requests. Without one, the client does."
         },
         "baseUrl": {
-          "description": "The provider's endpoint. Without one, the session's own. For a\nprovider with a key, only that or the provider's own host: a fork that\nnames the provider can go elsewhere.",
+          "description": "The provider's endpoint. Without one, the session's own. Another\nserver than that needs `modelProvider` with it when the session's\nprovider has a key and the address isn't that provider's.",
           "type": [
             "string",
             "null"
@@ -5180,7 +5180,7 @@
           ]
         },
         "modelProvider": {
-          "description": "Ignored: a session keeps the provider it was started with, as\nCodex's `thread/resume` does. Taken for Codex's shape.",
+          "description": "The provider, by id. Without one, the session's own, which Koda's\nclients keep to, as Codex's `thread/resume` does.",
           "type": [
             "string",
             "null"

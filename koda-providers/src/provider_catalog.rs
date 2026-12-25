@@ -363,6 +363,13 @@ impl ProviderType {
     }
 }
 
+/// Whether two addresses are one server: the same scheme, host and port,
+/// however written, whatever the path.
+pub fn same_server(a: &str, b: &str) -> bool {
+    let origin = |url: &str| reqwest::Url::parse(url.trim()).map(|u| u.origin()).ok();
+    a == b || origin(a).is_some_and(|a| Some(a) == origin(b))
+}
+
 /// Host names that stay on the user's own network: mDNS (`.local`), the
 /// loopback names, the home-network names (`.lan`, RFC 8375's
 /// `.home.arpa`) and Tailscale's (`.ts.net`).

@@ -132,22 +132,25 @@ async fn learn_levels(model: &str, ptype: ProviderType) {
 
 /// Refuse to take a stored session of `provider` from the address it ran on,
 /// `stored`, to `url`, when that would send the provider's key to a host that
-/// isn't its own: nobody named the provider for that address.
+/// isn't its own: nobody named the provider for that address. Another path on
+/// the server it ran on is no other address.
 pub(crate) fn check_moved(
-    session: &str,
     provider: &str,
     stored: Option<&str>,
     url: &str,
 ) -> Result<(), ErrorObject> {
     let keeps_key_home = ProviderType::from_name(provider)
         .is_none_or(|p| !p.requires_api_key() || p == ProviderType::from_url(url));
-    if keeps_key_home || stored == Some(url) {
+    let same_server =
+        stored.is_some_and(|stored| koda_core::provider_catalog::same_server(stored, url));
+    if keeps_key_home || same_server {
         return Ok(());
     }
     Err(invalid(format!(
-        "session {session} runs on {provider}, and this address isn't known as {provider}'s. To \
-         send your {provider} key there, go on in a copy that names both: koda fork {session} \
-         --provider {provider} --base-url <address>"
+        "this session runs on {provider}, and this address isn't known as {provider}'s. To send \
+         your {provider} key there, go on in a copy that names both: koda fork <id> --provider \
+         {provider} --base-url <address>. For a server of your own, name its kind instead, such \
+         as --provider llama-cpp, and the model"
     )))
 }
 
@@ -762,12 +765,15 @@ mod tests {
 
         for (provider, url, refused) in [
             ("openai", "http://other.invalid/v1", true),
+            ("openai", "http://gateway.invalid:8443/v1", true),
+            ("openai", "https://gateway.invalid/v1", true),
             // Where it ran, the provider's own, or a server without a key.
             ("openai", gateway, false),
+            ("openai", "http://gateway.invalid:80/v1/", false),
             ("openai", "https://api.openai.com/v1", false),
             ("llama-cpp", "http://other.invalid/v1", false),
         ] {
-            let got = check_moved("abc", provider, Some(gateway), url);
+            let got = check_moved(provider, Some(gateway), url);
             assert_eq!(got.is_err(), refused, "{provider} {url}: {got:?}");
         }
     }

@@ -280,13 +280,13 @@ pub struct SessionResumeParams {
     /// Who answers the session's requests. Without one, the client does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_policy: Option<ApprovalPolicy>,
-    /// Ignored: a session keeps the provider it was started with, as
-    /// Codex's `thread/resume` does. Taken for Codex's shape.
+    /// The provider, by id. Without one, the session's own, which Koda's
+    /// clients keep to, as Codex's `thread/resume` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The provider's endpoint. Without one, the session's own. For a
-    /// provider with a key, only that or the provider's own host: a fork that
-    /// names the provider can go elsewhere.
+    /// The provider's endpoint. Without one, the session's own. Another
+    /// server than that needs `modelProvider` with it when the session's
+    /// provider has a key and the address isn't that provider's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// The model: an id, or an alias. Without one, the session's own

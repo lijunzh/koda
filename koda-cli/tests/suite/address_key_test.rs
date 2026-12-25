@@ -27,6 +27,9 @@ async fn exec(server: &FakeLlmServer, home: &Path, args: &[&str]) -> (bool, Stri
             .env("XDG_CONFIG_HOME", home)
             .env("HTTP_PROXY", proxy)
             .env("http_proxy", proxy)
+            // Anthropic's model list is asked for at start: not for real.
+            .env("HTTPS_PROXY", proxy)
+            .env("https_proxy", proxy)
             .env_remove("NO_PROXY")
             .env_remove("no_proxy")
             .env_remove("KODA_API_KEY")
@@ -61,7 +64,7 @@ async fn keys(server: &FakeLlmServer, seen: &mut usize) -> (Vec<String>, usize) 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_address_gets_no_key_unless_its_provider_is_named() {
-    let server = model(vec![text("ok"); 3]).await;
+    let server = model(vec![text("ok"); 4]).await;
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     let mut seen = 0;
@@ -80,10 +83,15 @@ async fn an_unknown_address_gets_no_key_unless_its_provider_is_named() {
     assert!(keys(&server, &mut seen).await.0.is_empty());
 
     let mut args = vec!["hi", "--model", "stub", "--base-url", GATEWAY];
-    args.extend(["--provider", "openai"]);
+    args.extend(["--provider", "openai", "--json"]);
     let (ok, said) = exec(&server, home, &args).await;
     assert!(ok, "{said}");
     assert_eq!(keys(&server, &mut seen).await.0, ["Bearer made-up-openai"]);
+    let id = said
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|line| Some(line["params"]["session"]["id"].as_str()?.to_string()))
+        .expect("no session in the output");
 
     // That session goes on where it ran, not at another address.
     let other = "http://other.invalid/v1";
@@ -94,6 +102,22 @@ async fn an_unknown_address_gets_no_key_unless_its_provider_is_named() {
     let (ok, said) = exec(&server, home, &["resume", "--last", "hi"]).await;
     assert!(ok, "{said}");
     assert_eq!(keys(&server, &mut seen).await.0, ["Bearer made-up-openai"]);
+
+    // Nor does a copy of it, unless the provider is named; the model stays.
+    let mut args = vec!["fork", &id, "hi", "--base-url", other];
+    let (ok, said) = exec(&server, home, &args).await;
+    assert!(!ok && said.contains("--provider openai"), "{said}");
+    assert!(keys(&server, &mut seen).await.0.is_empty());
+    args.extend(["--provider", "openai"]);
+    let (ok, said) = exec(&server, home, &args).await;
+    assert!(ok, "{said}");
+    assert_eq!(keys(&server, &mut seen).await.0, ["Bearer made-up-openai"]);
+    let requests = server.received_requests().await;
+    let last = requests
+        .iter()
+        .rfind(|r| r.method.as_str() == "POST" && r.url.path().ends_with("/chat/completions"));
+    let body = String::from_utf8_lossy(&last.unwrap().body).to_string();
+    assert!(body.contains(r#""model":"stub""#), "{body}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
