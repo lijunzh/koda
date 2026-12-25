@@ -1784,7 +1784,8 @@ fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
     let output = [&captured.stdout_lines[..], &captured.stderr_lines[..]]
         .concat()
         .join("\n");
-    if exit_code != 0 && output.lines().any(|line| line.starts_with("bwrap: Can't ")) {
+    // All it said, so that it isn't a command that ran and quotes the words.
+    if exit_code == 1 && output.starts_with("bwrap: Can't ") && output.lines().count() == 1 {
         captured.stderr_lines.push(NOT_STARTED_HINT.to_string());
         return;
     }
@@ -3423,6 +3424,7 @@ mod tests {
             (1, git, true, &[OUTSIDE_SANDBOX_HINT, GIT_READ_ONLY_HINT]),
             (4, busy, true, &[OUTSIDE_SANDBOX_HINT, GIT_READ_ONLY_HINT]),
             (1, gone, true, &[NOT_STARTED_HINT]),
+            (1, &format!("running\n{gone}"), true, &[]),
             (0, find, true, &[]),
             (101, "error[E0308]: mismatched types", true, &[]),
         ] {
