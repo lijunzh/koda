@@ -12,7 +12,7 @@ import { EditorView } from '@codemirror/view';
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { setMarks } from './CodeEditor';
-import { added, type Comment, editComment, fileQuote, followComments, locate, removeComment, type Selected, spotIn, startComment, whereOf } from './comments';
+import { added, type Comment, editComment, type FileLines, fileQuote, followAll, locate, removeComment, startComment, whereOf, type Words } from './comments';
 import { sendComments, useDraft } from './drafts';
 import { CloseIcon } from './Icons';
 
@@ -169,7 +169,7 @@ export function CommentChips({ box, onFile }: { box: string; onFile?(): void }) 
             title="Edit this comment"
             onClick={() => {
               edit((d) => editComment(d, c.id));
-              if (c.path) onFile?.();
+              if ('path' in c) onFile?.();
             }}
           >
             <span>{c.note}</span>
@@ -202,7 +202,7 @@ function textNodes(root: Node): Text[] {
 }
 
 /** The words selected under `root`, when they are all in one reply. */
-function selectedIn(root: HTMLElement): Selected | null {
+function selectedIn(root: HTMLElement): Words | null {
   const selection = root.ownerDocument.getSelection();
   if (!selection?.rangeCount || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0);
@@ -234,12 +234,12 @@ function selectedIn(root: HTMLElement): Selected | null {
     if (node === last.node) end = text.length + last.at;
     text += node.data;
   }
-  return { item: reply.dataset.commentOn!, ...spotIn(text, start, end), quote };
+  return { item: reply.dataset.commentOn!, start, end, anchor: text.slice(start, end), quote };
 }
 
 /** Where `on`'s words are in the conversation now; null when it doesn't show them. */
-function rangeOf(root: HTMLElement, on: Selected): Range | null {
-  const reply = on.item && root.querySelector<HTMLElement>(`[data-comment-on="${CSS.escape(on.item)}"]`);
+function rangeOf(root: HTMLElement, on: Words): Range | null {
+  const reply = root.querySelector<HTMLElement>(`[data-comment-on="${CSS.escape(on.item)}"]`);
   if (!reply) return null;
   const nodes = textNodes(reply);
   const at = locate(nodes.map((n) => n.data).join(''), on);
@@ -287,9 +287,9 @@ interface ReplyProps {
 /** Commenting on the replies of a conversation. */
 export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
   const [draft, edit] = useDraft(box);
-  const [selected, setSelected] = useState<Selected | null>(null);
+  const [selected, setSelected] = useState<Words | null>(null);
   const [, redraw] = useState(0);
-  const open = draft.commenting?.item ? draft.commenting : null;
+  const open = draft.commenting && 'item' in draft.commenting ? draft.commenting : null;
   const self = useRef({});
 
   useEffect(() => {
@@ -336,7 +336,7 @@ export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
   useLayoutEffect(() => {
     const root = scroller.current;
     if (!root) return;
-    const find = (cs: Comment[]) => cs.flatMap((c) => rangeOf(root, c) ?? []);
+    const find = (cs: Comment[]) => cs.flatMap((c) => ('item' in c && rangeOf(root, c)) || []);
     mark(self.current, { waiting: find(draft.comments.filter((c) => c.id !== open?.id)), open: open ? find([open]) : [] });
     // What is written in the box moves no words.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -364,7 +364,7 @@ export function ReplyComments({ scroller, version, box, onJump }: ReplyProps) {
   const doc = scroller.current?.ownerDocument;
   const root = scroller.current;
   if (!doc || !root) return null;
-  const place = (on: Selected) => () => {
+  const place = (on: Words) => () => {
     const pane = root.getBoundingClientRect();
     const rects = [...(rangeOf(root, on)?.getClientRects() ?? [])].filter((r) => r.width > 0);
     // Words the conversation doesn't show (another view, or compacted): the box is at its foot.
@@ -414,7 +414,7 @@ function focusPrompt(root: HTMLElement) {
 // ── In Files ─────────────────────────────────────────────────────────────
 
 /** The lines selected in the editor, whole; null when nothing is. */
-function selectedLines(editor: EditorView, path: string): Selected | null {
+function selectedLines(editor: EditorView, path: string): FileLines | null {
   const { main } = editor.state.selection;
   const { doc } = editor.state;
   const chosen = doc.sliceString(main.from, main.to);
@@ -424,8 +424,8 @@ function selectedLines(editor: EditorView, path: string): Selected | null {
   const last = doc.lineAt(main.to);
   // A selection that ends where a line begins doesn't hold that line.
   const to = main.to === last.from && last.number > from.number ? doc.line(last.number - 1) : last;
-  const spot = spotIn(doc.toString(), from.from, to.to);
-  return { path, lines: [from.number, to.number], ...spot, quote: fileQuote(spot.anchor, chosen) };
+  const lines = [from.number, to.number] as const;
+  return { path, before: doc.toString(), lines, now: lines, quote: fileQuote(doc.sliceString(from.from, to.to), chosen) };
 }
 
 interface FileProps {
@@ -437,11 +437,13 @@ interface FileProps {
   box: string;
 }
 
-/** Opens in Files the file of a comment that is opened from the prompt box. */
-export function OpenCommented({ box, path, open }: { box: string; path: string | null; open(path: string): void }) {
-  const [{ commenting }] = useDraft(box);
+/** Opens in Files the file of a comment that is opened from the prompt box; `open` says whether it could. */
+export function OpenCommented({ box, path, open }: { box: string; path: string | null; open(path: string): Promise<boolean> }) {
+  const [{ commenting }, edit] = useDraft(box);
   useEffect(() => {
-    if (commenting?.path && commenting.path !== path) open(commenting.path);
+    if (!commenting || !('path' in commenting) || commenting.path === path) return;
+    // Closed again when the file can't be opened, for the next click to try.
+    void open(commenting.path).then((opened) => opened || edit((d) => (d.commenting?.id === commenting.id ? added(d) : d)));
     // Once per comment opened: another file picked meanwhile stays.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commenting?.id]);
@@ -451,9 +453,9 @@ export function OpenCommented({ box, path, open }: { box: string; path: string |
 /** Commenting on the lines of the file open in Files. */
 export function FileComments({ editor, heard, path, box }: FileProps) {
   const [draft, edit] = useDraft(box);
-  const [selected, setSelected] = useState<Selected | null>(null);
+  const [selected, setSelected] = useState<FileLines | null>(null);
   const [, redraw] = useState(0);
-  const open = draft.commenting?.path === path ? draft.commenting : null;
+  const open = draft.commenting && 'path' in draft.commenting && draft.commenting.path === path ? draft.commenting : null;
   const text = editor.state.doc;
 
   useEffect(() => {
@@ -498,41 +500,26 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
     };
   }, [editor, heard, path, box]);
 
-  // The file changed around the lines: the comments say where they are now.
+  // The file changed around the lines: the comments say which they are now.
   useEffect(() => {
-    const { doc } = editor.state;
-    const now = doc.toString();
-    edit((d) =>
-      followComments(d, path, (c) => {
-        const at = locate(now, c);
-        return at && { ...spotIn(now, at.start, at.end), lines: [doc.lineAt(at.start).number, doc.lineAt(at.end).number] };
-      }),
-    );
-  }, [editor, path, text, edit]);
+    edit((d) => followAll(d, path, editor.state.doc.toString()));
+  }, [editor, path, text, draft.comments, edit]);
 
-  // Mark the lines, found again when the text changes.
+  /** Where the lines of `on` are in the editor; those they were when the file has changed them. */
+  const spot = (on: FileLines) => {
+    const { doc } = editor.state;
+    const [from, to] = on.now ?? on.lines;
+    return { start: doc.line(Math.min(from, doc.lines)).from, end: doc.line(Math.min(to, doc.lines)).to };
+  };
+
+  // Mark the lines.
   useEffect(() => {
-    const all = draft.comments.filter((c) => c.path === path && c.id !== open?.id);
-    const now = editor.state.doc.toString();
-    const effects = setMarks.of(
-      [...all, ...(open ? [open] : [])].flatMap((c) => {
-        const at = locate(now, c);
-        return at ? [{ ...at, open: c === open }] : [];
-      }),
-    );
-    editor.dispatch({ effects });
+    const here = draft.comments.filter((c): c is Comment & FileLines => 'path' in c && c.path === path && c.id !== open?.id);
+    const all = [...here, ...(open ? [open] : [])].filter((c) => c.now);
+    editor.dispatch({ effects: setMarks.of(all.map((c) => ({ ...spot(c), open: c === open }))) });
     // What is written in the box moves no lines.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editor, path, draft.comments, open?.id, text]);
-
-  /** Where `on`'s text is in the file now: its lines' place if the text is gone. */
-  const spot = (on: Selected) => {
-    const { doc } = editor.state;
-    const at = locate(doc.toString(), on);
-    if (at) return at;
-    const line = doc.line(Math.min(on.lines![0], doc.lines));
-    return { start: line.from, end: line.to };
-  };
+  }, [editor, path, draft.comments, open?.id, open?.now, text]);
 
   // A comment opened from the prompt box: its lines come into view.
   useEffect(() => {
@@ -551,7 +538,7 @@ export function FileComments({ editor, heard, path, box }: FileProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, open?.id]);
 
-  const place = (on: Selected) => () => {
+  const place = (on: FileLines) => () => {
     const pane = editor.scrollDOM.getBoundingClientRect();
     const { start, end } = spot(on);
     const from = editor.coordsAtPos(start);

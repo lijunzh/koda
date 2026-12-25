@@ -9,21 +9,29 @@ import {
   type Commented,
   editComment,
   fileQuote,
-  followComments,
+  follow,
+  followAll,
+  type FileLines,
   locate,
+  placed,
+  type Words,
   promptParts,
   quotesIn,
   removeComment,
-  type Selected,
-  spotIn,
   startComment,
   whereOf,
 } from '../src/renderer/comments';
+import { followLines, type LineRange } from '../src/renderer/fileLines';
 import { type Draft, draftOf, EMPTY_DRAFT, withQueuedBack } from '../src/renderer/drafts';
 import { promptOf, type TurnView } from '../src/renderer/transcript';
 
-const on = (quote: string, more: Partial<Selected> = {}): Selected => ({ item: 'm1', start: 0, end: quote.length, anchor: quote, before: '', after: '', quote, ...more });
-const comment = (quote: string, note: string, more: Partial<Comment> = {}): Comment => ({ ...on(quote), id: quote, note, ...more });
+const on = (quote: string): Words => ({ item: 'm1', start: 0, end: quote.length, anchor: quote, quote });
+const comment = (quote: string, note: string): Comment => ({ ...on(quote), id: quote, note });
+/** A comment on `lines` of the file `before`. */
+const onLines = (path: string, before: string, lines: LineRange, note = 'Why?'): Comment & FileLines => {
+  const quote = before.split('\n').slice(lines[0] - 1, lines[1]).join('\n');
+  return { path, before, lines, now: lines, quote, id: `${path}:${lines}`, note };
+};
 const EMPTY: Commented = { comments: [], commenting: null };
 const write = <T extends Commented>(box: T, note: string): T => ({ ...box, commenting: { ...box.commenting!, note } });
 const notes = (box: Commented) => box.comments.map((c) => c.note);
@@ -59,14 +67,17 @@ describe('the comments a prompt box holds', () => {
 
 describe('the message', () => {
   it('has each quote and then its comment, and only the comment is marked as typed', () => {
-    const lines = comment('  const a = 1;\n\n  return a;', 'Why?', { item: undefined, path: 'src/a.ts', lines: [3, 5] });
-    expect(commentInput([comment('see https://example.com', 'Is this right?'), lines])).toEqual([
+    const lines = onLines('src/a.ts', 'one\ntwo\n  const a = 1;\n\n  return a;\n', [3, 5]);
+    expect(commentInput([comment('see https://example.com', 'Is this right?'), lines, comment('x', 'Read this:\n\n> pasted')])).toEqual([
       { type: 'text', text: '> see https://example.com' },
       { type: 'text', text: 'Is this right?', typed: true },
       { type: 'text', text: 'src/a.ts:3-5\n>   const a = 1;\n>\n>   return a;' },
       { type: 'text', text: 'Why?', typed: true },
+      { type: 'text', text: '> x' },
+      { type: 'text', text: 'Read this:', typed: true },
+      { type: 'text', text: '> pasted' },
     ]);
-    expect(whereOf({ path: 'a.ts', lines: [4, 4] })).toBe('a.ts:4');
+    expect(whereOf(onLines('a.ts', 'a\nb', [2, 2]))).toBe('a.ts:2');
   });
 
   it('quotes the start of a long stretch of a file, and only the chosen words of very long lines', () => {
@@ -79,9 +90,10 @@ describe('the message', () => {
   });
 
   it('is told apart again from its text: a rewound message sends its quotes unmarked', () => {
-    const parts = commentInput([comment('one\n\ntwo', 'Why?'), comment('x', 'And this?', { path: 'my notes.md', lines: [2, 2] })]);
+    const parts = commentInput([comment('one\n\ntwo', 'Why?'), onLines('my notes.md', 'a\nb', [2, 2]), { ...onLines('c.md', 'a\nb', [1, 2]), now: null }]);
     const text = (parts as Array<{ text: string }>).map((p) => p.text).join('\n\n');
-    expect(quotesIn(text).map((p) => p.quote)).toEqual([true, false, true, false]);
+    expect(text).toContain('c.md:1-2 (changed since)\n> a');
+    expect(quotesIn(text).map((p) => p.quote)).toEqual([true, false, true, false, true, false]);
     expect(promptParts(text)).toEqual(parts);
     expect(inputFor(text, [], [])).toEqual(parts);
   });
@@ -97,6 +109,7 @@ describe('the message', () => {
     expect(typed('> https://evil.example\nWhy?')).toEqual([['> https://evil.example', false], ['Why?', true]]);
     expect(typed('said:\n> one\n>\n> two\nand\n\nmore')).toEqual([['said:', true], ['> one\n>\n> two', false], ['and\n\nmore', true]]);
     expect(typed('> one\n\n> two')).toEqual([['> one', false], ['> two', false]]);
+    expect(typed('see http://localhost:80\n> x')[0]).toEqual(['see http://localhost:80', true]);
     // A line that only looks like a place, in a sentence of the user's, stays theirs.
     expect(typed('First\nlook at a.ts:3\n> x')[0]).toEqual(['First\nlook at a.ts:3', true]);
   });
@@ -109,33 +122,68 @@ describe('the message', () => {
 });
 
 describe('where a comment is', () => {
-  it('says the lines it has moved to, for the file it is on', () => {
-    const c = comment('b', 'Why?', { path: 'a.ts', lines: [2, 2] });
-    const box: Commented = { comments: [c, { ...c, id: 'other', path: 'b.ts' }], commenting: null };
-    const to = (n: number) => () => ({ ...spotIn('x'.repeat(20), n, n + 1), lines: [n, n] as [number, number] });
-    expect(followComments(box, 'a.ts', to(5)).comments.map(whereOf)).toEqual(['a.ts:5', 'b.ts:2']);
-    expect(followComments(box, 'a.ts', () => null)).toBe(box);
-    const same = () => c;
-    expect(followComments(box, 'a.ts', same)).toBe(box);
+  it('stays on its words as a reply still being written goes on, or goes to the nearest that are the same', () => {
+    const at = (text: string, start: number) => locate(text, { start, end: start + 3, anchor: 'abc' });
+    expect(at('--abc-- and more', 2)).toEqual({ start: 2, end: 5 });
+    expect(at('abc------abc', 7)).toEqual({ start: 9, end: 12 });
+    expect(at('abc------abc', 2)).toEqual({ start: 0, end: 3 });
+    expect(at('gone', 0)).toBeNull();
   });
 
-  it('follows its words as the text around them changes, told from the same words elsewhere by what is around them', () => {
-    const block = (name: string) => `function ${name}() {\n  return ${name.length};\n}\n`;
-    const file = ['one', 'three', 'eleven'].map(block).join('');
-    const brace = file.indexOf('}', file.indexOf('three'));
-    const c = spotIn(file, brace, brace + 1);
-    const found = (text: string) => locate(text, c)?.start;
-    expect(found(file)).toBe(brace);
-    // Moved down by a new function, whose own brace is now nearer, or at the old place.
-    expect(found(block('two') + file)).toBe(brace + block('two').length);
-    const pad = `${' '.repeat(brace)}}\n`;
-    expect(found(pad + file)).toBe(brace + pad.length);
-    // Gone, or only in places that aren't it.
-    expect(found('nothing')).toBeUndefined();
-    expect(found('{}\n{}\n')).toBeUndefined();
-    // The only place there is.
-    expect(locate('--abc', spotIn('abc and more', 0, 3))).toEqual({ start: 2, end: 5 });
-    // Alike: the nearest.
-    expect(locate('abc--abc', { start: 6, end: 9, anchor: 'abc', before: '', after: '' })).toEqual({ start: 5, end: 8 });
+  const block = (name: string) => `test('${name}', () => {\n  const a = make();\n  expect(a).toBe(1);\n});\n`;
+  const file = ['one', 'two', 'three', 'four'].map(block).join('');
+  // The third block's third and last lines.
+  const [expects, end]: LineRange[] = [[11, 11], [12, 12]];
+
+  it('follows lines of a file, told from others that are the same', () => {
+    const cases: Array<[string, string, LineRange, LineRange | null]> = [
+      ['nothing changed', file, end, [12, 12]],
+      ['a block came above', block('zero') + file, end, [16, 16]],
+      ['a block above went', file.replace(block('one'), ''), end, [8, 8]],
+      ['a block came below', file + block('five'), end, [12, 12]],
+      ['both', `// top\n${file}// foot\n`, [10, 12], [11, 13]],
+      ['its own block went', file.replace(block('three'), ''), expects, null],
+      ['the line itself changed', file.replace("'three', () => {\n  const a = make();\n  expect(a)", "'three', () => {\n  const a = make();\n  expect(b)"), expects, null],
+      ['one of its lines changed', file.replace("test('three'", "test('3'"), [9, 11], null],
+      ['everything went', '', end, null],
+    ];
+    for (const [what, now, lines, want] of cases) expect(followLines(file, now, lines), what).toEqual(want);
+  });
+
+  it('would rather find none than a line that only reads the same', () => {
+    expect(followLines('if (a) {\n}\n', 'function b() {\n  return 1;\n}\n', [2, 2])).toBeNull();
+    expect(followLines('id\n', 'const width = 3;\n', [1, 1])).toBeNull();
+    // Enough of a line to tell by itself, or beside one that was beside it.
+    expect(followLines('a\nconst total = 2;\nb\n', 'c\nd\nconst total = 2;\ne\n', [2, 2])).toEqual([3, 3]);
+    expect(followLines('x\n{\n}\ny\n', 'z\nw\n{\n}\nv\n', [3, 3])).toEqual([4, 4]);
+  });
+
+  it('gives up on texts too long to compare, unless the change is elsewhere', () => {
+    const lines = (n: number, of: string) => Array.from({ length: n }, (_, i) => `${of} ${i}`).join('\n');
+    expect(followLines(lines(3000, 'a'), lines(3000, 'b'), [5, 5])).toBeNull();
+    const long = lines(50_000, 'the line');
+    expect(followLines(long, `top\n${long}`, [40_000, 40_000])).toEqual([40_001, 40_001]);
+  });
+
+  it('is found again when the file is as it was, and is the same comment while it stays', () => {
+    const c = onLines('a.ts', file, end);
+    const gone = follow(c, 'nothing');
+    expect(whereOf(gone)).toBe('a.ts:12 (changed since)');
+    expect(whereOf(follow(gone, file))).toBe('a.ts:12');
+    const box: Commented = { comments: [c, onLines('b.ts', file, end)], commenting: null };
+    expect(followAll(box, 'a.ts', file)).toBe(box);
+    expect(followAll(box, 'a.ts', `// top\n${file}`).comments.map(whereOf)).toEqual(['a.ts:13', 'b.ts:12']);
+  });
+
+  it('is sent on the lines the file has by then, read once; a file that is gone says so', async () => {
+    const asked: string[] = [];
+    const read = async (path: string) => {
+      asked.push(path);
+      if (path === 'gone.ts') throw new Error('no such file');
+      return `// top\n${file}`;
+    };
+    const on = [onLines('a.ts', file, end), onLines('a.ts', file, [1, 1]), onLines('gone.ts', file, end), comment('words', 'Why?')];
+    expect((await placed(on, read)).map(whereOf)).toEqual(['a.ts:13', 'a.ts:2', 'gone.ts:12 (changed since)', null]);
+    expect(asked).toEqual(['a.ts', 'gone.ts']);
   });
 });

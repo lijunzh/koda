@@ -58,10 +58,11 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
 - A click elsewhere keeps what you wrote. Only Esc drops it.
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.
 
-Koda gets each one as the words you selected, then your comment; one on a file starts with
-its path and lines, and quotes at most the first 60, or only the words you chose when the
-lines are very long. A paragraph you type with `> ` before
-each line is a quote too.
+Koda gets each one as the words you selected, then your comment. One on a file starts
+with its path and lines: the ones they are when the message goes, or, if the file has
+changed them, the ones they were, marked "changed since". It quotes at most the first 60,
+or only the words you chose when the lines are very long. Lines you type with `> ` in front
+are a quote too.
 
 ### Attaching files and images
 

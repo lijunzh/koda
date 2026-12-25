@@ -17,9 +17,10 @@ import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { CommentChips } from './CommentLayer';
-import { added, commentInput, labelOf } from './comments';
+import { added, commentInput, labelOf, placed } from './comments';
+import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
-import { type Draft, draftOf, onSendComments, queuedId, showDraft, useDraft, withQueuedBack } from './drafts';
+import { type Draft, draftOf, onSendComments, queuedId, queuedInput, showDraft, useDraft, withQueuedBack } from './drafts';
 import { settle, steerId, withDropped } from './steers';
 import { stopTurn } from './stop';
 import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
@@ -195,6 +196,8 @@ export function Composer({
     if (running) void stopTurn(call, sessionId, running.id).catch(() => {});
   };
 
+  const readFile = (path: string) => fileText(sessionId, path);
+
   /** The comments to send, the one being written with them. As the box holds them now: one may have come from Files, or since this was drawn. */
   const takeComments = () => {
     const { comments } = added(draftOf(key));
@@ -206,12 +209,12 @@ export function Composer({
   const deliver = async (prompt: string, alone = false) => {
     const own = alone ? [] : [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
     const comments = takeComments();
-    const input = [...commentInput(comments), ...own];
-    if (!input.length) return;
+    if (!comments.length && !own.length) return;
     if (!alone) setText('');
     setError(null);
     const held = alone ? { attachments: [], mentions: [] } : attach.clear();
     try {
+      const input = [...commentInput(await placed(comments, readFile)), ...own];
       if (running) {
         try {
           const id = steerId(running.id);
@@ -240,8 +243,8 @@ export function Composer({
   const queue = () => {
     const prompt = text.trim();
     const comments = takeComments();
-    const input = [...commentInput(comments), ...attach.input(prompt), ...skillParts(prompt, menu.skills)];
-    if (!input.length) return;
+    const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
+    if (!comments.length && !input.length) return;
     if (prompt) recallHistory.remember(prompt, sessionId);
     const held = attach.clear();
     const names = held.attachments.map((a) => a.name).join(', ');
@@ -267,7 +270,11 @@ export function Composer({
     if (turn.status === 'completed') {
       const next = queued[0];
       setQueued((now) => now.filter((q) => q.id !== next.id));
-      void call('turn/start', { sessionId, input: prepare ? prepare(next.input) : next.input }).catch((e: Error) => {
+      const start = async () => {
+        const input = await queuedInput(next, readFile);
+        await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
+      };
+      void start().catch((e: Error) => {
         setQueued((now) => [next, ...now]);
         setError(e.message);
       });

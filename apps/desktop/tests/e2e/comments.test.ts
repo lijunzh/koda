@@ -2,7 +2,7 @@
 // `koda serve`: the Comment button, the box, the comments waiting in the
 // prompt box, and the message the model gets for them.
 import type { Locator, Page } from 'playwright-core';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -103,9 +103,9 @@ async function drag(page: Page, within: Locator, from: string, to = from) {
   await page.mouse.up();
 }
 
-/** The user's message in the model's second request, the one after `Go`. */
-function asked(model: Model): string {
-  const body = JSON.parse(model.bodies()[1]) as { messages: Array<{ role: string; content: unknown }> };
+/** The user's message in the model's request `n`, from 0: `Go`'s is the first. */
+function asked(model: Model, n = 1): string {
+  const body = JSON.parse(model.bodies()[n]) as { messages: Array<{ role: string; content: unknown }> };
   const last = body.messages.filter((m) => m.role === 'user').at(-1)!.content;
   return typeof last === 'string' ? last : (last as Array<{ text?: string }>).map((p) => p.text ?? '').join('');
 }
@@ -422,5 +422,60 @@ describe.skipIf(!koda)('comments', () => {
     await expect.poll(() => chips(page).count()).toBe(2);
     expect(await note(page).inputValue()).toBe('First');
     expect(await markedNow(page)).toBe(1);
+  });
+
+  it('names the lines a file has as the message goes, and says when the file changed them', async () => {
+    const held = gate();
+    const { page, prompt, reply, model, project } = await session([{ text: REPLY }, { text: 'First.' }, { text: 'Held.', after: held }, { text: 'Last.' }]);
+    const file = path.join(project, 'src', 'count.ts');
+    const text = 'const one = 1;\nconst two = 2;\nconst three = 3;\n';
+    const commentOn = async (line: string) => {
+      await reply.getByRole('button', { name: 'src/count.ts' }).click();
+      const at = lines(page).filter({ hasText: line });
+      await at.waitFor({ timeout: 30_000 });
+      await dragLine(page, at);
+      await button(page).click();
+      await note(page).fill('Why?');
+      await note(page).press('Enter');
+    };
+    await commentOn('const two');
+    // With another file open, Files doesn't watch the comment's.
+    await page.getByTitle('other.txt').click();
+    await expect.poll(() => lines(page).first().textContent()).toBe('other');
+
+    // A comment whose file can't be opened is no box; once it can, a click opens it.
+    rmSync(file);
+    const chip = chips(page).first().getByRole('button', { name: /Why/ });
+    await chip.click();
+    await page.getByTestId('files-pane').locator('.problem').waitFor({ timeout: 30_000 });
+    expect(await note(page).count()).toBe(0);
+    writeFileSync(file, text);
+    await chip.click();
+    await note(page).waitFor({ timeout: 30_000 });
+    await note(page).press('Enter');
+    await page.getByTitle('other.txt').click();
+    await expect.poll(() => lines(page).first().textContent()).toBe('other');
+
+    writeFileSync(file, `// a\n// b\n${text}`);
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'First.' }).waitFor({ timeout: 30_000 });
+    expect(asked(model)).toBe('src/count.ts:4\n> const two = 2;\n\nWhy?');
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+
+    // Queued while a turn runs, which changes the file.
+    await prompt.fill('Work');
+    await prompt.press('Enter');
+    await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(3);
+    await page.getByTestId('working').waitFor({ timeout: 30_000 });
+    await commentOn('const one');
+    await commentOn('const three');
+    await prompt.press('Meta+Enter');
+    await page.getByTestId('queued').waitFor();
+    writeFileSync(file, 'const zero = 0;\nconst one = 1;\nconst two = 2;\nconst three = "three";\n');
+    held.open();
+    await page.getByTestId('agent-message').filter({ hasText: 'Last.' }).waitFor({ timeout: 30_000 });
+    expect(asked(model, 3)).toBe(
+      'src/count.ts:2\n> const one = 1;\n\nWhy?\n\nsrc/count.ts:5 (changed since)\n> const three = 3;\n\nWhy?',
+    );
   });
 });

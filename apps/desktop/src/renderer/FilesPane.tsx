@@ -139,6 +139,16 @@ function cancelSave(sessionId: string) {
   saving.delete(sessionId);
 }
 
+/**
+ * The text of `path` in session `sessionId`'s folder: what is on disk, or
+ * the edits to it that Files hasn't saved yet. Its lines end as the editor's do.
+ */
+export async function fileText(sessionId: string, path: string): Promise<string> {
+  const { file, saved } = keptFiles.get(sessionId);
+  const text = file?.path === path && saved !== 'saved' ? file.text : (await window.koda.fileRead({ sessionId, path })).text;
+  return text.replace(/\r\n?/g, '\n');
+}
+
 /** Auto save: `text` goes to `path` once typing rests, unless more comes first. */
 export function saveLater(sessionId: string, path: string, text: string): void {
   cancelSave(sessionId);
@@ -319,13 +329,20 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
   // Open `path`. What auto save holds for the file open is written first;
   // if it can't be, that file stays open with the warning or the error.
   // `discard` is the warning's Discard: the edits go, the disk's text comes.
+  // Returns whether it opened.
   const open = async (path: string, { discard = false } = {}) => {
     setError(null);
     if (discard) cancelSave(sessionId);
-    else if (!(await flushSave(sessionId, prefs.autoSave))) return;
-    await window.koda.fileRead({ sessionId, path }).then(
-      (opened) => setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false })),
-      (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
+    else if (!(await flushSave(sessionId, prefs.autoSave))) return false;
+    return window.koda.fileRead({ sessionId, path }).then(
+      (opened) => {
+        setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false }));
+        return true;
+      },
+      (e: Error) => {
+        setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, ''));
+        return false;
+      },
     );
   };
 
@@ -463,7 +480,7 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
 
   return (
     <div className="files-pane" data-testid="files-pane" ref={pane}>
-      {comments && <OpenCommented box={sessionId} path={file?.path ?? null} open={(path) => void open(path)} />}
+      {comments && <OpenCommented box={sessionId} path={file?.path ?? null} open={(path) => open(path)} />}
       <Watch sessionId={sessionId} path="" onChange={() => void load('')} />
       {[...expanded].map((dir) => (
         <Watch key={dir} sessionId={sessionId} path={dir} onChange={() => void load(dir)} />

@@ -12,28 +12,38 @@
 // part of their own without `typed`, the mark of what the user wrote: a web
 // address in a quote isn't one the user gave. The comment has the mark.
 import type { UserInput } from '../protocol/types.gen';
+import { followLines, type LineRange } from './fileLines';
 
-export interface Comment {
-  id: string;
-  /** The reply it is on, by its item's id; or the file, by its path in the session's folder. */
-  item?: string;
-  path?: string;
-  /** The file's lines, first and last. */
-  lines?: [number, number];
-  /** Where the words were in the reply's or the file's text, that text, and what was around it. */
+/** Words of a reply, by its item's id. */
+export interface Words {
+  item: string;
+  /** Where they were in the reply's text, and that text. */
   start: number;
   end: number;
   anchor: string;
-  before: string;
-  after: string;
   /** The words as the message quotes them. */
   quote: string;
-  /** What the user wrote about them. */
-  note: string;
+}
+
+/** Lines of a file, by its path in the session's folder. */
+export interface FileLines {
+  path: string;
+  /** The file's text as they were selected, and which they were, first and last. */
+  before: string;
+  lines: LineRange;
+  /** Which they are now; null when the file has changed them. */
+  now: LineRange | null;
+  quote: string;
 }
 
 /** What a comment is on, before anything is written. */
-export type Selected = Omit<Comment, 'id' | 'note'>;
+export type Selected = Words | FileLines;
+
+export type Comment = Selected & {
+  id: string;
+  /** What the user wrote about it. */
+  note: string;
+};
 
 /** The comments a prompt box holds: those added, and the one being written. */
 export interface Commented {
@@ -77,28 +87,43 @@ export function removeComment<T extends Commented>(box: T, id: string): T {
   };
 }
 
-/** The box with its comments on the file at `path` where `moved` finds them now; the same box if none moved. */
-export function followComments<T extends Commented>(
-  box: T,
-  path: string,
-  moved: (c: Comment) => (Spot & Pick<Comment, 'lines'>) | null,
-): T {
-  const follow = (c: Comment): Comment => {
-    const at = c.path === path ? moved(c) : null;
-    const same = at && at.start === c.start && at.before === c.before && at.after === c.after && at.lines?.join() === c.lines?.join();
-    return !at || same ? c : { ...c, ...at };
-  };
-  const comments = box.comments.map(follow);
-  const commenting = box.commenting && follow(box.commenting);
+/** `comment` with the lines it is on in its file's text `now`; the same one if they haven't moved. */
+export function follow(comment: Comment, now: string): Comment {
+  if (!('path' in comment)) return comment;
+  const at = followLines(comment.before, now, comment.lines);
+  return at?.[0] === comment.now?.[0] ? comment : { ...comment, now: at };
+}
+
+/** The box with its comments on the file at `path` following its text; the same box if none moved. */
+export function followAll<T extends Commented>(box: T, path: string, now: string): T {
+  const on = (c: Comment) => ('path' in c && c.path === path ? follow(c, now) : c);
+  const comments = box.comments.map(on);
+  const commenting = box.commenting && on(box.commenting);
   if (commenting === box.commenting && comments.every((c, i) => c === box.comments[i])) return box;
   return { ...box, comments, commenting };
 }
 
+/** `comments` as they are to be sent now: on the lines `read` finds in each file, which may have changed since. */
+export async function placed(comments: readonly Comment[], read: (path: string) => Promise<string>): Promise<Comment[]> {
+  const texts = new Map<string, Promise<string | null>>();
+  return Promise.all(
+    comments.map(async (c) => {
+      if (!('path' in c)) return c;
+      if (!texts.has(c.path)) texts.set(c.path, read(c.path).catch(() => null));
+      const now = await texts.get(c.path)!;
+      return now === null ? { ...c, now: null } : follow(c, now);
+    }),
+  );
+}
+
+/** What says that a file changed the lines a comment is on. */
+const CHANGED = ' (changed since)';
+
 /** The file and lines a comment is on, "src/dates.ts:9-10"; null for one on a reply. */
-export function whereOf(c: Pick<Comment, 'path' | 'lines'>): string | null {
-  if (!c.path || !c.lines) return null;
-  const [from, to] = c.lines;
-  return `${c.path}:${from}${to > from ? `-${to}` : ''}`;
+export function whereOf(c: Selected): string | null {
+  if (!('path' in c)) return null;
+  const [from, to] = c.now ?? c.lines;
+  return `${c.path}:${from}${to > from ? `-${to}` : ''}${c.now ? '' : CHANGED}`;
 }
 
 /** What one comment quotes of a file at most: the model can read the rest at the path. */
@@ -122,7 +147,7 @@ function quoted(c: Comment): string {
 export function commentInput(comments: readonly Comment[]): UserInput[] {
   return comments.flatMap((c): UserInput[] => [
     { type: 'text', text: quoted(c) },
-    { type: 'text', text: c.note, typed: true },
+    ...promptParts(c.note),
   ]);
 }
 
@@ -132,7 +157,7 @@ export function labelOf(comments: readonly Comment[], text: string): string {
 }
 
 /** The line over a quote that says where it is from; Changes' comments can be on a removed line. */
-const WHERE = /^\S.*:\d+(-\d+)?( \(removed line\))?$/;
+const WHERE = /^\S.*:\d+(-\d+)?( \((removed line|changed since)\))?$/;
 
 /**
  * `text` as quotes, each with the line over it that says where it is from,
@@ -159,7 +184,9 @@ export function quotesIn(text: string): Array<{ quote: boolean; text: string }> 
       end = Math.max(end, i + 1);
       own.push(...lines.slice(i, end));
     } else {
-      const where = WHERE.test(own.at(-1) ?? '') && !own.at(-2) ? [own.pop()!] : [];
+      const over = own.at(-1) ?? '';
+      // Not a web address of the user's, which can end as a line's place does.
+      const where = WHERE.test(over) && !over.includes('://') && !own.at(-2) ? [own.pop()!] : [];
       flush(false);
       out.push({ quote: true, text: [...where, ...lines.slice(i, end)].join('\n') });
     }
@@ -184,46 +211,16 @@ export function shownQuote(text: string): string {
   return text.replace(/^> ?/gm, '');
 }
 
-/** How much of the text around a comment's words tells them from the same words elsewhere, on each side. */
-const AROUND = 200;
-
-/** Where words are in a text: the place, the words, and what is around them. */
-export type Spot = Pick<Comment, 'start' | 'end' | 'anchor' | 'before' | 'after'>;
-
-/** The words from `start` to `end` of `text`, as a comment remembers them. */
-export function spotIn(text: string, start: number, end: number): Spot {
-  return { start, end, anchor: text.slice(start, end), before: text.slice(Math.max(0, start - AROUND), start), after: text.slice(end, end + AROUND) };
-}
-
-/** How many characters around the words at `start` are as they were: what touches them counts first. */
-function alike(text: string, start: number, c: Spot): number {
-  const end = start + c.anchor.length;
-  let before = 0;
-  while (before < c.before.length && before < start && text[start - 1 - before] === c.before[c.before.length - 1 - before]) before++;
-  let after = 0;
-  while (after < c.after.length && text[end + after] === c.after[after]) after++;
-  return before + after;
-}
-
 /**
- * Where a comment's words are in `text` now that it may have changed: of the
- * places with the same words, the one whose surroundings are most as they
- * were, and of those alike the nearest. Null when the words are gone, or
- * are in several places and none has half of what was around them.
+ * Where a comment's words are in the reply's `text` now: where they were, or
+ * the nearest place that has them once a reply that was still being written
+ * has gone on; null if none has.
  */
-export function locate(text: string, c: Spot): { start: number; end: number } | null {
+export function locate(text: string, c: Pick<Words, 'start' | 'end' | 'anchor'>): { start: number; end: number } | null {
   if (!c.anchor) return null;
-  let best = -1;
-  let score = -1;
-  let places = 0;
-  for (let at = text.indexOf(c.anchor); at >= 0; at = text.indexOf(c.anchor, at + 1)) {
-    places++;
-    const same = alike(text, at, c);
-    if (same > score || (same === score && Math.abs(at - c.start) < Math.abs(best - c.start))) {
-      best = at;
-      score = same;
-    }
-  }
-  if (!places || (places > 1 && score * 2 < c.before.length + c.after.length)) return null;
-  return { start: best, end: best + c.anchor.length };
+  if (text.slice(c.start, c.end) === c.anchor) return { start: c.start, end: c.end };
+  const before = text.lastIndexOf(c.anchor, c.start);
+  const after = text.indexOf(c.anchor, c.start);
+  const start = before < 0 ? after : after < 0 || c.start - before <= after - c.start ? before : after;
+  return start < 0 ? null : { start, end: start + c.anchor.length };
 }

@@ -16,7 +16,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import type { Turn, UserInput } from '../protocol/types.gen';
 import type { Attachment, Mentioned } from './attach';
 import type { RpcMessage } from './bridge';
-import { added, type Comment, type Commented } from './comments';
+import { added, type Comment, commentInput, type Commented, placed } from './comments';
 import type { SentSteer } from './steers';
 
 /** A prompt queued for after the running turn: what shows, and what goes. */
@@ -25,7 +25,7 @@ export interface Queued {
   text: string;
   /** The prompt's parts, with what was attached to it when it was queued. */
   input: UserInput[];
-  /** The comments that go with it, for the box to have back. */
+  /** The comments that go ahead of it, on the lines they are on when it goes. */
   comments?: Comment[];
 }
 
@@ -144,6 +144,13 @@ export interface QueueDeps {
   turns(sessionId: string): Promise<readonly Turn[]>;
   /** Start a turn in session `sessionId` with `input`. */
   start(sessionId: string, input: UserInput[]): Promise<unknown>;
+  /** The text of a file of session `sessionId`'s folder. */
+  read(sessionId: string, path: string): Promise<string>;
+}
+
+/** What queued prompt `next` sends, as its files are now; `read` gives a file's text. */
+export async function queuedInput(next: Queued, read: (path: string) => Promise<string>): Promise<UserInput[]> {
+  return [...commentInput(await placed(next.comments ?? [], read)), ...next.input];
 }
 
 /**
@@ -178,7 +185,7 @@ async function sendQueued(id: string, deps: QueueDeps): Promise<void> {
     const next = draftOf(id).queued[0];
     editDraft(id, (d) => ({ ...d, queued: d.queued.filter((q) => q.id !== next.id), error: null }));
     try {
-      await deps.start(id, next.input);
+      await deps.start(id, await queuedInput(next, (path) => deps.read(id, path)));
     } catch (e) {
       // Kept at the front, with why, for when the session is on screen again.
       editDraft(id, (d) => ({ ...d, queued: [next, ...d.queued], error: (e as Error).message }));
