@@ -29,10 +29,18 @@ impl TuiContext {
                 self.handle_mouse(mouse);
             }
             Event::Paste(text) => {
-                self.handle_idle_paste(&text);
+                let before = self.textarea.text().to_string();
+                self.handle_idle_paste(&input::pasted_lines(&text));
+                self.note_typing(&before, true);
             }
             Event::Key(key) => {
-                return self.handle_idle_key(key).await;
+                let before = self.textarea.text().to_string();
+                let answers = self.is_asking();
+                let goes_on = self.handle_idle_key(key).await;
+                if !answers {
+                    self.note_typing(&before, crate::tui_context::types(&Event::Key(key)));
+                }
+                return goes_on;
             }
             Event::FocusGained => crate::notifications::set_focused(true),
             Event::FocusLost => crate::notifications::set_focused(false),
@@ -149,6 +157,18 @@ impl TuiContext {
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 return self.handle_idle_enter().await;
             }
+            // In a message being written they move the cursor.
+            (KeyCode::Up | KeyCode::Down, KeyModifiers::NONE)
+            | (KeyCode::Char('p' | 'n'), KeyModifiers::CONTROL)
+                if self.is_writing() =>
+            {
+                // `↓` on a command's start opens the list of commands.
+                if key.code == KeyCode::Down && self.begins_a_command() {
+                    self.idle_down();
+                } else {
+                    self.textarea.input(key);
+                }
+            }
             (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
                 self.history_up();
             }
@@ -181,8 +201,11 @@ impl TuiContext {
                 self.allow_held_back().await;
             }
             (KeyCode::Char('r'), m) if m.contains(KeyModifiers::CONTROL) => {
-                // Ctrl+R: reverse history search (closes any open menu first)
-                self.open_history_search();
+                // Ctrl+R: reverse history search (closes any open menu first).
+                // Not in a box that is an API key's, say: it is no message.
+                if !self.box_is_taken() {
+                    self.open_history_search();
+                }
             }
             (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => {
                 // Ctrl+O: tool output in full, or folded again, as in
@@ -346,6 +369,14 @@ impl TuiContext {
         // clearly steering, not asking to exit.
         self.quit_armed_at = None;
         if !self.textarea.text().trim().is_empty() {
+            // Vim's Normal mode: it cancels a pending `d`, and clears nothing.
+            if self.textarea.is_vim_enabled() {
+                self.textarea.input(crossterm::event::KeyEvent::new(
+                    KeyCode::Esc,
+                    KeyModifiers::NONE,
+                ));
+                return false;
+            }
             self.textarea.set_text_clearing_elements("");
             self.history_idx = None;
             return false;
@@ -628,6 +659,25 @@ impl TuiContext {
     }
 
     // ── History ────────────────────────────────────────────────
+
+    /// Whether the input box has text of the user's own, which going through
+    /// the history would replace: not an entry recalled and left as it was, with
+    /// the cursor at an end of it. Codex's rule (`should_handle_navigation`).
+    fn is_writing(&self) -> bool {
+        let text = self.textarea.text();
+        let recalled = self.history_idx.and_then(|idx| self.history.get(idx));
+        let at_an_end = [0, text.len()].contains(&self.textarea.cursor());
+        !text.is_empty() && !(at_an_end && recalled.is_some_and(|entry| entry == text))
+    }
+
+    /// Whether the input box has the start of a command, and nothing else.
+    fn begins_a_command(&self) -> bool {
+        let text = self.textarea.text().trim_end();
+        let commands = crate::composer::slash_popup::terminal_commands();
+        text.starts_with('/')
+            && !text.contains(' ')
+            && crate::composer::slash_popup::from_input(&commands, text).is_some()
+    }
 
     fn history_up(&mut self) {
         if let Some(idx) =

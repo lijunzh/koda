@@ -232,6 +232,8 @@ impl TuiContext {
         let started = self
             .client
             .request::<methods::ThreadStart>(ThreadStartParams {
+                // The shared server's own folder is that of whoever started it.
+                cwd: Some(self.client.project_root().display().to_string()),
                 model_provider: provider.map(|p| p.id.clone()),
                 base_url,
                 model,
@@ -259,6 +261,8 @@ impl TuiContext {
         };
         // A new thread has no replies to `/copy` yet.
         self.renderer.forget_replies();
+        self.mcp_stale = true;
+        self.context_left = 100;
         self.opened(started.thread.settings).await;
         // Saved by the alias the host says it follows, if any.
         save_choice(&self.client, &self.settings, &self.providers).await;

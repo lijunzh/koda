@@ -4,6 +4,8 @@ use std::time::Instant;
 
 use koda_test_utils::openai::{text, tool_calls};
 
+use crossterm::event::KeyCode;
+
 use super::{ctrl, go, start_turn, wait_for_go};
 use crate::test_tui::{BUSY_PROMPT, Driver, TestTui, input_box};
 
@@ -36,6 +38,44 @@ async fn a_paste_lands_after_text_typed_just_before_it() {
             !tui.ctx.paste_burst.is_active(),
             "a paste ends the burst before it"
         );
+    }
+}
+
+/// iTerm2 and tmux paste lines ended by `\r`: they stay lines, and count as such.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn lines_pasted_with_carriage_returns_stay_lines() {
+    let mut tui = TestTui::start(vec![]).await;
+    for (pasted, expected) in [
+        (
+            "def f():\r    return 1\r\nf()",
+            "def f():\n    return 1\nf()",
+        ),
+        ("a\rb\rc\rd\re", "[Pasted text #1 +5 lines]"),
+    ] {
+        tui.ctx.textarea.set_text_clearing_elements("");
+        let paste = crossterm::event::Event::Paste(pasted.to_string());
+        tui.ctx.handle_idle_event(paste).await.unwrap();
+        assert_eq!(tui.ctx.textarea.text(), expected);
+    }
+}
+
+/// Ctrl+R and Esc give a message back with the paste behind its marker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_message_with_a_paste_comes_back_from_the_search() {
+    let mut tui = TestTui::start(vec![]).await;
+    tui.ctx.handle_idle_paste(&"a line\n".repeat(40));
+    let draft = tui.ctx.textarea.text().to_string();
+    let pastes = tui.ctx.pastes.list.clone();
+    for last in [KeyCode::Esc, KeyCode::Enter] {
+        tui.ctx.open_history_search();
+        for code in [KeyCode::Char('x'), last] {
+            let key = crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+            tui.ctx.handle_menu_key(key).await;
+        }
+        assert_eq!(tui.ctx.textarea.text(), draft, "{last:?}");
+        assert_eq!(tui.ctx.pastes.list, pastes, "{last:?}");
     }
 }
 

@@ -33,7 +33,8 @@ impl TuiContext {
                 background: true,
                 ..
             }
-        ) {
+        ) && self.provider_wizard.is_none()
+        {
             super::crossterm_handler::close_dialog(
                 &mut self.menu,
                 &mut self.prompt_mode,
@@ -89,7 +90,39 @@ impl TuiContext {
         self.pastes.put_back(pastes);
         let has_draft = !self.textarea.text().is_empty();
         let draft = unsent_steers_as_draft(&texts, has_draft);
-        self.textarea.insert_str_at(0, &draft);
+        self.insert_marked(&draft, markers);
+    }
+
+    /// Put a message back in front of what is in the input box, the pastes and
+    /// images behind its markers still there.
+    pub(crate) fn put_in_front(&mut self, message: &str) {
+        let has_draft = !self.textarea.text().is_empty();
+        let draft = unsent_steers_as_draft(&[message.to_string()], has_draft);
+        let markers = self.markers();
+        self.insert_marked(&draft, markers);
+    }
+
+    /// The markers of the pastes and images the input box may hold.
+    pub(crate) fn markers(&self) -> Vec<String> {
+        let pastes = self.pastes.list.iter().map(|(marker, _)| marker);
+        let images = self.pasted_images.iter().map(|(marker, _)| marker);
+        pastes.chain(images).cloned().collect()
+    }
+
+    fn insert_marked(&mut self, draft: &str, markers: Vec<String>) {
+        // The box is an API key's or an answer's: the message waits.
+        if self.box_is_taken() {
+            let later = self.set_aside.take();
+            let both = [Some(draft.trim_end().to_string()), later];
+            self.set_aside = Some(both.into_iter().flatten().collect::<Vec<_>>().join("\n\n"));
+            return;
+        }
+        self.mark_in_box(draft, markers);
+    }
+
+    /// Put `draft` at the start of the input box, whoever has it.
+    pub(crate) fn mark_in_box(&mut self, draft: &str, markers: Vec<String>) {
+        self.textarea.insert_str_at(0, draft);
         // Markers again, not text: Backspace takes a whole one, with what
         // is behind it. One found twice is marked at its next place.
         for marker in markers {

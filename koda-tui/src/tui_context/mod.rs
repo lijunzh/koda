@@ -25,6 +25,7 @@ pub(crate) mod skills;
 mod thread_cmds;
 
 pub(crate) use host_messages::{next_host_event, turn_started};
+pub(crate) use requests::{plain, types};
 
 use crate::input;
 use crate::scroll_buffer::ScrollBuffer;
@@ -74,6 +75,11 @@ pub(crate) struct TuiContext {
     pub menu: MenuContent,
     pub prompt_mode: PromptMode,
     pub provider_wizard: Option<ProviderWizard>,
+    /// When the message in the input box was last worked on: a request waits
+    /// until that has rested, so a letter meant for the message answers none.
+    pub(crate) typed_at: Option<std::time::Instant>,
+    /// The message a dialog took the input box from, back when it closes.
+    pub(crate) set_aside: Option<String>,
     pub pending_approval_id: Option<koda_client::protocol::rpc::RequestId>,
     /// The host's requests waiting for the one on screen to be answered:
     /// several sub-agents may ask at once.
@@ -890,6 +896,8 @@ impl TuiContext {
             menu: onboarding_menu(first_run, &providers),
             prompt_mode: PromptMode::Chat,
             provider_wizard: None,
+            typed_at: None,
+            set_aside: None,
             pending_approval_id: None,
             queued_requests: Default::default(),
             pastes: input::Pastes::default(),
@@ -1628,6 +1636,14 @@ impl TuiContext {
                 CommandOutcome::Handled
             }
             SlashAction::Compact => CommandOutcome::Compact,
+            SlashAction::Prompt { typed, message } => CommandOutcome::StartInference(TurnInput {
+                message,
+                images: Vec::new(),
+                mentions: Vec::new(),
+                typed,
+                pastes: Vec::new(),
+                pasted_images: Vec::new(),
+            }),
             SlashAction::Quit => {
                 self.scroll_buffer
                     .push(Line::styled("Goodbye!", Style::default().fg(Color::Cyan)));

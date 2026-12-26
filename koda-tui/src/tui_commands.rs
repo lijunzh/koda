@@ -24,6 +24,11 @@ pub enum SlashAction {
     OpenFeedback,
     /// `/model <name>`: the host changes the thread's model.
     ChangeModel(String),
+    /// A prompt made for the command typed: nothing in it is a mention.
+    Prompt {
+        typed: String,
+        message: String,
+    },
     /// Compact the thread on the host, as a turn the TUI follows.
     Compact,
     /// `/memory`: the instruction files the thread reads.
@@ -74,18 +79,24 @@ pub async fn handle_slash_command(
             match arg {
                 Some("review") => {
                     let diff = get_git_diff();
-                    *pending_command = Some(format!(
-                        "Review these uncommitted changes. Point out bugs, \
+                    return SlashAction::Prompt {
+                        typed: input.trim().to_string(),
+                        message: format!(
+                            "Review these uncommitted changes. Point out bugs, \
                          improvements, and concerns:\n\n```diff\n{diff}\n```"
-                    ));
+                        ),
+                    };
                 }
                 Some("commit") => {
                     let diff = get_git_diff();
-                    *pending_command = Some(format!(
-                        "Write a conventional commit message for these changes. \
+                    return SlashAction::Prompt {
+                        typed: input.trim().to_string(),
+                        message: format!(
+                            "Write a conventional commit message for these changes. \
                          Use the format: type: description\n\nInclude a body with \
                          bullet points for each logical change.\n\n```diff\n{diff}\n```"
-                    ));
+                        ),
+                    };
                 }
                 _ => crate::tui_wizards::handle_diff(buffer),
             }
