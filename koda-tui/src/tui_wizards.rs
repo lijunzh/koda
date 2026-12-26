@@ -3,6 +3,7 @@
 //!
 //! All output flows through the [`crate::scroll_buffer::ScrollBuffer`] render cache.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::scroll_buffer::ScrollBuffer;
@@ -14,12 +15,12 @@ use tui_output::{BOLD, DIM};
 
 // ── Diff (native TUI) ───────────────────────────────
 
-/// `git diff --stat` in `dir` with `args`, hardened by [`koda_git`]: the
+/// `git diff` in `dir` with `args`, hardened by [`koda_git`]: the
 /// repository's config can't make `/diff` run a program. `Err` says why not.
-fn diff_stat(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn diff(dir: &Path, args: &[&str]) -> Result<String, String> {
     let output = koda_git::command(dir, koda_git::Operation::WorkingTree)
         .and_then(|mut git| {
-            git.args(["diff", "--stat"])
+            git.arg("diff")
                 .args(koda_git::DIFF_ARGS)
                 .args(args)
                 .output()
@@ -44,13 +45,24 @@ fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
 /// The changes since the last commit, staged or not, as one list, as Claude
 /// Code's `/diff` compares with `HEAD`. Before the first commit they are
 /// compared with nothing. A change that is staged and taken back in the file
-/// would still be committed: with nothing else, what is staged is listed.
+/// would still be committed, so those files are listed after the rest.
 fn uncommitted_stat(dir: &Path) -> Result<String, String> {
     let head = git_line(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]);
     let since = head.or_else(|| git_line(dir, &["hash-object", "-t", "tree", "/dev/null"]));
-    let stat = diff_stat(dir, &[since.as_deref().unwrap_or("HEAD"), "--"])?;
-    if stat.trim().is_empty() {
-        return diff_stat(dir, &["--cached", "--"]);
+    let since = since.as_deref().unwrap_or("HEAD");
+    let mut stat = diff(dir, &["--stat", since, "--"])?;
+    let changed = diff(dir, &["--name-only", "-z", since, "--"])?;
+    let changed: HashSet<&str> = changed.split_terminator('\0').collect();
+    let staged = diff(dir, &["--name-only", "-z", "--cached", "--"])?;
+    let mut args = vec!["--stat", "--cached", "--"];
+    let paths: Vec<String> = staged
+        .split_terminator('\0')
+        .filter(|file| !changed.contains(file))
+        .map(|file| format!(":(top,literal){file}"))
+        .collect();
+    if !paths.is_empty() {
+        args.extend(paths.iter().map(String::as_str));
+        stat.push_str(&diff(dir, &args)?);
     }
     Ok(stat)
 }
@@ -221,6 +233,8 @@ mod tests {
         git(dir, &["add", "."]);
         write("staged.txt", "2\n");
         assert_eq!(files(), ["staged.txt"]);
+        write("both.txt", "5\n");
+        assert_eq!(files(), ["both.txt", "staged.txt"]);
     }
 
     #[test]

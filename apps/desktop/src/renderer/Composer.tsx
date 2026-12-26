@@ -18,7 +18,7 @@ import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { CommentChips } from './CommentLayer';
-import { commentInput, placed } from './comments';
+import { type Comment, commentInput, placed } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts, takesNothing, waitsForTurn } from './commands';
 import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
@@ -61,6 +61,11 @@ interface Props {
    * name; returns why it couldn't, or null.
    */
   onCommand?(command: Command, args: string): string | null;
+  /**
+   * Run a command queued during a turn, with the comments it was queued with;
+   * rejects with why it couldn't start one of its own.
+   */
+  onQueuedCommand?(command: Command, args: string, comments: Comment[]): Promise<void>;
   /** Text to put back in the box when it is empty, as a rewound turn's prompt; `at` tells two apart. */
   refill?: { text: string; at: number } | null;
   /** The box has text in it, however it came there. */
@@ -119,6 +124,7 @@ export function Composer({
   folder,
   commands = NO_COMMANDS,
   onCommand,
+  onQueuedCommand,
   refill,
   onText,
   suggestion,
@@ -257,7 +263,9 @@ export function Composer({
     if (typed && (!waitsForTurn(typed) || (typed.args && takesNothing(typed.command)))) return send();
     if (prompt) recallHistory.remember(prompt, sessionId);
     if (!typed) return void deliver(prompt, 'queue');
-    setQueued((now) => [...now, { id: queuedId(), text: prompt, input: [], command: true }]);
+    // Comments go with a prompt, which only `/plan` has.
+    const comments = typed.command.name === 'plan' ? takeComments(key) : [];
+    setQueued((now) => [...now, { id: queuedId(), text: prompt, input: [], command: true, comments }]);
     setText('');
     setError(null);
   };
@@ -278,12 +286,15 @@ export function Composer({
         return sendNext();
       }
       setQueued(rest);
-      const problem = onCommand?.(typed.command, typed.args) ?? null;
-      setError(problem);
-      if (problem) {
+      void onQueuedCommand?.(typed.command, typed.args, next.comments ?? []).catch((e: Error) => {
         starting.current = false;
+        setError(e.message);
+        // Another turn came first, a goal's say: it goes after that one.
+        if (e.message.includes('already running')) return setQueued((now) => [next, ...now]);
+        // Refused: back in the box, and the rest goes on without it, as in Codex.
         edit((d) => withBack(d, [next]));
-      }
+        sendNext();
+      });
       return;
     }
     setQueued(rest);
@@ -337,6 +348,7 @@ export function Composer({
     if (!prompt && !attach.any && !commented) return;
     if (prompt) recallHistory.remember(prompt, sessionId);
     const typed = attach.any ? null : commandOf(prompt, commands);
+    if (typed?.args && takesNothing(typed.command)) return setError(`/${typed.command.name} takes no arguments.`);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
       // The menu itself: every command, or every skill.
       // `/skills query` opens the list already searched for it.
@@ -349,8 +361,7 @@ export function Composer({
       return;
     }
     if (typed) {
-      const extra = typed.args && takesNothing(typed.command) ? `/${typed.command.name} takes no arguments.` : null;
-      const problem = notHere(typed.command) ?? extra ?? onCommand?.(typed.command, typed.args) ?? null;
+      const problem = notHere(typed.command) ?? onCommand?.(typed.command, typed.args) ?? null;
       setError(problem);
       if (!problem) setText('');
       return;

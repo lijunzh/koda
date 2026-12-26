@@ -595,7 +595,7 @@ async fn submit_steer(
             .strip_prefix("/goal")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
-            let arg = arg.to_string();
+            let arg = input::expand_pastes(arg, &pastes.list);
             textarea.set_text_clearing_elements("");
             stop.goal(&arg, scroll_buffer).await;
             return;

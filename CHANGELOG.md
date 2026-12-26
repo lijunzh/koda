@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **A command queued with ⌘↩ in the desktop app runs after the turn,** in its place among the queued messages: `/compact`, `/review`, `/init`, `/archive`, `/diff commit` and `/plan` with a prompt. It went to the model as text. Any other command runs at once.
+- **A command queued with ⌘↩ in the desktop app runs after the turn,** in its place among the queued messages: `/compact`, `/review`, `/init`, `/archive`, `/diff commit` and `/plan` with a prompt. It went to the model as text. Any other command runs at once. One that is refused comes back to the box, and the rest of the queue goes on.
 - **Text after a command that takes none stays in the desktop app's prompt box,** with a message. `/new fix the test` opened a new session without it.
 - **What you paste after a command in the terminal is kept.** `/goal ` and a paste ran `/goal` alone, and so did other commands. A long paste is the goal or the review's instructions itself, not its `[Pasted text #1]` marker.
 - **A `/goal` that is too long leaves the session's goal alone.** It deleted it.

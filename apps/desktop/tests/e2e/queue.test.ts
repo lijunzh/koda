@@ -142,6 +142,24 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     expect(sent.join()).not.toMatch(/\/(review|compact)/);
   });
 
+  it('gives a queued command that is refused back to the box, and goes on with the rest', async () => {
+    const held = gate();
+    const page = await start([{ text: 'First reply.', after: held }, { text: 'Second reply.' }]);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    // The server takes 10,000 characters of instructions.
+    const review = `/review ${'look '.repeat(2_100)}`.trim();
+    for (const typed of [review, 'second']) {
+      await prompt.fill(typed);
+      await prompt.press('Meta+Enter');
+    }
+    await expect.poll(() => page.getByTestId('queued').locator('.queued-text').count()).toBe(2);
+    held.open();
+    await page.getByTestId('agent-message').filter({ hasText: 'Second reply.' }).waitFor({ timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe(review);
+    expect(await page.locator('.composer .problem').count()).toBe(1);
+    expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
   it('keeps a queued command for its session’s own box when the turn ends off screen', async () => {
     const held = gate();
     const page = await start([{ text: 'Other reply.' }, { text: 'First reply.', after: held }, { text: 'No findings.' }], 'other work');

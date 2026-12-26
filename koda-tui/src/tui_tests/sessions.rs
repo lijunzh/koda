@@ -11,7 +11,7 @@ use koda_test_utils::openai::{text, tool_calls};
 use serde_json::json;
 
 use super::{asked_write, ctrl, esc, go, picker_lines, wait_for_go};
-use crate::test_tui::{BUSY_PROMPT, Driver, TestTui};
+use crate::test_tui::{BUSY_PROMPT, Driver, TestTui, input_box};
 
 /// `/new` starts a session with none of the last one's history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -548,7 +548,9 @@ async fn a_plan_session_picked_stays_in_plan() {
 async fn a_pasted_goal_is_set_whole_or_leaves_the_one_there_is() {
     use koda_state::db::goals::MAX_GOAL_OBJECTIVE_CHARS;
     use koda_state::session_store::SessionStore;
-    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let wait = tool_calls(&[("call_1", "Bash", wait_for_go())]);
+    let replies = vec![text("All done."), wait, text("All done.")];
+    let tui = TestTui::start(replies).await;
     let (driver, id) = one_turn(tui, "bravo session words").await;
     let db = driver.db().await;
     // In Plan a goal starts no turn.
@@ -569,12 +571,32 @@ async fn a_pasted_goal_is_set_whole_or_leaves_the_one_there_is() {
             let set = objective().await;
             assert!(set.contains(pasted.trim()), "{set}");
         }
+        let too_long = "x".repeat(MAX_GOAL_OBJECTIVE_CHARS + 1);
         driver.type_keys("/goal ");
-        driver.paste(&"x".repeat(MAX_GOAL_OBJECTIVE_CHARS + 1));
-        driver.wait_for_screen("[Pasted text #2").await;
+        driver.paste(&too_long);
         driver.press(KeyCode::Enter);
         driver.wait_for_screen("objective is at most").await;
         assert!(objective().await.contains(long.trim()));
+
+        // While a turn runs, too.
+        driver.submit("wait for it").await;
+        driver.wait_for_screen(BUSY_PROMPT).await;
+        for (pasted, said) in [(&*too_long, "objective is at most"), ("Sail it", "Sail it")] {
+            driver.type_keys("/goal ");
+            driver.paste(pasted);
+            driver.press(KeyCode::Enter);
+            driver
+                .wait_for_screen_that(
+                    |screen| !input_box(screen).contains("/goal") && screen.contains(said),
+                    "take the goal",
+                )
+                .await;
+            let kept = pasted == too_long;
+            let want = if kept { long.trim() } else { "Sail it" };
+            assert!(objective().await.contains(want), "{said}");
+        }
+        go(&driver);
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
         driver
     })
     .await;
