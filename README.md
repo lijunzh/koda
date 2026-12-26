@@ -11,64 +11,89 @@
 
 <!-- The manual's first page shows the text between these two marks. -->
 <!-- ANCHOR: intro -->
-**Koda is an AI coding agent for macOS and Linux.** It reads and edits your
-project, runs commands in a kernel sandbox, and works with Claude,
-OpenAI-compatible servers and local models. Use it in the terminal, in a
-desktop app (Apple Silicon Macs), or from a script.
+**Koda is an open-source AI coding agent that keeps its commands in a sandbox,
+whichever model you use.** It reads and edits your project and runs commands, on
+macOS and Linux: in the terminal, in a desktop app (Apple Silicon Macs) or from a
+script.
 
-- **Two modes.** Auto, the default, edits files and runs commands inside the
-  sandbox without asking. A destructive command, or one that leaves the
-  sandbox, is checked by a second Claude model or asks you, and a host you
-  haven't allowed asks. Plan only looks, and proposes a plan.
-- **A kernel sandbox around every command:** Seatbelt on macOS, bubblewrap on
-  Linux. See [what it protects
-  against](https://lijunzh.github.io/koda/sandbox.html#what-it-protects-against).
-- **Your choice of model:** [15
-  providers](https://lijunzh.github.io/koda/providers.html), local servers
-  among them. `koda --oss` starts a [local
-  model](https://lijunzh.github.io/koda/local-models.html) for you, with no
-  API key.
-- **Your data:** threads, settings and keys stay on your machine, in
-  `~/.config/koda`. What you send the model, including the files it reads,
-  goes to the provider you choose. No telemetry. See [Privacy &
-  data](https://lijunzh.github.io/koda/privacy.html).
+- **Sandboxed from the first run.** A command can change your project and the
+  temporary folders, not your other files, and reaches no website until you allow
+  it. The operating system enforces that, and one that needs more has to be approved.
+  See [what it protects against, and what it
+  doesn't](https://lijunzh.github.io/koda/sandbox.html#what-it-protects-against).
+- **Your choice of model.** Claude, OpenAI, Gemini and [eight more hosted
+  providers](https://lijunzh.github.io/koda/providers.html), or your own
+  llama.cpp, LM Studio, Ollama or vLLM server.
+- **Fewer interruptions.** Edits and commands inside the sandbox run without asking.
+  One that needs more, or could lose work, goes to [a second
+  model](https://lijunzh.github.io/koda/approval.html#the-second-model) when you use
+  Claude, and to you otherwise.
+- **No telemetry, no Koda account.** Threads, settings and keys stay on your
+  machine. What the model reads goes to the provider you choose, or [stays with you
+  on a local model](https://lijunzh.github.io/koda/privacy.html).
 <!-- ANCHOR_END: intro -->
 
-## Install
+<img src="https://raw.githubusercontent.com/lijunzh/koda/main/docs/src/assets/koda-terminal.png" alt="Koda in a terminal: it fixed a failing test, and asks before its download reaches a website" width="800">
+
+## Try it
+
+With Homebrew, on an Apple Silicon Mac or Linux:
 
 ```bash
-# Homebrew (Apple Silicon Macs and Linux)
 brew tap lijunzh/koda
 brew install koda
+```
 
-# Cargo (current stable Rust; also how to install on an Intel Mac)
+With Cargo and the current stable Rust, also on an Intel Mac:
+
+```bash
 cargo install koda-cli --locked
 ```
 
-Linux also needs bubblewrap for the sandbox (`apt install bubblewrap`).
-[Installation](https://lijunzh.github.io/koda/installation.html) has the
-desktop app, PDF support, building from source and updating.
+Linux also needs bubblewrap for the sandbox (`apt install bubblewrap`). Then run
+`koda` in a project.
 
-## Run
+The first run asks for a provider and its API key. Without a key, `koda --oss`
+downloads a local model and runs it with llama.cpp (`brew install llama.cpp`). On
+most machines that is a small one, to see how Koda works; [real coding needs a
+bigger one](https://lijunzh.github.io/koda/local-models.html).
 
-```bash
-koda                                   # the full-screen TUI
-koda "why do the auth tests fail?"     # the TUI, starting with a prompt
-koda exec "fix the failing test"       # one prompt without the TUI, for scripts and CI
-koda exec < task.md                    # the prompt from a file
-koda resume --last                     # pick up this project's latest thread
-koda --oss                             # a local model, no API key (needs llama.cpp)
-koda app                               # the desktop app (Apple Silicon Macs, with Homebrew)
-```
+| More ways to start | |
+|---|---|
+| `koda "why do the auth tests fail?"` | With a prompt |
+| `koda resume --last` | In this project's latest thread |
+| `koda exec "fix the failing test"` | Without the terminal UI, for scripts and CI |
+| `koda app` | The desktop app (Apple Silicon Macs, installed with Homebrew) |
 
-The first run asks for a provider and its API key; `/provider` changes them
-later. `/help` lists the commands and keys.
+[Installation](https://lijunzh.github.io/koda/installation.html) has release
+binaries, PDF support and updating.
+
+## Why not Claude Code or Codex?
+
+If you have a Claude or ChatGPT plan and are happy with its models, use theirs:
+Koda needs an API key or a local model, and is younger and smaller. Koda is for you
+if you want these two together:
+
+| | Koda | Claude Code | Codex |
+|---|---|---|---|
+| Commands sandboxed by default | Yes | No, [you turn it on](https://code.claude.com/docs/en/sandboxing) | Yes |
+| Models | 11 hosted providers and local servers | Claude | Those served over OpenAI's Responses API |
+| Open source | MIT | No | Apache 2.0 |
+
+As of December 2026.
+
+## Help build it
+
+Koda is looking for contributors. [Good first
+issues](https://github.com/lijunzh/koda/labels/good%20first%20issue) each name the
+file to start in and the test to add, and no test needs an API key.
+[CONTRIBUTING.md](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md) has
+the rest.
 
 ## Documentation
 
 - [**User manual**](https://lijunzh.github.io/koda/)
 - [**Changelog**](https://github.com/lijunzh/koda/blob/main/CHANGELOG.md)
-- [**Contributing**](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md)
 
 ## Crates
 
