@@ -62,6 +62,14 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     await prompt.press('Enter');
     await page.getByText('A turn is running: compact when it ends.').waitFor({ timeout: 30_000 });
     expect(await page.getByTestId('working').count()).toBe(1);
+    // Esc closes the menu `/model` opened, and leaves the turn running.
+    await prompt.fill('');
+    await prompt.pressSequentially('/model');
+    await prompt.press('Enter');
+    const models = page.getByRole('menu', { name: 'Model' });
+    await models.waitFor({ timeout: 30_000 });
+    await prompt.press('Escape');
+    await models.waitFor({ state: 'detached', timeout: 30_000 });
 
     await prompt.fill('second');
     await prompt.press('Meta+Enter');
