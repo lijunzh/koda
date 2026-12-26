@@ -688,6 +688,29 @@ mod tests {
         }
     }
 
+    /// A sub-agent call stored before 0.10.0 names its threads
+    /// `receiverSessionIds`: they are read, so a client still finds them.
+    #[test]
+    fn an_older_calls_sub_agents_are_found() {
+        for field in ["receiverSessionIds", "receiverThreadIds"] {
+            let mut stored = serde_json::json!({
+                "type": "toolCall", "id": "c1", "tool": "InvokeAgent",
+                "title": "Run explore", "kind": "other", "arguments": {},
+                "status": "completed",
+            });
+            stored[field] = serde_json::json!(["child"]);
+            let item = stored_item(&stored.to_string()).unwrap().item;
+            let Item::ToolCall {
+                receiver_thread_ids,
+                ..
+            } = item
+            else {
+                panic!("{item:?}");
+            };
+            assert_eq!(receiver_thread_ids, ["child"], "{field}");
+        }
+    }
+
     /// Core stores each turn's context among the records, often before the
     /// host stores the turn. It is not part of a turn as a client sees it:
     /// it opens no turn, and a thread holding only contexts, such as a

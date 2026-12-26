@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn an_unknown_method_and_bad_params_get_their_own_codes() {
-        let unknown = ClientRequest::try_from(request("thread/start", None)).unwrap_err();
+        let unknown = ClientRequest::try_from(request("thread/unheardOf", None)).unwrap_err();
         assert_eq!(unknown.to_error_object().code, rpc::codes::METHOD_NOT_FOUND);
         let bad = ClientRequest::try_from(request("initialize", Some(json!({"clientInfo": 3}))))
             .unwrap_err();

@@ -207,7 +207,7 @@ enum Partition {
 impl Partition {
     fn column(self) -> &'static str {
         match self {
-            Self::Thread => "thread_id",
+            Self::Thread => "session_id",
             Self::Threadless => "process_uuid",
         }
     }
@@ -315,7 +315,7 @@ fn filters(select: &mut QueryBuilder<Sqlite>, query: &LogQuery) {
             if !first {
                 select.push(" OR ");
             }
-            select.push("thread_id = ").push_bind(id.clone());
+            select.push("session_id = ").push_bind(id.clone());
             first = false;
         }
         if query.threadless {

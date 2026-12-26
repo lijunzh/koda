@@ -259,7 +259,7 @@ export class BrowserViews {
   private view(id: string, page: Page): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
-        thread: this.browserSession(page.partition),
+        session: this.browserSession(page.partition),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -759,7 +759,7 @@ const blockedText = (browser: string) =>
  */
 async function seed(s: Session, origin: string, items: readonly StorageItem[], ms: number): Promise<number> {
   const view = new WebContentsView({
-    webPreferences: { thread: s, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, images: false, webgl: false },
+    webPreferences: { session: s, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, images: false, webgl: false },
   });
   const c = view.webContents;
   const doc = `${origin}/__koda-import__`;

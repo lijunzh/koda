@@ -549,7 +549,7 @@ async function main() {
     (state) => win?.webContents.send('koda:browserState', state),
     {
       stored: path.join(app.getPath('userData'), 'browser-storage.json'),
-      partitions: path.join(app.getPath('threadData'), 'Partitions'),
+      partitions: path.join(app.getPath('sessionData'), 'Partitions'),
     },
     (keep) => win?.webContents.send('koda:browserKeepCookies', keep),
   );

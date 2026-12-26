@@ -287,7 +287,7 @@ impl Database {
                 "ALTER TABLE sessions ADD COLUMN forked_from_id TEXT",
             ),
             (
-                "parent_thread_id",
+                "parent_session_id",
                 "ALTER TABLE sessions ADD COLUMN parent_session_id TEXT",
             ),
             (
