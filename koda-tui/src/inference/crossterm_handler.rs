@@ -94,7 +94,12 @@ pub(super) async fn handle_crossterm_event_inline(
                 if !matches!(prompt_mode, PromptMode::WizardInput { .. }) {
                     let _ = cmd_tx.send(TurnCommand::PasteImage).await;
                 }
-            } else if input::is_large_paste(&text) {
+            } else if let MenuContent::Question(question) = menu {
+                question.type_answer();
+                textarea.insert_str(&text);
+            } else if input::is_large_paste(&text)
+                && !matches!(prompt_mode, PromptMode::WizardInput { .. })
+            {
                 pastes.insert(textarea, &text);
             } else {
                 textarea.insert_str(&text);
@@ -163,7 +168,9 @@ async fn handle_inference_key_inline(
     // "Esc cancels inference" handler grabs it. The textarea decides via
     // `should_handle_vim_insert_escape` so this file does not need to
     // know whether vim is enabled.
-    if textarea.should_handle_vim_insert_escape(key) {
+    // On a question's choices there is no text for it to leave.
+    let choosing = matches!(menu, MenuContent::Question(question) if !question.typing());
+    if !choosing && textarea.should_handle_vim_insert_escape(key) {
         textarea.input(key);
         return false;
     }
@@ -222,6 +229,17 @@ async fn handle_inference_key_inline(
 
     if matches!(menu, MenuContent::LoopCap { .. }) {
         handle_loop_cap_key(key, menu, cmd_tx).await;
+        return false;
+    }
+
+    if let MenuContent::Question(question) = menu {
+        if let Some(answer) = question.key(key, textarea) {
+            let id = question.id.clone();
+            close_dialog(menu, prompt_mode, pending_approval_id, textarea);
+            let _ = cmd_tx
+                .send(TurnCommand::answer(id, UserInputResponse { answer }))
+                .await;
+        }
         return false;
     }
 
@@ -800,7 +818,9 @@ pub(super) fn close_dialog(
 ) {
     let typing = matches!(prompt_mode, PromptMode::WizardInput { .. });
     if typing {
-        textarea.set_text_clearing_elements("");
+        if !menu.keeps_draft() {
+            textarea.set_text_clearing_elements("");
+        }
         *prompt_mode = PromptMode::Chat;
     }
     if typing

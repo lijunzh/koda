@@ -4061,6 +4061,42 @@ button.link {
   color: var(--muted);
   font-size: 13px;
 }
+.choice-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--accent) 75%, var(--text));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.question-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 4px;
+}
+.question-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  font-size: 13px;
+}
+.question-skip:hover:not(:disabled) {
+  background: var(--hover);
+}
+.question-skip kbd {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+}
 .choice.other {
   align-items: center;
   cursor: text;
@@ -4091,7 +4127,16 @@ button.link {
   font-size: 13px;
 }
 .approval-agent {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
   padding: 8px 10px 0;
+}
+.approval-agent .link {
+  flex: none;
+  font-weight: 400;
+  font-size: 13px;
 }
 .approval-reading {
   display: flex;

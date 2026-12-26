@@ -5,34 +5,40 @@ import { createContext, type ReactNode, type RefObject, useContext, useEffect, u
 import type { CommandReading, FileUpdateChange, HeldBackCommand } from '../protocol/types.gen';
 import { call } from './bridge';
 import { DiffText } from './Markdown';
-import { approvalQuestion, elicitationEscape, formContent, formFields, type Pending } from './requests';
+import { approvalQuestion, elicitationEscape, formContent, formFields, type Pending, recommendation } from './requests';
 import { pauseActiveGoal } from './stop';
 
 interface Props {
   requests: Pending[];
   onAnswer(id: number | string, result: unknown): Promise<void>;
+  /** What shows the sub-agent whose session is `sessionId`, if it can be shown. */
+  viewAgent?(sessionId: string): (() => void) | undefined;
 }
 
 /** The oldest request first: one at a time, as the TUI asks them. */
-export function Requests({ requests, onAnswer }: Props) {
+export function Requests({ requests, onAnswer, viewAgent }: Props) {
   const first = requests[0];
   if (!first) return null;
   return (
     <div className="requests" data-testid="request">
       {requests.length > 1 && <div className="meta">{requests.length - 1} more waiting</div>}
-      <RequestCard key={String(first.id)} request={first} onAnswer={(result) => onAnswer(first.id, result)} />
+      <RequestCard key={String(first.id)} request={first} onAnswer={(result) => onAnswer(first.id, result)} viewAgent={viewAgent} />
     </div>
   );
 }
 
-function RequestCard({ request, onAnswer }: { request: Pending; onAnswer(result: unknown): Promise<void> }) {
+function RequestCard({
+  request,
+  onAnswer,
+  viewAgent,
+}: { request: Pending; onAnswer(result: unknown): Promise<void> } & Pick<Props, 'viewAgent'>) {
   const [error, setError] = useState<string | null>(null);
   const element = useRef<HTMLDivElement>(null);
   const send = (result: unknown) => onAnswer(result).catch((e: Error) => setError(e.message));
   const card = (() => {
     switch (request.method) {
       case 'item/toolCall/requestApproval':
-        return <Approval params={request.params} send={send} />;
+        return <Approval params={request.params} send={send} viewAgent={viewAgent} />;
       case 'item/tool/requestUserInput':
         return <Question params={request.params} send={send} />;
       case 'turn/loopCap/requestDecision':
@@ -141,8 +147,9 @@ function WithCode({ text }: { text: string }) {
 }
 
 interface Answering {
-  /** Above the question: who asks. */
+  /** Above the question: who asks, and what shows what it is doing. */
   agent?: string;
+  onViewAgent?(): void;
   question: string;
   why?: string;
   reading?: CommandReading;
@@ -167,7 +174,7 @@ interface Answering {
  * command to see it, and then no answer is marked. A click or a letter
  * answers, and Cmd+Enter takes the marked one, as in `Question`.
  */
-function CommandCard({ agent, question, why, reading, where, changes, answers, first, words, foot, onPick, onTell, onEscape }: Answering) {
+function CommandCard({ agent, onViewAgent, question, why, reading, where, changes, answers, first, words, foot, onPick, onTell, onEscape }: Answering) {
   const [open, setOpen] = useState(false);
   const [instead, setInstead] = useState('');
   const [marked, setMarked] = useState(first);
@@ -194,7 +201,16 @@ function CommandCard({ agent, question, why, reading, where, changes, answers, f
   const danger = reading?.lines.some((line) => line.tone === 'warning');
   return (
     <div className="approval">
-      {agent && <div className="request-agent approval-agent">🤖 {agent} asks</div>}
+      {agent && (
+        <div className="request-agent approval-agent">
+          <span>🤖 {agent} asks</span>
+          {onViewAgent && (
+            <button className="link" onClick={onViewAgent}>
+              View agent
+            </button>
+          )}
+        </div>
+      )}
       <div className="approval-head">
         <strong>{question}</strong>
         {why && <span className="meta">{why}</span>}
@@ -296,12 +312,17 @@ function Where({ outside, background, cwd }: { outside: boolean; background: boo
 }
 
 /** An approval the turn waits for. */
-function Approval({ params, send }: { params: Extract<Pending, { method: 'item/toolCall/requestApproval' }>['params']; send: Send }) {
+function Approval({
+  params,
+  send,
+  viewAgent,
+}: { params: Extract<Pending, { method: 'item/toolCall/requestApproval' }>['params']; send: Send } & Pick<Props, 'viewAgent'>) {
   const { question, why, answers, marked } = approvalQuestion(params);
   const agent = params.agent && `${params.agent.name}${params.agent.id ? ` ${params.agent.id}` : ''}`;
   return (
     <CommandCard
       agent={agent ?? undefined}
+      onViewAgent={params.agent?.sessionId ? viewAgent?.(params.agent.sessionId) : undefined}
       question={question}
       why={why}
       reading={params.reading ?? undefined}
@@ -402,7 +423,8 @@ const letter = (i: number) => String.fromCharCode(65 + i);
  * choice per row, each with what it means, and "Something else" to type an
  * answer. A click answers. The first choice, the one the model recommends,
  * starts marked, as in Codex's `request_user_input`, so Cmd+Enter takes it;
- * a choice's letter answers too, except while typing. Esc skips.
+ * a choice's letter answers too, except while typing. Skip, or Esc, lets
+ * Koda go on without an answer.
  */
 function Question({ params, send }: { params: Extract<Pending, { method: 'item/tool/requestUserInput' }>['params']; send: Send }) {
   const options = params.options;
@@ -412,7 +434,8 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
   const answer = (text: string) => {
     if (text) void send({ answer: text });
   };
-  useEscape(() => void send({ answer: '' }));
+  const skip = () => void send({ answer: '' });
+  useEscape(skip);
   // Cmd+Enter takes the marked one, from the same places Esc skips.
   useCardKey((e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat, () => answer(options[marked]?.label ?? other.trim()));
   const pressed = (e: KeyboardEvent) => {
@@ -431,24 +454,28 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
     <div className="question">
       <div className="question-text">{params.question}</div>
       <div role="group" aria-label={params.question}>
-        {options.map((option, i) => (
-          <button
-            key={`${i}-${option.label}`}
-            className="choice"
-            aria-current={marked === i ? 'true' : undefined}
-            onFocus={() => setMarked(i)}
-            // Not a double click's second: the next question may be under the pointer by then.
-            onClick={(e) => e.detail <= 1 && answer(option.label)}
-          >
-            <span className="choice-letter" aria-hidden>
-              {letter(i)}
-            </span>
-            <span className="choice-text">
-              {option.label}
-              {option.description && <span className="choice-description">{option.description}</span>}
-            </span>
-          </button>
-        ))}
+        {options.map((option, i) => {
+          const { label, recommended } = recommendation(option.label);
+          return (
+            <button
+              key={`${i}-${option.label}`}
+              className="choice"
+              aria-current={marked === i ? 'true' : undefined}
+              onFocus={() => setMarked(i)}
+              // Not a double click's second: the next question may be under the pointer by then.
+              onClick={(e) => e.detail <= 1 && answer(option.label)}
+            >
+              <span className="choice-letter" aria-hidden>
+                {letter(i)}
+              </span>
+              <span className="choice-text">
+                {label}
+                {recommended && <span className="choice-badge">Recommended</span>}
+                {option.description && <span className="choice-description">{option.description}</span>}
+              </span>
+            </button>
+          );
+        })}
         <label className="choice other" aria-current={marked === options.length ? 'true' : undefined}>
           {options.length > 0 && (
             <span className="choice-letter" aria-hidden>
@@ -469,6 +496,12 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
             }}
           />
         </label>
+      </div>
+      <div className="question-foot">
+        {/* Not a double click's second, as on a choice. */}
+        <button className="question-skip" aria-keyshortcuts="Escape" onClick={(e) => e.detail <= 1 && skip()}>
+          Skip <kbd aria-hidden>esc</kbd>
+        </button>
       </div>
     </div>
   );

@@ -290,6 +290,11 @@ export function SessionView({
   }, [selected.id, transcript]);
   // The sub-agent open in its pane, from Background tasks.
   const openAgent = (task: Task) => updatePanel((p) => ({ ...p, agent: task, side: withPane(p.side, 'agent'), shown: true }));
+  // A sub-agent that asks for an approval, from the card.
+  const viewAgent = (sessionId: string) => {
+    const task = tasks.running.find((t) => t.kind === 'agent' && t.sessionId === sessionId);
+    return task && (() => openAgent(task));
+  };
   // A task picked in the Activity panel: an agent's session in its pane, a
   // command open in Background tasks.
   const openTask = (task: Task | null) => {
@@ -847,7 +852,7 @@ export function SessionView({
             {rewinding > 0 && (
               <RewindPicker key={rewinding} turns={transcript?.turns ?? NO_TURNS} onRewind={rewind} onClose={() => setRewinding(0)} />
             )}
-            <Requests requests={requests} onAnswer={onAnswer} />
+            <Requests requests={requests} onAnswer={onAnswer} viewAgent={viewAgent} />
             {/* What the turn waits for comes first. */}
             {requests.length === 0 && <HeldBack sessionId={selected.id} commands={transcript?.heldBack ?? NONE_HELD} runningTurn={running?.id} />}
             <Composer

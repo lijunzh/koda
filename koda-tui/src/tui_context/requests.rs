@@ -30,11 +30,7 @@ impl TuiContext {
                 self.queued_requests
                     .retain(|request| request.id() != &resolved.request_id);
                 if self.shown_request() == Some(&resolved.request_id) {
-                    self.menu = MenuContent::None;
-                    if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
-                        self.prompt_mode = PromptMode::Chat;
-                        self.textarea.set_text_clearing_elements("");
-                    }
+                    self.close_shown_request();
                     self.pending_approval_id = None;
                 }
                 false
@@ -48,11 +44,7 @@ impl TuiContext {
     pub(crate) fn drop_requests(&mut self) {
         self.queued_requests.clear();
         if self.shown_request().is_some() {
-            self.menu = MenuContent::None;
-            if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
-                self.prompt_mode = PromptMode::Chat;
-                self.textarea.set_text_clearing_elements("");
-            }
+            self.close_shown_request();
         }
         self.pending_approval_id = None;
     }
@@ -77,12 +69,25 @@ impl TuiContext {
         );
     }
 
+    /// Take the request on screen away, with what was typed to answer it.
+    fn close_shown_request(&mut self) {
+        let keep = self.menu.keeps_draft();
+        self.menu = MenuContent::None;
+        if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
+            self.prompt_mode = PromptMode::Chat;
+            if !keep {
+                self.textarea.set_text_clearing_elements("");
+            }
+        }
+    }
+
     /// The request on screen, if one is.
     fn shown_request(&self) -> Option<&koda_client::protocol::rpc::RequestId> {
         match &self.menu {
             MenuContent::Approval { id, .. }
             | MenuContent::AskUser { id, .. }
             | MenuContent::LoopCap { id } => Some(id),
+            MenuContent::Question(question) => Some(&question.id),
             _ => None,
         }
     }

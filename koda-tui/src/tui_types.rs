@@ -240,7 +240,10 @@ pub enum MenuContent {
         /// Auto keys, since it may ask while no turn runs.
         background: bool,
     },
-    /// AskUser input bar — the model is asking a clarifying question.
+    /// The model's question with choices to pick from.
+    Question(crate::widgets::question_menu::QuestionMenu),
+    /// A question answered in the input box: the model's without choices, or
+    /// an MCP server's form.
     AskUser {
         /// The host's request this answers.
         id: koda_client::protocol::rpc::RequestId,
@@ -274,6 +277,12 @@ pub enum MenuContent {
 impl MenuContent {
     pub(crate) fn is_none(&self) -> bool {
         matches!(self, MenuContent::None)
+    }
+
+    /// Whether the input box holds a message begun before the question on
+    /// screen came: it stays when the question goes.
+    pub(crate) fn keeps_draft(&self) -> bool {
+        matches!(self, MenuContent::Question(question) if !question.typed())
     }
 }
 

@@ -799,6 +799,7 @@ impl TuiContext {
             MenuContent::Session(picker) => nav!(picker.dropdown),
             MenuContent::File { dropdown: dd, .. } => nav!(dd),
             MenuContent::Approval { .. }
+            | MenuContent::Question(_)
             | MenuContent::AskUser { .. }
             | MenuContent::LoopCap { .. }
             | MenuContent::HistorySearch { .. }
@@ -917,6 +918,7 @@ impl TuiContext {
                 }
             }
             MenuContent::Approval { .. }
+            | MenuContent::Question(_)
             | MenuContent::AskUser { .. }
             | MenuContent::LoopCap { .. }
             | MenuContent::HistorySearch { .. }

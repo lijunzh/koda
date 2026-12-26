@@ -34,11 +34,19 @@ pub(crate) fn show_request(
                 label: "Answer".into(),
                 mask: false,
             };
-            *menu = MenuContent::AskUser {
-                id: id.clone(),
-                question: params.question.clone(),
-                options: params.options.clone(),
-                form: None,
+            *menu = if params.options.is_empty() {
+                MenuContent::AskUser {
+                    id: id.clone(),
+                    question: params.question.clone(),
+                    options: Vec::new(),
+                    form: None,
+                }
+            } else {
+                MenuContent::Question(crate::widgets::question_menu::QuestionMenu::new(
+                    id.clone(),
+                    params.question.clone(),
+                    params.options.clone(),
+                ))
             };
         }
         ServerRequest::McpServerElicitation { id, params } => {
