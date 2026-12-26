@@ -130,7 +130,8 @@ async fn compact_as_a_turn_starts_follows_that_turn() {
 }
 
 /// `/review` just as Koda starts a turn on the goal, as one queued during the
-/// turn before meets it: it runs once that turn has ended. It was dropped.
+/// turn before meets it: it runs once that turn has ended, with what was
+/// pasted into it, ahead of what is queued behind it. It was dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_review_as_a_goal_turn_starts_waits_for_it() {
@@ -139,6 +140,7 @@ async fn a_review_as_a_goal_turn_starts_waits_for_it() {
         tool_calls(&[("call_2", "UpdateGoal", json!({"status": "complete"}))]),
         text("Goal reached."),
         text("Nothing to fix."),
+        text("Next answered."),
     ])
     .await;
     let set = ThreadGoalSetParams {
@@ -149,7 +151,17 @@ async fn a_review_as_a_goal_turn_starts_waits_for_it() {
     let requests = tui.ctx.client.request_handle();
     requests.request::<ThreadGoalSet>(set).await.unwrap();
     tui.driver.model_call(1).await;
-    tui.ctx.pending_command = Some("/review the wording".to_string());
+    let queued = crate::queued::QueuedMessage {
+        text: "/review [Pasted text #1]".to_string(),
+        pastes: vec![("[Pasted text #1]".to_string(), "the wording".to_string())],
+        ..Default::default()
+    };
+    tui.ctx.queued.push(queued);
+    let next = crate::queued::QueuedMessage {
+        text: "next prompt".to_string(),
+        ..Default::default()
+    };
+    tui.ctx.queued.push(next);
     tui.run(async |driver: Driver| {
         driver
             .wait_for_screen("/review runs once Koda is idle")
@@ -158,7 +170,9 @@ async fn a_review_as_a_goal_turn_starts_waits_for_it() {
         driver.wait_for_screen("Goal reached.").await;
         let review = driver.model_call(4).await;
         assert!(review.contains("the wording"), "{review}");
-        driver.wait_for_screen("Nothing to fix.").await;
+        driver.wait_for_screen("Next answered.").await;
+        let next = driver.model_call(5).await;
+        assert!(next.contains("next prompt"), "{next}");
         driver.wait_for_screen_without(BUSY_PROMPT).await;
         driver
     })

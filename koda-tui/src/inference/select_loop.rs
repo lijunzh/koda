@@ -509,22 +509,27 @@ impl TuiContext {
         typed: QueuedMessage,
         review: Option<koda_client::protocol::review::ReviewTarget>,
     ) -> anyhow::Result<Started> {
-        let already_running = self.sync_host_thread().await?;
-        if let Some((turn_id, sent)) = self.take_idle_messages_before_turn(already_running) {
-            return Ok(self.wait_behind_turn(typed, turn_id, sent));
-        }
-        match self.start_without_prompt(review).await {
-            // It started as the command went out.
-            Err(e) if e.to_string().contains("a turn is already running") => {
-                match self.next_turn_started().await {
-                    Ok((turn_id, sent)) => Ok(self.wait_behind_turn(typed, turn_id, sent)),
-                    Err(e) => {
-                        self.give_back(vec![typed]);
-                        Err(e)
-                    }
-                }
+        let started = async {
+            let already_running = self.sync_host_thread().await?;
+            if let Some(turn) = self.take_idle_messages_before_turn(already_running) {
+                return anyhow::Ok(Err(turn));
             }
-            started => started.map(Started::new),
+            match self.start_without_prompt(review).await {
+                // It started as the command went out.
+                Err(e) if e.to_string().contains("a turn is already running") => {
+                    Ok(Err(self.next_turn_started().await?))
+                }
+                started => started.map(Ok),
+            }
+        };
+        match started.await {
+            Ok(Ok(turn_id)) => Ok(Started::new(turn_id)),
+            Ok(Err((turn_id, sent))) => Ok(self.wait_behind_turn(typed, turn_id, sent)),
+            // Nothing started: the command goes back to the input box.
+            Err(e) => {
+                self.give_back(vec![typed]);
+                Err(e)
+            }
         }
     }
 
@@ -970,9 +975,18 @@ impl TuiContext {
             .map_err(|_| anyhow::anyhow!("a turn is already running"))??;
         // Its `turn/started` first, so a caller that can't join the turn
         // can hand it all back.
+        // What follows its end is another turn's, for the next reader.
         let mut sent = vec![started];
         while let Some(message) = self.try_next_host_event() {
+            let ended = matches!(
+                &message,
+                ServerEvent::Notification(ServerNotification::TurnCompleted(done))
+                    if done.turn.id == turn_id
+            );
             sent.push(message);
+            if ended {
+                break;
+            }
         }
         Ok((turn_id, sent))
     }
