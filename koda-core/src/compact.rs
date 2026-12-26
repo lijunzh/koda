@@ -699,17 +699,11 @@ async fn ask_for_summary(
     usage: &mut crate::providers::TokenUsage,
     context_tokens: &mut i64,
 ) -> Result<Option<crate::providers::LlmResponse>> {
-    // The conversation goes with the thread's settings but the cap, as
-    // Codex's does: a sampling setting the loop doesn't send could be
-    // refused (current Claude models take no temperature). The text
-    // keeps the lower temperature it always had.
+    // With the thread's settings but the cap, as Codex's: a sampling setting
+    // the loop doesn't send could be refused (current Claude models and
+    // OpenAI's reasoning models take no temperature).
     let compact_settings = ModelSettings {
         max_tokens: Some(request.cap as u32),
-        temperature: if request.is_conversation() {
-            model_settings.temperature
-        } else {
-            Some(0.3)
-        },
         // The conversation keeps its tools so it reads as the turn's own
         // request, but its reply may not call one: a summary answered
         // with a tool call (Qwen through LM Studio does) has no summary.

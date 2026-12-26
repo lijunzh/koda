@@ -82,6 +82,8 @@ pub struct OpenAiCompatProvider {
     /// The reply cap sent when the settings have none
     /// ([`LOCAL_REPLY_TOKEN_CAP`] for a local server).
     default_max_tokens: Option<u32>,
+    /// OpenAI's own API, where the cap goes by another name.
+    is_openai: bool,
     /// What to say when the server wants a key and none was sent.
     missing_key_hint: Option<&'static str>,
 }
@@ -163,6 +165,7 @@ impl OpenAiCompatProvider {
             api_key,
             reasoning_plain: Arc::new(AtomicBool::new(false)),
             default_max_tokens: None,
+            is_openai: base_url.starts_with("https://api.openai.com/"),
             missing_key_hint: None,
         }
     }
@@ -201,6 +204,19 @@ impl OpenAiCompatProvider {
         })
     }
 
+    /// `request` with its reply cap. OpenAI's reasoning models refuse
+    /// `max_tokens`, which its API has deprecated; other servers may know
+    /// nothing else.
+    fn capped(&self, mut request: ChatRequest, settings: &crate::ModelSettings) -> ChatRequest {
+        let cap = self.reply_cap(settings);
+        (request.max_tokens, request.max_completion_tokens) = if self.is_openai {
+            (None, cap)
+        } else {
+            (cap, None)
+        };
+        request
+    }
+
     fn reasoning_field(&self) -> ReasoningField {
         if self.reasoning_plain.load(Ordering::Relaxed) {
             ReasoningField::Reasoning
@@ -227,6 +243,8 @@ struct ChatRequest {
     stream_options: Option<StreamOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_completion_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -692,6 +710,7 @@ impl OpenAiCompatProvider {
             }),
             stream,
             max_tokens: settings.max_tokens,
+            max_completion_tokens: None,
             temperature: settings.temperature,
             reasoning_effort: settings.reasoning_effort.clone(),
             response_format,
@@ -707,7 +726,7 @@ impl LlmProvider for OpenAiCompatProvider {
         tools: &[ToolDefinition],
         settings: &crate::ModelSettings,
     ) -> Result<LlmResponse> {
-        let mut request = Self::build_request(
+        let request = Self::build_request(
             messages,
             tools,
             &settings.model,
@@ -715,7 +734,7 @@ impl LlmProvider for OpenAiCompatProvider {
             settings,
             self.reasoning_field(),
         );
-        request.max_tokens = self.reply_cap(settings);
+        let request = self.capped(request, settings);
 
         let mut req = self
             .client
@@ -789,7 +808,7 @@ impl LlmProvider for OpenAiCompatProvider {
         tools: &[ToolDefinition],
         settings: &crate::ModelSettings,
     ) -> Result<super::stream_collector::SseCollector> {
-        let mut request = Self::build_request(
+        let request = Self::build_request(
             messages,
             tools,
             &settings.model,
@@ -797,7 +816,7 @@ impl LlmProvider for OpenAiCompatProvider {
             settings,
             self.reasoning_field(),
         );
-        request.max_tokens = self.reply_cap(settings);
+        let request = self.capped(request, settings);
 
         let mut req = self
             .client
@@ -1229,6 +1248,33 @@ mod tests {
 
     fn default_settings() -> ModelSettings {
         ModelSettings::defaults_for("gpt-4o", &crate::provider_catalog::ProviderType::OpenAI)
+    }
+
+    /// OpenAI's reasoning models refuse `max_tokens`; a server that only
+    /// speaks its protocol may know no other name.
+    #[test]
+    fn openai_gets_the_reply_cap_by_its_own_name() {
+        let settings = ModelSettings {
+            max_tokens: Some(4_096),
+            ..default_settings()
+        };
+        let sent = |url: &str| {
+            let request = OpenAiCompatProvider::build_request(
+                &[ChatMessage::text("user", "hello")],
+                &[],
+                "gpt-4o",
+                None,
+                &settings,
+                ReasoningField::default(),
+            );
+            let request = OpenAiCompatProvider::new(url, None).capped(request, &settings);
+            let request = serde_json::to_value(request).unwrap();
+            let cap = |name: &str| request.get(name).cloned();
+            (cap("max_tokens"), cap("max_completion_tokens"))
+        };
+        let cap = Some(serde_json::json!(4_096));
+        assert_eq!(sent("https://api.openai.com/v1"), (None, cap.clone()));
+        assert_eq!(sent("https://api.groq.com/openai/v1"), (cap, None));
     }
 
     #[test]

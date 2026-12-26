@@ -29,6 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **An address with a dot at its end, or an IPv6 address,** goes by the hosts you allow and deny.
 - **`shasum`, `shuf`, `> /dev/stderr` and `> /dev/tty` don't ask as dangerous commands,** and one in brackets after `then` or `do` does.
 - **Koda's Claude model list isn't asked for with a gateway's key.** With a `base_url` of your own for `anthropic`, the key went to `api.anthropic.com` as well.
+- **Compacting works on OpenAI's reasoning models,** and so do the other calls that limit the reply, such as **Suggest prompts** and `--output-schema`. OpenAI refused the parameter for the limit.
+- **A tool name that is too long for the provider no longer costs you the conversation.** Koda took the refusal for a full context, and replaced the older messages with a summary.
+- **`NO_PROXY` names the hosts that Koda reaches without your proxy.** Requests to a model server on your own network went to the proxy.
 - **A reply that writes about a `<tool_call>` tag is shown whole.** The rest of it was dropped.
 - **An empty or relative `XDG_CONFIG_HOME` is ignored.** Koda's folder, keys included, was made in whatever folder it ran in.
 - **`/feedback` leaves out a `KODA_` or `RUST_` variable that is named as a secret,** such as `KODA_API_KEY`.

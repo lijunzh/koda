@@ -583,6 +583,19 @@ fn warn_if_unavailable_once(runtime: &dyn SandboxRuntime) {
 
 // ── Tests ───────────────────────────────────────────────────────────────────────
 
+/// `port` for a test's command that has a proxy's port and no proxy. On Linux a
+/// command doesn't run without the socket that leads to its proxy, so this
+/// leaves a file in its place.
+#[cfg(test)]
+pub(crate) fn stand_in_proxy(port: u16) -> Option<u16> {
+    #[cfg(target_os = "linux")]
+    {
+        let socket = koda_sandbox::bwrap_proxy::proxy_uds_path(std::process::id(), port);
+        std::fs::write(socket, "").unwrap();
+    }
+    Some(port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,7 +772,7 @@ print(\"connected\")'";
             dir.path(),
             &crate::trust::TrustMode::Auto,
             &koda_sandbox::SandboxPolicy::strict_default(),
-            Some(31415),
+            stand_in_proxy(31415),
             None,
         )
         .unwrap()
@@ -859,7 +872,7 @@ print(\"connected\")'";
             dir.path(),
             &crate::trust::TrustMode::Auto,
             &koda_sandbox::SandboxPolicy::strict_default(),
-            Some(8080),
+            stand_in_proxy(8080),
             Some(1080),
         )
         .unwrap()
@@ -892,7 +905,7 @@ print(\"connected\")'";
             dir.path(),
             &crate::trust::TrustMode::Auto,
             &koda_sandbox::SandboxPolicy::strict_default(),
-            Some(8080),
+            stand_in_proxy(8080),
             None,
         )
         .unwrap()
@@ -2135,7 +2148,14 @@ print(\"connected\")'"
         );
         let run = |mode: crate::trust::TrustMode| {
             let policy = policy_for_agent(mode, dir.path());
-            let cmd = build(&script, dir.path(), &mode, &policy, Some(port), None);
+            let cmd = build(
+                &script,
+                dir.path(),
+                &mode,
+                &policy,
+                stand_in_proxy(port),
+                None,
+            );
             async move { cmd.unwrap().output().await.unwrap() }
         };
         let plan = run(crate::trust::TrustMode::Plan).await;
@@ -2157,8 +2177,7 @@ print(\"connected\")'"
     }
 
     /// The sandboxes a command may get: Plan's offline one, Auto's behind the
-    /// proxy, and Auto's when the proxy didn't start. Nothing listens on the
-    /// port, which on Linux makes the second the same as the third.
+    /// proxy, and Auto's when the proxy didn't start.
     #[cfg(unix)]
     const EVERY_SANDBOX: [(crate::trust::TrustMode, Option<u16>); 3] = [
         (crate::trust::TrustMode::Plan, None),
@@ -2178,6 +2197,7 @@ print(\"connected\")'"
         }
         let dir = tempfile::tempdir().unwrap();
         for (mode, proxy) in EVERY_SANDBOX {
+            let proxy = proxy.and_then(stand_in_proxy);
             let mut outside = Command::new("sleep")
                 .arg("600")
                 .kill_on_drop(true)
@@ -2212,6 +2232,7 @@ print(\"connected\")'"
         }
         let dir = tempfile::tempdir().unwrap();
         for (mode, proxy) in EVERY_SANDBOX {
+            let proxy = proxy.and_then(stand_in_proxy);
             let policy = policy_for_agent(mode, dir.path());
             // `wait` gives 128 + 15 for a process that SIGTERM ended. A refused
             // `kill` skips it, and leaves the `sleep` for a minute at most.

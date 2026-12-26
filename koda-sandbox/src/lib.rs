@@ -556,6 +556,28 @@ mod tests {
         assert_eq!(program, "sh");
     }
 
+    /// It would have the network open, with nobody asked about a host.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_does_not_run_without_the_way_to_its_proxy() {
+        let policy = SandboxPolicy::strict_default();
+        let transform = |port, policy: &SandboxPolicy| {
+            BwrapRuntime.transform(SandboxTransformRequest {
+                command: "true",
+                project_root: Path::new("/tmp"),
+                policy,
+                proxy_port: Some(port),
+                loopback: &Loopback::default(),
+            })
+        };
+        // A port nothing was started for.
+        let refused = transform(2, &policy).err().unwrap().to_string();
+        assert!(refused.contains("network proxy"), "{refused}");
+        let mut offline = policy;
+        offline.net.offline = true;
+        assert!(transform(2, &offline).is_ok(), "it needs no proxy");
+    }
+
     #[test]
     fn unsandboxed_runtime_reports_unavailable() {
         let report = UnsandboxedRuntime.check_dependencies();

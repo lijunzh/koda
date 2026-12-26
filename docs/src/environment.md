@@ -32,6 +32,7 @@ server](./background-server.md#things-to-know) started.
 |---|---|
 | `XDG_CONFIG_HOME` | Koda's folder is `$XDG_CONFIG_HOME/koda`. Unset: `~/.config/koda` |
 | `HTTPS_PROXY`, `HTTP_PROXY` | Koda reaches model providers through this proxy, except on your own machine |
+| `NO_PROXY` | Hosts that Koda reaches without the proxy, with commas: `llm.example.com,192.168.0.0/16` |
 | `PROXY_USER`, `PROXY_PASS` | The proxy's user and password, if its address has none |
 | `KODA_ACCEPT_INVALID_CERTS=1` | Accept any certificate from a provider on `localhost`, such as a server with a self-signed one |
 | `RUST_LOG` | How much goes into the [log file](./troubleshooting.md#the-log), such as `debug`, if you set `log_dir` |
