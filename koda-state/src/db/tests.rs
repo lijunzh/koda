@@ -2100,7 +2100,7 @@ async fn an_older_file_is_brought_to_the_current_version() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 7);
+    assert_eq!(schema_version(&db).await, 8);
     let parent = db.get_thread("parent").await.unwrap().unwrap();
     assert_eq!(parent.preview.as_deref(), Some("fix the test"));
     assert_eq!(parent.source, None, "who started it was never recorded");
@@ -2121,7 +2121,7 @@ async fn an_older_file_is_brought_to_the_current_version() {
     // Opening it again changes nothing.
     drop(db);
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 7);
+    assert_eq!(schema_version(&db).await, 8);
 }
 
 /// Two Kodas opening an older file at once take turns: both open, and the
@@ -2134,7 +2134,20 @@ async fn two_processes_can_open_an_older_file_at_once() {
     let path = tmp.path().join("test.db");
     let (a, b) = tokio::join!(Database::open(&path), Database::open(&path));
     let (a, _b) = (a.unwrap(), b.unwrap());
-    assert_eq!(schema_version(&a).await, 7);
+    assert_eq!(schema_version(&a).await, 8);
+}
+
+/// A file from before scheduled jobs (version 7) gains their table.
+#[tokio::test]
+async fn a_version_7_file_can_hold_jobs() {
+    let (db, tmp) = setup().await;
+    for sql in ["DROP TABLE scheduled_jobs", "PRAGMA user_version = 7"] {
+        sqlx::query(sql).execute(db.pool()).await.unwrap();
+    }
+    drop(db);
+    let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
+    assert_eq!(schema_version(&db).await, 8);
+    assert_eq!(db.list_jobs().await.unwrap(), []);
 }
 
 /// A newer Koda's file opens as it is: this version adds nothing to it and
@@ -2168,7 +2181,7 @@ async fn a_version_2_file_gains_the_archive_column() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 7);
+    assert_eq!(schema_version(&db).await, 8);
     let listed = db.list_threads(10, tmp.path()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].archived_unix, None);
@@ -2217,7 +2230,7 @@ async fn a_version_6_files_confidential_columns_are_dropped() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 7);
+    assert_eq!(schema_version(&db).await, 8);
     let (columns,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name LIKE 'confidential%'",
     )

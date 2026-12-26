@@ -939,6 +939,35 @@ impl Host {
                 )));
                 return;
             }
+            ClientRequest::JobList { .. } => {
+                let _ = reply.send(crate::jobs::list(&self.context.db).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::JobRead { params, .. } => {
+                let read = crate::jobs::read(&self.context.db, &params.job_id).await;
+                let _ = reply.send(read.and_then(to_json));
+                return;
+            }
+            ClientRequest::JobUpdate { params, .. } => {
+                let updated = crate::jobs::update(&self.context.db, params).await;
+                let told = updated.as_ref().ok().map(|updated| {
+                    ServerNotification::JobUpdated(koda_protocol::job::JobUpdatedNotification {
+                        job: updated.job.clone(),
+                    })
+                });
+                self.answer_then_say(reply, updated, told);
+                return;
+            }
+            ClientRequest::JobDelete { params, .. } => {
+                let deleted = crate::jobs::delete(&self.context.db, &params.job_id).await;
+                let gone =
+                    ServerNotification::JobDeleted(koda_protocol::job::JobDeletedNotification {
+                        job_id: params.job_id,
+                    });
+                let told = matches!(&deleted, Ok(answer) if answer.deleted).then_some(gone);
+                self.answer_then_say(reply, deleted, told);
+                return;
+            }
             ClientRequest::FeedbackSave { params, .. } => {
                 let saved = crate::feedback::save(&self.context.db, params).await;
                 let _ = reply.send(saved.and_then(to_json));
@@ -1971,6 +2000,19 @@ impl Host {
                 .context
                 .events
                 .send(Outgoing::Notification(notice(thread_id)));
+        }
+    }
+
+    /// Answer `reply`, then tell every client what came of it.
+    fn answer_then_say<T: serde::Serialize>(
+        &self,
+        reply: oneshot::Sender<Answer>,
+        done: Result<T, ErrorObject>,
+        told: Option<ServerNotification>,
+    ) {
+        let _ = reply.send(done.and_then(to_json));
+        if let Some(told) = told {
+            let _ = self.context.events.send(Outgoing::Notification(told));
         }
     }
 
@@ -3198,6 +3240,70 @@ mod tests {
         .unwrap();
         assert_eq!(ids(&second), [oldest], "{second}");
         assert!(second["nextCursor"].is_null(), "{second}");
+    }
+
+    /// A client reads the scheduled jobs, changes one and removes it, and
+    /// every client hears of a change, but not of one that didn't happen.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_reads_changes_and_removes_a_job() {
+        use koda_state::db::jobs::{JobSchedule, NewJob};
+        let (tx, host, dir, mut events) = host_with_events().await;
+        ask(&tx, "initialize", initialize()).await.unwrap();
+        let db = Database::init(dir.path()).await.unwrap();
+        let new = NewJob {
+            name: "Check the build".into(),
+            prompt: "Look at the last build.".into(),
+            request: Some("check the build on workdays".into()),
+            schedule: JobSchedule::Cron("0 9 * * 1-5".into()),
+            next_run_at: Some(4_000_000_000),
+            thread_id: None,
+            created_by: None,
+            folder: "/work".into(),
+            mode: "plan".into(),
+            provider: "anthropic".into(),
+            base_url: None,
+            model: "claude-opus".into(),
+            effort: None,
+        };
+        let id = db.create_job(new, 1_000).await.unwrap().id;
+
+        let listed = ask(&tx, "job/list", json!({})).await.unwrap();
+        assert_eq!(listed["data"][0]["scheduleText"], "Weekdays at 9:00 AM");
+        assert_eq!(listed["data"][0]["mode"], "plan");
+        let read = ask(&tx, "job/read", json!({ "jobId": id })).await.unwrap();
+        assert_eq!(read["job"], listed["data"][0]);
+
+        let refused = ask(&tx, "job/update", json!({ "jobId": id, "name": "" })).await;
+        assert!(refused.unwrap_err().message.contains("can't be empty"));
+        let paused = json!({ "jobId": id, "status": "paused" });
+        let paused = ask(&tx, "job/update", paused).await.unwrap();
+        assert_eq!(paused["job"]["status"], "paused");
+        assert_eq!(paused["job"]["nextRunAt"], Value::Null);
+        for deleted in [true, false] {
+            let answer = ask(&tx, "job/delete", json!({ "jobId": id }))
+                .await
+                .unwrap();
+            assert_eq!(answer["deleted"], deleted);
+        }
+        let gone = ask(&tx, "job/read", json!({ "jobId": id })).await;
+        assert!(gone.unwrap_err().message.contains("no job"));
+
+        drop(tx);
+        host.await.unwrap();
+        let mut told = Vec::new();
+        while let Some(message) = events.recv().await {
+            if let Outgoing::Notification(notice) = message
+                && notice.method().starts_with("job/")
+            {
+                told.push(serde_json::to_value(&notice).unwrap());
+            }
+        }
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0]["params"]["job"], paused["job"]);
+        assert_eq!(
+            told[1],
+            json!({ "method": "job/deleted", "params": { "jobId": id } })
+        );
     }
 
     async fn ask(tx: &mpsc::Sender<HostCommand>, method: &str, params: Value) -> Answer {

@@ -389,6 +389,26 @@ client_requests! {
         params: crate::command_exec::CommandExecTerminateParams,
         response: crate::command_exec::CommandExecEmptyResponse,
     },
+    /// Every scheduled job. Koda's own, as the three after it.
+    JobList => "job/list" {
+        params: crate::job::JobListParams,
+        response: crate::job::JobListResponse,
+    },
+    /// One scheduled job.
+    JobRead => "job/read" {
+        params: crate::job::JobReadParams,
+        response: crate::job::JobReadResponse,
+    },
+    /// Rename, reword, reschedule, pause or resume a job.
+    JobUpdate => "job/update" {
+        params: crate::job::JobUpdateParams,
+        response: crate::job::JobUpdateResponse,
+    },
+    /// Remove a job.
+    JobDelete => "job/delete" {
+        params: crate::job::JobDeleteParams,
+        response: crate::job::JobDeleteResponse,
+    },
     /// Write a feedback report, and with consent the thread's logs and
     /// history, to a ZIP on the host, as Codex's does.
     FeedbackSave => "feedback/save" {

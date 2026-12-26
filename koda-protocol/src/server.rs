@@ -152,6 +152,10 @@ server_notifications! {
     /// A background agent ended: completed, failed or stopped.
     ThreadBackgroundTerminalsAgentEnded => "thread/backgroundTerminals/agentEnded" (crate::background::BackgroundAgentEndedNotification),
     CommandExecOutputDelta => "command/exec/outputDelta" (crate::command_exec::CommandExecOutputDeltaNotification),
+    /// A scheduled job was made or changed.
+    JobUpdated => "job/updated" (crate::job::JobUpdatedNotification),
+    /// A scheduled job was removed.
+    JobDeleted => "job/deleted" (crate::job::JobDeletedNotification),
     /// What changed under an `fs/watch`. Codex's `fs/changed`.
     FsChanged => "fs/changed" (crate::fs::FsChangedNotification),
     /// A thread's MCP server started, failed or was stopped while starting.

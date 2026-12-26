@@ -2718,6 +2718,340 @@
       ],
       "type": "object"
     },
+    "Job": {
+      "description": "A scheduled job.",
+      "properties": {
+        "createdAt": {
+          "description": "When it was made, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "createdByThreadId": {
+          "description": "The thread it was made in, which may be gone since.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The folder its runs work in.",
+          "type": "string"
+        },
+        "effort": {
+          "description": "The reasoning effort, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id.",
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/TrustMode",
+          "description": "The mode they run in."
+        },
+        "model": {
+          "description": "The model, by the alias it was chosen by if there is one.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "The provider's id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What it is called.",
+          "type": "string"
+        },
+        "nextRunAt": {
+          "description": "When it is due next, in Unix seconds; absent unless it is active.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "prompt": {
+          "description": "What each run is told to do.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The user's own words that asked for it, when they did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule": {
+          "$ref": "#/$defs/JobSchedule",
+          "description": "When it runs."
+        },
+        "scheduleText": {
+          "description": "The same in plain words, such as `Monday to Thursday at 8:30 AM`.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/JobStatus",
+          "description": "Where it stands."
+        },
+        "threadId": {
+          "description": "The thread each run comes back to; absent when each run is a new\nthread.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "description": "When it last changed, in Unix seconds. A run isn't a change.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "prompt",
+        "schedule",
+        "scheduleText",
+        "status",
+        "cwd",
+        "mode",
+        "modelProvider",
+        "model",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "JobDeleteParams": {
+      "additionalProperties": false,
+      "description": "`job/delete`: remove a job. `job/deleted` follows when there was one.",
+      "properties": {
+        "jobId": {
+          "description": "The job.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "JobDeleteResponse": {
+      "description": "The answer to `job/delete`.",
+      "properties": {
+        "deleted": {
+          "description": "Whether there was one.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "JobDeletedNotification": {
+      "description": "`job/deleted`: a job was removed. Sent to every client.",
+      "properties": {
+        "jobId": {
+          "description": "The job.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "JobListParams": {
+      "additionalProperties": false,
+      "description": "`job/list`: every scheduled job.",
+      "type": "object"
+    },
+    "JobListResponse": {
+      "description": "The answer to `job/list`.",
+      "properties": {
+        "data": {
+          "description": "The jobs, oldest first, paused and finished ones included.",
+          "items": {
+            "$ref": "#/$defs/Job"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "JobReadParams": {
+      "additionalProperties": false,
+      "description": "`job/read`: one job.",
+      "properties": {
+        "jobId": {
+          "description": "The job.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "JobReadResponse": {
+      "description": "The answer to `job/read`.",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/Job",
+          "description": "The job."
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
+    "JobSchedule": {
+      "description": "When a job runs.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Again and again.",
+          "properties": {
+            "expression": {
+              "description": "Minute, hour, day of the month, month and day of the week, as\n`30 8 * * 1-4`, in the computer's own time zone, with English names\nfor days and months. As in cron, a job with both a day of the month\nand a day of the week runs on either, unless one of them begins\nwith `*`: then on the days that are in both. At most 200\ncharacters.",
+              "type": "string"
+            },
+            "type": {
+              "const": "cron",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "expression"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Once.",
+          "properties": {
+            "runAt": {
+              "description": "When, in Unix seconds.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": {
+              "const": "once",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "runAt"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "JobStatus": {
+      "description": "Where a job stands.",
+      "oneOf": [
+        {
+          "const": "active",
+          "description": "It runs when it is due.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "It doesn't run until it is resumed.",
+          "type": "string"
+        },
+        {
+          "const": "finished",
+          "description": "It was to run once, and has.",
+          "type": "string"
+        }
+      ]
+    },
+    "JobUpdateParams": {
+      "additionalProperties": false,
+      "description": "`job/update`: change a job. Only what is given changes. A new schedule\nmakes a finished job active again; a paused one stays paused until\n`status` says otherwise. `job/updated` follows.",
+      "properties": {
+        "jobId": {
+          "description": "The job.",
+          "type": "string"
+        },
+        "name": {
+          "description": "A new name: not empty, at most 100 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "description": "New instructions: not empty, at most 20,000 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A new schedule."
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`active` to resume it, `paused` to pause it. A job finishes by\nitself."
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "JobUpdateResponse": {
+      "description": "The answer to `job/update`.",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/Job",
+          "description": "The job as it is now."
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
+    "JobUpdatedNotification": {
+      "description": "`job/updated`: a job was made or changed. Sent to every client.",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/Job",
+          "description": "The job as it is now."
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
     "JsonRpcVersion": {
       "const": "2.0",
       "type": "string"
@@ -8058,6 +8392,38 @@
         "$ref": "#/$defs/InitializeResponse"
       }
     },
+    "job/delete": {
+      "params": {
+        "$ref": "#/$defs/JobDeleteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobDeleteResponse"
+      }
+    },
+    "job/list": {
+      "params": {
+        "$ref": "#/$defs/JobListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobListResponse"
+      }
+    },
+    "job/read": {
+      "params": {
+        "$ref": "#/$defs/JobReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobReadResponse"
+      }
+    },
+    "job/update": {
+      "params": {
+        "$ref": "#/$defs/JobUpdateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobUpdateResponse"
+      }
+    },
     "mcpServer/oauth/login": {
       "params": {
         "$ref": "#/$defs/McpServerOauthLoginParams"
@@ -8441,6 +8807,16 @@
     "item/toolCall/progress": {
       "params": {
         "$ref": "#/$defs/ToolCallProgressNotification"
+      }
+    },
+    "job/deleted": {
+      "params": {
+        "$ref": "#/$defs/JobDeletedNotification"
+      }
+    },
+    "job/updated": {
+      "params": {
+        "$ref": "#/$defs/JobUpdatedNotification"
       }
     },
     "mcpServer/oauthLogin/completed": {

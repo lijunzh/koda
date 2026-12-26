@@ -15,6 +15,7 @@
 //! - **Threads** — thread metadata, timestamps, model info
 //! - **Turn records and events** — what clients saw, for a resumed thread
 //! - **Goals** — each thread's goal
+//! - **Scheduled jobs** — prompts that run by themselves
 //! - **KV store** — API keys, and settings of earlier versions (#693)
 //! - **Input history** — of earlier versions; the TUI keeps its own file now
 //!
@@ -23,12 +24,14 @@
 //! - **mod.rs** — `Database` struct, init/open, schema migrations, row types
 //! - **queries.rs** — `ThreadStore` trait implementation (all SQL queries)
 //! - **goals.rs** — a thread's goal
+//! - **jobs.rs** — scheduled jobs
 //!
 //! Generated memory is a domain of its own, with a file of its own:
 //! [`crate::memories`].
 
 mod context_cache;
 pub mod goals;
+pub mod jobs;
 pub mod queries;
 use crate::busy_retry::WriteQueryExt as _;
 use crate::sqlite;
@@ -89,9 +92,9 @@ fn folder_of(path: &Path) -> &Path {
 /// Codex's migrator ignores migrations it doesn't know. So a column that
 /// is no longer used is emptied and left in the file, not dropped
 /// (version 6).
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 7";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 8";
 
 impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
@@ -205,6 +208,9 @@ impl Database {
         // never had them.
         if found < 7 {
             Self::drop_thread_confidential(&mut tx).await?;
+        }
+        if found < 8 {
+            Self::migrate_jobs(&mut tx).await?;
         }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
