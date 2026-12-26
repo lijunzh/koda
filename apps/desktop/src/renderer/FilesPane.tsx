@@ -111,10 +111,22 @@ export function Watch({ threadId, path, onChange }: { threadId: string; path: st
   return null;
 }
 
+/** A file read, as the editor holds it. */
+const inEditor = (file: OpenFile): OpenFile => ({ ...file, text: editorText(file.text) });
+
 /** How long typing rests before an auto save. */
 const SAVE_AFTER_MS = 800;
 
 type OpenFile = { path: string; text: string; readOnly: 'binary' | 'tooLarge' | null };
+
+/** Text with its lines ended as the editor's are, by `\n` alone. */
+const editorText = (text: string) => text.replace(/\r\n?/g, '\n');
+
+/** The editor's `text` with its lines ended as `disk`'s all are: a save changes no line that wasn't edited. */
+export function withLineEnds(text: string, disk: string | null): string {
+  const crlf = disk?.includes('\n') && !/(^|[^\r])\n/.test(disk);
+  return crlf ? text.replaceAll('\n', '\r\n') : text;
+}
 
 /** A thread's Files pane, kept while it isn't drawn. */
 export interface FilesView {
@@ -124,10 +136,12 @@ export interface FilesView {
   saved: 'saved' | 'unsaved' | 'saving' | string;
   /** The open file changed on disk while it had edits not saved. */
   stale: boolean;
+  /** The file picked while the open one has edits that auto save is off for: the user saves or discards them first. */
+  leaving: string | null;
   expanded: ReadonlySet<string>;
 }
 
-const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, expanded: new Set() };
+const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, leaving: null, expanded: new Set() };
 export const keptFiles = keptByThread<FilesView>(NO_VIEW);
 /** Each thread's auto save, waiting: one per thread, so a pane drawn again doesn't save twice. */
 const saving = new Map<string, { timer: ReturnType<typeof setTimeout>; path: string; text: string }>();
@@ -148,7 +162,7 @@ function cancelSave(threadId: string) {
 export async function fileText(threadId: string, path: string): Promise<string> {
   if (keptFiles.get(threadId).file?.path === path) await flushSave(threadId, loadFilesPrefs(localStorage).autoSave);
   const { text } = await window.koda.fileRead({ threadId, path });
-  return text.replace(/\r\n?/g, '\n');
+  return editorText(text);
 }
 
 /** Auto save: `text` goes to `path` once typing rests, unless more comes first. */
@@ -166,7 +180,7 @@ export function saveLater(threadId: string, path: string, text: string): void {
  * edits are written now, not when typing would have rested, after a save
  * under way. False when they can't be (the disk changed under them, or the
  * write failed): the file stays open, with the warning or the error. With
- * auto save off, edits not saved go as before (Cmd+S saves them).
+ * auto save off nothing is written: the pane asks about edits not saved.
  */
 export async function flushSave(threadId: string, autoSave: boolean): Promise<boolean> {
   cancelSave(threadId);
@@ -196,14 +210,15 @@ export function saveFile(threadId: string, path: string, text: string, { over = 
     if (open && shown.stale && !over) return false;
     // A tab closed with a save waiting: it goes, as before.
     const base = open && !over && shown.base !== null ? { base: shown.base } : {};
+    const written = open ? withLineEnds(text, shown.base) : text;
     mine((v) => ({ ...v, saved: 'saving' }));
     try {
-      if (!(await window.koda.fileWrite({ threadId, path, text, ...base }))) {
+      if (!(await window.koda.fileWrite({ threadId, path, text: written, ...base }))) {
         mine((v) => ({ ...v, stale: true, saved: 'unsaved' }));
         return false;
       }
       // What's on disk is now these edits.
-      mine((v) => ({ ...v, base: text, stale: false, saved: v.file!.text === text ? 'saved' : 'unsaved' }));
+      mine((v) => ({ ...v, base: written, stale: false, saved: v.file!.text === text ? 'saved' : 'unsaved' }));
       return true;
     } catch (e) {
       mine((v) => ({ ...v, saved: `Not saved: ${unquoted(e as Error)}` }));
@@ -216,8 +231,17 @@ export function saveFile(threadId: string, path: string, text: string, { over = 
 }
 
 onPaneEnd('files', {
-  // Closing the tab lets the open file go; a save already waiting still goes.
-  closed: (id) => keptFiles.drop(id),
+  // Closing the tab lets the open file go. A save already waiting goes first,
+  // while the file's line ends are known. Edits that aren't on disk stay, for
+  // when the tab opens again: auto save is off, or the write failed.
+  closed: (id) => {
+    const held = saving.get(id);
+    const letGo = () => keptFiles.get(id).saved === 'saved' && keptFiles.drop(id);
+    if (held) {
+      cancelSave(id);
+      void saveFile(id, held.path, held.text, { over: true }).then(letGo);
+    } else letGo();
+  },
   // The thread went: nothing more is written into its folder.
   forgotten: cancelSave,
 });
@@ -236,7 +260,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
   // The open file, its edits and the folders open: the thread's (`kept.ts`).
   const [view, setView] = keptFiles.use(threadId);
-  const { file, saved, stale, expanded } = view;
+  const { file, saved, stale, leaving, expanded } = view;
   const setExpanded = (change: (now: ReadonlySet<string>) => ReadonlySet<string>) =>
     setView((v) => ({ ...v, expanded: change(v.expanded) }));
   const [filter, setFilter] = useState('');
@@ -278,7 +302,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
       (opened) =>
         setView((v) => {
           if (v.file?.path !== path) return v;
-          if (v.saved === 'saved') return v.file.text === opened.text ? v : { ...v, file: opened, base: opened.text };
+          if (v.saved === 'saved') return v.base === opened.text ? v : { ...v, file: inEditor(opened), base: opened.text };
           return opened.text === v.base ? v : { ...v, stale: true };
         }),
       () => {},
@@ -340,10 +364,18 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
   const open = async (path: string, { discard = false } = {}) => {
     setError(null);
     if (discard) cancelSave(threadId);
-    else if (!(await flushSave(threadId, prefs.autoSave))) return false;
+    else {
+      if (!(await flushSave(threadId, prefs.autoSave))) return false;
+      const now = keptFiles.get(threadId);
+      if (now.file && now.saved !== 'saved' && !now.file.readOnly) {
+        // Its own path in the tree, picked again: it is open.
+        if (now.file.path !== path && !now.stale) setView((v) => ({ ...v, leaving: path }));
+        return now.file.path === path;
+      }
+    }
     return window.koda.fileRead({ threadId, path }).then(
       (opened) => {
-        setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false }));
+        setView((v) => ({ ...v, file: inEditor(opened), base: opened.text, saved: 'saved', stale: false, leaving: null }));
         return true;
       },
       (e: Error) => {
@@ -365,7 +397,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
         setView((v) => {
           if (v.file?.path !== path) return v;
           if (v.saved !== 'saved') return opened.text === v.base || v.stale ? v : { ...v, stale: true };
-          return v.file.text === opened.text && v.file.readOnly === opened.readOnly ? v : { ...v, file: opened, base: opened.text };
+          return v.base === opened.text && v.file.readOnly === opened.readOnly ? v : { ...v, file: inEditor(opened), base: opened.text };
         });
         setError(null);
       },
@@ -376,7 +408,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
   const edit = (text: string) => {
     if (!file) return;
     const path = file.path;
-    setView((v) => (v.file?.path === path ? { ...v, file: { ...v.file, text }, saved: 'unsaved' } : v));
+    setView((v) => (v.file?.path === path ? { ...v, file: { ...v.file, text }, saved: 'unsaved', leaving: null } : v));
     // While the pane warns, the edits wait for the user's choice.
     if (prefs.autoSave && !stale) saveLater(threadId, path, text);
     else cancelSave(threadId);
@@ -509,6 +541,17 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
                   Save
                 </button>{' '}
                 <button className="link" onClick={() => void open(file.path, { discard: true })}>
+                  Discard
+                </button>
+              </span>
+            )}
+            {leaving && !stale && saved !== 'saved' && (
+              <span className="meta" data-testid="file-leaving">
+                Edits not saved.{' '}
+                <button className="link" onClick={() => void save(file.path, file.text).then((done) => done && open(leaving))}>
+                  Save
+                </button>{' '}
+                <button className="link" onClick={() => void open(leaving, { discard: true })}>
                   Discard
                 </button>
               </span>

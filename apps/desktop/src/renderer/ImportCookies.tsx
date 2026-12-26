@@ -170,7 +170,7 @@ export function ImportCookies({ browser, keep, onClose }: ImportProps) {
                 onChange={(e) => setKeepSignedIn(e.target.checked)}
               />
               <span>
-                Keep me signed in between threads
+                Keep me signed in after Koda quits
                 <span className="meta">
                   {keep === 'thread'
                     ? 'Keep cookies is set to Per thread'

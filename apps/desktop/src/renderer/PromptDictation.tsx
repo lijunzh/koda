@@ -86,6 +86,27 @@ function hearWindow(w: Window): () => void {
   };
 }
 
+/**
+ * A window of its own that a pane is popped out to (`paneWindow.ts`): going
+ * there ends the dictation, since its keys and its text fields are the
+ * window's, and what was said stays.
+ */
+export function useDictationEndsIn(view: Window): void {
+  const offered = useDictationOffered();
+  useEffect(() => {
+    if (!offered) return;
+    const store = dictation();
+    const gone = () => store.active !== null && void store.finish(store.active);
+    // Captured: the window's own focus and that of anything in it, and a
+    // click or a key where the focus was already.
+    const signs = ['focus', 'pointerdown', 'keydown'];
+    for (const sign of signs) view.addEventListener(sign, gone, true);
+    return () => {
+      for (const sign of signs) view.removeEventListener(sign, gone, true);
+    };
+  }, [offered, view]);
+}
+
 export interface PromptDictation {
   /** The microphone's button, or nothing while dictation isn't offered. */
   button: ReactNode;
@@ -98,6 +119,7 @@ export interface PromptDictation {
   /** End it, then do with the box's text what the key or button does, once. */
   endWith(act: (dictated: Dictated) => void, more?: () => void): void;
   type(typed: string): void;
+  erase(): void;
   stop(): void;
 }
 
@@ -168,6 +190,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     ),
     endWith: (act, more) => store.finishWith(key, act, more),
     type: (typed) => store.type(key, typed),
+    erase: () => store.erase(key),
     stop: () => void store.finish(key),
   };
 }
@@ -265,6 +288,9 @@ export function ListeningRow({
     } else if (!e.metaKey && !e.ctrlKey && (e.key.length === 1 || e.key === 'Enter')) {
       e.preventDefault();
       dictate.type(e.key === 'Enter' ? '\n' : e.key);
+    } else if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      dictate.erase();
     }
   };
   return (
