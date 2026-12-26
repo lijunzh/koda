@@ -97,9 +97,18 @@ fn changed(
             return Err("a job finishes by itself; pause it, or remove it".into());
         }
         // A finished job has something to run again.
-        None if new_schedule.is_some() && job.status == JobStatus::Finished => JobStatus::Active,
+        None if job.status == JobStatus::Finished
+            && new_schedule
+                .as_ref()
+                .is_some_and(|new| *new != job.job.schedule) =>
+        {
+            JobStatus::Active
+        }
         None => job.status,
     };
+    if job.status == JobStatus::Finished && status == JobStatus::Paused {
+        return Err("the job has run and has nothing left to pause".into());
+    }
     let schedule = match (&new_schedule, &read) {
         (None, _) => None,
         (Some(_), Err(wrong)) => return Err(wrong.clone()),
@@ -107,6 +116,8 @@ fn changed(
         (Some(_), Ok(Schedule::Cron(cron))) => Some(JobSchedule::Cron(cron.text().into())),
         (Some(once), Ok(Schedule::Once(_))) => Some(once.clone()),
     };
+    // Sent back as it is, by a form that sends everything, it isn't new.
+    let schedule = schedule.filter(|schedule| *schedule != job.job.schedule);
     // Only these move the next run: a new name must not.
     let moves = schedule.is_some() || status != job.status;
     let next_run_at = match status {
@@ -274,6 +285,21 @@ mod tests {
                 (Some(Active), Some(Some(NOW + 23 * HOUR))),
             ),
             (
+                "the schedule it has, on a job that is due",
+                job(daily(), Active),
+                JobUpdateParams {
+                    name: Some("Build".into()),
+                    ..schedule(cron("0  9 * * *"))
+                },
+                (None, None),
+            ),
+            (
+                "the time it had, on a finished job",
+                job(past(), Finished),
+                once(NOW - HOUR),
+                (None, None),
+            ),
+            (
                 "active already",
                 job(daily(), Active),
                 status(wire::JobStatus::Active),
@@ -307,6 +333,7 @@ mod tests {
     fn a_change_that_cant_be_is_refused_with_the_reason() {
         let active = job(JobSchedule::Cron("0 9 * * *".into()), JobStatus::Active);
         let paused = job(JobSchedule::Once(NOW - HOUR), JobStatus::Paused);
+        let finished = job(JobSchedule::Once(NOW - HOUR), JobStatus::Finished);
         let params = JobUpdateParams::default;
         for (job, params, says) in [
             (
@@ -350,6 +377,22 @@ mod tests {
                 "finishes by itself",
             ),
             (
+                &finished,
+                JobUpdateParams {
+                    status: Some(wire::JobStatus::Paused),
+                    ..params()
+                },
+                "nothing left to pause",
+            ),
+            (
+                &active,
+                JobUpdateParams {
+                    prompt: Some("x".repeat(20_001)),
+                    ..params()
+                },
+                "at most 20000",
+            ),
+            (
                 &paused,
                 JobUpdateParams {
                     status: Some(wire::JobStatus::Active),
@@ -377,5 +420,14 @@ mod tests {
             change(&active, spaced).unwrap().schedule,
             Some(JobSchedule::Cron("0 9 * * 1".into()))
         );
+    }
+
+    /// A mode this Koda doesn't know is shown as the one that may do less.
+    #[test]
+    fn an_unknown_mode_is_shown_as_plan() {
+        let mut job = job(JobSchedule::Once(NOW), JobStatus::Active);
+        job.job.mode = "yolo".into();
+        let now = Timestamp::from_second(NOW).unwrap();
+        assert_eq!(on_wire(job, now, &TimeZone::UTC).mode, TrustMode::Plan);
     }
 }

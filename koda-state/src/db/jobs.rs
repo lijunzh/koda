@@ -409,6 +409,23 @@ mod tests {
             .create_job(job(JobSchedule::Cron("0 9 * * *".into())), 1_000)
             .await
             .unwrap();
+        let renamed = |_: &Job| {
+            Ok::<_, Infallible>(JobUpdate {
+                name: Some("Build".into()),
+                prompt: Some("Look at it.".into()),
+                ..Default::default()
+            })
+        };
+        let Ok(made) = db
+            .update_job(&made.id, 1_200, renamed)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored = db.get_job(&made.id).await.unwrap().unwrap();
+        assert_eq!(stored, made);
+        assert_eq!(stored.job.name, "Build");
+        assert_eq!(stored.job.prompt, "Look at it.");
+        assert_eq!(stored.job.next_run_at, Some(2_000), "not moved");
         let update = |_: &Job| {
             Ok::<_, Infallible>(JobUpdate {
                 schedule: Some(JobSchedule::Once(5_000)),

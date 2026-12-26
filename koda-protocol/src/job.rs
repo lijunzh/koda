@@ -15,8 +15,11 @@ pub enum JobSchedule {
     #[serde(rename_all = "camelCase")]
     Cron {
         /// Minute, hour, day of the month, month and day of the week, as
-        /// `30 8 * * 1-4`, in the computer's own time zone. As in cron, a job
-        /// with both a day of the month and a day of the week runs on either.
+        /// `30 8 * * 1-4`, in the computer's own time zone, with English names
+        /// for days and months. As in cron, a job with both a day of the month
+        /// and a day of the week runs on either, unless one of them begins
+        /// with `*`: then on the days that are in both. At most 200
+        /// characters.
         expression: String,
     },
     /// Once.

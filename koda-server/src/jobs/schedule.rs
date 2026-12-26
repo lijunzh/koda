@@ -3,22 +3,26 @@
 //!
 //! The fields are cron's, with its lists, ranges, steps and English names,
 //! and so is its rule for days: with both a day of the month and a day of
-//! the week given, a job runs on either. Times are the computer's own.
+//! the week given, a job runs on either; where one of them begins with `*`, on
+//! the days that are in both. Times are the computer's own.
 //!
 //! **When the clocks change,** a job at a set hour runs once that day: a time
 //! that the clocks skip runs as much later as they skip, and one that comes
-//! twice runs the first time only. A job that runs every hour, or more often,
-//! keeps its rhythm: nothing extra for the hour that isn't there, and both
-//! times through the one that comes twice.
+//! twice runs the first time only. A job that runs right through that part of
+//! the day keeps its rhythm: nothing extra for the hour that isn't there, and
+//! both times through the one that comes twice.
 
 use jiff::civil::{Date, DateTime};
-use jiff::tz::TimeZone;
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use jiff::{Timestamp, civil};
 use koda_state::db::jobs::JobSchedule;
 
-/// How far ahead a due time is looked for, in days: past the eight years
-/// that can lie between two February 29ths.
-const LOOK_AHEAD_DAYS: usize = 366 * 9;
+/// How far ahead a due time is looked for, in days: past the forty years that
+/// can lie between two February 29ths on the same day of the week.
+const LOOK_AHEAD_DAYS: usize = 366 * 41;
+
+/// The longest expression read, in characters.
+const MAX_EXPRESSION: usize = 200;
 
 /// The latest year a job may be set for: one past any that is meant.
 const LAST_YEAR: i16 = 2200;
@@ -141,7 +145,7 @@ struct Kind {
     name: &'static str,
     first: u32,
     last: u32,
-    /// Names for its values, from `first` on, matched by their first three
+    /// Names for its values, from `first` on, whole or by their first three
     /// letters.
     names: &'static [&'static str],
 }
@@ -181,10 +185,10 @@ const WEEK_DAY: Kind = Kind {
 impl Kind {
     fn value(&self, text: &str) -> Result<u32, String> {
         let named = || {
-            let at = self
-                .names
-                .iter()
-                .position(|name| name.get(..3).is_some_and(|n| n.eq_ignore_ascii_case(text)))?;
+            let at = self.names.iter().position(|name| {
+                let short = name.get(..3).unwrap_or(name);
+                [name, short].iter().any(|n| n.eq_ignore_ascii_case(text))
+            })?;
             Some(self.first + at as u32)
         };
         let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
@@ -197,8 +201,12 @@ impl Kind {
     }
 
     fn wrong(&self, text: &str) -> String {
+        let named = match self.names {
+            [first, .., last] => format!(", or {first} to {last}"),
+            _ => String::new(),
+        };
         format!(
-            "{text:?} can't be the {}: it goes from {} to {}",
+            "{text:?} can't be the {}: it goes from {} to {}{named}",
             self.name, self.first, self.last
         )
     }
@@ -225,6 +233,12 @@ impl Kind {
                     let value = self.value(range)?;
                     (value, value)
                 }
+            };
+            // Friday to Sunday, whose number is 7 there.
+            let to = if from > to && to == 0 && self.last == 7 {
+                7
+            } else {
+                to
             };
             if from > to {
                 return Err(format!("{range:?} in the {} runs backwards", self.name));
@@ -279,6 +293,11 @@ impl Cron {
     /// Read `text`, or say what is wrong with it in words a person or the
     /// model can act on.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        if text.chars().count() > MAX_EXPRESSION {
+            return Err(format!(
+                "a schedule can have at most {MAX_EXPRESSION} characters"
+            ));
+        }
         let fields: Vec<&str> = text.split_whitespace().collect();
         let [minute, hour, month_day, month, week_day] = fields[..] else {
             return Err(format!(
@@ -323,13 +342,11 @@ impl Cron {
         day && self.month.has(date.month())
     }
 
-    /// Whether it runs in every hour of a day it runs on.
-    fn hourly(&self) -> bool {
-        self.hour.bits.count_ones() == 24
-    }
-
     fn next(&self, after: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
-        let mut date = tz.to_datetime(after).date();
+        // From the day before: a time that the clocks skip can move past
+        // midnight.
+        let today = tz.to_datetime(after).date();
+        let mut date = today.yesterday().unwrap_or(today);
         for _ in 0..LOOK_AHEAD_DAYS {
             if self.on(date)
                 && let Some(first) = self.times(date, tz).filter(|at| *at > after).min()
@@ -351,16 +368,24 @@ impl Cron {
             })
             .flat_map(move |(hour, minute)| {
                 let at = tz.to_ambiguous_timestamp(date.at(hour, minute, 0, 0));
+                let runs_at = |hour: i8| self.hour.has(hour.rem_euclid(24));
+                let through = runs_at(hour - 1) && runs_at(hour + 1);
                 let [first, second] = match at.offset() {
-                    jiff::tz::AmbiguousOffset::Unambiguous { .. } => [at.compatible().ok(), None],
-                    // The hour that isn't there.
-                    jiff::tz::AmbiguousOffset::Gap { .. } if self.hourly() => [None, None],
-                    jiff::tz::AmbiguousOffset::Gap { .. } => [at.compatible().ok(), None],
-                    // The hour that comes twice.
-                    jiff::tz::AmbiguousOffset::Fold { .. } if self.hourly() => {
-                        [at.earlier().ok(), at.later().ok()]
+                    AmbiguousOffset::Unambiguous { .. } => [at.compatible().ok(), None],
+                    // Skipped: moved on, unless the job runs then anyway.
+                    AmbiguousOffset::Gap { .. } => {
+                        let moved = at.compatible().ok();
+                        let runs_anyway =
+                            moved.is_some_and(|moved| match tz.to_datetime(moved).hour() {
+                                into if into == hour => through,
+                                into => runs_at(into),
+                            });
+                        [moved.filter(|_| !runs_anyway), None]
                     }
-                    jiff::tz::AmbiguousOffset::Fold { .. } => [at.earlier().ok(), None],
+                    // Twice: both only for a job that runs right through.
+                    AmbiguousOffset::Fold { .. } => {
+                        [at.earlier().ok(), at.later().ok().filter(|_| through)]
+                    }
                 };
                 [first, second].into_iter().flatten()
             })
@@ -395,7 +420,7 @@ impl Cron {
         }
         let [minute] = minutes[..] else { return None };
         // Every so many hours.
-        if let Some(step) = self.hour.step {
+        if let Some(step) = self.hour.step.filter(|step| *step < 24) {
             if 24 % step != 0 {
                 return None;
             }
@@ -445,19 +470,22 @@ impl Cron {
         if !self.month_day.any() {
             return None;
         }
-        let days = self.week_day.values();
+        // Sunday last, as 7.
+        let mut days: Vec<u32> = self.week_day.values();
+        if days.first() == Some(&0) {
+            days.remove(0);
+            days.push(7);
+        }
+        let name = |day: u32| DAYS[day as usize % 7];
         Some(Days::On(match days[..] {
-            [0, 1, 2, 3, 4, 5, 6] => return Some(Days::Every),
+            [1, 2, 3, 4, 5, 6, 7] => return Some(Days::Every),
             [1, 2, 3, 4, 5] => "Weekdays".into(),
-            [0, 6] => "Weekends".into(),
+            [6, 7] => "Weekends".into(),
             [first, .., last] if days.len() > 2 && (last - first) as usize == days.len() - 1 => {
-                format!("{} to {}", DAYS[first as usize], DAYS[last as usize])
+                format!("{} to {}", name(first), name(last))
             }
             _ => {
-                let days: Vec<String> = days
-                    .iter()
-                    .map(|day| format!("{}s", DAYS[*day as usize]))
-                    .collect();
+                let days: Vec<String> = days.iter().map(|day| format!("{}s", name(*day))).collect();
                 listed(&days)
             }
         }))
@@ -575,6 +603,20 @@ mod tests {
                 "0 0 29 feb *",
                 &["2028-02-29T00:00:00-06:00", "2032-02-29T00:00:00-06:00"],
             ),
+            // A leap day that is a Sunday.
+            (
+                "0 0 29 2 */7",
+                &["2032-02-29T00:00:00-06:00", "2060-02-29T00:00:00-06:00"],
+            ),
+            (
+                "0 9 * * fri-Sunday",
+                &["2026-12-27T09:00:00-06:00", "2027-01-01T09:00:00-06:00"],
+            ),
+            // Both days where one begins with `*`: the odd Mondays.
+            (
+                "0 9 */2 * 1",
+                &["2027-01-11T09:00:00-06:00", "2027-01-25T09:00:00-06:00"],
+            ),
             // Either day, as in cron: the 1st, and every Monday.
             (
                 "0 6 1 * 1",
@@ -628,7 +670,7 @@ mod tests {
     }
 
     #[test]
-    fn an_hourly_job_keeps_its_rhythm_when_the_clocks_change() {
+    fn a_job_that_runs_through_keeps_its_rhythm_when_the_clocks_change() {
         assert_eq!(
             due("0 * * * *", "2026-03-08T00:30:00-06:00", 3),
             [
@@ -647,6 +689,53 @@ mod tests {
                 at("2026-11-01T02:00:00-06:00")
             ]
         );
+        // Not all day, but before and after the hour that comes twice.
+        assert_eq!(
+            due("50 0-6 * * *", "2026-11-01T00:55:00-05:00", 3),
+            [
+                at("2026-11-01T01:50:00-05:00"),
+                at("2026-11-01T01:50:00-06:00"),
+                at("2026-11-01T02:50:00-06:00")
+            ]
+        );
+        // Two set hours, one of them twice.
+        assert_eq!(
+            due("0 1,2 * * *", "2026-11-01T00:55:00-05:00", 2),
+            [
+                at("2026-11-01T01:00:00-05:00"),
+                at("2026-11-01T02:00:00-06:00")
+            ]
+        );
+    }
+
+    /// Clocks that move by half an hour, and at midnight.
+    #[test]
+    fn a_skipped_time_moves_by_what_the_clocks_skip() {
+        let next = |tz: &TimeZone, expression: &str, after: &str| {
+            Cron::parse(expression).unwrap().next(at(after), tz)
+        };
+        // Lord Howe goes from 2:00 to 2:30 on October 4, 2026.
+        let howe = TimeZone::posix("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0").unwrap();
+        let before = "2026-10-04T01:30:00+10:30";
+        assert_eq!(
+            next(&howe, "0 2 * * *", before),
+            Some(at("2026-10-04T02:30:00+11:00"))
+        );
+        assert_eq!(
+            next(&howe, "0 * * * *", before),
+            Some(at("2026-10-04T03:00:00+11:00")),
+            "an hourly job has nothing at 2:30"
+        );
+        // Greenland goes from 23:00 to midnight on March 28, 2026: a time
+        // moved into the next day is still due once that day has begun.
+        let nuuk = TimeZone::posix("<-02>2<-01>,M3.5.0/-1,M10.5.0/0").unwrap();
+        for after in ["2026-03-28T22:00:00-02:00", "2026-03-29T00:00:00-01:00"] {
+            assert_eq!(
+                next(&nuuk, "30 23 * * *", after),
+                Some(at("2026-03-29T00:30:00-01:00")),
+                "{after}"
+            );
+        }
     }
 
     /// The same job in another time zone is due at that zone's hour.
@@ -688,7 +777,12 @@ mod tests {
             let error = Cron::parse(expression).unwrap_err();
             assert!(error.contains(says), "{expression}: {error}");
         }
-        assert!(Schedule::read(&JobSchedule::Once(i64::MAX)).is_err());
+        let long = format!("{} 9 * * *", "0,".repeat(MAX_EXPRESSION));
+        assert!(Cron::parse(&long).unwrap_err().contains("at most 200"));
+        // Past what the clock can hold, and past any time that is meant.
+        for at in [i64::MAX, 10_000_000_000] {
+            assert!(Schedule::read(&JobSchedule::Once(at)).is_err(), "{at}");
+        }
     }
 
     #[test]
@@ -702,6 +796,9 @@ mod tests {
                 "0 10 * * 1,3,5",
                 "Mondays, Wednesdays and Fridays at 10:00 AM",
             ),
+            ("0 9 * * 5-7", "Friday to Sunday at 9:00 AM"),
+            ("0 9 * * 0,3", "Wednesdays and Sundays at 9:00 AM"),
+            ("5 */24 * * *", "Every day at 12:05 AM"),
             ("0 12,0 * * *", "Every day at 12:00 AM and 12:00 PM"),
             ("0 0 * * 0-7", "Every day at 12:00 AM"),
             ("*/10 * * * *", "Every 10 minutes"),
