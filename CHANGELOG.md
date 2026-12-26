@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Enter in the desktop app queues a message with an attachment, a mention or a skill** while a turn runs. Koda sends it after the running turn completes successfully.
 - **A prompt you rewind to keeps apart what isn't your own words** when you send it again: long pastes from the terminal, lines quoted with `> `, and what was piped in beside a `koda exec` prompt. In the terminal too, a line that starts with `> ` is now a quote, which permits nothing.
 
 ## [0.9.12] - 2026-12-25

@@ -16,10 +16,11 @@ you haven't seen begins. Your next prompt puts it away.
 
 ## The prompt box
 
-Enter sends and Shift+Enter adds a line. While a turn runs, Enter adds your message
-to it, and Stop or Esc ends the turn. A message the turn didn't get to comes back to the
-box. ⌘↵ queues a message for after the turn, which is the way to send one with files, an
-image or a skill; ↑ in the empty box brings its text back.
+Enter sends and Shift+Enter adds a line. While a turn runs, Enter adds text to it.
+A message with a file, an image, an `@` mention or a skill waits for the next turn.
+⌘↵ queues any message this way. Press ↑ in the empty box to bring its text back.
+Stop or Esc ends the turn and returns the text it didn't get to.
+In either case, attach files and images again and pick any `@` mentions again.
 
 Under the box are the session's folder (where the pane is wide enough), its **model** with its effort, and its
 **mode**. A session keeps its provider, so another provider's model opens a new
@@ -53,8 +54,10 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
 
 - **Enter** adds the comment to the prompt box. Several can wait there, and they go with
   your next message, ahead of what you type.
-- **⌘↵** sends them now, with what is in the prompt box unless that is a command. While a turn runs, they are
-  added to it. In a Files window whose session isn't on screen, they wait instead.
+- **⌘↵** sends the comments with what's in the prompt box unless that's a command.
+  During a turn they go straight to it, unless the message has a file, image, `@` mention
+  or skill. Then the whole message waits for the next turn. In a Files window whose
+  session isn't on screen, the comments wait too.
 - A click elsewhere keeps what you wrote; Esc drops it.
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.
 

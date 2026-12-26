@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
-import { type Model, type Reply, scriptedModel, useModel } from './model';
+import { gate, type Model, type Reply, scriptedModel, useModel } from './model';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -60,6 +60,30 @@ async function newSession(replies: Reply[], files: (project: string) => string[]
 }
 
 describe.skipIf(!koda)('attaching to a prompt', () => {
+  it('queues a file sent with Enter until the running turn finishes', async () => {
+    const held = gate();
+    const { page } = await newSession([{ text: 'Ready.', after: held }, { text: 'File read.' }], (project) => [
+      path.join(project, 'notes.md'),
+    ]);
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    await box.fill('First question');
+    await box.press('Enter');
+    await page.getByTestId('working').waitFor({ timeout: 30_000 });
+
+    await page.getByRole('button', { name: 'Add to the prompt' }).click();
+    await page.getByRole('menuitem', { name: 'Add files or photos' }).click();
+    await page.getByTestId('attachments').getByText('notes.md').waitFor();
+    await box.fill('Read this file');
+    await box.press('Enter');
+    await page.getByTestId('queued').getByText('Read this file').waitFor();
+    expect(await box.inputValue()).toBe('');
+
+    held.open();
+    await page.getByText('File read.').waitFor({ timeout: 30_000 });
+    expect(model!.bodies()[1]).toContain('PAPAYA-42');
+    expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
   it('sends a file added with +, then one @ found, and shows each with its message', async () => {
     const { page } = await newSession([{ text: 'It says PAPAYA-42.' }, { text: 'It prints MANGO-7.' }], (project) => [
       path.join(project, 'notes.md'),

@@ -146,9 +146,9 @@ export function Composer({
   // Text added to a running turn that the model hasn't taken yet.
   const steers = draft.steers;
   const setSteers = fieldSetter(edit, 'steers');
-  // Prompts queued with ⌘↩ while a turn runs, as Claude Code's desktop app
-  // queues them and Codex's Tab does: each goes out as its own turn once the
-  // one before completes; a turn stopped or failed gives them all back. One
+  // Prompts queued with ⌘↩ or because the running turn takes only text.
+  // Each goes out as its own turn once the one before completes.
+  // A turn stopped or failed gives them all back. One
   // whose turn ends while the session is off screen goes from `drafts.ts`.
   const queued = draft.queued;
   // Whether a comment waits, or one being written says something.
@@ -202,14 +202,21 @@ export function Composer({
   const readFile = (path: string) => fileText(sessionId, path);
   const lastRead = useRef<Promise<unknown>>(Promise.resolve());
 
-  /** Send `prompt`, the comments ahead of it; `alone`, only the comments, and the box keeps its text. */
-  const deliver = async (prompt: string, alone = false) => {
+  /** Send or queue the prompt with its comments. Sending comments alone leaves the box as it is. */
+  const deliver = async (prompt: string, mode: 'send' | 'comments' | 'queue' = 'send') => {
+    const alone = mode === 'comments';
     const own = alone ? [] : [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
     const comments = takeComments(key);
     if (!comments.length && !own.length) return;
     if (!alone) setText('');
     setError(null);
     const held = alone ? { attachments: [], mentions: [] } : attach.clear();
+    // turn/steer takes only text. Files, mentions and skills need their own turn.
+    if (mode === 'queue' || (running && own.some((part) => part.type !== 'text'))) {
+      const names = held.attachments.map((a) => a.name).join(', ');
+      setQueued((now) => [...now, { id: queuedId(), text: prompt || names, input: own, comments }]);
+      return;
+    }
     try {
       // After the message before it, whose files may still be being read.
       const reading = lastRead.current.then(() => placed(comments, readFile));
@@ -220,9 +227,7 @@ export function Composer({
           const id = steerId(running.id);
           await call('turn/steer', { sessionId, expectedTurnId: running.id, input, clientUserMessageId: id });
           // Kept once the server has it: one it refused starts the next turn below.
-          const names = held.attachments.map((a) => a.name).join(', ');
-          const text = alone ? '' : prompt || names;
-          setSteers((sent) => [...sent, { id, turnId: running.id, text, comments }]);
+          setSteers((sent) => [...sent, { id, turnId: running.id, text: prompt, comments }]);
           return;
         } catch {
           // The turn ended meanwhile: this starts the next one.
@@ -243,15 +248,8 @@ export function Composer({
   /** ⌘↩: hold what is typed for after the running turn. */
   const queue = () => {
     const prompt = text.trim();
-    const comments = takeComments(key);
-    const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
-    if (!comments.length && !input.length) return;
     if (prompt) recallHistory.remember(prompt, sessionId);
-    const held = attach.clear();
-    const names = held.attachments.map((a) => a.name).join(', ');
-    setQueued((now) => [...now, { id: queuedId(), text: prompt || names, input, comments }]);
-    setText('');
-    setError(null);
+    void deliver(prompt, 'queue');
   };
 
   // A turn that ends sends the next queued prompt if it completed, and gives
@@ -331,7 +329,7 @@ export function Composer({
   const sendWithComments = useRef(send);
   sendWithComments.current = () => {
     if (attach.any || !commandOf(text.trim(), commands)) send();
-    else if (ready) void deliver('', true);
+    else if (ready) void deliver('', 'comments');
   };
   useEffect(() => onSendComments(key, () => sendWithComments.current()), [key]);
 
