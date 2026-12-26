@@ -435,6 +435,45 @@ async fn a_stop_keeps_an_edit_that_had_not_begun_from_being_made() {
     assert!(!env.root.join("a.txt").exists());
 }
 
+/// An edit of a pipe is refused, as a read of one is. Koda reads a file before it
+/// edits it, and nobody may ever write to the pipe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_of_a_pipe_is_refused() {
+    let env = Env::new().await;
+    let made = std::process::Command::new("mkfifo")
+        .arg(env.root.join("pipe"))
+        .status();
+    assert!(made.unwrap().success());
+    env.insert_user_message("go").await;
+    let edit = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
+    let write = json!({"file_path": "pipe", "content": "b", "overwrite": true});
+    let calls = vec![call("edit", "Edit", edit), call("write", "Write", write)];
+    let provider = MockProvider::new(vec![
+        MockResponse::ToolCalls(calls),
+        MockResponse::Text("Done.".into()),
+    ]);
+
+    let turn = env.run_inference_with_sink(
+        &provider,
+        CancellationToken::new(),
+        Arc::new(TestSink::new()),
+    );
+    let (result, _) = tokio::time::timeout(WAIT, turn).await.expect("it waits");
+
+    result.unwrap();
+    let read = read_by_the_model(&env).await;
+    assert!(
+        read["edit"].contains("Cannot read 'pipe': it is not a regular file."),
+        "{}",
+        read["edit"]
+    );
+    assert!(
+        read["write"].starts_with("Validation error"),
+        "{}",
+        read["write"]
+    );
+}
+
 /// A stop cuts off a call that waits for something outside Koda: an MCP server,
 /// alone or beside a command, or what a background command prints.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

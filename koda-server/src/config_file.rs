@@ -143,10 +143,12 @@ pub(crate) fn with_agents_address(
     host: &KodaConfig,
 ) -> ConfigFile {
     let key = base_url_key(&host.provider_type.to_string());
-    if !host.agent_base_url || loaded.flag_value(&key).is_some() {
-        return file;
+    match &host.agent_base_url {
+        Some(url) if loaded.flag_value(&key).is_none() => {
+            file.with_more_overrides(vec![koda_config::Override::new(key, url.clone())])
+        }
+        _ => file,
     }
-    file.with_more_overrides(vec![koda_config::Override::new(key, host.base_url.clone())])
 }
 
 /// The model the agent's file names, where a session on `provider` runs at the
@@ -154,7 +156,7 @@ pub(crate) fn with_agents_address(
 /// saved for another address isn't what that server has.
 pub(crate) fn agents_model(loaded: &Loaded, host: &KodaConfig, provider: &str) -> Option<String> {
     let at = loaded.flag_value(&base_url_key(provider))?.as_str()?;
-    let agents = host.agent_base_url
+    let agents = host.agent_base_url.is_some()
         && host.agent_model
         && provider == host.provider_type.to_string()
         && at == host.base_url
@@ -303,11 +305,40 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
         }
         config.stream_idle_timeout_ms = provider.stream_idle_timeout_ms;
     }
+    config.saved_addresses = saved_addresses(loaded, config.agent_base_url.as_deref());
     // The session's own, as each Codex thread's sandbox is: a `config`
     // map one client sends with `session/start` stays in that session.
     config.allow_local_binding = file.sandbox.allow_local_binding.unwrap_or(false);
     config.network_domains = file.sandbox.network.split();
     koda_core::saved_commands::remember(file.sandbox.commands.clone());
+}
+
+/// The addresses the file gives providers, with `-c` over them, for the
+/// session's sub-agents. The one the session's own agent names (`agents`) is
+/// among the `-c` values ([`with_agents_address`]) and is for that agent alone:
+/// another on the same provider goes to the file's.
+fn saved_addresses(
+    loaded: &Loaded,
+    agents: Option<&str>,
+) -> std::collections::BTreeMap<String, String> {
+    let in_file = |id: &str| {
+        let provider = loaded.values.get("model_providers")?.get(id)?;
+        Some(provider.get("base_url")?.as_str()?.to_string())
+    };
+    let providers = loaded.config.model_providers.iter();
+    providers
+        .filter_map(|(id, provider)| {
+            let flag = loaded
+                .flag_value(&base_url_key(id))
+                .and_then(|v| v.as_str());
+            let address = if agents.is_some() && flag == agents {
+                in_file(id)?
+            } else {
+                provider.base_url.clone()?
+            };
+            Some((id.clone(), address))
+        })
+        .collect()
 }
 
 /// The notes vault the file names (`notes_vault`), resolved through
@@ -1164,6 +1195,46 @@ mod tests {
             summaries[1].starts_with("MCP server `both` won't start"),
             "{summaries:?}"
         );
+    }
+
+    /// The addresses the file gives providers go along with a session's config,
+    /// for its sub-agents on them, whatever the session runs on.
+    #[tokio::test]
+    async fn a_session_knows_the_saved_addresses() {
+        let (_dir, _db, file) = scratch().await;
+        let table = "[model_providers.ollama]\nbase_url = \"http://10.0.0.1:11434/v1\"\n\n\
+                     [model_providers.openai]\nrequest_max_retries = 1\n";
+        std::fs::write(file.path(), table).unwrap();
+        let mut config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        apply_settings(&mut config, &load(&file).unwrap());
+        let saved = |config: &KodaConfig| -> Vec<(String, String)> {
+            config.saved_addresses.clone().into_iter().collect()
+        };
+        let ollama = |url: &str| [("ollama".to_string(), url.to_string())];
+        assert_eq!(saved(&config), ollama("http://10.0.0.1:11434/v1"));
+
+        // The address the session's own agent names is that agent's alone.
+        let mut host = KodaConfig::default_for_testing(ProviderType::Ollama);
+        host.base_url = "http://10.0.0.2/v1".into();
+        host.agent_base_url = Some(host.base_url.clone());
+        let run = with_agents_address(file.clone(), &load(&file).unwrap(), &host);
+        let loaded = load(&run).unwrap();
+        assert_eq!(
+            values(&loaded).model_providers["ollama"]
+                .base_url
+                .as_deref(),
+            Some("http://10.0.0.2/v1")
+        );
+        apply_settings(&mut host, &loaded);
+        assert_eq!(saved(&host), ollama("http://10.0.0.1:11434/v1"));
+
+        // One of the user's own for this run counts as saved.
+        let flag = "model_providers.ollama.base_url=\"http://10.0.0.3/v1\"";
+        let run = file
+            .clone()
+            .with_overrides(vec![koda_config::parse_override(flag).unwrap()]);
+        apply_settings(&mut host, &load(&run).unwrap());
+        assert_eq!(saved(&host), ollama("http://10.0.0.3/v1"));
     }
 
     /// A provider's settings count under its own id only, as in Codex. Any

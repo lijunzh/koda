@@ -32,6 +32,7 @@
 use crate::approval_flow::{CommandInbox, handle_ask_user, request_approval};
 use crate::engine::event::ToolOutcome;
 use crate::engine::{ApprovalDecision, EngineEvent};
+use crate::inference_helpers::finish_unless_cancelled;
 use crate::preview;
 use crate::providers::ToolCall;
 use crate::sub_agent_dispatch;
@@ -606,6 +607,12 @@ pub(crate) async fn execute_tools_split_batch(
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<()> {
     let ctx = tx.turn;
+    // One call, as an edit always is, has nothing to run beside. Whether it asks
+    // is worked out as it starts: for an edit that means looking where its path
+    // leads, on the turn's own thread, and its drive may not answer.
+    if tool_calls.len() == 1 {
+        return execute_tools_sequential(tool_calls, tx, cmd_rx).await;
+    }
     // Partition into parallelizable vs sequential
     let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls
         .iter()
@@ -736,20 +743,22 @@ struct Call<'a, 'b> {
 
 impl<'a, 'b> Call<'a, 'b> {
     /// Parse the call, work out its preview and tell the client it started.
-    async fn start(tc: &'a ToolCall, ctx: &'a TurnContext<'b>) -> Self {
+    /// `None` if the turn is stopped before it has: a file on a drive that
+    /// doesn't answer can keep the preview waiting.
+    async fn start(tc: &'a ToolCall, ctx: &'a TurnContext<'b>) -> Option<Self> {
         let parsed_args: serde_json::Value =
             serde_json::from_str(&tc.arguments).unwrap_or_default();
         // What an edit will change, worked out once before it runs: the
         // client is told from the start, as Codex's `fileChange` item is,
         // and an approval or a block shows the same.
         let vault = ctx.tools.notes_vault();
-        let diff_preview = preview::compute_in(
+        let shown = preview::compute_in(
             &tc.function_name,
             &parsed_args,
             ctx.project_root,
             vault.as_deref(),
-        )
-        .await;
+        );
+        let diff_preview = finish_unless_cancelled(shown, &ctx.cancel).await?;
 
         ctx.sink.emit(EngineEvent::ToolCallStart {
             id: tc.id.clone(),
@@ -758,13 +767,13 @@ impl<'a, 'b> Call<'a, 'b> {
             is_sub_agent: false,
             preview: diff_preview.clone(),
         });
-        Self {
+        Some(Self {
             tc,
             args: parsed_args,
             preview: diff_preview,
             vault,
             ctx,
-        }
+        })
     }
 
     /// Tell the client the call is blocked, and answer it as declined.
@@ -809,7 +818,9 @@ pub(crate) async fn execute_tools_sequential(
             return record_stopped_calls(&tool_calls[i..], ctx).await;
         }
 
-        let call = Call::start(tc, ctx).await;
+        let Some(call) = Call::start(tc, ctx).await else {
+            return record_stopped_calls(&tool_calls[i..], ctx).await;
+        };
         let asked = match admit_call(&call, mode, tx.caller_spawner, cmd_rx).await? {
             ControlFlow::Continue(asked) => asked,
             ControlFlow::Break(Exit::Skip) => continue,
@@ -1063,7 +1074,8 @@ async fn answer_ask_user(
 }
 
 /// Pre-flight validation: catch errors before bothering the user
-/// with an approval prompt that will inevitably fail.
+/// with an approval prompt that will inevitably fail. A stop ends it: it reads
+/// the file to edit, which may not answer.
 async fn validate_call(call: &Call<'_, '_>) -> Result<ControlFlow<Exit>> {
     let Call {
         tc,
@@ -1071,14 +1083,16 @@ async fn validate_call(call: &Call<'_, '_>) -> Result<ControlFlow<Exit>> {
         ctx,
         ..
     } = call;
-    if let Some(error) = tools::validate::validate_with_registry(
+    let checked = tools::validate::validate_with_registry(
         ctx.tools,
         &tc.function_name,
         parsed_args,
         ctx.project_root,
-    )
-    .await
-    {
+    );
+    let Some(error) = finish_unless_cancelled(checked, &ctx.cancel).await else {
+        return Ok(ControlFlow::Break(Exit::Stopped));
+    };
+    if let Some(error) = error {
         record_tool_result(
             tc,
             &format!("Validation error: {error}"),
@@ -1395,7 +1409,7 @@ pub(crate) async fn until_stopped<T>(
         return Ok(call.await);
     }
     let started = std::time::Instant::now();
-    crate::inference_helpers::finish_unless_cancelled(call, cancel)
+    finish_unless_cancelled(call, cancel)
         .await
         .ok_or_else(|| started.elapsed())
 }
@@ -1501,6 +1515,68 @@ mod tests {
             assert_eq!(refused(name).as_deref(), Some(told), "{name}");
         }
         assert!(refused("Write").is_some_and(|told| told.contains(none_here)));
+    }
+
+    /// A stop ends the reads that show and check an edit before it is made, though
+    /// the file never answers. The runtime's one thread for files is taken here,
+    /// as a drive that doesn't answer takes one.
+    #[test]
+    fn a_stop_ends_the_reads_before_an_edit() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("a.txt"), "one").unwrap();
+            let db = koda_state::db::Database::open(&dir.path().join("koda.db"))
+                .await
+                .unwrap();
+            let config = crate::config::KodaConfig::default_for_testing(
+                crate::config::ProviderType::LMStudio,
+            );
+            let sink = crate::engine::sink::TestSink::new();
+            let cache = crate::sub_agent_cache::SubAgentCache::new();
+            let agents = std::sync::Arc::new(crate::child_agent::ChildAgentRegistry::new());
+            let tools = tools::ToolRegistry::new(dir.path().into(), 100_000);
+            let allows = crate::trust::SessionAllows::default();
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let ctx = TurnContext::new(
+                dir.path(),
+                &config,
+                &db,
+                "session",
+                &sink,
+                cancel.clone(),
+                &cache,
+                &agents,
+                TrustMode::Auto,
+                &tools,
+                &allows,
+            );
+            let mut tc = make_tool_call("Edit");
+            tc.arguments =
+                serde_json::json!({"file_path": "a.txt", "old_str": "one", "new_str": "two"})
+                    .to_string();
+            let call = Call::start(&tc, &ctx).await.expect("nothing stopped it");
+
+            let (let_go, taken) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || taken.recv());
+            let mut shown = std::pin::pin!(Call::start(&tc, &ctx));
+            let mut checked = std::pin::pin!(validate_call(&call));
+            let waits = std::time::Duration::from_millis(50);
+            assert!(tokio::time::timeout(waits, &mut shown).await.is_err());
+            assert!(tokio::time::timeout(waits, &mut checked).await.is_err());
+            cancel.cancel();
+
+            assert!(shown.await.is_none());
+            assert!(matches!(
+                checked.await.unwrap(),
+                ControlFlow::Break(Exit::Stopped)
+            ));
+            drop(let_go);
+        });
     }
 
     /// Whether `calls` run in parallel in Auto.

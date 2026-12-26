@@ -431,6 +431,9 @@ pub(crate) async fn prepare(
     cancel: &CancellationToken,
 ) -> Result<Setup> {
     let is_fork = matches!(persona, Persona::Fork);
+    if matches!(persona, Persona::Named) {
+        learn_named_model(project_root, parent_config, agent_name, cancel).await;
+    }
     let (sub_config, max_turns, isolation) =
         resolve_config(persona, agent_name, parent_config, mode, project_root)?;
     // Only as it starts, as in Claude Code: one that goes on has a conversation
@@ -542,6 +545,27 @@ pub(crate) async fn prepare(
         deferred_tools,
         system_prompt,
     })))
+}
+
+/// Ask the Models API for the newest Claude models if the agent's file names one
+/// by an alias, as a session does before it resolves its own; not for an agent
+/// on another provider, which is refused. A stop doesn't wait for the answer.
+async fn learn_named_model(
+    project_root: &std::path::Path,
+    parent_config: &crate::config::KodaConfig,
+    agent_name: &str,
+    cancel: &CancellationToken,
+) {
+    use crate::config::KodaConfig;
+    let home = parent_config.koda_home.as_deref();
+    let alias = KodaConfig::load_agent_json_in(project_root, home, agent_name)
+        .ok()
+        .and_then(|agent| agent.model)
+        .is_some_and(|model| crate::model_alias::follows_models_api(&model));
+    if alias && KodaConfig::for_sub_agent(parent_config, project_root, agent_name).is_ok() {
+        let asked = crate::model_alias::ensure_live_claude_ids();
+        crate::inference_helpers::finish_unless_cancelled(asked, cancel).await;
+    }
 }
 
 /// A sub-agent's config, by where it comes from: forked from the parent's,

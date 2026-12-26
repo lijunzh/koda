@@ -55,7 +55,8 @@ brew upgrade koda                   # Homebrew
 cargo install koda-cli --locked     # Cargo
 ```
 
-Koda tells you when a newer version is out. An open desktop app offers to restart into it
+Koda tells you when a newer version is out, in the terminal with the command that fits your
+installation. An open desktop app offers to restart into it
 ([Updates and the server](./desktop-app.md#updates-and-the-server)). The
 [changelog](https://github.com/lijunzh/koda/blob/main/CHANGELOG.md) says what changed.
 

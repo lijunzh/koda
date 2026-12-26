@@ -222,14 +222,14 @@ async fn validate_edit(
     };
 
     // File must exist (Edit is not Write)
-    let content = match tokio::fs::read_to_string(&resolved).await {
+    let content = match super::file_tools::read_before_edit(&resolved).await {
         Ok(c) => c,
-        Err(e) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Some(format!(
-                "Cannot read '{}': {e}. Use Write to create new files.",
-                path_str
+                "Cannot read '{path_str}': {e}. Use Write to create new files."
             ));
         }
+        Err(e) => return Some(format!("Cannot read '{path_str}': {e}.")),
     };
 
     // An edit needs a Read of the file first (any of it), or a write of
@@ -338,14 +338,15 @@ async fn validate_write(
     };
 
     let overwrite = args["overwrite"].as_bool().unwrap_or(false);
-    if resolved.exists() && !overwrite {
+    let exists = super::file_tools::exists(&resolved).await;
+    if exists && !overwrite {
         return Some(format!(
             "File '{}' already exists. Set overwrite=true to replace it, \
              or use Edit for targeted changes.",
             path_str
         ));
     }
-    if resolved.exists()
+    if exists
         && let Some(cache) = read_cache
         && !super::file_tools::has_seen(cache, &resolved)
     {

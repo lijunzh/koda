@@ -15,7 +15,7 @@ path = "src/lib.rs"
 # and log helpers. Off, only the stub HTTP server (`network`) is left, for
 # crates below koda-core such as koda-providers.
 default = ["core"]
-core = ["dep:koda-core", "dep:koda-state"]
+core = ["dep:koda-core", "dep:koda-sandbox", "dep:koda-state"]
 
 [dependencies]
 async-trait = { workspace = true }
@@ -23,6 +23,7 @@ koda-core = { workspace = true, optional = true }
 # The mock provider is built on koda-providers' public API.
 koda-providers = { workspace = true }
 reqwest = { workspace = true }
+koda-sandbox = { workspace = true, optional = true }
 koda-state = { workspace = true, optional = true }
 serde = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }

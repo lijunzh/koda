@@ -30,6 +30,7 @@ use anyhow::{Context, Result};
 pub use crate::provider_catalog::{ProviderMeta, ProviderType};
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Where a project's agent files live, as Codex's live in `.codex/agents/`
@@ -221,9 +222,9 @@ pub struct KodaConfig {
     pub provider_type: ProviderType,
     /// API base URL.
     pub base_url: String,
-    /// Whether the agent's file names `base_url`: then it wins over the one
-    /// the config file gives the provider.
-    pub agent_base_url: bool,
+    /// The address the agent's file names, if it does: then it wins over the
+    /// one the config file gives the provider.
+    pub agent_base_url: Option<String>,
     /// Whether the agent's file names `model`.
     pub agent_model: bool,
     /// Model identifier.
@@ -360,6 +361,10 @@ pub struct KodaConfig {
     /// scratch folder never reads the user's real one. `None` when there is
     /// no such folder.
     pub koda_home: Option<PathBuf>,
+    /// The addresses the config file gives providers
+    /// (`[model_providers.<id>] base_url`), by the provider's id: where a
+    /// sub-agent goes whose file names a provider and no address.
+    pub saved_addresses: BTreeMap<String, String>,
 }
 
 /// Where the context window in force came from.
@@ -418,7 +423,7 @@ impl KodaConfig {
             }
         };
 
-        let agent_base_url = agent.base_url.is_some();
+        let agent_base_url = agent.base_url.clone();
         let agent_model = agent.model.is_some();
         // A local server's address comes from the agent, else the config
         // file's `[model_providers.<id>] base_url`, which the host applies.
@@ -572,6 +577,7 @@ impl KodaConfig {
             stream_idle_timeout_ms: None,
             memories: koda_config::MemoriesConfig::default(),
             koda_home: koda_home.map(Path::to_path_buf),
+            saved_addresses: BTreeMap::new(),
         })
     }
 
@@ -662,7 +668,13 @@ impl KodaConfig {
         let own_endpoint = agent.provider.is_some() || agent.base_url.is_some();
         if own_endpoint {
             cfg.provider_type = persona.provider_type;
-            cfg.base_url = persona.base_url;
+            // Its own address, else the one saved for its provider, else the
+            // provider's usual one, as for a session.
+            let saved = parent.saved_addresses.get(&cfg.provider_type.to_string());
+            cfg.base_url = match saved {
+                Some(saved) if agent.base_url.is_none() => saved.clone(),
+                _ => persona.base_url,
+            };
             cfg.request_max_retries = crate::inference_helpers::DEFAULT_REQUEST_MAX_RETRIES;
             cfg.stream_max_retries = crate::inference_helpers::DEFAULT_STREAM_MAX_RETRIES;
             cfg.stream_idle_timeout_ms = None;
@@ -671,6 +683,11 @@ impl KodaConfig {
             persona.model
         } else {
             agent.model.clone().unwrap_or_else(|| parent.model.clone())
+        };
+        let model = if agent.model.is_some() {
+            Self::named_model(agent_name, model, cfg.provider_type)?
+        } else {
+            model
         };
         if own_endpoint || model != parent.model {
             let effort = cfg.model_settings.reasoning_effort.take();
@@ -698,6 +715,26 @@ impl KodaConfig {
             cfg.model_settings.reasoning_effort = Some(effort);
         }
         Ok(cfg)
+    }
+
+    /// The model an agent's file names, for an agent on `provider`: an alias
+    /// stands for its model, as in a session, and another provider's is
+    /// refused rather than sent as it is.
+    fn named_model(agent_name: &str, model: String, provider: ProviderType) -> Result<String> {
+        use crate::model_alias;
+        // `local` stands for no model, so it goes to the server as it is.
+        let alias = Some(&model).filter(|name| *name != model_alias::LOCAL_ALIAS);
+        match alias.and_then(|name| model_alias::resolve(name)) {
+            None => Ok(model),
+            Some(alias) if alias.provider == provider => Ok(alias.model_id),
+            Some(alias) => anyhow::bail!(
+                "Agent '{agent_name}': {model} is a model of {other}, and this agent runs on \
+                 {provider}. Name a model of {provider}, or add \"provider\": \"{other}\" to the \
+                 agent's file in your own agents folder: your {other} key then goes to the \
+                 agent's address.",
+                other = alias.provider
+            ),
+        }
     }
 
     /// Write tools that are blocked by default for sub-agents.
@@ -991,7 +1028,7 @@ impl KodaConfig {
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
             base_url: provider_type.default_base_url().to_string(),
-            agent_base_url: false,
+            agent_base_url: None,
             agent_model: false,
             model,
             provider_type,
@@ -1035,6 +1072,7 @@ impl KodaConfig {
             // The environment's, as before the field: tests that move it
             // (`XDG_CONFIG_HOME`) keep working.
             koda_home: koda_config::config_dir().ok(),
+            saved_addresses: BTreeMap::new(),
         }
     }
 
@@ -1453,6 +1491,93 @@ mod tests {
                     assert!(refused.to_string().contains(&why), "{refused}");
                 }
             }
+        }
+    }
+
+    /// An alias in an agent's file stands for its model, on the agent's own
+    /// provider and on the session's. Another provider's is refused, saying so.
+    #[test]
+    fn an_agent_file_can_name_its_model_by_an_alias() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let on_gemini = Some("gemini-flash-latest");
+        for (session, fields, model) in [
+            (
+                ProviderType::LMStudio,
+                r#", "provider": "gemini", "model": "gemini-flash""#,
+                on_gemini,
+            ),
+            (
+                ProviderType::Gemini,
+                r#", "model": "gemini-flash""#,
+                on_gemini,
+            ),
+            (
+                ProviderType::LMStudio,
+                r#", "model": "qwen3-coder""#,
+                Some("qwen3-coder"),
+            ),
+            (
+                ProviderType::LMStudio,
+                r#", "provider": "llama-cpp", "model": "local""#,
+                Some("local"),
+            ),
+            (ProviderType::LMStudio, r#", "model": "gemini-flash""#, None),
+            (
+                ProviderType::Gemini,
+                r#", "provider": "lm-studio", "model": "gemini-flash""#,
+                None,
+            ),
+        ] {
+            let mut parent = KodaConfig::default_for_testing(session);
+            parent.koda_home = Some(home.clone());
+            write_agent(&home.join("agents"), "mine", fields);
+            match (
+                KodaConfig::for_sub_agent(&parent, tmp.path(), "mine"),
+                model,
+            ) {
+                (Ok(agent), Some(model)) => {
+                    assert_eq!(agent.model, model, "{session}{fields}");
+                    assert_eq!(agent.model_settings.model, model, "{session}{fields}");
+                }
+                (Err(refused), None) => {
+                    let why = "gemini-flash is a model of gemini, and this agent runs on lm-studio";
+                    assert!(refused.to_string().contains(why), "{refused}");
+                }
+                (got, _) => panic!("{session}{fields}: {:?}", got.map(|agent| agent.model)),
+            }
+        }
+    }
+
+    /// An agent whose file names a provider goes to the address in the file,
+    /// else to the one the config file gives that provider, else to the
+    /// provider's own. One that names none stays at its session's.
+    #[test]
+    fn an_agent_goes_to_its_providers_saved_address() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let mut parent = KodaConfig::default_for_testing(ProviderType::Gemini);
+        parent.koda_home = Some(home.clone());
+        let saved = "http://192.168.1.20:9931/v1";
+        parent
+            .saved_addresses
+            .insert("lm-studio".into(), saved.into());
+        let gemini = parent.base_url.clone();
+        for (fields, address) in [
+            (r#", "provider": "lm-studio", "model": "m""#, saved),
+            (
+                r#", "provider": "lm-studio", "model": "m", "base_url": "http://10.0.0.1/v1""#,
+                "http://10.0.0.1/v1",
+            ),
+            (
+                r#", "provider": "ollama", "model": "m""#,
+                ProviderType::Ollama.default_base_url(),
+            ),
+            (r#", "model": "m""#, gemini.as_str()),
+        ] {
+            write_agent(&home.join("agents"), "mine", fields);
+            let agent = KodaConfig::for_sub_agent(&parent, tmp.path(), "mine").unwrap();
+            assert_eq!(agent.base_url, address, "{fields}");
         }
     }
 

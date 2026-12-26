@@ -539,6 +539,25 @@ pub(crate) fn not_read_message(path: &str) -> String {
     )
 }
 
+/// Whether something is at `path`. Asked off the turn's own thread, so that a
+/// drive that doesn't answer holds up neither a stop nor anything else.
+pub(crate) async fn exists(path: &Path) -> bool {
+    tokio::fs::metadata(path).await.is_ok()
+}
+
+/// The text of the file an `Edit` or `Write` is about to change, read to show and
+/// check the change. A pipe or a device is refused, as `Read` refuses it: it may
+/// never end.
+pub(crate) async fn read_before_edit(path: &Path) -> std::io::Result<String> {
+    if !tokio::fs::metadata(path).await?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    tokio::fs::read_to_string(path).await
+}
+
 /// Write content to a file, creating parent directories as needed.
 /// Refuses to overwrite existing files unless `overwrite=true`.
 pub async fn write_file(project_root: &Path, args: &Value, fs: &dyn FileSystem) -> Result<String> {

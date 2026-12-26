@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **What you paste after a command in the terminal is kept.** `/goal ` and a paste ran `/goal` alone, and so did other commands. A long paste is the goal or the review's instructions itself, not its `[Pasted text #1]` marker.
 - **A `/goal` that is too long leaves the session's goal alone.** It deleted it.
 - **`/diff` in the terminal lists staged changes too,** apart from the others. It left them out when there were others.
+- **An agent file that names a provider uses the address `config.toml` has for it.** Without a `base_url` of its own, the agent went to the provider's usual address, and so did its prompt.
+- **An agent file can name its model by an alias,** such as `claude-haiku`. The alias went to the provider as it was, which refused it. An alias of a provider the agent isn't on is refused with the reason.
+- **The terminal's update notice names the command that fits your installation:** `brew upgrade koda` with Homebrew. It said `cargo install` to everyone.
+- **Esc ends the turn at once while Koda reads a file it is about to edit,** on a network drive that doesn't answer, say. It took five seconds and ended in an error. An edit of a pipe or a device is refused.
 
 ## [0.9.13] - 2026-12-26
 

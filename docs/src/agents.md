@@ -39,8 +39,8 @@ project's agent wins over yours of the same name, and yours over a built-in one.
 | `isolation` | `"worktree"`: work in a git worktree of its own and leave the result on a branch |
 | `max_iterations` | How many steps it may take (200). At the limit its answer comes back marked partial |
 | `skip_memory` | `true`: leave out the project's and your [instructions](./memory.md) |
-| `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the session's |
-| `provider`, `base_url` | Its own provider, by its name in the [`--provider` column](./providers.md). With a name Koda doesn't know the agent doesn't start. For another OpenAI-compatible server, give `base_url`, `model` and the provider it is like, such as `llama-cpp`. Without one, Koda [goes by the address](./providers.md#any-openai-compatible-server). Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes. Examples: [Mixing local and remote models](./mixing-models.md) |
+| `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the session's. `model` can be an [alias](./providers.md#model-aliases) of the agent's provider |
+| `provider`, `base_url` | Its own provider, by its name in the [`--provider` column](./providers.md). With a name Koda doesn't know the agent doesn't start. Without `base_url` it goes to the address `config.toml` has for that provider, else to the provider's own. For another OpenAI-compatible server, give `base_url`, `model` and the provider it is like, such as `llama-cpp`. Without a provider, Koda [goes by the address](./providers.md#any-openai-compatible-server). Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes. Examples: [Mixing local and remote models](./mixing-models.md) |
 
 **`trust` doesn't set the mode of `koda --agent`.** A session you run as an agent has the
 session's mode, Auto unless you say otherwise. For a read-only one, add `--mode plan`.
