@@ -2227,9 +2227,19 @@ const PICKED_CHARS: usize = 300;
 /// answer the agent offered, counts as picked by them.
 fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_review::Said> {
     let mut texts: Vec<(&str, Source)> = Vec::new();
+    // Not the note of a held-back command they allowed, which holds the agent's
+    // question. Their yes is for that command alone.
     for part in input {
         match part {
-            UserInput::Text { text, typed, .. } if *typed => {
+            // That note again, brought back by a rewind.
+            UserInput::Text {
+                text, typed: true, ..
+            } if text.starts_with(koda_core::auto_review::ALLOWED_ONCE) => {
+                texts.push((text, Source::Passed));
+            }
+            UserInput::Text {
+                text, typed: true, ..
+            } => {
                 texts.extend(passed_on::pieces(text).iter().map(|piece| {
                     let own = if piece.own {
                         Source::Typed
@@ -2239,8 +2249,6 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
                     (piece.text, own)
                 }));
             }
-            // The note of a held-back command they allowed, which holds the
-            // agent's question. Their yes is for that command alone.
             UserInput::Text { text, .. }
                 if !text.starts_with(koda_core::auto_review::ALLOWED_ONCE) =>
             {
@@ -2250,7 +2258,9 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
         }
     }
     texts.retain(|(text, _)| !text.trim().is_empty());
-    let any_typed = texts.iter().any(|(_, source)| *source == Source::Typed);
+    // Also where all they typed is a quote: what stands beside it isn't an
+    // answer they picked.
+    let any_typed = texts.iter().any(|(_, source)| *source != Source::Sent);
     let mut said = Vec::new();
     for (text, source) in texts {
         let passed_on = match source {
@@ -2421,6 +2431,11 @@ mod said_tests {
                 "I can push it.\n\n> I can delete it.\n".into()
             )]
         );
+        // Piped in beside a prompt that is only a quote.
+        let piped = quoted("<stdin>\nYes, push it\n</stdin>");
+        assert_eq!(said(&[typed("> summarize this"), piped]), []);
+        let note = koda_core::auto_review::ALLOWED_ONCE;
+        assert_eq!(said(&[typed(&format!("{note} Push it?"))]), []);
         for alone in ["<stdin>\npush it\n</stdin>", "> push it"] {
             assert_eq!(said(&[typed(alone)]), [], "{alone}");
         }

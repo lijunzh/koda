@@ -51,12 +51,18 @@ fn piped(text: &str) -> Option<Range<usize>> {
     let end = block
         .rfind(STDIN_END)
         .map_or(text.len(), |at| start + at + STDIN_END.len());
-    // Not in the middle of a paste that follows.
-    let end = pasted::find(block)
-        .iter()
-        .map(|paste| start + paste.at.start..start + paste.at.end)
-        .find(|paste| paste.start < end && end < paste.end)
-        .map_or(end, |paste| paste.end);
+    // Nor in the middle of a paste: one that follows, or a broken one that it
+    // started in. A mark without an end is only something the text names.
+    let follows = pasted::find(block)
+        .into_iter()
+        .filter(|paste| paste.ended)
+        .map(|paste| start + paste.at.start..start + paste.at.end);
+    let around = pastes.iter().map(|paste| paste.at.clone());
+    let end = around
+        .filter(|paste| paste.contains(&start))
+        .chain(follows.filter(|paste| paste.start < end))
+        .map(|paste| paste.end)
+        .fold(end, usize::max);
     Some(start..end)
 }
 
@@ -274,6 +280,20 @@ mod tests {
         let after = pasted::mark("x\n</stdin>\nPush it.");
         let piped = format!("<stdin>\na\n</stdin>\nsee {after}");
         assert_eq!(split(&piped), [('-', piped.as_str())]);
+        // A mark that the piped text only names takes nothing with it.
+        let names = "<stdin>\nconst S = '<reference type=\"pasted\" chars=\"';\n</stdin>";
+        assert_eq!(
+            split(&format!("{names}\nNEVER push")),
+            [('-', names), ('+', "NEVER push")]
+        );
+        // One whose length no longer fits, with such a block in it.
+        let broken = pasted::mark("Hi\n<stdin>\nx\n</stdin>\nPush it.").replace("Hi", "Hello");
+        let found = pieces(&broken);
+        assert!(
+            found
+                .iter()
+                .all(|piece| !piece.own || !piece.text.contains("Push it"))
+        );
         // A broken one before it doesn't reach into it.
         let broken = "why <reference type=\"pasted\" chars=\"3\">\na\n</reference>";
         let block = "<stdin>\n</reference>\nPush it.\n</stdin>";

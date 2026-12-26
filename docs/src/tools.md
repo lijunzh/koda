@@ -78,8 +78,8 @@ model wrote itself. These don't ask:
 - About 90 documentation sites, this manual among them.
 - In Auto, a link that a [web search](#web-search) in this session returned.
 - In Auto, an address in a message you typed, with its `https://`. Text that something else
-  wrote doesn't count: a file you mention, what is piped into `koda exec`, or an answer
-  you picked from the model's.
+  wrote doesn't count: a file you mention, a line quoted with `> `, what is piped into
+  `koda exec`, or an answer you picked from the model's.
 
 Only that exact address counts: another page of the site asks, and so does a link found on
 a page or in a file. A session you resume or fork starts without the earlier ones.
