@@ -102,7 +102,8 @@ below, and marks no answer when that can do harm. Esc on an approval stops the t
 approval is refused alone, and **View agent** beside its name shows what it is doing.
 
 If the thread is open in the TUI too, the first answer counts. A system
-notification tells you when the app isn't in front.
+notification tells you when the app isn't in front, or when you have left the thread for
+another.
 
 ### The next step
 

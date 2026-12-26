@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-26
+
 ### Breaking
 
 - **A session is now called a thread,** in the desktop app, the terminal, the manual, the settings and the protocol, which now has Codex's names. Threads you already have are kept, with the same IDs, and commands such as `koda resume`, `koda fork` and `/resume` stay as they are.
@@ -32,12 +34,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **An MCP server that Koda starts as a program runs in the thread's folder,** unless `cwd` says otherwise. It ran in that of whichever window started the background server.
 - **A project folder with brackets in its name,** such as `app (1)`, works on macOS. Every command in one was refused.
 - **A long download through the sandbox isn't cut off** while data still comes, and a program that closes its side first gets the rest of the answer.
-- **`.koda/agents` and `.koda/skills` stay closed to commands on macOS when they are links.** A command could replace the link.
+- **A `.koda/agents` or `.koda/skills` that is a link itself stays closed to commands on macOS,** as the folder it leads to does. A command could replace the link.
 - **On Linux, a command doesn't run if its sandbox can't be connected to Koda's proxy.** It ran with the network open.
 - **An address with a dot at its end, or an IPv6 address,** goes by the hosts you allow and deny.
 - **`shasum`, `shuf`, `> /dev/stderr` and `> /dev/tty` don't ask as dangerous commands,** and one in brackets after `then` or `do` does.
 - **Koda's Claude model list isn't asked for with a gateway's key.** With a `base_url` of your own for `anthropic`, the key went to `api.anthropic.com` as well.
-- **Compacting works on OpenAI's reasoning models,** and so do the other calls that limit the reply, such as suggested prompts and `--output-schema`. OpenAI refused the parameter for the limit.
+- **Compacting sends OpenAI's reasoning models no parameter they refuse,** and neither do the other calls that limit the reply, such as suggested prompts and `--output-schema`. They failed with an error.
 - **A tool name that is too long for the provider no longer costs you the conversation.** Koda took the refusal for a full context, and replaced the older messages with a summary.
 - **`NO_PROXY` names the hosts that Koda reaches without your proxy.** Requests to a model server on your own network went to the proxy.
 - **A reply that writes about a `<tool_call>` tag keeps its text.** What came after the tag was dropped.
@@ -46,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The desktop app notifies you about a thread you have left** when it needs you or has finished. It said nothing once you had opened another thread.
 - **Saving in Files keeps a file's Windows line endings,** and no longer opens a file that isn't UTF-8 for editing: saving one destroyed its accented letters.
 - **With Auto save off, Files asks before it leaves a file with edits,** and keeps them when its tab closes. They were dropped.
+- **An HTML file opened in the desktop app's Browser has the rights of any web page:** its scripts can't read other files.
 - **Comments sent from Changes come back when the turn is stopped before it read them,** as messages from the prompt box do.
 - **An approval shows the file that is written.** A `Write` or `Edit` call that named two files could show one and change the other.
 - **`Write` doesn't replace a file you changed since the model read it.** `Edit` already refused to; `Write` overwrote your change.

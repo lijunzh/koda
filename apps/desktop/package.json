@@ -1,7 +1,7 @@
 {
   "name": "koda-desktop",
   "productName": "Koda",
-  "version": "0.9.14",
+  "version": "0.10.0",
   "private": true,
   "description": "Koda's desktop app: a window onto the background server",
   "license": "MIT",

@@ -119,6 +119,9 @@ command** in the desktop app.
 
 ## Answering
 
+In the terminal, a request that comes while you type waits until you have paused for a second,
+and a letter answers it only without Ctrl, Alt or Cmd.
+
 | Key | What it does |
 |-------|-------------------------------------------------------------------|
 | `y` | Yes, this once |
