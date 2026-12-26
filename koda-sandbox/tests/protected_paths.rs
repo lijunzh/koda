@@ -101,13 +101,11 @@ async fn a_folder_with_brackets_in_its_name_works_and_is_protected() {
 }
 
 /// The folder that a protected one links to is protected by its real name,
-/// whatever that is, and the name is only a name.
+/// whatever that is, and the name is only a name. On Linux no command runs in
+/// a project where one is a link: bubblewrap can't close it.
+#[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_protected_link_keeps_its_folder_closed_whatever_its_name() {
-    if !available() {
-        koda_sandbox::skip_test("no working sandbox here");
-        return;
-    }
     let (_dir, root) = project();
     let outside = root.join("../protected-paths-outside.txt");
     for name in [

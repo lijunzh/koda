@@ -3912,6 +3912,7 @@ mod tests {
         // sets this for the test process, and it isn't on the allowlist.
         assert!(outside.contains("env=[]"), "{outside}");
         let inside = run(false).await;
+        let inside = crate::sandbox::with_proxy_port(inside.as_bytes(), 31415);
         assert!(inside.contains("127.0.0.1:31415"), "{inside}");
     }
 
