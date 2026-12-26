@@ -9,6 +9,7 @@ import type { ControlsState } from './controls';
 import { ChevronDownIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import type { TranscriptState } from './transcript';
+import { windowOpen } from './useDialog';
 
 interface Props {
   sessionId: string;
@@ -58,6 +59,7 @@ export function ContextMeter({ sessionId, folder, controls, transcript, onCompac
   close.current = onOpen;
   useEffect(() => {
     if (!open) return;
+    setError(null);
     const before = document.activeElement as HTMLElement | null;
     popover.current?.focus();
     const outside = (e: MouseEvent) => {
@@ -66,7 +68,7 @@ export function ContextMeter({ sessionId, folder, controls, transcript, onCompac
     // On the window: a pick in the Auto-compact menu leaves the focus on
     // nothing. An open menu takes the first Esc itself.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || popover.current?.querySelector('[role="menu"]')) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || windowOpen() || popover.current?.querySelector('[role="menu"]')) return;
       e.preventDefault();
       close.current(false);
     };

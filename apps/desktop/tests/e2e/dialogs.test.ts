@@ -67,6 +67,37 @@ describe.skipIf(!koda)('a running turn', () => {
       await expect.poll(focused, { timeout: 30_000 }).toBe(true);
     }
 
+    // The prompt box can have the cursor all the same, as when a session opens
+    // under the window: Esc, held or not, is the window's.
+    for (const held of [false, true]) {
+      await prompt.press('Meta+,');
+      const settings = page.getByTestId('settings');
+      await settings.waitFor({ timeout: 30_000 });
+      await prompt.focus();
+      await page.keyboard.down('Escape');
+      await settings.waitFor({ state: 'detached', timeout: 30_000 });
+      if (held) await page.keyboard.down('Escape');
+      await page.keyboard.up('Escape');
+    }
+    // A click beside it closes it, and the prompt box has the cursor again.
+    await prompt.press('Meta+,');
+    await page.getByTestId('settings').waitFor({ timeout: 30_000 });
+    await page.mouse.click(5, 5);
+    await page.getByTestId('settings').waitFor({ state: 'detached', timeout: 30_000 });
+    await expect.poll(focused, { timeout: 30_000 }).toBe(true);
+    // A session that opens under it doesn't take the keys.
+    await prompt.press('Meta+,');
+    await page.getByTestId('settings').waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Meta+n');
+    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await page.keyboard.type('x');
+    expect(await page.getByRole('textbox', { name: 'Prompt', exact: true }).inputValue()).toBe('');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('settings').waitFor({ state: 'detached', timeout: 30_000 });
+    await expect.poll(focused, { timeout: 30_000 }).toBe(true);
+    await page.getByRole('navigation').getByRole('button', { name: /^first/ }).click();
+    await page.getByTestId('working').waitFor({ timeout: 30_000 });
+
     const wait = page.getByText('A turn is running: compact when it ends.');
     await page.getByRole('button', { name: 'Session menu' }).click();
     await page.getByRole('menuitem', { name: /^Compact/ }).click();
@@ -79,5 +110,8 @@ describe.skipIf(!koda)('a running turn', () => {
     held.open();
     await page.getByTestId('agent-message').filter({ hasText: 'Second reply.' }).waitFor({ timeout: 30_000 });
     expect(await page.getByTestId('turn-note').count()).toBe(0);
+    // Said while the turn ran, it goes with it.
+    await page.keyboard.press('Escape');
+    await expect.poll(() => wait.count(), { timeout: 30_000 }).toBe(0);
   });
 });

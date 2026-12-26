@@ -318,6 +318,10 @@ export function SessionView({
   }, [plan, updatePanel]);
   const shownStep = step && step.turnId !== closedStep ? step : null;
   const failed = (e: Error) => setError(e.message);
+  // Said of a turn that has ended by now, it goes.
+  useEffect(() => {
+    if (!running) setError((now) => (now === COMPACT_LATER ? null : now));
+  }, [running]);
   /**
    * Compact the session: `/compact`, the session's menu and the context meter.
    * Not while a turn runs, which the server would stop for it; Codex and

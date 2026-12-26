@@ -1,5 +1,10 @@
 import { type RefObject, useEffect, useRef } from 'react';
 
+/** Whether a window of the app's is open over everything: the keys are its own. */
+export function windowOpen(): boolean {
+  return document.querySelector('.overlay') !== null;
+}
+
 /**
  * A dialog's keys: opened, it takes them from the prompt box, where Esc would
  * stop a running turn and Enter send what is typed; Esc closes it, and closed
@@ -22,7 +27,14 @@ export function useDialog(onClose: () => void): RefObject<HTMLDivElement | null>
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('keydown', onKey);
-      if (!document.activeElement || document.activeElement === document.body) before?.focus();
+      // After the click that closed it, if one did, which takes the focus off
+      // everything. The box that had it may have gone meanwhile.
+      setTimeout(() => {
+        if (windowOpen() || (document.activeElement && document.activeElement !== document.body)) return;
+        const prompt = '[data-prompt-box]';
+        const back = before?.isConnected && before !== document.body ? before : document.querySelector<HTMLElement>(`.pane.focused ${prompt}, .pane ${prompt}`);
+        back?.focus();
+      });
     };
   }, []);
   return dialog;

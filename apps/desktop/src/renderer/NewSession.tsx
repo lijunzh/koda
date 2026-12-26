@@ -20,6 +20,7 @@ import { type Entry, MenuButton } from './Menu';
 import { resume } from './resume';
 import { type Mode, ModeMenu, ModelMenu, modelsOf } from './SessionControls';
 import { byFolder, folderName, type SessionsState } from './sessions';
+import { windowOpen } from './useDialog';
 
 interface Props {
   sessions: SessionsState;
@@ -88,7 +89,10 @@ export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
     setCursorAt(null);
   }, [cursorAt]);
 
-  useEffect(() => box.current?.focus(), []);
+  useEffect(() => {
+    // An open window keeps the keys.
+    if (!windowOpen()) box.current?.focus();
+  }, []);
   useEffect(() => {
     let live = true;
     void call('state/read', {}).then(
@@ -285,6 +289,7 @@ export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
               rows={3}
               placeholder="Describe a task or ask a question"
               aria-label="Prompt"
+              data-prompt-box
               onPaste={attach.onPaste}
               onChange={(e) => {
                 setText(e.target.value);
