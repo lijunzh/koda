@@ -7,23 +7,15 @@ import { useEffect, useMemo, useState } from 'react';
 import type { KeepCookies } from '../main/browser-storage';
 import type { ImportProfile, ImportSite } from '../main/browser-views';
 import { CloseIcon } from './Icons';
+import { useDialog } from './useDialog';
 
 const clean = (e: unknown) => String((e as Error)?.message ?? e).replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '');
 
 function Dialog({ label, onClose, children }: { label: string; onClose(): void; children: React.ReactNode }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useDialog(onClose);
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="import-cookies" role="dialog" aria-modal="true" aria-label={label} data-testid="import-cookies">
+      <div ref={dialog} tabIndex={-1} className="import-cookies" role="dialog" aria-modal="true" aria-label={label} data-testid="import-cookies">
         <header>
           <strong>{label}</strong>
           <button className="icon-button" aria-label="Close" onClick={onClose}>

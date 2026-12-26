@@ -98,6 +98,9 @@ interface Props {
   onClose?(): void;
 }
 
+/** Why Compact waits. */
+const COMPACT_LATER = 'A turn is running: compact when it ends.';
+
 /**
  * The open session, laid out as Claude Code's desktop app lays one out: its
  * title with a menu of what can be done with it; the conversation and the
@@ -315,6 +318,22 @@ export function SessionView({
   }, [plan, updatePanel]);
   const shownStep = step && step.turnId !== closedStep ? step : null;
   const failed = (e: Error) => setError(e.message);
+  // Said of a turn that has ended by now, it goes.
+  useEffect(() => {
+    if (!running) setError((now) => (now === COMPACT_LATER ? null : now));
+  }, [running]);
+  /**
+   * Compact the session: `/compact`, the session's menu and the context meter.
+   * Not while a turn runs, which the server would stop for it; Codex and
+   * Claude Code hold a `/compact` until the turn ends. Resolves with why not.
+   */
+  const compact = async (): Promise<string | null> => {
+    if (running) return COMPACT_LATER;
+    return call('session/compact/start', { sessionId: selected.id }).then(
+      () => null,
+      (e: Error) => e.message,
+    );
+  };
   // The folder's instruction file, as Claude Code's Instructions shows its
   // `CLAUDE.md`, or null. What the session opened with, until the folder has
   // been asked: again after each turn, which may have written one, and a save.
@@ -433,7 +452,7 @@ export function SessionView({
       label: 'Compact',
       description: 'Summarize the conversation so far, to free context',
       disabled: archived,
-      onPick: () => void call('session/compact/start', { sessionId: selected.id }).catch(failed),
+      onPick: () => void compact().then(setError),
     },
     { type: 'separator' },
     archived
@@ -533,9 +552,8 @@ export function SessionView({
         shown(planWith(args));
         return null;
       case 'compact':
-        // The server would stop the turn for it; Codex and Claude Code hold it until the turn ends.
-        if (running) return 'A turn is running: compact when it ends.';
-        shown(call('session/compact/start', { sessionId: id }));
+        if (running) return COMPACT_LATER;
+        void compact().then(setError);
         return null;
       case 'rewind': {
         // As the TUI's: `/rewind N` takes the last N turns out; alone, it
@@ -852,6 +870,7 @@ export function SessionView({
                       folder={folder}
                       controls={controls}
                       transcript={transcript}
+                      onCompact={compact}
                       open={contextOpen}
                       onOpen={setContextOpen}
                     />

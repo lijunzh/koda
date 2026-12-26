@@ -13,6 +13,7 @@ import { CloseIcon } from './Icons';
 import { KEEP_COOKIES, useKeepCookies } from './BrowserPane';
 import { folderName } from './requests';
 import { SHORTCUTS } from './shortcuts';
+import { useDialog } from './useDialog';
 
 interface Props {
   prefs: Prefs;
@@ -288,19 +289,10 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
   useEffect(() => {
     if (initialSection) setSection(initialSection);
   }, [initialSection]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useDialog(onClose);
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="settings" role="dialog" aria-modal="true" aria-label="Settings" data-testid="settings">
+      <div ref={dialog} tabIndex={-1} className="settings" role="dialog" aria-modal="true" aria-label="Settings" data-testid="settings">
         <header>
           <strong>Settings</strong>
           <button className="icon-button" aria-label="Close settings" onClick={onClose}>

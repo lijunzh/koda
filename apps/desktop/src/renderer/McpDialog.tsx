@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import type { McpAuthStatus, McpServerStatus } from '../protocol/types.gen';
 import { call } from './bridge';
 import type { McpStartup } from './transcript';
+import { useDialog } from './useDialog';
 
 /** How to add and remove servers, in the TUI's words. */
 const MANAGE = ['koda mcp add <name> -- <command> [args...]', 'koda mcp add <name> --url <url> [--bearer-token-env-var <VAR>]', 'koda mcp remove <name>'];
@@ -61,6 +62,7 @@ export function McpDialog({ sessionId, startup, verbose, server: picked, onClose
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set(picked ? [picked] : []));
   const [status, setStatus] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const dialog = useDialog(onClose);
   const startupKey = JSON.stringify(startup ?? {});
   useEffect(() => {
     let live = true;
@@ -110,7 +112,7 @@ export function McpDialog({ sessionId, startup, verbose, server: picked, onClose
     });
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="mcp-dialog" role="dialog" aria-modal="true" aria-label="MCP servers" data-testid="mcp-dialog">
+      <div ref={dialog} tabIndex={-1} className="mcp-dialog" role="dialog" aria-modal="true" aria-label="MCP servers" data-testid="mcp-dialog">
         <header>
           <strong>MCP servers</strong>
           <button onClick={onClose}>Close</button>

@@ -22,6 +22,7 @@ import { commentInput, placed } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
 import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
+import { windowOpen } from './useDialog';
 import { settle, steerId, takesNone } from './steers';
 import { stopTurn } from './stop';
 import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
@@ -194,7 +195,10 @@ export function Composer({
     setCursorAt(null);
   }, [cursorAt]);
 
-  useEffect(() => box.current?.focus(), [sessionId]);
+  useEffect(() => {
+    // An open window keeps the keys.
+    if (!windowOpen()) box.current?.focus();
+  }, [sessionId]);
 
   const stop = () => {
     if (running) void stopTurn(call, sessionId, running.id).catch(() => {});
@@ -495,13 +499,17 @@ export function Composer({
               // Held: the press that came first sent it, or picked the prompt
               // that is in the box now.
               if (!e.repeat) send();
+            } else if (e.key === 'Escape' && windowOpen()) {
+              // It closes the window, as in Codex, whose Esc stops a turn only with nothing open.
+              return;
             } else if (e.key === 'Escape' && pending) {
               e.preventDefault();
               setPending(false);
             } else if (e.key === 'Escape' && running && !waiting && !cardAbove) {
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();
-              stop();
+              // Held: the press that came first closed what was open.
+              if (!e.repeat) stop();
             } else if (e.key === 'Escape' && !e.repeat && !running && !waiting && !cardAbove && rewind && onCommand && !text.trim() && !attach.any && !commented) {
               // Esc twice on the empty box: `/rewind`, as if typed, as Claude Code's.
               const now = Date.now();

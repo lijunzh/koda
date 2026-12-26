@@ -8,19 +8,22 @@ import { autoCompactChoices, contextRows, lastCompactedAt, shownPath, tokenCount
 import type { ControlsState } from './controls';
 import { ChevronDownIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
-import type { TranscriptState } from './transcript';
+import { runningTurn, type TranscriptState } from './transcript';
+import { windowOpen } from './useDialog';
 
 interface Props {
   sessionId: string;
   folder: string | null;
   controls: ControlsState;
   transcript: TranscriptState | null;
+  /** Compact the session; returns why it can't now, or null. */
+  onCompact(): Promise<string | null>;
   /** Whether what it opens is open: `/context` opens it too. */
   open: boolean;
   onOpen(open: boolean): void;
 }
 
-export function ContextMeter({ sessionId, folder, controls, transcript, open, onOpen }: Props) {
+export function ContextMeter({ sessionId, folder, controls, transcript, onCompact, open, onOpen }: Props) {
   const [error, setError] = useState<string | null>(null);
   // What fills the window, read again after each model call (its count
   // comes with the token usage), a change of model and a compaction.
@@ -52,10 +55,16 @@ export function ContextMeter({ sessionId, folder, controls, transcript, open, on
   // box's, which would stop a running turn; closed by a key, it gives them back.
   const anchor = useRef<HTMLSpanElement>(null);
   const popover = useRef<HTMLDivElement>(null);
+  // Said of a turn that has ended by now, it goes.
+  const running = transcript !== null && runningTurn(transcript) !== undefined;
+  useEffect(() => {
+    if (!running) setError(null);
+  }, [running]);
   const close = useRef(onOpen);
   close.current = onOpen;
   useEffect(() => {
     if (!open) return;
+    setError(null);
     const before = document.activeElement as HTMLElement | null;
     popover.current?.focus();
     const outside = (e: MouseEvent) => {
@@ -64,7 +73,7 @@ export function ContextMeter({ sessionId, folder, controls, transcript, open, on
     // On the window: a pick in the Auto-compact menu leaves the focus on
     // nothing. An open menu takes the first Esc itself.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || popover.current?.querySelector('[role="menu"]')) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || windowOpen() || popover.current?.querySelector('[role="menu"]')) return;
       e.preventDefault();
       close.current(false);
     };
@@ -113,7 +122,7 @@ export function ContextMeter({ sessionId, folder, controls, transcript, open, on
           <CompactRow
             until={untilAutoCompact(context, controls.tokens, controls.window)}
             compactedAt={transcript ? lastCompactedAt(transcript.turns) : null}
-            onCompact={() => void call('session/compact/start', { sessionId }).then(() => setError(null), (e: Error) => setError(e.message))}
+            onCompact={() => void onCompact().then(setError)}
           />
           {error && <p className="problem">{error}</p>}
         </div>

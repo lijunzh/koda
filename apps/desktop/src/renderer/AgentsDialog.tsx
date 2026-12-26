@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import type { AgentInfo } from '../protocol/types.gen';
 import { call } from './bridge';
+import { useDialog } from './useDialog';
 
 const WHERE: Record<AgentInfo['source'], string> = {
   builtin: 'Built in',
@@ -26,17 +27,13 @@ export function AgentsDialog({ sessionId, onClose }: { sessionId: string; onClos
       live = false;
     };
   }, [sessionId]);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const dialog = useDialog(onClose);
   const groups = (['project', 'user', 'builtin'] as const)
     .map((source) => ({ source, list: (agents ?? []).filter((a) => a.source === source) }))
     .filter((g) => g.list.length);
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="mcp-dialog" role="dialog" aria-modal="true" aria-label="Agents" data-testid="agents-dialog">
+      <div ref={dialog} tabIndex={-1} className="mcp-dialog" role="dialog" aria-modal="true" aria-label="Agents" data-testid="agents-dialog">
         <header>
           <strong>Agents</strong>
           <button onClick={onClose}>Close</button>
