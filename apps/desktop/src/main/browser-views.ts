@@ -258,7 +258,16 @@ export class BrowserViews {
   /** A view for `page` in its partition, over the window, hidden until placed. */
   private view(id: string, page: Page): WebContentsView {
     const view = new WebContentsView({
-      webPreferences: { session: this.session(page.partition), sandbox: true, contextIsolation: true, nodeIntegration: false },
+      webPreferences: {
+        session: this.session(page.partition),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        // A page that arrives leaves the keyboard where it is, as in Claude's
+        // app: someone may be typing the next address. It gets it when it is
+        // opened (`go`, `act`), or by a click.
+        focusOnNavigation: false,
+      },
     });
     const c = view.webContents;
     // Only the web, or the file opened: anything else stays where it is.
@@ -374,14 +383,18 @@ export class BrowserViews {
     const url = typeof typed === 'string' ? urlFor(typed) : null;
     if (!url) throw new Error('refused: type a web address (http or https)');
     page.file = null;
+    // Before it loads: what is typed from here on may be another address.
+    page.view.webContents.focus();
     await page.view.webContents.loadURL(url).catch(() => {});
   }
 
   act(id: unknown, action: unknown): void {
     const c = this.page(id).view.webContents;
-    if (action === 'back') c.navigationHistory.goBack();
-    else if (action === 'forward') c.navigationHistory.goForward();
-    else if (action === 'reload') c.reload();
+    if (action === 'back' || action === 'forward') {
+      c.focus();
+      if (action === 'back') c.navigationHistory.goBack();
+      else c.navigationHistory.goForward();
+    } else if (action === 'reload') c.reload();
     else if (action === 'stop') c.stop();
     else throw new Error('refused: back, forward, reload or stop');
   }
@@ -418,6 +431,7 @@ export class BrowserViews {
         });
         if (picked.canceled || !picked.filePaths[0]) return;
         page.file = picked.filePaths[0];
+        c.focus();
         await c.loadURL(pathToFileURL(page.file).toString()).catch(() => {});
         return;
       }

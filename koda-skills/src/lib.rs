@@ -47,6 +47,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use saphyr::{LoadableYamlNode, Scalar, Yaml};
+
 /// The built-in skills' files, by path under the skills folder: every
 /// `<name>/SKILL.md` and the files beside it.
 const BUILTIN_FILES: &[(&str, &str)] = &[
@@ -462,17 +464,13 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
         clippy::string_slice,
         reason = "close_pos is the start of an ASCII \"\\n---\" match from find, so it is a boundary"
     )]
-    let frontmatter = &after_open[..close_pos].trim();
+    let frontmatter = &after_open[..close_pos];
     #[expect(
         clippy::string_slice,
         reason = "close_pos + 4 is the end of the ASCII \"\\n---\" match from find, so it is a boundary"
     )]
     let content = after_open[close_pos + 4..].trim_start().to_string();
 
-    // Simple YAML parsing (no serde_yaml dependency).
-    // Supported keys: name, description, tags, when_to_use, user_invocable,
-    //   argument_hint.
-    // Multi-line YAML values and complex types are intentionally not supported.
     let mut name = String::new();
     let mut description = String::new();
     let mut tags = Vec::new();
@@ -480,33 +478,17 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
     let mut user_invocable = true;
     let mut argument_hint: Option<String> = None;
 
-    for line in frontmatter.lines() {
-        let line = line.trim();
-        if let Some(val) = line.strip_prefix("name:") {
-            name = val.trim().to_string();
-        } else if let Some(val) = line.strip_prefix("description:") {
-            description = val.trim().to_string();
-        } else if let Some(val) = line.strip_prefix("when_to_use:") {
-            when_to_use = Some(val.trim().to_string());
-        } else if let Some(val) = line
-            .strip_prefix("user_invocable:")
-            .or_else(|| line.strip_prefix("user-invocable:"))
-        {
-            user_invocable = val.trim() != "false";
-        } else if let Some(val) = line
-            .strip_prefix("argument_hint:")
-            .or_else(|| line.strip_prefix("argument-hint:"))
-        {
-            let val = val.trim();
-            if !val.is_empty() {
-                argument_hint = Some(val.to_string());
+    for field in fields(frontmatter) {
+        match field.key {
+            "name" => name = field.text(),
+            "description" => description = field.text(),
+            "when_to_use" => when_to_use = Some(field.text()).filter(|text| !text.is_empty()),
+            "user_invocable" | "user-invocable" => user_invocable = field.text() != "false",
+            "argument_hint" | "argument-hint" => {
+                argument_hint = Some(field.text()).filter(|text| !text.is_empty());
             }
-        } else if let Some(val) = line.strip_prefix("tags:") {
-            // Parse [tag1, tag2, tag3]
-            let val = val.trim();
-            if let Some(inner) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                tags = inner.split(',').map(|t| t.trim().to_string()).collect();
-            }
+            "tags" => tags = field.list(),
+            _ => {}
         }
     }
 
@@ -527,6 +509,120 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
         },
         content,
     })
+}
+
+/// One field of a frontmatter: its name, and its lines as they are written.
+struct Field<'a> {
+    key: &'a str,
+    lines: Vec<&'a str>,
+}
+
+/// The top-level fields of a frontmatter, each with the lines that belong to
+/// it: the ones indented further than the first field, and a list's `- ` ones
+/// and closing bracket.
+///
+/// Each is read as YAML by itself, so a line YAML refuses, as skills in the
+/// wild have (`description: Build for AWS: ECS`), is taken as it stands and
+/// leaves the other fields alone. Codex quotes such lines and reads the whole
+/// again (`repair_frontmatter_scalar_fields`).
+fn fields(frontmatter: &str) -> Vec<Field<'_>> {
+    let mut fields: Vec<Field<'_>> = Vec::new();
+    let written = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    let first = frontmatter.lines().find(written).unwrap_or_default();
+    let indent = first.strip_suffix(first.trim_start()).unwrap_or_default();
+    for line in frontmatter.lines() {
+        let line = line.strip_prefix(indent).unwrap_or(line.trim_start());
+        if line.starts_with('#') {
+            continue;
+        }
+        let inside =
+            line.is_empty() || line.starts_with([' ', '\t', ']']) || line.starts_with("- ");
+        if inside {
+            if let Some(field) = fields.last_mut() {
+                field.lines.push(line);
+            }
+        } else if let Some((key, _)) = line.split_once(':') {
+            fields.push(Field {
+                key: key.trim_end(),
+                lines: vec![line],
+            });
+        }
+    }
+    fields
+}
+
+impl Field<'_> {
+    /// What `read` makes of the field's value as YAML, if it is YAML.
+    fn yaml<T>(&self, read: impl Fn(&Yaml<'_>) -> Option<T>) -> Option<T> {
+        let source = self.lines.join("\n");
+        let documents = Yaml::load_from_str(&source).ok()?;
+        let (_, value) = documents.first()?.as_mapping()?.iter().next()?;
+        read(value)
+    }
+
+    /// The value as it is written, on one line, without comments, as Codex
+    /// keeps them apart from what it quotes.
+    fn raw(&self) -> String {
+        let (first, more) = self.lines.split_first().unwrap_or((&"", &[]));
+        let first = first.split_once(':').map_or("", |(_, value)| value).trim();
+        // In quotes, or in a block, a `#` may be part of the text.
+        let plain = !first.starts_with(['"', '\'', '>', '|']);
+        let lines = std::iter::once(first).chain(more.iter().copied());
+        let texts = lines.map(|line| if plain { without_comment(line) } else { line });
+        one_line(&texts.collect::<Vec<_>>().join(" "))
+    }
+
+    /// The value as a text on one line, as Codex reads it
+    /// (`sanitize_single_line`). What isn't a text in YAML, such as the list
+    /// in `argument_hint: [issue]`, is taken as it is written.
+    fn text(&self) -> String {
+        self.yaml(|value| match value {
+            Yaml::Value(Scalar::String(text)) => Some(one_line(text)),
+            Yaml::Value(Scalar::Boolean(value)) => Some(value.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| self.raw())
+    }
+
+    /// The value as a list of texts, none for anything but a list.
+    fn list(&self) -> Vec<String> {
+        let items = self.yaml(|value| {
+            let items = value.as_sequence()?.iter();
+            items
+                .map(|item| match item {
+                    Yaml::Value(Scalar::String(text)) => Some(one_line(text)),
+                    Yaml::Value(Scalar::Integer(number)) => Some(number.to_string()),
+                    Yaml::Value(Scalar::FloatingPoint(number)) => Some(number.to_string()),
+                    Yaml::Value(Scalar::Boolean(value)) => Some(value.to_string()),
+                    _ => None,
+                })
+                .collect()
+        });
+        items.unwrap_or_else(|| {
+            let raw = self.raw();
+            let inner = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
+            let items = inner.into_iter().flat_map(|inner| inner.split(','));
+            let items = items.map(one_line);
+            items.filter(|item| !item.is_empty()).collect()
+        })
+    }
+}
+
+/// `line` up to its comment: a `#` at the start or after a space.
+fn without_comment(line: &str) -> &str {
+    let mut before = ' ';
+    for (at, c) in line.char_indices() {
+        if c == '#' && before.is_whitespace() {
+            return line.get(..at).unwrap_or(line);
+        }
+        before = c;
+    }
+    line
+}
+
+/// `text` with each run of spaces and line ends as one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether `c` can be part of a skill's name in a `$name` mention, as
@@ -704,6 +800,106 @@ Do the review.
         let skill = registry.get("test").unwrap();
         assert_eq!(skill.meta.name, "test");
         assert_eq!(skill.content, "body");
+    }
+
+    /// A field's value is YAML, on one line or several. What YAML refuses, or
+    /// takes for something other than a text, is read as it is written.
+    #[test]
+    fn a_field_is_read_as_yaml() {
+        let folded = "Checks a pull request before review.";
+        for (written, read) in [
+            (">\n  Checks a pull request\n  before review.", folded),
+            (">-\n  Checks a pull request\n\n  before review.\n", folded),
+            ("|\n  Checks a pull request\n  before review.", folded),
+            ("Checks a pull request\n  before review.", folded),
+            ("\n  Checks a pull request before review.", folded),
+            ("\"Checks a pull request\n  before review.\"", folded),
+            ("\"Before a merge\"", "Before a merge"),
+            ("'It''s before a merge'", "It's before a merge"),
+            (r#""Say \"go\": it runs""#, r#"Say "go": it runs"#),
+            ("Before a merge # not after", "Before a merge"),
+            ("Build for AWS: ECS", "Build for AWS: ECS"),
+            ("Build for C#: now # soon", "Build for C#: now"),
+            ("[issue] [pr] # either", "[issue] [pr]"),
+            ("# to be written", ""),
+            (
+                r#"Use on a merge. Phrases: "merge it", "ship: now"."#,
+                r#"Use on a merge. Phrases: "merge it", "ship: now"."#,
+            ),
+            (">\n  name: not a field", "name: not a field"),
+            ("[issue description]", "[issue description]"),
+            ("[file] [line]", "[file] [line]"),
+            ("<file_path>", "<file_path>"),
+            ("\"a\" or \"b\"", "\"a\" or \"b\""),
+            ("*.rs files", "*.rs files"),
+            ("`cargo` runs", "`cargo` runs"),
+            ("1.10", "1.10"),
+            ("", ""),
+        ] {
+            let raw = format!(
+                "---\nname: demo\ndescription: {written}\nwhen_to_use: {written}\n\
+                 argument-hint: {written}\nuser_invocable: false # hidden\n---\ncontent"
+            );
+            let meta = parse_skill_md(&raw, SkillSource::User).unwrap().meta;
+            let some = (!read.is_empty()).then_some(read);
+            assert_eq!(meta.name, "demo", "{written}");
+            assert_eq!(meta.description, read, "{written}");
+            assert_eq!(meta.when_to_use.as_deref(), some, "{written}");
+            assert_eq!(meta.argument_hint.as_deref(), some, "{written}");
+            assert!(!meta.user_invocable, "{written}");
+        }
+    }
+
+    /// Front matter may be indented as a whole.
+    #[test]
+    fn indented_front_matter_has_the_same_fields() {
+        for indent in ["  ", "\t"] {
+            let raw = [
+                "---",
+                "",
+                "name: demo",
+                "description: >",
+                "  A skill",
+                "  for tests",
+                "user_invocable: false",
+            ]
+            .join(&format!("\n{indent}"));
+            let meta = parse_skill_md(&format!("{raw}\n---\ncontent"), SkillSource::User)
+                .unwrap()
+                .meta;
+            assert_eq!(meta.name, "demo", "{indent:?}");
+            assert_eq!(meta.description, "A skill for tests", "{indent:?}");
+            assert!(!meta.user_invocable, "{indent:?}");
+        }
+    }
+
+    /// A list of tags is read in each of YAML's ways, and a field Koda doesn't
+    /// know changes none that it does, whatever is in it.
+    #[test]
+    fn tags_are_a_yaml_list_and_other_fields_are_left_alone() {
+        for (tags, read) in [
+            ("[a, 'b c']", &["a", "b c"][..]),
+            ("\n  - a\n  - b c", &["a", "b c"]),
+            ("\n- a\n# note: x\n- b c", &["a", "b c"]),
+            ("[\n  a,\n  b c,\n]", &["a", "b c"]),
+            ("[a, 2]", &["a", "2"]),
+            ("\n  - a\n  - 3", &["a", "3"]),
+            ("[]", &[]),
+            ("a, b", &[]),
+        ] {
+            let raw = format!(
+                "---\nname: demo\n# a comment: here\nallowed-tools: Bash(git: *), \"\n\
+                 metadata:\n  name: other\n  description: other\ntags: {tags}\n\
+                 description: Mine\n---\ncontent"
+            );
+            let meta = parse_skill_md(&raw, SkillSource::User).unwrap().meta;
+            assert_eq!(meta.tags, read, "{tags}");
+            assert_eq!(
+                (&*meta.name, &*meta.description),
+                ("demo", "Mine"),
+                "{tags}"
+            );
+        }
     }
 
     #[test]

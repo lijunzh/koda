@@ -263,7 +263,7 @@ type CallResult = (
 pub(crate) type Finished = (
     String,
     String,
-    bool,
+    ToolOutcome,
     Option<String>,
     Vec<crate::providers::ImageData>,
     Ran,
@@ -474,7 +474,7 @@ async fn run_registry_tool(
 }
 
 /// Execute a single tool call, returning (tool_call_id, result_output,
-/// success, full output, images, how it ran).
+/// outcome, full output, images, how it ran).
 #[tracing::instrument(skip_all, fields(tool = %tc.function_name))]
 pub(crate) async fn execute_one_tool(tc: &ToolCall, tx: ToolExecutionContext<'_>) -> Finished {
     let started = std::time::Instant::now();
@@ -518,11 +518,17 @@ pub(crate) async fn execute_one_tool(tc: &ToolCall, tx: ToolExecutionContext<'_>
         exit_code = code;
         result
     };
+    let delegated = matches!(tc.function_name.as_str(), "InvokeAgent" | "SpawnAgent");
+    let outcome = if delegated && sub_agent_dispatch::stopped_with_turn(&result) {
+        ToolOutcome::Cancelled
+    } else {
+        success.into()
+    };
 
     (
         tc.id.clone(),
         result,
-        success,
+        outcome,
         full_output,
         images,
         ran(exit_code),
@@ -557,7 +563,7 @@ async fn validate_then_execute_one_tool(tc: &ToolCall, tx: ToolExecutionContext<
         return (
             tc.id.clone(),
             format!("Validation error: {error}"),
-            false,
+            ToolOutcome::Error,
             None,
             Vec::new(),
             Ran::default(),
@@ -670,8 +676,9 @@ pub(crate) async fn record_stopped_calls(
     Ok(())
 }
 
-/// End a call that started but never ran: the client hears how it ended,
-/// and the model reads `text` as its result. All of it, however long, where
+/// End a call that started but ran nothing (it was refused, or its question
+/// answered): the client hears how it ended, and the model reads `text` as
+/// its result. All of it, however long, where
 /// [`record_tool_result`] cuts it: it can be what the user said.
 async fn record_unrun_call(
     tc: &ToolCall,
@@ -1048,7 +1055,8 @@ async fn answer_ask_user(
             Some(_) => tools::ask_user::NO_ANSWER.into(),
             None => return Ok(ControlFlow::Break(Exit::Stopped)),
         };
-        record_tool_result(tc, &result, true, None, &[], Ran::default(), ctx).await?;
+        // Whole, however long: it is what the user said.
+        record_unrun_call(tc, &result, ToolOutcome::Success, ctx).await?;
         return Ok(ControlFlow::Break(Exit::Skip));
     }
     Ok(ControlFlow::Continue(()))
@@ -1415,9 +1423,9 @@ async fn record_ended(
     ctx: &TurnContext<'_>,
 ) -> Result<()> {
     match ended {
-        Ok((_, result, success, full_output, images, ran)) => {
+        Ok((_, result, outcome, full_output, images, ran)) => {
             let full_output = full_output.as_deref();
-            record_tool_result(tc, &result, success, full_output, &images, ran, ctx).await
+            record_tool_result(tc, &result, outcome, full_output, &images, ran, ctx).await
         }
         Err(ran_for) => {
             let read = format!(

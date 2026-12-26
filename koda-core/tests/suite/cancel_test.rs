@@ -556,7 +556,9 @@ async fn a_stop_ends_a_sub_agent_and_the_command_beside_it() {
         .await;
 
         let ended = ended(&events);
-        assert_eq!(ended["agent"].1, "[cancelled by parent]");
+        let (outcome, read, _) = ended["agent"];
+        assert_eq!(read, "[cancelled by parent]");
+        assert_eq!(outcome, ToolOutcome::Cancelled, "with the model {model}");
         for id in cut_off {
             assert_cut_off(&ended, id);
         }

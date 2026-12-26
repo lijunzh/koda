@@ -129,8 +129,17 @@ export type MenuView = 'top' | 'skills' | 'commands';
 /** How many of a section the menu shows before "All skills ›" or "More commands ›". */
 const SHOWN = { top: 3, typed: 4 };
 
+/** Whether `command` is the one `query` names in full. */
+export function isNamed(command: Command, query: string): boolean {
+  const q = query.toLowerCase();
+  return command.name === q || Boolean(command.aliases?.includes(q));
+}
+
 /**
- * The menu for `typed`: Claude's sections, Skills then Commands. Empty, it
+ * The menu for `typed`: Claude's sections, Skills then Commands. A command
+ * typed in full, unless a skill has that name, puts Commands first; one that
+ * doesn't run here shows no menu, so that Enter sends it and the box says why,
+ * instead of picking a skill that only resembles it. Empty, it
  * shows three skills (the most used first), then Model, Mode and Compact,
  * then a row for all of each; typed, up to four of each that match, then a
  * row for the rest. `$`, or `/` after other text, lists only skills.
@@ -155,6 +164,8 @@ export function menuFor(
     if (skillItems.length) sections.push({ title: 'Skills', items: skillItems });
     return sections;
   }
+  const inFull = COMMANDS.find((c) => isNamed(c, typed.query)) && !skills.some((s) => s.name.toLowerCase() === typed.query.toLowerCase());
+  if (inFull && !offered.some((c) => isNamed(c, typed.query))) return [];
   if (view === 'commands') return commandItems.length ? [{ title: 'Commands', items: commandItems }] : [];
   const cap = typed.query ? SHOWN.typed : SHOWN.top;
   if (skillItems.length) {
@@ -172,7 +183,7 @@ export function menuFor(
     const rest = commandItems.length - top.length;
     const shown = [...top];
     if (rest > 0) shown.push({ kind: 'more', section: 'commands', label: typed.query ? `${rest} more ${rest === 1 ? 'command' : 'commands'}` : 'All commands' });
-    sections.push({ title: 'Commands', items: shown });
+    sections[inFull ? 'unshift' : 'push']({ title: 'Commands', items: shown });
   }
   return sections;
 }
@@ -204,6 +215,17 @@ export function notHere(command: Command): string | null {
   if (command.where === 'terminal') return `/${command.name} only works in Koda in a terminal.`;
   if (command.where === 'later') return `/${command.name} isn't available in the app yet. It works in Koda in a terminal.`;
   return null;
+}
+
+/** The commands that work before a session has started, on the New session page. */
+const WITHOUT_SESSION: readonly string[] = ['help', 'key', 'model', 'new', 'plan', 'provider', 'resume', 'skills'];
+export const START_COMMANDS: readonly Command[] = COMMANDS.filter((c) => WITHOUT_SESSION.includes(c.name));
+
+/** Why a command doesn't run before the session has started. */
+export function notYet(command: Command): string | null {
+  const never = notHere(command);
+  if (never || START_COMMANDS.includes(command)) return never;
+  return `/${command.name} works once the session has started. Send a first message to start it.`;
 }
 
 /** `text` with the word from `start` to `cursor` replaced by `inserted` and a space. */

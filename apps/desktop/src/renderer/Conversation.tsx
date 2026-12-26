@@ -380,7 +380,7 @@ function ToolRow({
       {call.progress && call.status === 'inProgress' && <div className="meta">{call.progress}</div>}
       {row.children.length > 0 && call.status !== 'inProgress' && (
         <div className="meta">
-          Done ({row.children.length} tool use{row.children.length === 1 ? '' : 's'}
+          {call.status === 'cancelled' ? 'Stopped' : 'Done'} ({row.children.length} tool use{row.children.length === 1 ? '' : 's'}
           {ms !== null ? ` · ${workedFor(ms)}` : ''})
         </div>
       )}

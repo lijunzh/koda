@@ -57,6 +57,20 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     const page = await start([{ text: 'First reply.', after: held }, { text: 'Second reply.' }]);
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     expect(await prompt.getAttribute('placeholder')).toContain('⌘↩ to queue');
+    // `/compact` doesn't stop the turn.
+    await prompt.pressSequentially('/compact');
+    await prompt.press('Enter');
+    await page.getByText('A turn is running: compact when it ends.').waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId('working').count()).toBe(1);
+    // Esc closes the menu `/model` opened, and leaves the turn running.
+    await prompt.fill('');
+    await prompt.pressSequentially('/model');
+    await prompt.press('Enter');
+    const models = page.getByRole('menu', { name: 'Model' });
+    await models.waitFor({ timeout: 30_000 });
+    await prompt.press('Escape');
+    await models.waitFor({ state: 'detached', timeout: 30_000 });
+
     await prompt.fill('second');
     await prompt.press('Meta+Enter');
     const queued = page.getByTestId('queued');

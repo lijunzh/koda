@@ -9,11 +9,13 @@ import {
   menuFor,
   type MenuItem,
   notHere,
+  notYet,
   parseTokens,
   pickable,
   rank,
   replaceWord,
   type Skill,
+  START_COMMANDS,
   skillParts,
   typedWord,
 } from '../src/renderer/commands';
@@ -71,6 +73,26 @@ describe('menuFor', () => {
     expect(names(menuFor(slash('x'), 'top', many, COMMANDS)[0].items)).toEqual(['$xa', '$xb', '$xc', '$xd', '> 2 more skills']);
   });
 
+  it('puts the commands first when one is typed in full, unless a skill has its name', () => {
+    const titles = (query: string, skills = SKILLS) => menuFor(slash(query), 'top', skills, COMMANDS).map((s) => s.title);
+    const about = [skill('model-picker'), skill('clearing')];
+    expect(titles('mode', about)).toEqual(['Skills', 'Commands']);
+    expect(titles('model', about)).toEqual(['Commands', 'Skills']);
+    expect(names(menuFor(slash('model'), 'top', about, COMMANDS)[0].items)[0]).toBe('/model');
+    expect(titles('clear', about)).toEqual(['Commands', 'Skills']);
+    expect(titles('model', [skill('model')])).toEqual(['Skills', 'Commands']);
+  });
+
+  it("shows no menu for a command typed in full that doesn't run here", () => {
+    const similar = [skill('code-review'), skill('vim-tips')];
+    const titles = (query: string, commands = COMMANDS) => menuFor(slash(query), 'top', similar, commands).map((s) => s.title);
+    expect(titles('vim')).toEqual([]);
+    expect(titles('review', START_COMMANDS)).toEqual([]);
+    expect(titles('revie', START_COMMANDS)).toEqual(['Skills']);
+    // A box without commands lists its skills as ever.
+    expect(titles('review', [])).toEqual(['Skills']);
+  });
+
   it('offers only what runs in the app', () => {
     const all = menuFor(slash(''), 'commands', SKILLS, COMMANDS)[0].items;
     expect(names(all)).toContain('/compact');
@@ -108,6 +130,28 @@ describe('commandOf', () => {
     expect(notHere(commandOf('/feedback', COMMANDS)!.command)).toMatch(/isn't available in the app yet/);
     expect(notHere(commandOf('/resume', COMMANDS)!.command)).toBeNull();
     expect(notHere(commandOf('/compact', COMMANDS)!.command)).toBeNull();
+  });
+});
+
+describe('before a session', () => {
+  it('lists only the commands that work without one', () => {
+    const slash = { sign: '/' as const, start: 0, query: '', atStart: true };
+    expect(names(menuFor(slash, 'top', SKILLS, START_COMMANDS)[1].items)).toEqual(['/model', '/plan', '> All commands']);
+    expect(names(menuFor(slash, 'commands', SKILLS, START_COMMANDS)[0].items)).toEqual(
+      ['help', 'key', 'model', 'new', 'plan', 'provider', 'resume', 'skills'].map((n) => `/${n}`),
+    );
+  });
+
+  it('says why another one waits', () => {
+    const why = (typed: string) => notYet(commandOf(typed, COMMANDS)!.command);
+    expect(why('/compact')).toBe('/compact works once the session has started. Send a first message to start it.');
+    expect(why('/vim')).toBe('/vim only works in Koda in a terminal.');
+    expect(why('/clear')).toBeNull();
+  });
+
+  it('has each of them handled by the page', () => {
+    const page = readFileSync(join(__dirname, '../src/renderer/NewSession.tsx'), 'utf8');
+    for (const { name } of START_COMMANDS) expect(page, `/${name} is offered but nothing runs it`).toContain(`'${name}'`);
   });
 });
 

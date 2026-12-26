@@ -8,16 +8,23 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+const made: Array<{ focusOnNavigation?: boolean; focus: ReturnType<typeof vi.fn> }> = [];
 vi.mock('electron', () => {
   class WebContentsView {
+    constructor({ webPreferences }: { webPreferences: { focusOnNavigation?: boolean } }) {
+      made.push({ focusOnNavigation: webPreferences.focusOnNavigation, focus: this.webContents.focus });
+    }
     webContents = {
+      focus: vi.fn(),
+      loadURL: async () => {},
+      reload: () => {},
       on: () => {},
       setWindowOpenHandler: () => {},
       close: vi.fn(),
       getURL: () => 'http://127.0.0.1:5173/',
       getTitle: () => 'App',
       isLoading: () => false,
-      navigationHistory: { canGoBack: () => true, canGoForward: () => false },
+      navigationHistory: { canGoBack: () => true, canGoForward: () => false, goBack: () => {}, goForward: () => {} },
     };
     setVisible() {}
   }
@@ -96,6 +103,22 @@ describe('browser views', () => {
     // The new page's browser-1 is a new view, whoever's it is.
     await browsers.open('browser-1', b);
     expect(children).toHaveLength(1);
+  });
+});
+
+describe('the keyboard', () => {
+  it('goes to a page when it is opened, and not when one arrives', async () => {
+    const { browsers } = views();
+    await browsers.open('browser-1', a);
+    const { focusOnNavigation, focus } = made.at(-1)!;
+    expect(focusOnNavigation).toBe(false);
+    browsers.act('browser-1', 'reload');
+    await expect(browsers.go('browser-1', 'file:///etc/passwd')).rejects.toThrow(/web address/);
+    expect(focus).not.toHaveBeenCalled();
+    await browsers.go('browser-1', 'localhost:5173');
+    browsers.act('browser-1', 'back');
+    browsers.act('browser-1', 'forward');
+    expect(focus).toHaveBeenCalledTimes(3);
   });
 });
 

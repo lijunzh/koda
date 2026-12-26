@@ -111,6 +111,87 @@ describe.skipIf(!koda)('the browser pane', () => {
     await expect.poll(async () => (await views())[0]?.visible).toBe(true);
   });
 
+  // On Linux, whose window is on a display of its own: on a Mac the tests' unseen
+  // window never has the keyboard.
+  it.skipIf(process.platform === 'darwin')('leaves the keyboard in the address bar while a page loads, and hands it over on Enter and Back', async () => {
+    // Each page but the first waits until the test lets it go.
+    const held: Array<() => void> = [];
+    site = http.createServer((req, res) => {
+      const answer = () => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end(`<title>${req.url}</title>`);
+      };
+      if (req.url === '/slow' || req.url === '/first') held.push(answer);
+      else answer();
+    });
+    await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve));
+    const base = `127.0.0.1:${(site.address() as AddressInfo).port}`;
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Hi');
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    // Which has the keyboard, by the main process: the app's page or the Browser's.
+    const keyboard = () =>
+      app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        const view = win.contentView.children[0] as unknown as { webContents: { isFocused(): boolean } } | undefined;
+        return view?.webContents.isFocused() ? 'page' : win.webContents.isFocused() ? 'app' : 'neither';
+      });
+    // As a click in the app gives it the keyboard.
+    const toApp = async () => {
+      await app.evaluate(({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        win.focus();
+        win.webContents.focus();
+      });
+      await expect.poll(keyboard).toBe('app');
+    };
+    const title = () =>
+      app.evaluate(({ BrowserWindow }) => {
+        const view = BrowserWindow.getAllWindows()[0].contentView.children[0] as unknown as { webContents: { getTitle(): string } } | undefined;
+        return view?.webContents.getTitle() ?? '';
+      });
+    await page.keyboard.press('Meta+Shift+b');
+    const pane = page.getByTestId('browser-pane');
+    const address = pane.getByRole('textbox', { name: 'Address' });
+    await pane.getByText('Type a URL to open a site.').waitFor({ timeout: 15_000 });
+
+    // The pane's first page, and one after it: typed on while each loads.
+    for (const slow of ['/first', '/slow']) {
+      await address.fill(base + slow);
+      await address.press('Enter');
+      await expect.poll(() => held.length, { timeout: 15_000 }).toBe(1);
+      await toApp();
+      await address.fill('half an addr');
+      held.pop()!();
+      await expect.poll(title, { timeout: 15_000 }).toBe(slow);
+      expect(await keyboard(), slow).toBe('app');
+      expect(await address.inputValue()).toBe('half an addr');
+    }
+
+    // Enter hands it to the page, and so does Back.
+    await address.fill(`${base}/two`);
+    await address.press('Enter');
+    await expect.poll(title, { timeout: 15_000 }).toBe('/two');
+    await expect.poll(keyboard).toBe('page');
+    await toApp();
+    await pane.getByRole('button', { name: 'Back' }).click();
+    await expect.poll(keyboard).toBe('page');
+  });
+
   it('closes its pages when the app’s page loads again, whose menu has no Reload', async () => {
     site = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html' });

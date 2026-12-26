@@ -186,6 +186,9 @@ export function MenuButton({ label, children, entries, up, right, hotkey, classN
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // The menu's alone: with the cursor in the prompt box, it would stop the turn too.
+        e.preventDefault();
+        e.stopPropagation();
         setOpen(false);
         return;
       }
@@ -200,11 +203,11 @@ export function MenuButton({ label, children, entries, up, right, hotkey, classN
     const away = () => setOpen(false);
     const there = view();
     there.addEventListener('mousedown', outside);
-    there.addEventListener('keydown', onKey);
+    there.addEventListener('keydown', onKey, true);
     there.addEventListener('blur', away);
     return () => {
       there.removeEventListener('mousedown', outside);
-      there.removeEventListener('keydown', onKey);
+      there.removeEventListener('keydown', onKey, true);
       there.removeEventListener('blur', away);
     };
   }, [open, entries]);

@@ -14,6 +14,7 @@ categories = ["development-tools"]
 
 [dependencies]
 koda-config = { workspace = true }
+saphyr = "0.4"
 tracing = { workspace = true }
 
 [dev-dependencies]

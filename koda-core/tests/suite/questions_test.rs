@@ -3,7 +3,7 @@
 //! first, and those after it wait for the answer.
 
 use koda_core::approval_flow::AskingAgent;
-use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink};
+use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink, ToolOutcome};
 use koda_core::providers::{LlmProvider, ToolCall};
 use koda_core::session::KodaSession;
 use koda_core::tools::{ToolCatalog, ToolRegistry};
@@ -31,7 +31,8 @@ const WAYS: [(&str, Reply); 2] = [
 type Asked = (String, Vec<&'static str>);
 
 /// A user who approves each command and answers each question with
-/// `Answer: <question>`, or stops the turn at the first question.
+/// `Answer: <question>`, or stops the turn at the first question. A question
+/// they answered must end as a success.
 struct User {
     root: PathBuf,
     cmd_tx: mpsc::Sender<EngineCommand>,
@@ -60,6 +61,12 @@ impl EngineSink for User {
             }
             EngineEvent::ToolCallStart { id, .. } => {
                 self.started.lock().unwrap().push(id);
+                return;
+            }
+            EngineEvent::ToolCallResult { name, outcome, .. } => {
+                if name == "AskUser" && !self.stops {
+                    assert_eq!(outcome, ToolOutcome::Success);
+                }
                 return;
             }
             _ => return,
@@ -199,6 +206,20 @@ async fn a_question_among_other_calls_is_asked_in_its_place() {
         let listed = result_of(&env, "list").await;
         assert!(listed.contains("a.txt"), "calls sent {way}: {listed}");
     }
+}
+
+/// The model reads all of a long answer, such as a pasted log, where a tool's
+/// output is cut to fit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_answer_is_read_whole() {
+    let question = "a line of a log\n".repeat(10_000);
+    let (asked, _, env) = run(MockResponse::ToolCalls(vec![ask(&question)]), false).await;
+
+    assert_eq!(asked.len(), 1);
+    let read = result_of(&env, &question).await;
+    let whole = read == format!("Answer: {question}");
+    let start: String = read.chars().take(80).collect();
+    assert!(whole, "{} characters, from {start:?}", read.chars().count());
 }
 
 /// Stopping the turn at a question leaves the calls after it unrun, though

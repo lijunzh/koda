@@ -130,4 +130,107 @@ describe.skipIf(!koda)('a new session', () => {
     await page.getByTestId('settings').getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
     expect(await theme()).toBe('system');
   });
+
+  it('runs a command typed before the session, or says why it waits, and sends the model neither', async () => {
+    const home = scratch();
+    homes.push(home);
+    model = await scriptedModel([{ text: 'A plan.' }]);
+    useModel(home, model);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    // As typed by a person: the menu is open when Enter comes.
+    const run = async (typed: string) => {
+      await prompt.fill('');
+      await prompt.pressSequentially(typed);
+      await prompt.press('Enter');
+    };
+
+    await run('/key');
+    await page.getByTestId('api-keys').waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    await page.getByTestId('settings').waitFor({ state: 'detached', timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('');
+
+    await run('/compact');
+    await page.getByText('/compact works once the session has started. Send a first message to start it.').waitFor({ timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('/compact');
+
+    // Koda's own skills have these words, and take neither.
+    for (const command of ['/review', '/mcp']) {
+      await run(command);
+      await page.getByText(`${command} works once the session has started.`).waitFor({ timeout: 30_000 });
+      expect(await prompt.inputValue()).toBe(command);
+    }
+    // What follows a command that takes nothing isn't lost.
+    await run('/new fix the test');
+    await page.getByText('/new takes no arguments.').waitFor({ timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('/new fix the test');
+
+    await run('/model');
+    await page.getByRole('menu', { name: 'Model' }).waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    // The scripted server lists no models: a name can't be checked, and isn't saved.
+    await run('/model no-such-model');
+    await page.getByText(/couldn't list the models of .*, so it can't check no-such-model/).waitFor({ timeout: 30_000 });
+    expect(readFileSync(path.join(home, 'koda', 'config.toml'), 'utf8')).not.toContain('no-such-model');
+
+    // `/` offers only what works here.
+    await prompt.fill('');
+    await prompt.pressSequentially('/');
+    const commands = page.getByTestId('command-list').getByRole('group', { name: 'Commands' }).locator('.command-name');
+    await expect.poll(() => commands.allTextContents(), { timeout: 30_000 }).toEqual(['/model', '/plan', 'All commands']);
+    // Koda's own `debug` skill has "model" in its description, and doesn't take the Enter.
+    await run('/provider');
+    await page.getByRole('menu', { name: 'Model' }).waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    await run('/skills');
+    await page.getByText('Choose a folder first').waitFor({ timeout: 30_000 });
+    await run('/new');
+    await expect.poll(() => prompt.inputValue(), { timeout: 30_000 }).toBe('');
+    await run('/help');
+    await expect.poll(() => commands.count(), { timeout: 30_000 }).toBe(8);
+
+    // None of it started a session or reached the model.
+    await page.getByText('No sessions yet.').waitFor();
+    expect(model.calls()).toBe(0);
+
+    // `/plan` with a prompt starts one in Plan, with that prompt.
+    await run('/plan sort the list');
+    await page.getByTestId('agent-message').filter({ hasText: 'A plan.' }).waitFor({ timeout: 30_000 });
+    expect(await page.getByRole('button', { name: 'Mode', exact: true }).textContent()).toBe('Plan');
+    const sent = model.bodies().join();
+    expect(sent).toContain('sort the list');
+    expect(sent).not.toContain('/plan sort');
+
+    // `/resume` with that session's id, shortened, opens it with its turns.
+    const id = await page.evaluate(async () => {
+      const koda = (window as unknown as { koda: { request(method: string, params: object): Promise<{ data: Array<{ id: string }> }> } }).koda;
+      return (await koda.request('session/list', { limit: 10 })).data[0].id;
+    });
+    await page.keyboard.press('Meta+n');
+    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await run('/skills');
+    await page.getByTestId('command-list').getByRole('group', { name: 'Skills' }).waitFor({ timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('$');
+    await run('/resume nope');
+    await page.getByText('No session nope.').waitFor({ timeout: 30_000 });
+    await run(`/resume ${id.slice(0, 13)}`);
+    await page.getByTestId('agent-message').filter({ hasText: 'A plan.' }).waitFor({ timeout: 30_000 });
+    expect(model.calls()).toBe(1);
+
+    // An archived one is shown too, to read.
+    await page.keyboard.press('Meta+n');
+    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await page.evaluate((sessionId) => (window as unknown as { koda: { request(m: string, p: object): Promise<unknown> } }).koda.request('session/archive', { sessionId }), id);
+    await page.getByText('No sessions yet.').waitFor({ timeout: 30_000 });
+    await run(`/resume ${id}`);
+    await page.getByTestId('agent-message').filter({ hasText: 'A plan.' }).waitFor({ timeout: 30_000 });
+  });
 });

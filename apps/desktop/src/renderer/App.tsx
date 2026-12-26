@@ -514,12 +514,14 @@ export function App() {
                   detailsShown={detailsShown}
                   onDetails={setDetailsShown}
                   onOpen={(session) => open(session.id, { session, pane: i })}
+                  onResume={(id, archived) => open(id, { archived, pane: i })}
                   onClose={panes.length > 1 ? () => closePane(i) : undefined}
                 />
               ) : (
                 <NewSession
                   sessions={sessions}
                   onStarted={(session, input) => open(session.id, { pane: i, firstPrompt: input })}
+                  onResume={(id, archived) => open(id, { archived, pane: i })}
                   onClose={panes.length > 1 ? () => closePane(i) : undefined}
                 />
               )}

@@ -1212,7 +1212,7 @@ impl StreamCollector {
             self.eager_results.push((
                 tc.id.clone(),
                 r.output,
-                r.success,
+                r.success.into(),
                 r.full_output,
                 r.images,
                 ran,
@@ -3250,7 +3250,7 @@ async fn record_eager_results(
             "{} tool(s) executed eagerly during streaming",
             eager_ids.len()
         );
-        for (tc_id, result, success, full_output, images, ran) in eager_results {
+        for (tc_id, result, outcome, full_output, images, ran) in eager_results {
             // Find the matching ToolCall for metadata
             if let Some(tc) = tool_calls.iter().find(|tc| tc.id == *tc_id) {
                 sink.emit(EngineEvent::ToolCallStart {
@@ -3263,7 +3263,7 @@ async fn record_eager_results(
                 crate::tool_dispatch::record_tool_result(
                     tc,
                     result,
-                    *success,
+                    *outcome,
                     full_output.as_deref(),
                     images,
                     *ran,
@@ -3674,10 +3674,10 @@ mod tests {
 
         assert_eq!(result.tool_calls.len(), 1, "tool call should be recorded");
         assert_eq!(result.eager_results.len(), 1, "should have 1 eager result");
-        let (id, output, success, ..) = &result.eager_results[0];
+        let (id, output, outcome, ..) = &result.eager_results[0];
         assert_eq!(id, "tc_eager");
         assert!(output.contains("file content"), "eager result: {output}");
-        assert!(success);
+        assert_eq!(*outcome, crate::engine::event::ToolOutcome::Success);
     }
 
     /// Read-only tools the dispatcher handles itself would reach only their

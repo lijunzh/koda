@@ -6,6 +6,7 @@ import { commentInput, placed, promptParts, textIn } from './comments';
 import { editDraft, takeComments } from './drafts';
 import { withDropped } from './steers';
 import { appAction } from './appActions';
+import { resume } from './resume';
 import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
 import { Composer } from './Composer';
@@ -91,6 +92,8 @@ interface Props {
   onDetails(shown: boolean): void;
   /** Open a session the server just made (a fork, or one on another provider). */
   onOpen(session: Session): void;
+  /** Open a session there already, by its id, for `/resume <id>`. */
+  onResume(id: string, archived: boolean): void;
   /** Close the pane, when there are others. */
   onClose?(): void;
 }
@@ -118,6 +121,7 @@ export function SessionView({
   detailsShown,
   onDetails,
   onOpen,
+  onResume,
   onClose,
 }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -529,6 +533,8 @@ export function SessionView({
         shown(planWith(args));
         return null;
       case 'compact':
+        // The server would stop the turn for it; Codex and Claude Code hold it until the turn ends.
+        if (running) return 'A turn is running: compact when it ends.';
         shown(call('session/compact/start', { sessionId: id }));
         return null;
       case 'rewind': {
@@ -558,31 +564,12 @@ export function SessionView({
         setAgentsOpen(true);
         return null;
       case 'resume': {
-        // `/resume <id>` opens that session, as the TUI's; alone, the
-        // sidebar's search, where any session can be found.
+        // Alone, the sidebar's search, where any session can be found.
         if (!args) {
           appAction('search');
           return null;
         }
-        // `/resume delete <id>`: deleted after the system's dialog, as from the session's menu.
-        if (args.startsWith('delete ')) {
-          const target = args.slice('delete '.length).trim();
-          if (!target) return 'Give /resume delete the session id.';
-          shown(window.koda.deleteSession(target));
-          return null;
-        }
-        shown(
-          call('session/read', { sessionId: args }).then(
-            (answer) => onOpen(answer.session),
-            async () => {
-              // A shortened id: the listed session it starts.
-              const page = await call('session/list', { limit: 200, sortKey: 'updated_at' });
-              const found = page.data.filter((s) => s.id.startsWith(args));
-              if (found.length !== 1) throw new Error(found.length ? `More than one session starts ${args}.` : `No session ${args}.`);
-              onOpen((await call('session/read', { sessionId: found[0].id })).session);
-            },
-          ),
-        );
+        shown(resume(args, onResume));
         return null;
       }
       case 'init':

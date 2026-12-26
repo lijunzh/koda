@@ -76,7 +76,7 @@ interface ModelProps {
 }
 
 /** The models a provider offers; none if it can't be asked (a local server that isn't running). */
-function modelsOf(provider: string): Promise<Model[]> {
+export function modelsOf(provider: string): Promise<Model[]> {
   return call('model/list', { modelProvider: provider }).then(
     (answer) => answer.data,
     () => [],
