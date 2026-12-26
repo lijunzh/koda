@@ -16,6 +16,7 @@ use ratatui::{
     text::Line,
     widgets::Paragraph,
 };
+use unicode_width::UnicodeWidthStr;
 
 const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 const SELECTED: Style = Style::new().fg(Color::Cyan);
@@ -28,7 +29,6 @@ const SOMETHING_ELSE: &str = "Type something else";
 const MAX_TEXT_ROWS: u16 = 5;
 
 /// The question on screen.
-#[derive(Clone, Debug)]
 pub(crate) struct QuestionMenu {
     /// The host's request this answers.
     pub id: RequestId,
@@ -36,9 +36,9 @@ pub(crate) struct QuestionMenu {
     options: Vec<UserInputOption>,
     /// The marked row; `options.len()` is the one to type in.
     selected: usize,
-    /// Something was typed for the answer. Until then the input box may hold
-    /// a message begun before the question came, which outlives it.
-    typed: bool,
+    /// What is typed in that row. The input box isn't used, so a message
+    /// begun there before the question came is still there after it.
+    text: TextArea,
 }
 
 /// Which choices show what they do.
@@ -63,28 +63,23 @@ impl QuestionMenu {
             question,
             options,
             selected: 0,
-            typed: false,
+            text: TextArea::new(),
         }
     }
 
     /// Whether the marked row is the one to type in.
-    pub fn typing(&self) -> bool {
+    fn typing(&self) -> bool {
         self.selected == self.options.len()
     }
 
-    /// Whether what the input box holds was typed for this question.
-    pub fn typed(&self) -> bool {
-        self.typed
-    }
-
-    /// Go to the row to type in, for text that is about to be put there.
-    pub fn type_answer(&mut self) {
+    /// Put a paste in the row to type in, whole.
+    pub fn paste(&mut self, text: &str) {
         self.selected = self.options.len();
-        self.typed = true;
+        self.text.insert_str(text);
     }
 
     /// Take a key: the answer, if it gives one.
-    pub fn key(&mut self, key: KeyEvent, textarea: &mut TextArea) -> Option<String> {
+    pub fn key(&mut self, key: KeyEvent) -> Option<String> {
         let rows = self.options.len() + 1;
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         match key.code {
@@ -94,17 +89,13 @@ impl QuestionMenu {
                 return match self.options.get(self.selected) {
                     Some(option) => Some(option.label.clone()),
                     // Nothing typed yet is no answer.
-                    None => Some(textarea.text().to_string()).filter(|t| !t.trim().is_empty()),
+                    None => Some(self.text.text().to_string()).filter(|t| !t.trim().is_empty()),
                 };
             }
             KeyCode::Enter if key.modifiers == KeyModifiers::ALT && self.typing() => {
-                self.typed = true;
-                textarea.insert_str("\n");
+                self.text.insert_str("\n");
             }
-            _ if self.typing() => {
-                self.typed = true;
-                textarea.input(key);
-            }
+            _ if self.typing() => self.text.input(key),
             KeyCode::Char(c) if plain && !c.is_whitespace() => {
                 let number = c.to_digit(10).and_then(|n| (n as usize).checked_sub(1));
                 match number {
@@ -113,8 +104,8 @@ impl QuestionMenu {
                     }
                     Some(at) if at == self.options.len() => self.selected = at,
                     _ => {
-                        self.type_answer();
-                        textarea.input(key);
+                        self.selected = self.options.len();
+                        self.text.input(key);
                     }
                 }
             }
@@ -124,13 +115,13 @@ impl QuestionMenu {
     }
 
     /// How many rows it takes on a screen this wide, at most `most`.
-    pub fn height(&self, textarea: &TextArea, width: u16, most: u16) -> u16 {
-        to_u16(self.rows(textarea, width, most).lines.len())
+    pub fn height(&self, width: u16, most: u16) -> u16 {
+        to_u16(self.rows(width, most).lines.len())
     }
 
     /// Draw it in `area`, with the cursor in the typed answer.
-    pub fn draw(&self, frame: &mut ratatui::Frame, textarea: &TextArea, area: Rect) {
-        let rows = self.rows(textarea, area.width, area.height);
+    pub fn draw(&self, frame: &mut ratatui::Frame, area: Rect) {
+        let rows = self.rows(area.width, area.height);
         frame.render_widget(Paragraph::new(rows.lines), area);
         let Some((row, column, height)) = rows.text else {
             return;
@@ -142,11 +133,11 @@ impl QuestionMenu {
             height,
         }
         .intersection(area);
-        if !textarea.is_empty() {
-            frame.render_widget(textarea, text);
+        if !self.text.is_empty() {
+            frame.render_widget(&self.text, text);
         }
         if self.typing()
-            && let Some(at) = textarea.cursor_pos_with_state(text, Default::default())
+            && let Some(at) = self.text.cursor_pos_with_state(text, Default::default())
         {
             frame.set_cursor_position(at);
         }
@@ -155,7 +146,7 @@ impl QuestionMenu {
     /// The rows for `most` rows of screen: all of it, or with less and less
     /// of what the choices do, then with the question cut and the choices
     /// around the marked one.
-    fn rows(&self, textarea: &TextArea, width: u16, most: u16) -> Rows {
+    fn rows(&self, width: u16, most: u16) -> Rows {
         for (explain, airy) in [
             (Explain::All, true),
             (Explain::All, false),
@@ -166,7 +157,7 @@ impl QuestionMenu {
             if airy {
                 lines.push(Line::default());
             }
-            let (choices, text, _) = self.choice_rows(textarea, width, explain);
+            let (choices, text, _) = self.choice_rows(width, explain);
             let text =
                 text.map(|(row, column, height)| (row + to_u16(lines.len()), column, height));
             lines.extend(choices);
@@ -178,15 +169,15 @@ impl QuestionMenu {
                 return Rows { lines, text };
             }
         }
-        self.cut_rows(textarea, width, most)
+        self.cut_rows(width, most)
     }
 
     /// What fits in `most` rows when the whole of it doesn't: the marked row
     /// always, and the keys and the question's start when there is room.
-    fn cut_rows(&self, textarea: &TextArea, width: u16, most: u16) -> Rows {
+    fn cut_rows(&self, width: u16, most: u16) -> Rows {
         let most = usize::from(most);
         let hint = usize::from(most >= 4);
-        let (choices, text, marked) = self.choice_rows(textarea, width, Explain::Nothing);
+        let (choices, text, marked) = self.choice_rows(width, Explain::Nothing);
         let room = most - hint.min(most);
         let for_question = room
             .saturating_sub(choices.len())
@@ -213,11 +204,8 @@ impl QuestionMenu {
         let whole = rows.len() <= most;
         rows.truncate(most);
         if !whole && let Some(last) = rows.last_mut() {
-            let keep = last
-                .chars()
-                .count()
-                .min(usize::from(width).saturating_sub(1));
-            *last = last.chars().take(keep).chain(['\u{2026}']).collect();
+            while last.width() >= usize::from(width) && last.pop().is_some() {}
+            last.push('\u{2026}');
         }
         rows.into_iter()
             .map(|row| Line::styled(row, BOLD))
@@ -229,7 +217,6 @@ impl QuestionMenu {
     #[allow(clippy::type_complexity)]
     fn choice_rows(
         &self,
-        textarea: &TextArea,
         width: u16,
         explain: Explain,
     ) -> (Vec<Line<'static>>, Option<(u16, u16, u16)>, usize) {
@@ -271,11 +258,12 @@ impl QuestionMenu {
         let head = head(last);
         let column = to_u16(head.chars().count());
         let row = to_u16(lines.len());
-        if textarea.is_empty() {
+        if self.text.is_empty() {
             lines.push(Line::styled(format!("{head}{SOMETHING_ELSE}"), style(last)));
             return (lines, Some((row, column, 1)), marked);
         }
-        let height = textarea
+        let height = self
+            .text
             .desired_height(width.saturating_sub(column).max(1))
             .clamp(1, MAX_TEXT_ROWS);
         lines.push(Line::styled(head, style(last)));
@@ -338,19 +326,19 @@ mod tests {
         )
     }
 
-    fn press(menu: &mut QuestionMenu, text: &mut TextArea, code: KeyCode) -> Option<String> {
-        menu.key(KeyEvent::new(code, KeyModifiers::NONE), text)
+    fn press(menu: &mut QuestionMenu, code: KeyCode) -> Option<String> {
+        menu.key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
-    fn shown(menu: &QuestionMenu, text: &TextArea, width: u16, most: u16) -> Vec<String> {
-        let rows = menu.rows(text, width, most).lines;
+    fn shown(menu: &QuestionMenu, width: u16, most: u16) -> Vec<String> {
+        let rows = menu.rows(width, most).lines;
         rows.iter().map(ToString::to_string).collect()
     }
 
     #[test]
     fn each_choice_says_what_it_does_under_it() {
         assert_eq!(
-            shown(&menu(), &TextArea::new(), 60, 30),
+            shown(&menu(), 60, 30),
             [
                 "  Which time zone should the hourly view use?",
                 "",
@@ -369,7 +357,7 @@ mod tests {
     /// A narrow screen wraps a row under its own text; none is wider.
     #[test]
     fn a_narrow_screen_wraps_under_the_text() {
-        let rows = shown(&menu(), &TextArea::new(), 30, 40);
+        let rows = shown(&menu(), 30, 40);
         assert!(
             rows.contains(&"       I change hourly.ts and".to_string()),
             "{rows:#?}"
@@ -384,15 +372,14 @@ mod tests {
     /// there.
     #[test]
     fn the_marked_row_shows_on_any_screen() {
-        let mut text = TextArea::new();
         for typed in ["", "one\ntwo\nthree\nfour\nfive\nsix\nseven"] {
-            text.set_text_clearing_elements(typed);
             for selected in 0..=3 {
                 let mut menu = menu();
                 menu.question = "why ".repeat(100);
+                menu.paste(typed);
                 menu.selected = selected;
                 for most in 1..40 {
-                    let rows = shown(&menu, &text, 40, most);
+                    let rows = shown(&menu, 40, most);
                     assert!(rows.len() <= most.into(), "{most}: {rows:#?}");
                     let mark = format!("\u{276f} {}.", selected + 1);
                     assert!(rows.iter().any(|r| r.contains(&mark)), "{most}: {rows:#?}");
@@ -404,7 +391,7 @@ mod tests {
     /// What the choices do goes before the choices do, the marked one's last.
     #[test]
     fn a_small_screen_drops_what_the_other_choices_do_first() {
-        let rows = shown(&menu(), &TextArea::new(), 60, 7);
+        let rows = shown(&menu(), 60, 7);
         assert_eq!(rows.len(), 7, "{rows:#?}");
         assert!(rows[2].contains("four tests"), "{rows:#?}");
         assert!(!rows.concat().contains("six tests"), "{rows:#?}");
@@ -433,13 +420,25 @@ mod tests {
             (vec![Char('9'), Char('h'), Enter], Some("9h")),
             (vec![Char('0')], None),
         ] {
-            let (mut menu, mut text) = (menu(), TextArea::new());
+            let mut menu = menu();
             let mut got = None;
             for key in &keys {
                 assert_eq!(got, None, "{keys:?} answered early");
-                got = press(&mut menu, &mut text, *key);
+                got = press(&mut menu, *key);
             }
             assert_eq!(got.as_deref(), answer, "{keys:?}");
+        }
+    }
+
+    /// A question cut off says so inside the screen, in wide characters too.
+    #[test]
+    fn a_cut_question_ends_with_an_ellipsis() {
+        for word in ["why ", "\u{4e3a}\u{4ec0}\u{4e48}"] {
+            let mut menu = menu();
+            menu.question = word.repeat(100);
+            let rows = shown(&menu, 40, 8);
+            let cut = rows.iter().find(|row| row.ends_with('\u{2026}'));
+            assert!(cut.is_some_and(|row| row.width() <= 40), "{rows:#?}");
         }
     }
 }

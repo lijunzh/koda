@@ -78,7 +78,7 @@ pub(crate) fn draw_viewport(
 
     // Bg-activity overlay height (#1210): 0 when no live work, so the chrome
     // reflows automatically as fan-out agents come and go.
-    let child_activity_height =
+    let mut child_activity_height =
         crate::widgets::child_activity_overlay::ChildActivityOverlay::height_for(
             child_activity_total,
         );
@@ -96,12 +96,18 @@ pub(crate) fn draw_viewport(
     // the status bar — saves 1 row of persistent chrome.
     // The working area sits right above the prompt, where Claude Code draws
     // its status line and task list. Never more than half the screen.
-    let working_height = (working.len() as u16).min(area.height / 2);
+    let mut working_height = (working.len() as u16).min(area.height / 2);
     let menu_height = match question {
         Some(question) => {
-            // A line of the conversation and the rule above the question stay.
-            let around = working_height + child_activity_height + 2;
-            question.height(textarea, area.width, area.height.saturating_sub(around))
+            // It comes before all but a line of the conversation and the rule
+            // above it: the working area and then the activity get what is left.
+            let room = area.height.saturating_sub(2);
+            let height = question.height(area.width, room);
+            working_height = working_height.min(room - height);
+            if child_activity_height > room - height - working_height {
+                child_activity_height = 0;
+            }
+            height
         }
         None => menu_height(menu, area),
     };
@@ -147,7 +153,7 @@ pub(crate) fn draw_viewport(
 
     // ── Input textarea ──────────────────────────────────
     match question {
-        Some(question) => question.draw(frame, textarea, menu_area),
+        Some(question) => question.draw(frame, menu_area),
         None => render_input(
             frame,
             textarea,
@@ -1849,6 +1855,75 @@ mod approval_tests {
                 "[esc] stop",
             ] {
                 assert!(shown.contains(text), "{width}: {text:?} in {shown:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+    use crate::widgets::child_activity_overlay::{ActivityRow, ActivityStatus};
+    use crate::widgets::question_menu::QuestionMenu;
+    use koda_client::protocol::rpc::RequestId;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    /// On a short screen the plan and the running agents give way to the
+    /// question the turn waits on, not the other way round.
+    #[test]
+    fn a_question_comes_before_the_plan_and_the_agents() {
+        let options = vec!["Red".into(), "Blue".into()];
+        let menu = MenuContent::Question(Box::new(QuestionMenu::new(
+            RequestId::Integer(1),
+            "Which color?".into(),
+            options,
+        )));
+        let agent = ActivityRow {
+            icon: "\u{1f916}",
+            label: "explore".into(),
+            age: "4s".into(),
+            activity: None,
+            selected: false,
+            status: ActivityStatus::Running,
+        };
+        let working = vec![Line::from("a step of the plan"); 7];
+        let agents = vec![agent; 3];
+        for height in 3..40 {
+            let mut terminal = Terminal::new(TestBackend::new(60, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw_viewport(
+                        frame,
+                        &TextArea::new(),
+                        "stub-model",
+                        TrustMode::Auto,
+                        true,
+                        100,
+                        TuiState::Inferring,
+                        &PromptMode::Chat,
+                        1,
+                        &menu,
+                        &ScrollBuffer::new(100),
+                        None,
+                        None,
+                        std::path::Path::new("/project"),
+                        &agents,
+                        agents.len(),
+                        "",
+                        None,
+                        &working,
+                    );
+                })
+                .unwrap();
+            let screen = terminal.backend().to_string();
+            assert!(
+                screen.contains("\u{276f} 1. Red"),
+                "{height} rows:\n{screen}"
+            );
+            // With room for all of it, all of it shows.
+            if height >= 25 {
+                assert!(screen.contains("a step of the plan"), "{screen}");
+                assert!(screen.contains("explore"), "{screen}");
             }
         }
     }

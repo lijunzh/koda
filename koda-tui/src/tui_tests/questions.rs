@@ -76,7 +76,8 @@ async fn an_answer_can_be_typed_and_pasted() {
     assert_eq!(answer.matches("a shade of green").count(), 40, "{answer}");
 }
 
-/// A message begun before the question came is still there after it.
+/// A message begun before the question came is no part of the answer, and is
+/// still there after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_message_begun_before_the_question_stays() {
@@ -90,8 +91,13 @@ async fn a_message_begun_before_the_question_stays() {
         driver.type_keys("and the gate");
         driver.wait_for_screen("and the gate").await;
         go(&driver);
-        driver.wait_for_screen("a number to choose").await;
-        driver.press(KeyCode::Char('1'));
+        driver.wait_for_screen("3. Type something else").await;
+        driver.type_keys("green");
+        driver.wait_for_screen("\u{276f} 3. green").await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(3).await;
+        assert!(sent.contains("\"green\""), "{sent}");
+        assert!(!sent.contains("and the gate"), "{sent}");
         driver.wait_for_screen("All done.").await;
         driver.wait_for_screen_without(BUSY_PROMPT).await;
         let screen = driver.screen();

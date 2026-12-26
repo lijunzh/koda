@@ -30,7 +30,11 @@ impl TuiContext {
                 self.queued_requests
                     .retain(|request| request.id() != &resolved.request_id);
                 if self.shown_request() == Some(&resolved.request_id) {
-                    self.close_shown_request();
+                    self.menu = MenuContent::None;
+                    if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
+                        self.prompt_mode = PromptMode::Chat;
+                        self.textarea.set_text_clearing_elements("");
+                    }
                     self.pending_approval_id = None;
                 }
                 false
@@ -44,7 +48,11 @@ impl TuiContext {
     pub(crate) fn drop_requests(&mut self) {
         self.queued_requests.clear();
         if self.shown_request().is_some() {
-            self.close_shown_request();
+            self.menu = MenuContent::None;
+            if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
+                self.prompt_mode = PromptMode::Chat;
+                self.textarea.set_text_clearing_elements("");
+            }
         }
         self.pending_approval_id = None;
     }
@@ -67,18 +75,6 @@ impl TuiContext {
             &mut self.prompt_mode,
             &mut self.renderer,
         );
-    }
-
-    /// Take the request on screen away, with what was typed to answer it.
-    fn close_shown_request(&mut self) {
-        let keep = self.menu.keeps_draft();
-        self.menu = MenuContent::None;
-        if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
-            self.prompt_mode = PromptMode::Chat;
-            if !keep {
-                self.textarea.set_text_clearing_elements("");
-            }
-        }
     }
 
     /// The request on screen, if one is.

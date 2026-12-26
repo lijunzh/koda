@@ -241,7 +241,7 @@ pub enum MenuContent {
         background: bool,
     },
     /// The model's question with choices to pick from.
-    Question(crate::widgets::question_menu::QuestionMenu),
+    Question(Box<crate::widgets::question_menu::QuestionMenu>),
     /// A question answered in the input box: the model's without choices, or
     /// an MCP server's form.
     AskUser {
@@ -277,12 +277,6 @@ pub enum MenuContent {
 impl MenuContent {
     pub(crate) fn is_none(&self) -> bool {
         matches!(self, MenuContent::None)
-    }
-
-    /// Whether the input box holds a message begun before the question on
-    /// screen came: it stays when the question goes.
-    pub(crate) fn keeps_draft(&self) -> bool {
-        matches!(self, MenuContent::Question(question) if !question.typed())
     }
 }
 

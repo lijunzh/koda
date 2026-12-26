@@ -89,14 +89,15 @@ pub(super) async fn handle_crossterm_event_inline(
             }
         }
         Event::Paste(text) => {
+            if let MenuContent::Question(question) = menu {
+                question.paste(&text);
+                return false;
+            }
             // A clipboard with an image and no text, as at idle.
             if text.is_empty() {
                 if !matches!(prompt_mode, PromptMode::WizardInput { .. }) {
                     let _ = cmd_tx.send(TurnCommand::PasteImage).await;
                 }
-            } else if let MenuContent::Question(question) = menu {
-                question.type_answer();
-                textarea.insert_str(&text);
             } else if input::is_large_paste(&text)
                 && !matches!(prompt_mode, PromptMode::WizardInput { .. })
             {
@@ -168,9 +169,9 @@ async fn handle_inference_key_inline(
     // "Esc cancels inference" handler grabs it. The textarea decides via
     // `should_handle_vim_insert_escape` so this file does not need to
     // know whether vim is enabled.
-    // On a question's choices there is no text for it to leave.
-    let choosing = matches!(menu, MenuContent::Question(question) if !question.typing());
-    if !choosing && textarea.should_handle_vim_insert_escape(key) {
+    // A question's list has text of its own, which knows no vim.
+    let asked = matches!(menu, MenuContent::Question(_));
+    if !asked && textarea.should_handle_vim_insert_escape(key) {
         textarea.input(key);
         return false;
     }
@@ -233,9 +234,9 @@ async fn handle_inference_key_inline(
     }
 
     if let MenuContent::Question(question) = menu {
-        if let Some(answer) = question.key(key, textarea) {
+        if let Some(answer) = question.key(key) {
             let id = question.id.clone();
-            close_dialog(menu, prompt_mode, pending_approval_id, textarea);
+            *menu = MenuContent::None;
             let _ = cmd_tx
                 .send(TurnCommand::answer(id, UserInputResponse { answer }))
                 .await;
@@ -818,15 +819,13 @@ pub(super) fn close_dialog(
 ) {
     let typing = matches!(prompt_mode, PromptMode::WizardInput { .. });
     if typing {
-        if !menu.keeps_draft() {
-            textarea.set_text_clearing_elements("");
-        }
+        textarea.set_text_clearing_elements("");
         *prompt_mode = PromptMode::Chat;
     }
     if typing
         || matches!(
             menu,
-            MenuContent::Approval { .. } | MenuContent::LoopCap { .. }
+            MenuContent::Approval { .. } | MenuContent::Question(_) | MenuContent::LoopCap { .. }
         )
     {
         *menu = MenuContent::None;

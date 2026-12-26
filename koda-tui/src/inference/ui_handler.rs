@@ -30,23 +30,25 @@ pub(crate) fn show_request(
             crate::notifications::notify(Notification::UserInputRequested {
                 question: params.question.clone(),
             });
+            if !params.options.is_empty() {
+                *menu = MenuContent::Question(Box::new(
+                    crate::widgets::question_menu::QuestionMenu::new(
+                        id.clone(),
+                        params.question.clone(),
+                        params.options.clone(),
+                    ),
+                ));
+                return;
+            }
             *prompt_mode = PromptMode::WizardInput {
                 label: "Answer".into(),
                 mask: false,
             };
-            *menu = if params.options.is_empty() {
-                MenuContent::AskUser {
-                    id: id.clone(),
-                    question: params.question.clone(),
-                    options: Vec::new(),
-                    form: None,
-                }
-            } else {
-                MenuContent::Question(crate::widgets::question_menu::QuestionMenu::new(
-                    id.clone(),
-                    params.question.clone(),
-                    params.options.clone(),
-                ))
+            *menu = MenuContent::AskUser {
+                id: id.clone(),
+                question: params.question.clone(),
+                options: Vec::new(),
+                form: None,
             };
         }
         ServerRequest::McpServerElicitation { id, params } => {
