@@ -2474,6 +2474,30 @@ pub(crate) fn learn_addresses(
     }
 }
 
+/// `input` as the engine takes it for a running turn, what the user typed in it
+/// noted before that mark ends ([`learn_addresses`]).
+pub(crate) fn steer_of(
+    known: &koda_core::tools::known_addresses::KnownAddresses,
+    mut input: Vec<UserInput>,
+) -> Steer {
+    let mut typed = Vec::new();
+    for part in &input {
+        if let UserInput::Text {
+            text, typed: true, ..
+        } = part
+        {
+            let pieces = passed_on::pieces(text);
+            let own = pieces.iter().filter(|piece| piece.own);
+            typed.extend(own.map(|piece| piece.text.to_string()));
+        }
+    }
+    learn_addresses(known, &mut input);
+    Steer {
+        input,
+        typed: typed.join("\n"),
+    }
+}
+
 /// Whether a running turn can be sent `input`: something to say, and no image
 /// part that isn't one, which `turn/start` refuses too.
 pub(crate) fn steerable_input(input: &[UserInput]) -> Result<(), ErrorObject> {
@@ -2547,9 +2571,7 @@ impl TurnLive<'_> {
                     ))));
                 }
             }
-            Some(SessionCommand::Steer { params, reply }) => {
-                self.steer(params, false, reply).await;
-            }
+            Some(SessionCommand::Steer { params, reply }) => self.steer(params, reply).await,
             // Replaces the running turn, a review's too,
             // as Codex's `thread/compact/start` does.
             Some(SessionCommand::Compact { reply }) => {
@@ -2575,8 +2597,7 @@ impl TurnLive<'_> {
                             client_user_message_id: None,
                         };
                         let reply = done_when_accepted(reply, self.reviews.clone(), held_item);
-                        // The question in it is the model's.
-                        self.steer(params, true, reply).await;
+                        self.steer(params, reply).await;
                     }
                     other => {
                         let _ = reply.send(other.and_then(|_| held_back_answered()));
@@ -2658,12 +2679,10 @@ impl TurnLive<'_> {
 }
 
 impl TurnLive<'_> {
-    /// Queue a message for the turn, if the request fits it; `not_the_users`,
-    /// one Koda wrote for them.
+    /// Queue a message for the turn, if the request fits it.
     async fn steer(
         &self,
-        mut params: koda_protocol::turn::TurnSteerParams,
-        not_the_users: bool,
+        params: koda_protocol::turn::TurnSteerParams,
         reply: oneshot::Sender<Answer>,
     ) {
         if let Some(why) = self.unsteerable {
@@ -2682,15 +2701,11 @@ impl TurnLive<'_> {
             return;
         }
         let as_sent = params.input.clone();
-        learn_addresses(self.known_addresses, &mut params.input);
         // The engine reads what the parts name as the turn takes them, not
         // here: the turn isn't polled while this arm runs, so waiting for
         // something it holds could wait forever. Hence `try_send`, too.
         let queued = self.engine_tx.try_send(EngineCommand::QueueNext {
-            steer: Steer {
-                input: params.input,
-                not_the_users,
-            },
+            steer: steer_of(self.known_addresses, params.input),
         });
         if queued.is_ok() {
             hear(self.reviews, self.sink, self.db, self.session_id, &as_sent).await;

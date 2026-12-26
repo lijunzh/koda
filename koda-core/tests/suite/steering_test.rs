@@ -534,7 +534,7 @@ async fn a_stop_while_attachments_are_read_hands_them_back() {
         // Never answered.
         UserInput::mention("docs:docs://one"),
     ]
-    .map(|mention| Steer::user(vec![UserInput::text(STEER), mention]));
+    .map(|mention| Steer::untyped(vec![UserInput::text(STEER), mention]));
     for steer in steers.clone() {
         let queued = EngineCommand::QueueNext { steer };
         h.cmd_tx.send(queued).await.unwrap();

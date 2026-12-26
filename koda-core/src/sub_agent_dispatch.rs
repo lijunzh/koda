@@ -260,6 +260,8 @@ pub(crate) struct Background {
     pub session: crate::tools::bg_agents::SessionSlot,
     /// Where its loop leaves the messages it read but didn't get to.
     pub unread: crate::tools::bg_agents::Unread,
+    /// What was attached to the messages it runs on, read at its first step.
+    pub attached: Option<crate::engine::Steer>,
     /// The mode its calls run in, which follows its session's to a
     /// stricter one, and which the client's list shows.
     pub mode: crate::trust::FollowedMode,
@@ -1367,7 +1369,8 @@ fn run_sub_agent<'a>(
                     .take()
                     .unwrap_or_else(|| tokio::sync::mpsc::channel(1).1),
             };
-            let mut steers = Vec::new();
+            let attached = background.and_then(|b| b.attached.clone());
+            let mut steers: Vec<_> = attached.iter().cloned().collect();
             let git = crate::git::GitSnapshot::new(sub_config.commit_attribution);
             // Boxed: the loop's state is large, and this one runs inside the
             // parent's own loop, on the same task's stack.
@@ -1421,7 +1424,12 @@ fn run_sub_agent<'a>(
             .await;
             // What came after its last step stays for the table, which
             // starts a new run on it ([`crate::tools::bg_agents::BgAgents::finish`]).
+            // Not what it ran on, whose text was its prompt: a run stopped before
+            // its first step would start another on it, for ever.
             if let Some(background) = background {
+                if attached.is_some() && steers.first() == attached.as_ref() {
+                    steers.remove(0);
+                }
                 background.unread.lock().append(&mut steers);
                 *background.mailbox.lock() = Some(cmd_rx);
             }
@@ -1945,6 +1953,7 @@ fn spawn_run(
     let task = async move {
         let mut run = run;
         let mut arguments = arguments;
+        let mut attached = None;
         loop {
             let background = Background {
                 id: run.id.clone(),
@@ -1952,6 +1961,7 @@ fn spawn_run(
                 session: std::sync::Arc::clone(&run.session),
                 waiting: run.waiting.clone(),
                 unread: std::sync::Arc::clone(&run.unread),
+                attached: attached.take(),
                 mode: run.mode.clone(),
                 changes: run.changes.clone(),
             };
@@ -2005,6 +2015,7 @@ fn spawn_run(
             arguments =
                 serde_json::json!({ "agent_name": next.agent_name, "prompt": next.message })
                     .to_string();
+            attached = next.attached;
             run = next.run;
         }
     };

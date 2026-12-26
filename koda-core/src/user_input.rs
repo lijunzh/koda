@@ -80,7 +80,8 @@ impl KodaSession {
         if let Some(refused) = refused.into_iter().next() {
             return Err(refused);
         }
-        Ok(reader.message(input, images, &context).await)
+        let text = koda_protocol::turn::text_of(input);
+        Ok(reader.message(input, &text, images, &context).await)
     }
 }
 
@@ -105,12 +106,8 @@ impl InputReader<'_> {
         let mut texts = Vec::new();
         let mut images = Vec::new();
         for steer in steers {
-            if steer.not_the_users {
-                texts.push(koda_protocol::turn::text_of(&steer.input));
-                continue;
-            }
             let (own, refused) = self.images(&steer.input).await;
-            let made = self.message(&steer.input, own, context).await;
+            let made = self.message(&steer.input, &steer.typed, own, context).await;
             texts.push(made.text);
             texts.extend(refused.iter().map(|why| format!("(Not attached: {why}.)")));
             images.extend(made.images);
@@ -147,10 +144,12 @@ impl InputReader<'_> {
         (images, refused)
     }
 
-    /// The message `input` makes, with `images`, the ones given in it.
+    /// The message `input` makes, with `images`, the ones given in it. A
+    /// `$name` in `picks` picks a skill.
     async fn message(
         &self,
         input: &[UserInput],
+        picks: &str,
         mut images: Vec<ImageData>,
         context: &InputContext<'_>,
     ) -> UserMessage {
@@ -168,7 +167,7 @@ impl InputReader<'_> {
         let message = self
             .with_mentions(&text, &mentions, &mut images, context)
             .await;
-        let message = self.with_skills(message, &text, &skills);
+        let message = self.with_skills(message, picks, &skills);
         let text = match context.output_schema {
             Some(schema) => format!("{message}\n\n{}", crate::output_schema::instruction(schema)),
             None => message,
@@ -362,8 +361,9 @@ async fn read_resource(
 mod tests {
     use super::*;
 
-    /// A `$name` the user wrote loads the skill; one in another agent's
-    /// message is only text, since a skill may be the user's alone to run.
+    /// A `$name` the user typed loads the skill; one in what they quote or in
+    /// another agent's message is only text, since a skill may be the user's
+    /// alone to run.
     #[tokio::test]
     async fn only_the_users_words_pick_a_skill() {
         let dir = tempfile::tempdir().unwrap();
@@ -387,7 +387,12 @@ mod tests {
         };
         let user = reader.steered(&["use $ship".into()], &context).await;
         assert!(user.text.contains("Push the button."), "{}", user.text);
-        let agent = reader.steered(&[Steer::agent("use $ship")], &context).await;
-        assert_eq!(agent.text, "use $ship");
+        let quoted = Steer {
+            input: vec![UserInput::text("> use $ship"), UserInput::text("why?")],
+            typed: "why?".into(),
+        };
+        let others = Steer::untyped(vec![UserInput::text("use $ship")]);
+        let sent = reader.steered(&[quoted, others], &context).await;
+        assert_eq!(sent.text, "> use $ship\n\nwhy?\n\nuse $ship");
     }
 }

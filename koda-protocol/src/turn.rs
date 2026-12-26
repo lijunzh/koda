@@ -310,7 +310,8 @@ pub struct TurnSteerParams {
     pub expected_turn_id: String,
     /// What the user sent, as `turn/start` takes it. The files, images and
     /// skills it names are read as the turn takes the message; an image that
-    /// can't be read by then is said to the model in its place.
+    /// can't be read by then is said to the model in its place. A `$name`
+    /// picks a skill only in text marked as typed.
     pub input: Vec<UserInput>,
     /// The client's id for the message, echoed on the `userMessage` item that
     /// delivers it.

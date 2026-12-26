@@ -1186,16 +1186,16 @@ impl Host {
     /// id is the one answered: a blocking run's is its call's.
     async fn steer_sub_agent(
         &self,
-        mut params: koda_protocol::turn::TurnSteerParams,
+        params: koda_protocol::turn::TurnSteerParams,
     ) -> Result<koda_protocol::turn::TurnSteerResponse, ErrorObject> {
         use koda_core::tools::bg_agents::SessionSteer;
         crate::session::steerable_input(&params.input)?;
         let tools = &self.starter_of(&params.session_id).await?.tools;
         // Shared with the sub-agent.
         let as_sent = params.input.clone();
-        crate::session::learn_addresses(tools.known_addresses(), &mut params.input);
+        let steer = crate::session::steer_of(tools.known_addresses(), params.input);
         let agents = tools.bg_registry.agents();
-        match agents.steer_session(&params.session_id, params.input) {
+        match agents.steer_session(&params.session_id, steer) {
             SessionSteer::Queued => {
                 // What they tell it holds for its commands too.
                 let starter = self.starter_id(&params.session_id).await?;

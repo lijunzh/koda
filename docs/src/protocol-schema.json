@@ -7551,7 +7551,7 @@
           "type": "string"
         },
         "input": {
-          "description": "What the user sent, as `turn/start` takes it. The files, images and\nskills it names are read as the turn takes the message; an image that\ncan't be read by then is said to the model in its place.",
+          "description": "What the user sent, as `turn/start` takes it. The files, images and\nskills it names are read as the turn takes the message; an image that\ncan't be read by then is said to the model in its place. A `$name`\npicks a skill only in text marked as typed.",
           "items": {
             "$ref": "#/$defs/UserInput"
           },

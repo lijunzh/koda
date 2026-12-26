@@ -764,12 +764,15 @@ async fn attachments_join_the_running_turn() {
     let server = model(vec![asked_write("call_1", "a.txt"), text("Checked.")]).await;
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
-    std::fs::create_dir_all(project.join(".koda/skills/checklist")).unwrap();
-    std::fs::write(
-        project.join(".koda/skills/checklist/SKILL.md"),
-        "---\nname: checklist\ndescription: checks\n---\nRun every test first.\n",
-    )
-    .unwrap();
+    for (name, body) in [
+        ("checklist", "Run every test first."),
+        ("internal", "Not asked for."),
+    ] {
+        let skill = project.join(".koda/skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        let text = format!("---\nname: {name}\ndescription: {name}\n---\n{body}\n");
+        std::fs::write(skill.join("SKILL.md"), text).unwrap();
+    }
     std::fs::write(project.join("notes.txt"), "before\n").unwrap();
     let mut takes_images = config(&server);
     takes_images.input_modalities = Some(vec![
@@ -807,12 +810,12 @@ async fn attachments_join_the_running_turn() {
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4IyICAALUAQVZcNPCAAAAAElFTkSuQmCC";
     let first = vec![
-        UserInput::text("Use $checklist on"),
+        UserInput::typed("Use $checklist on"),
         UserInput::mention("notes.txt"),
         UserInput::image("image/png", PNG),
     ];
     let second = vec![
-        UserInput::text("and this"),
+        UserInput::text("and this, not $internal"),
         UserInput::LocalImage {
             path: "gone.png".into(),
         },
@@ -839,6 +842,8 @@ async fn attachments_join_the_running_turn() {
             } if ids == &["s1", "s2"] => Some(content.clone()),
             _ => None,
         });
+    // The mark of what was typed isn't kept on the item.
+    let first = [&[UserInput::text("Use $checklist on")], &first[1..]].concat();
     assert_eq!(delivered, Some([first, second].concat()));
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 2, "all in the same turn");
@@ -847,6 +852,7 @@ async fn attachments_join_the_running_turn() {
     let sent = sent.to_string();
     assert!(sent.contains("after") && !sent.contains("before"), "{sent}");
     assert!(sent.contains("Run every test first."), "{sent}");
+    assert!(!sent.contains("Not asked for."), "nobody typed it: {sent}");
     assert!(sent.contains(PNG), "{sent}");
     assert!(
         sent.contains("and this") && sent.contains("gone.png isn't an image Koda can read"),

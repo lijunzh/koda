@@ -89,7 +89,12 @@ pub(super) async fn handle_crossterm_event_inline(
             }
         }
         Event::Paste(text) => {
-            if input::is_large_paste(&text) {
+            // A clipboard with an image and no text, as at idle.
+            if text.is_empty() {
+                if !matches!(prompt_mode, PromptMode::WizardInput { .. }) {
+                    let _ = cmd_tx.send(TurnCommand::PasteImage).await;
+                }
+            } else if input::is_large_paste(&text) {
                 pastes.insert(textarea, &text);
             } else {
                 textarea.insert_str(&text);
