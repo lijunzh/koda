@@ -49,7 +49,11 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
     .filter((folder): folder is string => Boolean(folder));
   // The folder worked in last leads, until the user picks one.
   const [picked, setPicked] = useState<string | null>(null);
-  const folder = picked ?? folders[0] ?? null;
+  // The one the page opened with: a thread that works in another folder
+  // meanwhile moves that folder up, and not this one from under the prompt.
+  const led = useRef<string | null>(null);
+  led.current ??= folders[0] ?? null;
+  const folder = picked ?? led.current;
   const [defaults, setDefaults] = useState<Choice | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
   const [text, setText] = useState('');

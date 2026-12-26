@@ -4,7 +4,9 @@
 // makes its view again for each thread it shows, and Claude Code's panes
 // are each thread's own, so switching away and back mustn't lose them.
 // Each goes with its pane's tab, or with the thread (`sidePanels.ts`).
+// What the user wrote is also stored (`stored.ts`), for after a restart.
 import { type SetStateAction, useCallback, useSyncExternalStore } from 'react';
+import type { Stored } from './stored';
 
 export interface Kept<T> {
   /** Thread `id`'s value: the same object until it changes. */
@@ -19,9 +21,9 @@ export interface Kept<T> {
 
 const stores: Array<Kept<unknown>> = [];
 
-/** A value kept per thread, `empty` until it is set. */
-export function keptByThread<T>(empty: T): Kept<T> {
-  const values = new Map<string, T>();
+/** A value kept per thread, `empty` until it is set; with `stored`, over a restart too. */
+export function keptByThread<T>(empty: T, stored?: Stored<T>): Kept<T> {
+  const values = new Map<string, T>(stored?.load());
   const watchers = new Map<string, Set<() => void>>();
   const notify = (id: string) => {
     for (const watcher of watchers.get(id) ?? []) watcher();
@@ -43,10 +45,13 @@ export function keptByThread<T>(empty: T): Kept<T> {
       if (after === before) return;
       if (after === empty) values.delete(id);
       else values.set(id, after);
+      stored?.save(values);
       notify(id);
     },
     drop: (id) => {
-      if (values.delete(id)) notify(id);
+      if (!values.delete(id)) return;
+      stored?.save(values);
+      notify(id);
     },
     use: (id) => {
       const value = useSyncExternalStore(

@@ -65,7 +65,7 @@ import {
   setMode,
 } from './threads';
 import { removeApiKey, setApiKey } from './keys';
-import { attention, NO_ATTENTION, notification } from './attention';
+import { attention, NO_ATTENTION, notification, OffScreen } from './attention';
 import { mcpSignIn } from './mcp';
 import { startReview } from './review';
 import { findKoda, type RunningTurns } from './server';
@@ -283,6 +283,7 @@ async function main() {
   // As Claude Code's: about a thread of the list you aren't viewing, named
   // by it; clicked, it opens that thread.
   let watched = NO_ATTENTION;
+  const offScreen = new OffScreen();
   ipcMain.handle(
     'koda:attention',
     guarded((sent: unknown) => {
@@ -290,11 +291,13 @@ async function main() {
     }),
   );
   conn.on('messages', (batch: Array<{ method?: string; id?: unknown; params?: Record<string, unknown> }>) => {
+    const away = batch.map((message) => offScreen.notice(message));
     if (!prefs.notifications || !win || !Notification.isSupported()) return;
     const focused = win.isFocused();
-    for (const message of batch) {
+    for (const [i, message] of batch.entries()) {
       const thread = message.params?.threadId;
-      const shown = notification(watched, thread, notice(message), focused);
+      const viewed = typeof thread === 'string' && watched.viewing.has(thread);
+      const shown = notification(watched, thread, viewed ? notice(message) : away[i], focused);
       if (!shown) continue;
       const note = new Notification(shown);
       note.on('click', () => {
@@ -639,7 +642,8 @@ async function main() {
       const installed = await updates.check(true);
       if (installed) openOnceQuit(installed.koda, process.pid, env);
       else app.relaunch();
-      app.exit(0);
+      // Not `exit`, which closes no side chat and leaves the page no time to store what is written.
+      app.quit();
     }),
   );
 

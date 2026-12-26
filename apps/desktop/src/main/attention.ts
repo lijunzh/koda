@@ -32,6 +32,29 @@ export function attention(sent: unknown): Attention {
 }
 
 /**
+ * What to tell about the threads that aren't on screen: the server sends
+ * this window their status alone, not their turns and requests.
+ */
+export class OffScreen {
+  /** What each thread was last said to be doing. */
+  private readonly last = new Map<string, { active: boolean; waits: boolean }>();
+
+  /** What `message` says of its thread, if anything. */
+  notice(message: { method?: string; params?: Record<string, unknown> }): string | null {
+    const id = message.params?.threadId;
+    if (message.method !== 'thread/status/changed' || typeof id !== 'string') return null;
+    const status = (message.params?.status ?? {}) as { type?: unknown; activeFlags?: unknown };
+    const flags = Array.isArray(status.activeFlags) ? status.activeFlags : [];
+    const before = this.last.get(id);
+    const now = { active: status.type === 'active', waits: flags.length > 0 };
+    if (now.active) this.last.set(id, now);
+    else this.last.delete(id);
+    if (now.waits && !before?.waits) return flags.includes('waitingOnUserInput') ? 'Koda has a question for you.' : 'Koda needs your approval.';
+    return status.type === 'idle' && before?.active ? 'Finished.' : null;
+  }
+}
+
+/**
  * The notification `body` about thread `thread` should be, as a title and
  * body, or null: only a listed thread, and not one on screen in the window
  * in front.

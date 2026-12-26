@@ -20,7 +20,8 @@ let autoSave = true;
 vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ autoSave }) });
 
 const { closeSideChat, hearForSideChats, openingDraftKey, sideChatOf, startSideChat } = await import('../src/renderer/sideChat');
-const { fileText, flushSave, keptFiles, saveFile, saveLater } = await import('../src/renderer/FilesPane');
+const { fileText, flushSave, keptFiles, saveFile, saveLater, withLineEnds } = await import('../src/renderer/FilesPane');
+const { updatePanel } = await import('../src/renderer/sidePanels');
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 const event = (method: string, params: Record<string, unknown>): RpcMessage => ({ jsonrpc: '2.0', method, params });
@@ -97,6 +98,27 @@ describe('a kept Files pane', () => {
     keptFiles.set('s', (v) => ({ ...v, file: { ...v.file!, text: 'edited more' }, saved: 'unsaved' }));
     await saving;
     expect(keptFiles.get('s')).toMatchObject({ saved: 'unsaved', base: 'edited' });
+  });
+
+  it("keeps the file's line ends, and edits not saved by hand, when its tab closes", async () => {
+    keptFiles.set('s', (v) => ({ ...v, file: { path: 'a.txt', text: 'one!\ntwo\n', readOnly: null }, base: 'one\r\ntwo\r\n', saved: 'unsaved' }));
+    await saveFile('s', 'a.txt', 'one!\ntwo\n');
+    expect(koda.fileWrite).toHaveBeenLastCalledWith({ threadId: 's', path: 'a.txt', text: 'one!\r\ntwo\r\n', base: 'one\r\ntwo\r\n' });
+    expect(keptFiles.get('s')).toMatchObject({ saved: 'saved', base: 'one!\r\ntwo\r\n' });
+    // A file with both keeps the editor's.
+    expect(withLineEnds('a\nb\n', 'a\r\nb\n')).toBe('a\nb\n');
+    // A save waiting as the tab closes goes with them, too.
+    const tab = (tabs: 'files'[]) => updatePanel('s', (p) => ({ ...p, side: { ...p.side, tabs } }));
+    tab(['files']);
+    saveLater('s', 'a.txt', 'two!\n');
+    tab([]);
+    expect(koda.fileWrite).toHaveBeenLastCalledWith({ threadId: 's', path: 'a.txt', text: 'two!\r\n' });
+    expect(keptFiles.get('s').file).toBeNull();
+    // With auto save off nothing waits: the edits are there when the tab opens again.
+    tab(['files']);
+    open('by hand');
+    tab([]);
+    expect(keptFiles.get('s')).toMatchObject({ file: { text: 'by hand' }, saved: 'unsaved' });
   });
 
   it('leaves a pane whose tab closed alone', async () => {

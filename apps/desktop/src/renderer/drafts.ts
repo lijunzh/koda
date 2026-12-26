@@ -5,7 +5,8 @@
 // keeps a thread's draft and queue when you switch to another thread and
 // back. A pane makes its composer again for each thread it shows, so this
 // state can't live in the component: it lives here, by thread id, and goes
-// when the thread is deleted or archived.
+// when the thread is deleted or archived. Words and comments not sent are
+// stored for the app's next start, too.
 //
 // A queued prompt still goes when its thread's turn ends while another
 // thread is on screen. Each thread in Claude Code's desktop app runs on
@@ -18,6 +19,7 @@ import type { Attachment, Mentioned } from './attach';
 import type { RpcMessage } from './bridge';
 import { added, type Comment, commentInput, type Commented, labelOf, placed } from './comments';
 import { type SentSteer, withDropped } from './steers';
+import { storedByThread } from './stored';
 
 /** A prompt queued for after the running turn: what shows, and what goes. */
 export interface Queued {
@@ -54,7 +56,19 @@ export interface Draft extends Commented {
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], queued: [], steers: [], comments: [], commenting: null, error: null };
 
-const drafts = new Map<string, Draft>();
+/**
+ * A box as it is stored for the next start: its words and comments. A queued
+ * prompt goes back in the box, as when a turn is stopped: its turn may end
+ * while the app is closed. What was attached doesn't: the main process lets
+ * the page send only the files picked in this run.
+ */
+function toStore(draft: Draft): Draft | null {
+  const { text, comments, commenting } = withQueuedBack(draft);
+  return text || comments.length || commenting ? { ...EMPTY_DRAFT, text, comments, commenting } : null;
+}
+
+const stored = storedByThread('koda.drafts', toStore);
+const drafts = new Map<string, Draft>(stored.load());
 const watchers = new Map<string, Set<() => void>>();
 /** How many prompt boxes show each thread now. */
 const shown = new Map<string, number>();
@@ -83,6 +97,7 @@ export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   if (after === before) return;
   if (emptied(after)) drafts.delete(key);
   else drafts.set(key, after);
+  stored.save(drafts);
   for (const watcher of watchers.get(key) ?? []) watcher();
 }
 

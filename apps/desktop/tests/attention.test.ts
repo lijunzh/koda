@@ -1,7 +1,7 @@
 // Notifications as Claude Code's: about a thread of the list you aren't
 // viewing, named by it (`main/attention.ts`).
 import { describe, expect, it } from 'vitest';
-import { attention, NO_ATTENTION, notification } from '../src/main/attention';
+import { attention, NO_ATTENTION, notification, OffScreen } from '../src/main/attention';
 
 describe('notifications', () => {
   const now = attention({
@@ -26,6 +26,24 @@ describe('notifications', () => {
     expect(notification(NO_ATTENTION, 'a', 'Finished.', false)).toBeNull();
     expect(notification(now, 'b', null, false)).toBeNull();
     expect(notification(now, undefined, 'Finished.', false)).toBeNull();
+  });
+
+  it('say of a thread off screen, by its status alone, that it waits or has finished, once', () => {
+    const away = new OffScreen();
+    const status = (threadId: string, status: object) => away.notice({ method: 'thread/status/changed', params: { threadId, status } });
+    const active = (...activeFlags: string[]) => ({ type: 'active', activeFlags });
+    // Opened, not finished: nothing ran.
+    expect(status('b', { type: 'idle' })).toBeNull();
+    expect(status('b', active())).toBeNull();
+    expect(status('b', active('waitingOnApproval'))).toBe('Koda needs your approval.');
+    expect(status('b', active('waitingOnApproval'))).toBeNull();
+    expect(status('b', active())).toBeNull();
+    expect(status('b', active('waitingOnUserInput'))).toBe('Koda has a question for you.');
+    // Another thread's is its own.
+    expect(status('c', { type: 'idle' })).toBeNull();
+    expect(status('b', { type: 'idle' })).toBe('Finished.');
+    expect(status('b', { type: 'idle' })).toBeNull();
+    expect(away.notice({ method: 'turn/completed', params: { threadId: 'b' } })).toBeNull();
   });
 
   it('take only ids and titles from the page', () => {
