@@ -2,7 +2,7 @@
 // "Keep cookies" setting does (read from its bundle, 2026-12-01; its
 // `launchPreviewStorage`, filed under security):
 //
-// - **Until quit** (`none`, the default): one thread in memory, so cookies,
+// - **Until quit** (`none`, the default): one browser in memory, so cookies,
 //   storage and the cache go when the app quits.
 // - **Shared** (`shared`): one saved browser for every thread in a project.
 // - **Per thread** (`thread`): each thread its own saved browser, so
@@ -23,10 +23,11 @@ export const KEEP_COOKIES: readonly KeepCookies[] = ['none', 'shared', 'thread']
 /** How many per-thread browsers are kept, as Claude keeps 32. */
 export const THREAD_BROWSERS_KEPT = 32;
 
-/** The pages' thread while nothing is saved: in memory. */
+/** The pages' browser while nothing is saved: in memory. */
 export const MEMORY_PARTITION = 'koda-browser';
 
 const PROJECT = 'koda-browser-project-';
+/** Its folders keep the name they had when threads were called sessions, and so the sign-ins in them. */
 const THREAD = 'koda-browser-session-';
 
 /** Whose page it is: the thread's id and its project folder. */
@@ -76,8 +77,11 @@ export function keepCookies(sent: unknown): KeepCookies {
 export function parseStored(text: string | null): Stored {
   try {
     const o = JSON.parse(text ?? '') as Record<string, unknown>;
-    const keep = KEEP_COOKIES.includes(o.keepCookies as KeepCookies) ? (o.keepCookies as KeepCookies) : 'none';
-    const threads = Array.isArray(o.threads) ? o.threads.filter((s): s is string => typeof s === 'string' && /^[\w-]{1,128}$/.test(s)) : [];
+    // Written before 0.10.0, it says `session` and `sessions`.
+    const kept = o.keepCookies === 'session' ? 'thread' : o.keepCookies;
+    const keep = KEEP_COOKIES.includes(kept as KeepCookies) ? (kept as KeepCookies) : 'none';
+    const listed = o.threads ?? o.sessions;
+    const threads = Array.isArray(listed) ? listed.filter((s): s is string => typeof s === 'string' && /^[\w-]{1,128}$/.test(s)) : [];
     const imported: Record<string, Imported[]> = {};
     for (const [partition, list] of Object.entries((o.imported ?? {}) as Record<string, unknown>)) {
       if (partition !== MEMORY_PARTITION && !/^persist:koda-browser-(project|session)-[\w-]{1,128}$/.test(partition)) continue;

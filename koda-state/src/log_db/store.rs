@@ -1,5 +1,5 @@
 //! The log database: `<config>/db/logs_1.db`, Codex's `logs` table and
-//! limits with `thread_id` where Codex has `thread_id`.
+//! limits. Its `session_id` column is Codex's `thread_id`: the lines' thread.
 
 use super::{LogEntry, LogQuery, LogRow};
 use crate::busy_retry::{PoolWriteExt as _, WriteQueryExt as _};

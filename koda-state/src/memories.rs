@@ -5,8 +5,8 @@
 //! (`codex-rs/state/src/runtime/memories.rs`, its memories v2), in a
 //! SQLite file of their own, and so does Koda.
 //!
-//! - **`stage1_outputs`**: one row per thread, Codex's with "thread" for
-//!   "thread" and "rollout": the summary a model wrote of the thread, a
+//! - **`stage1_outputs`**: one row per thread, Codex's with `session` in
+//!   its columns for "thread" and "rollout": the summary a model wrote of the thread, a
 //!   slug for a file name, the thread's updated time the summary was made
 //!   from (`source_updated_at`), and how often and when it was last used.
 //!   A thread extracted again replaces its row.

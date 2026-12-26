@@ -28,8 +28,8 @@ vi.mock('electron', () => {
     };
     setVisible() {}
   }
-  const thread = { fromPartition: () => ({ setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {} }) };
-  return { WebContentsView, thread, clipboard: {}, dialog: {}, shell: {}, systemPreferences: {} };
+  const session = { fromPartition: () => ({ setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {} }) };
+  return { WebContentsView, session, clipboard: {}, dialog: {}, shell: {}, systemPreferences: {} };
 });
 
 // A write as the system may do it: in pieces, the file emptied first.

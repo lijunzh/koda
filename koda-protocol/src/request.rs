@@ -520,8 +520,8 @@ mod tests {
     }
 
     /// Archiving goes on the wire as Codex's `thread/archive`,
-    /// `thread/unarchive` and `thread/list`'s `archived` do, with thread
-    /// for thread: a client written for one reads the other.
+    /// `thread/unarchive` and `thread/list`'s `archived` do: a client
+    /// written for one reads the other.
     #[test]
     fn archiving_is_on_the_wire_as_codexs() {
         use crate::ServerNotification;

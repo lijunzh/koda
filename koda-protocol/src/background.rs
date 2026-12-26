@@ -1,6 +1,6 @@
 //! A thread's background processes, the commands the model started with
 //! `Bash {background: true}`, which outlive the turn. Codex's
-//! `thread/backgroundTerminals/*`, under Koda's noun: `list`, `terminate`
+//! `thread/backgroundTerminals/*`, as Codex names them: `list`, `terminate`
 //! and `clean`, and Koda's own `read` for what one printed. Stopping a turn leaves them running, as in Codex; a client
 //! stops them with these, and Koda stops any left when it exits. When one
 //! exits by itself, Koda tells the model, as Claude Code does, and reports

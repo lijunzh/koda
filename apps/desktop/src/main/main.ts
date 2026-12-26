@@ -14,7 +14,7 @@ import {
   powerSaveBlocker,
   protocol,
   screen,
-  thread,
+  session,
   shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -178,14 +178,14 @@ async function main() {
     });
   });
   // Only the clipboard write, for the page's Copy buttons; nothing else.
-  thread.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
     callback(pageMayUse(permission, details.requestingUrl, ORIGIN)),
   );
-  thread.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
     pageMayUse(permission, requestingOrigin, ORIGIN),
   );
   // Nothing from outside the app: every other request is cancelled.
-  thread.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     const ours = details.url.startsWith(ORIGIN + '/') || details.url.startsWith('devtools:');
     callback({ cancel: !ours });
   });

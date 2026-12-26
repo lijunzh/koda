@@ -27,13 +27,13 @@
       "additionalProperties": false,
       "description": "`agent/list`.",
       "properties": {
-        "sessionId": {
-          "description": "An open session; its project's agents are listed.",
+        "threadId": {
+          "description": "An open thread; its project's agents are listed.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId"
+        "threadId"
       ],
       "type": "object"
     },
@@ -87,8 +87,8 @@
           "description": "Which agent it is (`explore`, `task`, ...).",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The sub-agent's own session, where its turn runs.",
+        "threadId": {
+          "description": "The sub-agent's own thread, where its turn runs.",
           "type": [
             "string",
             "null"
@@ -110,7 +110,7 @@
         },
         {
           "const": "acceptForSession",
-          "description": "Run it, and the same command or file again this session; only when\nthe request says `allowForSession`.",
+          "description": "Run it, and the same command or file again this thread; only when\nthe request says `allowForSession`.",
           "type": "string"
         },
         {
@@ -174,7 +174,7 @@
       ]
     },
     "ApprovalPolicy": {
-      "description": "Who answers a session's approvals, questions and loop-cap decisions.\nCodex's `approvalPolicy` names the same choice, spelled as Codex's\n`AskForApproval` (`on-request`).",
+      "description": "Who answers a thread's approvals, questions and loop-cap decisions.\nCodex's `approvalPolicy` names the same choice, spelled as Codex's\n`AskForApproval` (`on-request`).",
       "oneOf": [
         {
           "const": "on-request",
@@ -201,23 +201,23 @@
         },
         "mode": {
           "$ref": "#/$defs/TrustMode",
-          "description": "The mode its next tool call runs in: its own trust (its declared\ntrust, clamped to the mode it was started or continued in), or the\nsession's mode when that is stricter. A session switched to Plan\nshows its agents in Plan; switched back, each returns to its own."
+          "description": "The mode its next tool call runs in: its own trust (its declared\ntrust, clamped to the mode it was started or continued in), or the\nthread's mode when that is stricter. A thread switched to Plan\nshows its agents in Plan; switched back, each returns to its own."
         },
         "prompt": {
           "description": "The task it was last given.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "Its own session, where its runs are turns; absent until its first\nrun has one.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "startedAt": {
           "description": "When its latest run started, in Unix milliseconds.",
           "format": "int64",
           "type": "integer"
+        },
+        "threadId": {
+          "description": "Its own thread, where its runs are turns; absent until its first\nrun has one.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "waitingForApproval": {
           "description": "Whether it waits for the person to approve one of its calls.",
@@ -234,7 +234,7 @@
       "type": "object"
     },
     "BackgroundAgentEndedNotification": {
-      "description": "`session/backgroundTerminals/agentEnded`: a background agent's run ended,\nsent as it ends, before the `changed` that drops it from the list, as\nClaude Code's `task_notification` (completed, failed or stopped) comes\nbefore its `background_tasks_changed`. The model is told of a finish at\nits next step, or in a turn Koda starts for it; a stopped agent isn't\ntold. Not `exited`, which says the model is being told of a process and\nnames the turn telling it. Codex's nearest is a `subAgentActivity` item\nin the parent thread.",
+      "description": "`thread/backgroundTerminals/agentEnded`: a background agent's run ended,\nsent as it ends, before the `changed` that drops it from the list, as\nClaude Code's `task_notification` (completed, failed or stopped) comes\nbefore its `background_tasks_changed`. The model is told of a finish at\nits next step, or in a turn Koda starts for it; a stopped agent isn't\ntold. Not `exited`, which says the model is being told of a process and\nnames the turn telling it. Codex's nearest is a `subAgentActivity` item\nin the parent thread.",
       "properties": {
         "agentId": {
           "description": "Its id, as `list` gave it.",
@@ -244,24 +244,24 @@
           "description": "Which agent it is (`explore`, `task`, ...).",
           "type": "string"
         },
-        "agentSessionId": {
-          "description": "Its own session, where the run's turn is; absent if it ended before\nit had one.",
+        "agentThreadId": {
+          "description": "Its own thread, where the run's turn is; absent if it ended before\nit had one.",
           "type": [
             "string",
             "null"
           ]
         },
-        "sessionId": {
-          "description": "The session that started it.",
-          "type": "string"
-        },
         "status": {
           "$ref": "#/$defs/BackgroundAgentStatus",
           "description": "How it ended."
+        },
+        "threadId": {
+          "description": "The thread that started it.",
+          "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "agentId",
         "agentName",
         "status"
@@ -358,7 +358,7 @@
       "type": "object"
     },
     "BackgroundTerminalsChangedNotification": {
-      "description": "`session/backgroundTerminals/changed`: what `list` would answer now, sent\nwhenever that changes: a process or agent starts or ends, an agent's\nsession, mode or wait for an approval changes, or `waiting` flips. A\nburst of changes sends one. Also sent to a client right after it joins\nan open session, so it learns what runs without waiting for the next\nchange. The whole set each time, to replace what the client had, as\nClaude Code's `background_tasks_changed` does; Codex has no\nnotification for its background terminals.",
+      "description": "`thread/backgroundTerminals/changed`: what `list` would answer now, sent\nwhenever that changes: a process or agent starts or ends, an agent's\nthread, mode or wait for an approval changes, or `waiting` flips. A\nburst of changes sends one. Also sent to a client right after it joins\nan open thread, so it learns what runs without waiting for the next\nchange. The whole set each time, to replace what the client had, as\nClaude Code's `background_tasks_changed` does; Codex has no\nnotification for its background terminals.",
       "properties": {
         "agents": {
           "description": "The model's background agents still running, oldest first. Koda's\nown; Claude Code lists its background agents beside its background\ncommands. `terminate` stops one by its `agentId`, and `clean` stops\nthem with the processes.",
@@ -374,38 +374,38 @@
           },
           "type": "array"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "waiting": {
           "default": false,
-          "description": "Whether the session will start a turn by itself for the model's\nbackground commands: one is still running, or has ended and the\nmodel hasn't been told yet. A sub-agent's commands don't count, nor\ndo processes an ordinary command left running.\nKoda's own; `koda exec` waits while it's true, as `claude -p` waits\nfor background work.",
+          "description": "Whether the thread will start a turn by itself for the model's\nbackground commands: one is still running, or has ended and the\nmodel hasn't been told yet. A sub-agent's commands don't count, nor\ndo processes an ordinary command left running.\nKoda's own; `koda exec` waits while it's true, as `claude -p` waits\nfor background work.",
           "type": "boolean"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "data"
       ],
       "type": "object"
     },
     "BackgroundTerminalsCleanParams": {
       "additionalProperties": false,
-      "description": "`session/backgroundTerminals/clean`: stop them all.",
+      "description": "`thread/backgroundTerminals/clean`: stop them all.",
       "properties": {
-        "sessionId": {
-          "description": "An open session.",
+        "threadId": {
+          "description": "An open thread.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId"
+        "threadId"
       ],
       "type": "object"
     },
     "BackgroundTerminalsCleanResponse": {
-      "description": "The answer to `session/backgroundTerminals/clean`.",
+      "description": "The answer to `thread/backgroundTerminals/clean`.",
       "properties": {
         "terminated": {
           "description": "How many were running and are now being stopped. Koda's own; Codex\nanswers with nothing.",
@@ -420,7 +420,7 @@
       "type": "object"
     },
     "BackgroundTerminalsExitedNotification": {
-      "description": "`session/backgroundTerminals/exited`: background processes the model\nstarted have exited by themselves, and the model is being told, as\nClaude Code tells Claude when a background task finishes. Its\n`turnId` is the turn that tells it: a running one, or one Koda starts\nfor it when the session is idle. A process a client or Koda stopped\nisn't reported.",
+      "description": "`thread/backgroundTerminals/exited`: background processes the model\nstarted have exited by themselves, and the model is being told, as\nClaude Code tells Claude when a background task finishes. Its\n`turnId` is the turn that tells it: a running one, or one Koda starts\nfor it when the thread is idle. A process a client or Koda stopped\nisn't reported.",
       "properties": {
         "data": {
           "description": "The processes.",
@@ -429,8 +429,8 @@
           },
           "type": "array"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -439,7 +439,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "data"
       ],
@@ -447,20 +447,20 @@
     },
     "BackgroundTerminalsListParams": {
       "additionalProperties": false,
-      "description": "`session/backgroundTerminals/list`.",
+      "description": "`thread/backgroundTerminals/list`.",
       "properties": {
-        "sessionId": {
-          "description": "An open session.",
+        "threadId": {
+          "description": "An open thread.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId"
+        "threadId"
       ],
       "type": "object"
     },
     "BackgroundTerminalsListResponse": {
-      "description": "The answer to `session/backgroundTerminals/list`: the running ones,\noldest first.",
+      "description": "The answer to `thread/backgroundTerminals/list`: the running ones,\noldest first.",
       "properties": {
         "agents": {
           "description": "The model's background agents still running, oldest first. Koda's\nown; Claude Code lists its background agents beside its background\ncommands. `terminate` stops one by its `agentId`, and `clean` stops\nthem with the processes.",
@@ -478,7 +478,7 @@
         },
         "waiting": {
           "default": false,
-          "description": "Whether the session will start a turn by itself for the model's\nbackground commands: one is still running, or has ended and the\nmodel hasn't been told yet. A sub-agent's commands don't count, nor\ndo processes an ordinary command left running.\nKoda's own; `koda exec` waits while it's true, as `claude -p` waits\nfor background work.",
+          "description": "Whether the thread will start a turn by itself for the model's\nbackground commands: one is still running, or has ended and the\nmodel hasn't been told yet. A sub-agent's commands don't count, nor\ndo processes an ordinary command left running.\nKoda's own; `koda exec` waits while it's true, as `claude -p` waits\nfor background work.",
           "type": "boolean"
         }
       },
@@ -489,25 +489,25 @@
     },
     "BackgroundTerminalsReadParams": {
       "additionalProperties": false,
-      "description": "`session/backgroundTerminals/read`: the end of what one printed. Reading\ntakes nothing from the model, which reads its output with `WriteStdin`.\nKoda's own: Claude Code's clients open a background command's output;\nCodex's have no way to ask for it.",
+      "description": "`thread/backgroundTerminals/read`: the end of what one printed. Reading\ntakes nothing from the model, which reads its output with `WriteStdin`.\nKoda's own: Claude Code's clients open a background command's output;\nCodex's have no way to ask for it.",
       "properties": {
         "processId": {
-          "description": "The `processId` the list gave it. One that has exited can still be\nread while the session stays open.",
+          "description": "The `processId` the list gave it. One that has exited can still be\nread while the thread stays open.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "An open session.",
+        "threadId": {
+          "description": "An open thread.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "processId"
       ],
       "type": "object"
     },
     "BackgroundTerminalsReadResponse": {
-      "description": "The answer to `session/backgroundTerminals/read`.",
+      "description": "The answer to `thread/backgroundTerminals/read`.",
       "properties": {
         "output": {
           "description": "The end of its output, stdout and stderr as they came (a monitor's\nstderr after its stdout), as plain text; empty when it printed nothing. Absent when Koda kept none: an ordinary\ncommand left the process running.",
@@ -528,25 +528,25 @@
     },
     "BackgroundTerminalsTerminateParams": {
       "additionalProperties": false,
-      "description": "`session/backgroundTerminals/terminate`: stop one, and whatever it\nstarted.",
+      "description": "`thread/backgroundTerminals/terminate`: stop one, and whatever it\nstarted.",
       "properties": {
         "processId": {
           "description": "From the list: a process's `processId`, or an agent's `agentId`.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "An open session.",
+        "threadId": {
+          "description": "An open thread.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "processId"
       ],
       "type": "object"
     },
     "BackgroundTerminalsTerminateResponse": {
-      "description": "The answer to `session/backgroundTerminals/terminate`.",
+      "description": "The answer to `thread/backgroundTerminals/terminate`.",
       "properties": {
         "terminated": {
           "description": "Whether it was running and is now being stopped.",
@@ -752,7 +752,7 @@
       "type": "string"
     },
     "CommandExecParams": {
-      "description": "`command/exec`: run a command outside any session, answered when it\nexits. It runs in Koda's sandbox for `cwd`, as an Auto session's commands\ndo but with no network, unless `sandboxPolicy` says otherwise. It belongs\nto this connection, and stops when that closes. Only the shared server\n(`koda serve` on a socket) takes it.",
+      "description": "`command/exec`: run a command outside any thread, answered when it\nexits. It runs in Koda's sandbox for `cwd`, as an Auto thread's commands\ndo but with no network, unless `sandboxPolicy` says otherwise. It belongs\nto this connection, and stops when that closes. Only the shared server\n(`koda serve` on a socket) takes it.",
       "properties": {
         "command": {
           "description": "The program and its arguments. An empty list is refused.",
@@ -1059,7 +1059,7 @@
         },
         {
           "const": "manual",
-          "description": "The client asked for it with `session/compact/start`.",
+          "description": "The client asked for it with `thread/compact/start`.",
           "type": "string"
         },
         {
@@ -1181,7 +1181,7 @@
           "description": "`-c key=value` on the command line that started the host, for this\nrun only.",
           "properties": {
             "type": {
-              "const": "sessionFlags",
+              "const": "threadFlags",
               "type": "string"
             }
           },
@@ -1204,7 +1204,7 @@
       "type": "object"
     },
     "ConfigReadResponse": {
-      "description": "The answer to `config/read`: the settings, where each came from, and,\nwhen asked, the layers. A key nothing sets is absent, and a new session\nthen uses the host's own.",
+      "description": "The answer to `config/read`: the settings, where each came from, and,\nwhen asked, the layers. A key nothing sets is absent, and a new thread\nthen uses the host's own.",
       "properties": {
         "config": {
           "$ref": "#/$defs/KodaConfigValues",
@@ -1301,7 +1301,7 @@
       "type": "object"
     },
     "ContextBreakdown": {
-      "description": "What fills a context window. Idle, it is the request the session's next\nturn would send; during a turn, the one its latest model call sent, plus\nwhat that call's reply added since.",
+      "description": "What fills a context window. Idle, it is the request the thread's next\nturn would send; during a turn, the one its latest model call sent, plus\nwhat that call's reply added since.",
       "properties": {
         "categories": {
           "$ref": "#/$defs/ContextCategories",
@@ -1314,7 +1314,7 @@
           "type": "integer"
         },
         "lastCallInputTokens": {
-          "description": "The input tokens the provider counted on the session's latest model\ncall whose request was measured, if there is one: what the\nestimates are scaled to.",
+          "description": "The input tokens the provider counted on the thread's latest model\ncall whose request was measured, if there is one: what the\nestimates are scaled to.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1398,7 +1398,7 @@
           "type": "integer"
         },
         "sinceLastUpdate": {
-          "description": "What the session's model calls replied after the rest was measured,\nas the provider counted it. Zero when the session is idle, whose\nrequest is measured afresh.",
+          "description": "What the thread's model calls replied after the rest was measured,\nas the provider counted it. Zero when the thread is idle, whose\nrequest is measured afresh.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -1479,8 +1479,8 @@
           ],
           "description": "The retry, when there is one."
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -1496,7 +1496,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "error",
         "willRetry"
       ],
@@ -1582,10 +1582,6 @@
           "description": "The last reply.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
         "subAgentToolCalls": {
           "additionalProperties": {
             "format": "uint64",
@@ -1598,6 +1594,10 @@
         "success": {
           "description": "Whether the run succeeded. An interrupted turn is not a failure.",
           "type": "boolean"
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
         },
         "toolCalls": {
           "additionalProperties": {
@@ -1621,18 +1621,18 @@
         },
         "usage": {
           "$ref": "#/$defs/Usage",
-          "description": "Everything stored for the session, sub-agents and the earlier turns\nof a resumed session included."
+          "description": "Everything stored for the thread, sub-agents and the earlier turns\nof a resumed thread included."
         },
         "usageByAgent": {
           "additionalProperties": {
             "$ref": "#/$defs/Usage"
           },
-          "description": "`usage` by agent. The session's own calls are under `main`.",
+          "description": "`usage` by agent. The thread's own calls are under `main`.",
           "type": "object"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "success",
         "modelProvider",
         "model",
@@ -1654,7 +1654,7 @@
           "type": "string"
         },
         "includeLogs": {
-          "description": "Whether the ZIP holds the logs and session history, which can quote\nprompts, commands and tool output. Without it, only the report.",
+          "description": "Whether the ZIP holds the logs and thread history, which can quote\nprompts, commands and tool output. Without it, only the report.",
           "type": "boolean"
         },
         "reason": {
@@ -1668,8 +1668,8 @@
           "description": "Where to write the ZIP on the host: an absolute path that doesn't\nexist yet, as Codex requires.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session it's about, if any.",
+        "threadId": {
+          "description": "The thread it's about, if any.",
           "type": [
             "string",
             "null"
@@ -1689,8 +1689,8 @@
           "description": "Where the ZIP was written.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session it's about, if any.",
+        "threadId": {
+          "description": "The thread it's about, if any.",
           "type": [
             "string",
             "null"
@@ -2092,7 +2092,7 @@
       "type": "object"
     },
     "GitInfo": {
-      "description": "A session's repository, as Codex's `GitInfo`.",
+      "description": "A thread's repository, as Codex's `GitInfo`.",
       "properties": {
         "branch": {
           "description": "The branch checked out; absent when `HEAD` is detached, as in the\nworktrees Koda makes.",
@@ -2119,7 +2119,7 @@
       "type": "object"
     },
     "Goal": {
-      "description": "A session's goal.",
+      "description": "A thread's goal.",
       "properties": {
         "createdAt": {
           "description": "When it was set, in Unix seconds.",
@@ -2130,13 +2130,13 @@
           "description": "What to achieve.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session it belongs to.",
-          "type": "string"
-        },
         "status": {
           "$ref": "#/$defs/GoalStatus",
           "description": "Where it stands."
+        },
+        "threadId": {
+          "description": "The thread it belongs to.",
+          "type": "string"
         },
         "timeUsedSeconds": {
           "description": "Time its turns have taken, in seconds.",
@@ -2163,7 +2163,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "objective",
         "status",
         "tokensUsed",
@@ -2208,7 +2208,7 @@
       "oneOf": [
         {
           "const": "met",
-          "description": "The goal holds; `session/goal/updated` follows with it complete.",
+          "description": "The goal holds; `thread/goal/updated` follows with it complete.",
           "type": "string"
         },
         {
@@ -2218,7 +2218,7 @@
         },
         {
           "const": "impossible",
-          "description": "It can never be satisfied; `session/goal/updated` follows with it\nblocked.",
+          "description": "It can never be satisfied; `thread/goal/updated` follows with it\nblocked.",
           "type": "string"
         }
       ]
@@ -2516,8 +2516,8 @@
               },
               "type": "array"
             },
-            "receiverSessionIds": {
-              "description": "The sessions of the sub-agents the call ran, as Codex's\n`collabAgentToolCall` item's `receiverThreadIds`: an\n`InvokeAgent` call's, set once it completes. While it runs, the\nsub-agent's turn in its session has the call's id.",
+            "receiverThreadIds": {
+              "description": "The threads of the sub-agents the call ran, as Codex's\n`collabAgentToolCall` item's `receiverThreadIds`: an\n`InvokeAgent` call's, set once it completes. While it runs, the\nsub-agent's turn in its thread has the call's id. The alias is\nwhat items were stored with before 0.10.0.",
               "items": {
                 "type": "string"
               },
@@ -2672,8 +2672,8 @@
           "$ref": "#/$defs/Item",
           "description": "The item, complete."
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -2682,7 +2682,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "item",
         "completedAtMs"
@@ -2696,14 +2696,14 @@
           "$ref": "#/$defs/Item",
           "description": "The item as it starts."
         },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
         "startedAtMs": {
           "description": "When it started, in Unix milliseconds. Codex's `startedAtMs`.",
           "format": "int64",
           "type": "integer"
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
         },
         "turnId": {
           "description": "The turn.",
@@ -2711,7 +2711,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "item",
         "startedAtMs"
@@ -2726,7 +2726,7 @@
       "description": "Koda's settings.",
       "properties": {
         "agent": {
-          "description": "The agent new sessions run: a built-in, or one from an agent file.",
+          "description": "The agent new threads run: a built-in, or one from an agent file.",
           "type": [
             "string",
             "null"
@@ -2740,7 +2740,7 @@
           ]
         },
         "developer_instructions": {
-          "description": "Instructions added to every session's system prompt, as Codex's\n`developer_instructions`. A side conversation's client adds Codex's\nside instructions after these (`side::side_developer_instructions`).",
+          "description": "Instructions added to every thread's system prompt, as Codex's\n`developer_instructions`. A side conversation's client adds Codex's\nside instructions after these (`side::side_developer_instructions`).",
           "type": [
             "string",
             "null"
@@ -2764,7 +2764,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/McpServerConfigValue"
           },
-          "description": "The MCP servers every new session starts, by name.",
+          "description": "The MCP servers every new thread starts, by name.",
           "type": "object"
         },
         "mode": {
@@ -2776,10 +2776,10 @@
               "type": "null"
             }
           ],
-          "description": "The mode a new session starts in."
+          "description": "The mode a new thread starts in."
         },
         "model": {
-          "description": "The model a new session starts with: an alias such as `claude-opus`,\nwhich follows its line, or an id.",
+          "description": "The model a new thread starts with: an alias such as `claude-opus`,\nwhich follows its line, or an id.",
           "type": [
             "string",
             "null"
@@ -2847,7 +2847,7 @@
           "type": "object"
         },
         "model_reasoning_effort": {
-          "description": "The reasoning effort a new session asks for.",
+          "description": "The reasoning effort a new thread asks for.",
           "type": [
             "string",
             "null"
@@ -2871,21 +2871,21 @@
           ]
         },
         "notes_vault": {
-          "description": "The user's notes vault, as the file has it (`~/notes` or an\nabsolute path): sessions are told to search it, and writing there\nasks first, with \"this session\" covering the whole vault.",
+          "description": "The user's notes vault, as the file has it (`~/notes` or an\nabsolute path): threads are told to search it, and writing there\nasks first, with \"this thread\" covering the whole vault.",
           "type": [
             "string",
             "null"
           ]
         },
         "prompt_suggestions": {
-          "description": "Whether a user's turn ends with a suggested next prompt\n(`session/promptSuggestion`), as Claude Code's prompt suggestions;\non when unset.",
+          "description": "Whether a user's turn ends with a suggested next prompt\n(`thread/promptSuggestion`), as Claude Code's prompt suggestions;\non when unset.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "review_model": {
-          "description": "The model `/review` runs on, as Codex's `review_model`; the\nsession's own when unset.",
+          "description": "The model `/review` runs on, as Codex's `review_model`; the\nthread's own when unset.",
           "type": [
             "string",
             "null"
@@ -2913,8 +2913,8 @@
             "null"
           ]
         },
-        "sessionId": {
-          "description": "The session whose servers to list. Without one, the configured servers,\nnone of them started.",
+        "threadId": {
+          "description": "The thread whose servers to list. Without one, the configured servers,\nnone of them started.",
           "type": [
             "string",
             "null"
@@ -2975,8 +2975,8 @@
           },
           "type": "array"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -2985,7 +2985,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "cap",
         "recentTools"
@@ -3168,7 +3168,7 @@
           ]
         },
         "required": {
-          "description": "A session doesn't start without it: `session/start` fails when it\nfails to start.",
+          "description": "A thread doesn't start without it: `thread/start` fails when it\nfails to start.",
           "type": "boolean"
         },
         "scopes": {
@@ -3223,7 +3223,7 @@
       "oneOf": [
         {
           "const": "notStarted",
-          "description": "Not started: stored, but no session has it.",
+          "description": "Not started: stored, but no thread has it.",
           "type": "string"
         },
         {
@@ -3277,8 +3277,8 @@
           "description": "The server asking.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "url": {
@@ -3290,7 +3290,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "serverName",
         "message"
       ],
@@ -3369,7 +3369,7 @@
     },
     "McpServerOauthLoginParams": {
       "additionalProperties": false,
-      "description": "`mcpServer/oauth/login`: sign in to a configured streamable HTTP server\nwith OAuth, as Codex's. The answer gives the page to open; the host waits\nfor the browser's redirect, stores the tokens and sends\n`mcpServer/oauthLogin/completed`. Open sessions then reconnect to their\nservers.",
+      "description": "`mcpServer/oauth/login`: sign in to a configured streamable HTTP server\nwith OAuth, as Codex's. The answer gives the page to open; the host waits\nfor the browser's redirect, stores the tokens and sends\n`mcpServer/oauthLogin/completed`. Open threads then reconnect to their\nservers.",
       "properties": {
         "name": {
           "description": "The server's name in the config.",
@@ -3433,7 +3433,7 @@
     },
     "McpServerRefreshParams": {
       "additionalProperties": false,
-      "description": "`config/mcpServer/reload`: every open session takes the configured servers\nagain, starting new ones, stopping removed ones and restarting changed\nor failed ones, before its next turn. Answered once the idle sessions\nhave taken them, so a `mcpServerStatus/list` that follows shows the\nchange; new servers are then still starting.",
+      "description": "`config/mcpServer/reload`: every open thread takes the configured servers\nagain, starting new ones, stopping removed ones and restarting changed\nor failed ones, before its next turn. Answered once the idle threads\nhave taken them, so a `mcpServerStatus/list` that follows shows the\nchange; new servers are then still starting.",
       "type": "object"
     },
     "McpServerRefreshResponse": {
@@ -3466,7 +3466,7 @@
       ]
     },
     "McpServerStatus": {
-      "description": "One server as a session has it.",
+      "description": "One server as a thread has it.",
       "properties": {
         "authStatus": {
           "anyOf": [
@@ -3477,7 +3477,7 @@
               "type": "null"
             }
           ],
-          "description": "How Koda authenticates to it, as Codex's `authStatus`. Given in the\nconfigured listing (no `sessionId`)."
+          "description": "How Koda authenticates to it, as Codex's `authStatus`. Given in the\nconfigured listing (no `threadId`)."
         },
         "name": {
           "description": "The server's name.",
@@ -3518,7 +3518,7 @@
       "type": "object"
     },
     "McpServerStatusUpdatedNotification": {
-      "description": "`mcpServer/startupStatus/updated`: a session's server started, failed\nor was stopped while starting.",
+      "description": "`mcpServer/startupStatus/updated`: a thread's server started, failed\nor was stopped while starting.",
       "properties": {
         "error": {
           "description": "Why it failed.",
@@ -3531,17 +3531,17 @@
           "description": "The server.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
         "status": {
           "$ref": "#/$defs/McpServerStartupState",
           "description": "Where its startup stands."
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "name",
         "status"
       ],
@@ -3652,7 +3652,7 @@
           "type": "string"
         },
         "isDefault": {
-          "description": "The model a new session of this provider gets without one, as\nCodex's `isDefault`.",
+          "description": "The model a new thread of this provider gets without one, as\nCodex's `isDefault`.",
           "type": "boolean"
         },
         "supportedReasoningEfforts": {
@@ -3680,7 +3680,7 @@
           ]
         },
         "modelProvider": {
-          "description": "The provider, by id. Without one, the one `baseUrl` names, as for\n`session/start`, else the host's.",
+          "description": "The provider, by id. Without one, the one `baseUrl` names, as for\n`thread/start`, else the host's.",
           "type": [
             "string",
             "null"
@@ -3746,7 +3746,7 @@
       "description": "One provider's settings: `[model_providers.<id>]`.",
       "properties": {
         "base_url": {
-          "description": "The provider's endpoint, used whenever a session runs on it and\nnames none.",
+          "description": "The provider's endpoint, used whenever a thread runs on it and\nnames none.",
           "type": [
             "string",
             "null"
@@ -3798,7 +3798,7 @@
           "type": "array"
         },
         "defaultProviderId": {
-          "description": "The host's provider, which a new session uses by default.",
+          "description": "The host's provider, which a new thread uses by default.",
           "type": "string"
         }
       },
@@ -4186,18 +4186,18 @@
       ]
     },
     "ReviewDelivery": {
-      "description": "Where a review runs, as Codex's `ReviewDelivery`: only on the session\nnamed, as Codex now runs every review.",
+      "description": "Where a review runs, as Codex's `ReviewDelivery`: only on the thread\nnamed, as Codex now runs every review.",
       "oneOf": [
         {
           "const": "inline",
-          "description": "On the session named, as one of its turns.",
+          "description": "On the thread named, as one of its turns.",
           "type": "string"
         }
       ]
     },
     "ReviewStartParams": {
       "additionalProperties": false,
-      "description": "`review/start`: have a reviewer look at the session's changes, as a turn\nof the session. The reviewer runs on `review_model` (else the session's\nmodel) in Plan, without the session's conversation, and asks nothing. The\nturn opens with an `enteredReviewMode` item and ends with an\n`exitedReviewMode` item and an `agentMessage`, which both hold the findings;\nthe session's history keeps them, so a next turn can ask to fix one. It can\nbe interrupted, not steered. Refused while a turn runs.",
+      "description": "`review/start`: have a reviewer look at the thread's changes, as a turn\nof the thread. The reviewer runs on `review_model` (else the thread's\nmodel) in Plan, without the thread's conversation, and asks nothing. The\nturn opens with an `enteredReviewMode` item and ends with an\n`exitedReviewMode` item and an `agentMessage`, which both hold the findings;\nthe thread's history keeps them, so a next turn can ask to fix one. It can\nbe interrupted, not steered. Refused while a turn runs.",
       "properties": {
         "delivery": {
           "anyOf": [
@@ -4208,19 +4208,19 @@
               "type": "null"
             }
           ],
-          "description": "Reviews run inline on the session named. Omit it or pass `inline`."
-        },
-        "sessionId": {
-          "description": "The session the review runs in.",
-          "type": "string"
+          "description": "Reviews run inline on the thread named. Omit it or pass `inline`."
         },
         "target": {
           "$ref": "#/$defs/ReviewTarget",
           "description": "What to review."
+        },
+        "threadId": {
+          "description": "The thread the review runs in.",
+          "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "target"
       ],
       "type": "object"
@@ -4228,8 +4228,8 @@
     "ReviewStartResponse": {
       "description": "The answer to `review/start`.",
       "properties": {
-        "reviewSessionId": {
-          "description": "The session the review runs in: the one `review/start` named.",
+        "reviewThreadId": {
+          "description": "The thread the review runs in: the one `review/start` named.",
           "type": "string"
         },
         "turn": {
@@ -4239,7 +4239,7 @@
       },
       "required": [
         "turn",
-        "reviewSessionId"
+        "reviewThreadId"
       ],
       "type": "object"
     },
@@ -4400,7 +4400,7 @@
       "properties": {
         "afterTurns": {
           "default": false,
-          "description": "With `forUpdate`: when sessions are working, let their turns finish\nand their background agents and commands run for up to the server's\ngrace (`shutdown_grace_secs` in its config file, a minute by\ndefault), and stop after that, refusing new turns meanwhile, as\nCodex's app-server drains within its grace. Without it and without\n`ifIdle`, running turns are stopped and end interrupted, and\nbackground work stops.",
+          "description": "With `forUpdate`: when threads are working, let their turns finish\nand their background agents and commands run for up to the server's\ngrace (`shutdown_grace_secs` in its config file, a minute by\ndefault), and stop after that, refusing new turns meanwhile, as\nCodex's app-server drains within its grace. Without it and without\n`ifIdle`, running turns are stopped and end interrupted, and\nbackground work stops.",
           "type": "boolean"
         },
         "forUpdate": {
@@ -4412,7 +4412,7 @@
         },
         "ifIdle": {
           "default": false,
-          "description": "Stop only if nothing would be lost. Without `forUpdate`: no session\nwith a client, a running turn, a waiting request or background work,\nand no other client. With it: no running turn, no waiting request\nand no background agent or command running.",
+          "description": "Stop only if nothing would be lost. Without `forUpdate`: no thread\nwith a client, a running turn, a waiting request or background work,\nand no other client. With it: no running turn, no waiting request\nand no background agent or command running.",
           "type": "boolean"
         }
       },
@@ -4441,7 +4441,7 @@
           "type": "boolean"
         },
         "working": {
-          "description": "Sessions with a turn running, a request waiting or background\nagents or commands running, when asked with `forUpdate`: what a\nclient asks its user about.",
+          "description": "Threads with a turn running, a request waiting or background\nagents or commands running, when asked with `forUpdate`: what a\nclient asks its user about.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -4453,14 +4453,14 @@
       "type": "object"
     },
     "ServeUpdatingNotification": {
-      "description": "`serve/updating`: the server is stopping to make way for a newer Koda,\nnow or once `working` sessions finish their work, which it waits for\nrefusing new turns. Sent to every client. A client of the server's\nversion can't go on with the newer one: it tells its user to start it\nagain rather than reconnecting. Koda's own; Codex's clients learn of a\nrestart from the error a draining server answers new turns with.",
+      "description": "`serve/updating`: the server is stopping to make way for a newer Koda,\nnow or once `working` threads finish their work, which it waits for\nrefusing new turns. Sent to every client. A client of the server's\nversion can't go on with the newer one: it tells its user to start it\nagain rather than reconnecting. Koda's own; Codex's clients learn of a\nrestart from the error a draining server answers new turns with.",
       "properties": {
         "version": {
           "description": "The version that replaces it.",
           "type": "string"
         },
         "working": {
-          "description": "Sessions whose work it waits for; 0 when it stops at once.",
+          "description": "Threads whose work it waits for; 0 when it stops at once.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -4497,1668 +4497,16 @@
           "$ref": "#/$defs/RequestId",
           "description": "The request."
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "requestId"
       ],
       "type": "object"
-    },
-    "Session": {
-      "description": "A session: one stored conversation. Codex's `Thread`. What it's running\nwith (`model` through `instruction_sources`) is there only while it is\nopen, as from `session/start`; `session/list` gives stored sessions\nwithout it.",
-      "properties": {
-        "agentRole": {
-          "description": "Which agent a sub-agent's session runs (`explore`, `task`, ...), as\nCodex's `agentRole`. Absent for any other session.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "contextWindow": {
-          "description": "The context window in tokens.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "createdAt": {
-          "description": "When it was created, in Unix seconds.",
-          "format": "int64",
-          "type": "integer"
-        },
-        "cwd": {
-          "description": "The project it works in; absent for sessions too old to record it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "ephemeral": {
-          "description": "A side conversation or a review, started with `ephemeral`: its\nclient deletes it, and `session/list` leaves it out.",
-          "type": "boolean"
-        },
-        "forkedFromId": {
-          "description": "The session it was forked from, as Codex's `forkedFromId`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "gitInfo": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GitInfo"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Where its folder's repository stood when it opened: the commit, the\nbranch and `origin`. Codex's `Thread.gitInfo`, which Codex takes when\na thread starts and stores; Koda reads it again each time the\nsession opens (`session/start`, `session/resume`, `session/fork`), so\na resumed session shows the branch it is on now. Absent outside a\nrepository and for a session that isn't open."
-        },
-        "id": {
-          "description": "The session's id, for resuming it.",
-          "type": "string"
-        },
-        "instructionSources": {
-          "description": "The instruction files (`AGENTS.md` and the like) its prompt carries,\nin that order: the global one, then the project's from the git root\ndown. Codex's `instructionSources`, as of the session's opening.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TrustMode"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "What Koda may do without asking: the mode an open session runs in,\nand for a listed one the mode it last ran in, which resuming it\nkeeps."
-        },
-        "model": {
-          "description": "The model id, such as `claude-sonnet-5-5`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "modelProvider": {
-          "description": "The provider, such as `lm-studio` or `anthropic`. Codex's\n`modelProvider`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "name": {
-          "description": "Its title, set from the first prompt.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "originator": {
-          "description": "The client that started it, by the name it gave in `initialize`, as\nCodex's `originator`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "parentSessionId": {
-          "description": "The session whose sub-agent it is, as Codex's `parentThreadId`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "preview": {
-          "default": "",
-          "description": "The first user message; empty before there is one.",
-          "type": "string"
-        },
-        "settings": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionSettings"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "What an open session's turns run with: the model and the alias it\nwas chosen by, the provider and its endpoint, the reasoning effort\nand the mode, as Codex's `thread/start` answers with them.\n`session/settings/updated` follows each change."
-        },
-        "source": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionSourceKind"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How it came to be, as Codex's `Thread.source`: started in the\nterminal UI, by `koda exec`, by another client of the server, or by a\nsession for a sub-agent. Absent for a session from before this was\nrecorded."
-        },
-        "status": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "What it is doing now, as Codex's `Thread.status`;\n`session/status/changed` follows each change."
-        },
-        "tools": {
-          "description": "The tools the model is offered.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "turns": {
-          "description": "Its turns, oldest first, each with its items. Filled only by\n`session/resume` and by `session/read` with\n`includeTurns`, as Codex's `Thread.turns` is.\n\nEach turn is the one the client saw: its id, status, usage and\nitems. A running one is `inProgress`, with the items it has so far. A\nsub-agent's steps are turns of its own session, not items here. A turn\nthat never ended, Koda having stopped mid-way, reads as interrupted.\n\nSessions from before Koda stored turns (0.6.4 and earlier) are\nrebuilt from the messages the model read, which keep less: a turn's id\nis its first message's, an interrupted turn followed by a new prompt\nreads as one turn, a tool call's status is read from its output, its\n`detail` and `changes` are missing, a sub-agent's tool calls and\ncompactions aren't listed, and turns have no usage or duration.",
-          "items": {
-            "$ref": "#/$defs/Turn"
-          },
-          "type": "array"
-        },
-        "updatedAt": {
-          "description": "When its last message was stored, in Unix seconds.",
-          "format": "int64",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "id",
-        "createdAt",
-        "updatedAt"
-      ],
-      "type": "object"
-    },
-    "SessionActiveFlag": {
-      "description": "What an active session is waiting on. Codex's `ThreadActiveFlag`.",
-      "oneOf": [
-        {
-          "const": "waitingOnApproval",
-          "description": "A yes or no: a tool call's approval, the loop cap, or an MCP\nserver's request.",
-          "type": "string"
-        },
-        {
-          "const": "waitingOnUserInput",
-          "description": "An answer to the model's question.",
-          "type": "string"
-        }
-      ]
-    },
-    "SessionArchiveParams": {
-      "additionalProperties": false,
-      "description": "`session/archive`: put a stored session away, as Codex's\n`thread/archive` does. It stays stored and readable (`session/read`,\n`session/fork`), but `session/list` leaves it out unless asked for\narchived ones, and `session/resume` refuses it until\n`session/unarchive`. An open one is closed first, its running turn\nstopped and its unanswered requests withdrawn. The sessions of the\nsub-agents it ran are archived with it. `session/archived` follows, one\nfor each session archived, to every client. A worktree Koda made for it is\nremoved, unless another session still works there.",
-      "properties": {
-        "discardWorktreeChanges": {
-          "description": "Remove the session's own worktree even though it has uncommitted\nchanges or commits on no branch, discarding them, as Claude Code's\ndesktop app's \"Archive anyway\" does. Without it, archiving such a\nsession is refused, the error's data saying so (`{\"worktreeChanges\":\ntrue, \"worktree\": path, \"uncommittedChanges\": bool,\n\"commitsOnNoBranch\": n}`); a worktree with nothing to lose is removed\neither way.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "sessionId": {
-          "description": "The session, by its full id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionArchiveResponse": {
-      "description": "The answer to `session/archive`.",
-      "type": "object"
-    },
-    "SessionArchivedNotification": {
-      "description": "`session/archived`: a session was archived, for every client. Codex's\n`thread/archived`.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionCompactStartParams": {
-      "additionalProperties": false,
-      "description": "`session/compact/start`: compact an open session's history now, as\nCodex's `thread/compact/start`. Answered at once; the compaction runs as\na turn of its own (`turn/started`, a `contextCompaction` item with the\n`manual` trigger, `turn/completed`). A running turn is stopped first and\nends interrupted. The compaction's turn can be interrupted, not steered.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionCompactStartResponse": {
-      "description": "The answer to `session/compact/start`.",
-      "type": "object"
-    },
-    "SessionContextReadParams": {
-      "additionalProperties": false,
-      "description": "`session/context/read`.",
-      "properties": {
-        "sessionId": {
-          "description": "An open session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionContextReadResponse": {
-      "description": "The answer to `session/context/read`.",
-      "properties": {
-        "context": {
-          "$ref": "#/$defs/ContextBreakdown",
-          "description": "The session's context as it stands."
-        }
-      },
-      "required": [
-        "context"
-      ],
-      "type": "object"
-    },
-    "SessionDeleteParams": {
-      "additionalProperties": false,
-      "description": "`session/delete`: delete a stored session. An open one is closed first,\nits running turn stopped, as Codex's `thread/delete` does.",
-      "properties": {
-        "sessionId": {
-          "description": "The session, by its full id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionDeleteResponse": {
-      "description": "The answer to `session/delete`.",
-      "type": "object"
-    },
-    "SessionDeletedNotification": {
-      "description": "`session/deleted`: a session was deleted. Codex's `thread/deleted`.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionForkParams": {
-      "additionalProperties": false,
-      "description": "`session/fork`: a new session with a copy of a stored one's history,\nopened and ready for a turn, as Codex's `thread/fork` does. The copy\nis named \"Fork of\" the source's name and keeps its provider, endpoint,\nmodel and mode unless others are named, as `session/resume` opens a\nsession; the source is left as it was. Whatever the source has stored\nis copied, so a turn still running there is copied as far as it has\ngot.",
-      "properties": {
-        "approvalPolicy": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ApprovalPolicy"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Who answers the fork's requests. Without one, the client does."
-        },
-        "baseUrl": {
-          "description": "The provider's endpoint, as `session/start` takes it with\n`modelProvider`, and as `session/resume` does without.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "config": {
-          "additionalProperties": true,
-          "description": "Config values for the copy only, as `session/start` takes them. A\n`mode` among them is the copy's, instead of the source's.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "cwd": {
-          "description": "The folder the copy works in, as `session/start` takes it; the copy\nbelongs to it. Without one, the source's folder, a worktree included;\nrefused when that folder is gone.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "ephemeral": {
-          "description": "A copy not meant to be kept, such as a side conversation: see\n`session/start`'s `ephemeral`, and Codex's on `thread/fork`.",
-          "type": "boolean"
-        },
-        "model": {
-          "description": "The model: an id or an alias, as `session/start` takes it. Without\none, the source's if `modelProvider` isn't given, or is the source's\nown and comes with a `baseUrl`; else the provider's default.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "modelProvider": {
-          "description": "The provider, by id, as `session/start` takes it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sessionId": {
-          "description": "The session to fork, by its full id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionForkResponse": {
-      "description": "The answer to `session/fork`: the fork, opened, with its turns, as\n`session/resume` returns a resumed session.",
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/Session",
-          "description": "The fork, ready for a turn."
-        }
-      },
-      "required": [
-        "session"
-      ],
-      "type": "object"
-    },
-    "SessionGoalClearParams": {
-      "additionalProperties": false,
-      "description": "`session/goal/clear`: remove an open session's goal. A turn on it that\nis running goes on to its end; no other starts. `session/goal/cleared`\nfollows when there was one.",
-      "properties": {
-        "sessionId": {
-          "description": "An open session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionGoalClearResponse": {
-      "description": "The answer to `session/goal/clear`.",
-      "properties": {
-        "cleared": {
-          "description": "Whether the session had a goal.",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "cleared"
-      ],
-      "type": "object"
-    },
-    "SessionGoalClearedNotification": {
-      "description": "`session/goal/cleared`: a session's goal was removed.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionGoalGetParams": {
-      "additionalProperties": false,
-      "description": "`session/goal/get`: an open session's goal.",
-      "properties": {
-        "sessionId": {
-          "description": "An open session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionGoalGetResponse": {
-      "description": "The answer to `session/goal/get`.",
-      "properties": {
-        "goal": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Goal"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The goal, if the session has one."
-        }
-      },
-      "type": "object"
-    },
-    "SessionGoalHeldNotification": {
-      "description": "`session/goal/held`: Koda stopped starting turns on the goal, which\nstays set, after goal turns in a row that ran no tool, as Claude\nCode stops a goal loop that answers without working. The user's next\nmessage, or `/goal resume`, goes on with it. Koda's own.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "turnId": {
-          "description": "The turn after which it stopped.",
-          "type": "string"
-        },
-        "turns": {
-          "description": "How many goal turns in a row ran no tool.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "sessionId",
-        "turnId",
-        "turns"
-      ],
-      "type": "object"
-    },
-    "SessionGoalJudgedNotification": {
-      "description": "`session/goal/judged`: with `goal_judge = \"evaluator\"` (Claude Code's\nway), the check after a turn on an active goal found it met, not yet\nmet, or impossible. It waits while background work goes on.",
-      "properties": {
-        "reason": {
-          "description": "Why, in a sentence or two, if it said.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "turnId": {
-          "description": "The turn it judged.",
-          "type": "string"
-        },
-        "verdict": {
-          "$ref": "#/$defs/GoalVerdict",
-          "description": "What it found."
-        }
-      },
-      "required": [
-        "sessionId",
-        "turnId",
-        "verdict"
-      ],
-      "type": "object"
-    },
-    "SessionGoalSetParams": {
-      "additionalProperties": false,
-      "description": "`session/goal/set`: set an open session's goal, or change it.\n\nWith an `objective` and no goal, a new goal starts, active unless\n`status` says otherwise. With a goal, the fields given change it: a new\nobjective is told to the model at its next step. Without an objective,\nthe session must have a goal. Setting an active goal on an idle session\nstarts a turn on it. `session/goal/updated` follows.",
-      "properties": {
-        "objective": {
-          "description": "The objective: not empty, at most 4,000 characters.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sessionId": {
-          "description": "An open session.",
-          "type": "string"
-        },
-        "status": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GoalStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The status."
-        },
-        "tokenBudget": {
-          "description": "The token budget: a positive number, or `null` for none. Absent\nkeeps it.",
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionGoalSetResponse": {
-      "description": "The answer to `session/goal/set`.",
-      "properties": {
-        "goal": {
-          "$ref": "#/$defs/Goal",
-          "description": "The goal now."
-        }
-      },
-      "required": [
-        "goal"
-      ],
-      "type": "object"
-    },
-    "SessionGoalUpdatedNotification": {
-      "description": "`session/goal/updated`: a session's goal was set or changed, by a client,\nby the model, or by Koda as it counted a turn's use or stopped the goal.",
-      "properties": {
-        "goal": {
-          "$ref": "#/$defs/Goal",
-          "description": "The goal now."
-        },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "turnId": {
-          "description": "The turn that changed it, if one did.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "sessionId",
-        "goal"
-      ],
-      "type": "object"
-    },
-    "SessionHeldBackAnswerParams": {
-      "additionalProperties": false,
-      "description": "`session/heldBack/answer`: allow a command held back, this once, or leave\nit. Allowed, the working model is told to run it again, in the running turn\nor a new one; that exact command then runs without another check.",
-      "properties": {
-        "allow": {
-          "description": "Whether it may run once.",
-          "type": "boolean"
-        },
-        "itemId": {
-          "description": "The command's item.",
-          "type": "string"
-        },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "itemId",
-        "allow"
-      ],
-      "type": "object"
-    },
-    "SessionHeldBackAnswerResponse": {
-      "description": "The answer to `session/heldBack/answer`.",
-      "type": "object"
-    },
-    "SessionHeldBackNotification": {
-      "description": "`session/heldBack`: the commands held back that the user can still allow,\nwhole, the newest last. Sent when the list changes, and to a client that\njoins. The user's next prompt empties it.",
-      "properties": {
-        "commands": {
-          "description": "The commands.",
-          "items": {
-            "$ref": "#/$defs/HeldBackCommand"
-          },
-          "type": "array"
-        },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "commands"
-      ],
-      "type": "object"
-    },
-    "SessionListCwd": {
-      "anyOf": [
-        {
-          "description": "One folder.",
-          "type": "string"
-        },
-        {
-          "description": "Several.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      ],
-      "description": "`session/list`'s `cwd`: one folder or several. Codex's\n`ThreadListCwdFilter`."
-    },
-    "SessionListParams": {
-      "additionalProperties": false,
-      "description": "`session/list`: stored sessions, newest first. Codex's `thread/list`.\nA session started with `ephemeral` is never listed, and an archived one\nonly with `archived`.",
-      "properties": {
-        "archived": {
-          "description": "Optional archived filter; when set to true, only archived sessions\nare returned. If false or null, only non-archived sessions are\nreturned.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "cursor": {
-          "description": "Where to go on from: an earlier answer's `nextCursor`, as Codex's\n`thread/list` pages. It names the last session of that page, so a\nsession made meanwhile doesn't shift the next; send the same\nfilters and order with it. Without one, the first page.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "cwd": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionListCwd"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Only the sessions of this folder, or of these; without one, every\nfolder's, as Codex's `thread/list` takes `cwd`. `~` is the home\nfolder, a relative path is taken from the host's folder, and `.` and\n`..` are resolved by the path's text, as Codex's does; symlinks are\nnot followed, so list a folder by the `cwd` its sessions report."
-        },
-        "limit": {
-          "description": "How many at most; without one, 50.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "modelProviders": {
-          "description": "Only sessions of these providers, by id; without any, every\nprovider's.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "parentSessionId": {
-          "description": "Only the sub-agent sessions this session started, as Codex's\n`parentThreadId`. They are listed whatever `sourceKinds` says.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "searchTerm": {
-          "description": "Only sessions whose name or preview contains this text, as Codex's\n`thread/list` takes `searchTerm`. ASCII letters match in either\ncase, other letters only as written (Codex's match case exactly).\nSpaces around it are dropped; empty is as without one. What was\nsaid in a session is searched with `session/search`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sortDirection": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SortDirection"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Which way; without one, newest first."
-        },
-        "sortKey": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionSortKey"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "What to order by; without one, when each was created, as Codex's."
-        },
-        "sourceKinds": {
-          "description": "Only sessions that came to be one of these ways. Without any, as in\nCodex's `thread/list`, the ones a person started: `cli`, `appServer`\nand `unknown`.",
-          "items": {
-            "$ref": "#/$defs/SessionSourceKind"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "SessionListResponse": {
-      "description": "The answer to `session/list`.",
-      "properties": {
-        "data": {
-          "description": "The sessions, without what open ones are running with.",
-          "items": {
-            "$ref": "#/$defs/Session"
-          },
-          "type": "array"
-        },
-        "nextCursor": {
-          "description": "Opaque; pass it as `cursor` for the next page. Absent when there are\nno more, as Codex's `nextCursor`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "data"
-      ],
-      "type": "object"
-    },
-    "SessionNameSetParams": {
-      "additionalProperties": false,
-      "description": "`session/name/set`: name a stored session, as Codex's `thread/name/set`\ndoes. The name replaces the title Koda takes from the first prompt, and\na later prompt doesn't replace it. `session/name/updated` follows.",
-      "properties": {
-        "name": {
-          "description": "The new name: not empty, at most 100 characters.",
-          "type": "string"
-        },
-        "sessionId": {
-          "description": "The session, by its full id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "name"
-      ],
-      "type": "object"
-    },
-    "SessionNameSetResponse": {
-      "description": "The answer to `session/name/set`.",
-      "type": "object"
-    },
-    "SessionNameUpdatedNotification": {
-      "description": "`session/name/updated`: a session was named. Codex's\n`thread/name/updated`.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "sessionName": {
-          "description": "Its name now. Codex's `threadName`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "sessionName"
-      ],
-      "type": "object"
-    },
-    "SessionPromptSuggestionNotification": {
-      "description": "`session/promptSuggestion`: what the user may type next, as Claude\nCode's prompt suggestions. Sent after a user's turn ends with a reply,\nin a session a client of the server started (not a side chat or a\nsub-agent's), unless `prompt_suggestions = false`. It comes after\n`turn/completed`, from one short request on the turn's conversation;\na turn that starts before it arrives drops it.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "suggestion": {
-          "description": "The suggested prompt: one line.",
-          "type": "string"
-        },
-        "turnId": {
-          "description": "The turn it follows.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "turnId",
-        "suggestion"
-      ],
-      "type": "object"
-    },
-    "SessionReadParams": {
-      "additionalProperties": false,
-      "description": "`session/read`: a stored session, without opening it. Codex's\n`thread/read`.",
-      "properties": {
-        "includeTurns": {
-          "default": false,
-          "description": "Whether to return its turns and their items.",
-          "type": "boolean"
-        },
-        "sessionId": {
-          "description": "The session, by its full id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionReadResponse": {
-      "description": "The answer to `session/read`.",
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/Session",
-          "description": "The session as `session/list` gives it, with its turns when asked."
-        }
-      },
-      "required": [
-        "session"
-      ],
-      "type": "object"
-    },
-    "SessionResumeParams": {
-      "additionalProperties": false,
-      "description": "`session/resume`: open an earlier session, as Codex's `thread/resume`,\nanswered with it and its turns. One this server has open is joined: the\nanswer has its running turn as it stands, and its notifications follow\nfrom there. A session another Koda process has open is refused\n(`-32600`, \"session … already has an active writer\"), as Codex refuses a\nthread with another writer. So is an archived one, and a sub-agent's while\nthe session that started it is open, since its run goes on there. A session\nwhose goal is active goes on with it once this is answered, outside Plan.",
-      "properties": {
-        "approvalPolicy": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ApprovalPolicy"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Who answers the session's requests. Without one, the client does."
-        },
-        "baseUrl": {
-          "description": "The provider's endpoint. Without one, the session's own. Another\nserver than that needs `modelProvider` with it when the session's\nprovider has a key and the address isn't that provider's.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "config": {
-          "additionalProperties": true,
-          "description": "Config values for this session only, as on `session/start`. A `mode`\namong them is the session's from then on, instead of its own. Ignored\nfor a session already open, which the client joins as it is.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "cwd": {
-          "description": "The folder to open it in. Without one, the folder it was started in,\nas Codex's `thread/resume` keeps the thread's (the host's for a session\ntoo old to have recorded one); a recorded folder that no longer exists\nis refused.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "model": {
-          "description": "The model: an id, or an alias. Without one, the session's own\nchoice, an alias resolved again.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "modelProvider": {
-          "description": "The provider, by id. Without one, the session's own, which Koda's\nclients keep to, as Codex's `thread/resume` does.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sessionId": {
-          "description": "The session, by its full id; a client matches a shorter one over\n`session/list`.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionResumeResponse": {
-      "description": "The answer to `session/resume`.",
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/Session",
-          "description": "The session, with its turns, ready for a turn."
-        }
-      },
-      "required": [
-        "session"
-      ],
-      "type": "object"
-    },
-    "SessionRevertParams": {
-      "additionalProperties": false,
-      "description": "`session/revert`: take a turn and every turn after it out of an open,\nidle session's history, as Codex's `thread/revert` replaces a thread's\nhistory with the part before one turn. Files the turns changed stay as\nthey are. Refused while a turn runs, for a turn Koda 0.9.2 or earlier\nran, and across a compaction.",
-      "properties": {
-        "beforeTurnId": {
-          "description": "The first turn taken out, as `session/turns/list` names it.",
-          "type": "string"
-        },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "beforeTurnId"
-      ],
-      "type": "object"
-    },
-    "SessionRevertResponse": {
-      "description": "The answer to `session/revert`.",
-      "type": "object"
-    },
-    "SessionRevertedNotification": {
-      "description": "`session/reverted`: turns were taken out of a session's history\n(`session/revert`), sent to every client of it after the answer, so each\nreads the session again. Codex's `thread/reverted`.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionSearchMatch": {
-      "description": "The text of an item that `session/search` matched.",
-      "oneOf": [
-        {
-          "const": "user",
-          "description": "What the user typed.",
-          "type": "string"
-        },
-        {
-          "const": "assistant",
-          "description": "What the model answered.",
-          "type": "string"
-        },
-        {
-          "const": "toolCall",
-          "description": "A tool call's name or arguments.",
-          "type": "string"
-        },
-        {
-          "const": "toolOutput",
-          "description": "A tool call's output.",
-          "type": "string"
-        }
-      ]
-    },
-    "SessionSearchParams": {
-      "additionalProperties": false,
-      "description": "`session/search`: the stored sessions in which something was said, one\nresult per session, in `session/list`'s order. Codex's `thread/search`.\n\nA session matches when `searchTerm` occurs, letters in either case, in\none text of its conversation: what the user typed (not the files\nattached to it), what the model answered, or a tool call's name and\narguments; and a tool's output when `includeToolOutput` asks. The\nmodel's reasoning isn't searched. A session started with `ephemeral` is\nnever found, and an archived one only with `archived`. Every provider's\nsessions are searched.\n\nWhen no session has the term as written, the search loosens it a step\nat a time, and the first step that finds any session gives the whole\nanswer, so one answer never mixes them: the term's parts in order in\none text, with any run of white space, `_` and `-` between them\n(`duty_code` finds \"duty code\"); then all of its words in one text, in\nany order; then all of its words somewhere in the session's texts. The\nparts are what those separators leave of the term, and the words its\nparts of two characters or more. This is Koda's own: Codex's\n`thread/search` looks for the term as written only. The answer has\nCodex's shape and doesn't say which step it came from; `snippet` is the\nsession's text at what matched.\n\nA session from before Koda stored turns (0.6.4 and earlier) is searched\nas `session/read` gives it: its user messages are the text the model\nread, attached files included.",
-      "properties": {
-        "archived": {
-          "description": "Optional archived filter; when set to true, only archived sessions\nare returned. If false or null, only non-archived sessions are\nreturned.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "cursor": {
-          "description": "Where to go on from: an earlier answer's `nextCursor`, as on\n`session/list`; send the same term, filters and order with it.\nWithout one, the first page.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "cwd": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionListCwd"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Only the sessions of this folder, or of these, as `session/list`\ntakes `cwd`; without one, every folder's. Koda's own: Codex's\n`thread/search` has no folder filter."
-        },
-        "includeToolOutput": {
-          "description": "Also search what tools returned: file contents, command output.\nOff without it, since a term found there is seldom what the session\nwas about. Koda's own.",
-          "type": "boolean"
-        },
-        "limit": {
-          "description": "How many sessions at most: 25 without one, at most 100.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "searchTerm": {
-          "description": "What to look for: text, with no wildcards, looked for as written\nfirst and then more loosely (above). Spaces around it are dropped;\nit can't be empty, or longer than 1000 characters.",
-          "type": "string"
-        },
-        "sortDirection": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SortDirection"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Which way; without one, newest first."
-        },
-        "sortKey": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SessionSortKey"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "What to order by; without one, when each was created, as on\n`session/list`. Results aren't ranked."
-        },
-        "sourceKinds": {
-          "description": "Only sessions that came to be one of these ways. Without any, as on\n`session/list`, the ones a person started: `cli`, `appServer` and\n`unknown`.",
-          "items": {
-            "$ref": "#/$defs/SessionSourceKind"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "searchTerm"
-      ],
-      "type": "object"
-    },
-    "SessionSearchResponse": {
-      "description": "The answer to `session/search`. Codex's `ThreadSearchResponse`.",
-      "properties": {
-        "data": {
-          "description": "The sessions found, one entry each.",
-          "items": {
-            "$ref": "#/$defs/SessionSearchResult"
-          },
-          "type": "array"
-        },
-        "nextCursor": {
-          "description": "Opaque; pass it as `cursor` for the next page. Absent when there are\nno more, as Codex's `nextCursor`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "data"
-      ],
-      "type": "object"
-    },
-    "SessionSearchResult": {
-      "description": "A session `session/search` found, with the first place in it the term\noccurs. Codex's `ThreadSearchResult`, which has the thread and the\nsnippet; where the match is (`turnId`, `itemId`, `matched`) is Koda's\nown, so a client can open the session at it. For a looser match the\nplace is the first text that matches; for words spread over a session,\nthe first text that has any of them.",
-      "properties": {
-        "itemId": {
-          "description": "The item the match is in: the message, or the tool call.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "matched": {
-          "$ref": "#/$defs/SessionSearchMatch",
-          "description": "Which of the item's texts matched."
-        },
-        "session": {
-          "$ref": "#/$defs/Session",
-          "description": "The session, as `session/list` gives it."
-        },
-        "snippet": {
-          "description": "The text around the match, as Codex cuts it: up to 48 characters\nbefore it and 96 after, runs of spaces and line breaks as one\nspace, with `...` at an end that was cut. A looser match is cut\naround the term's parts where they are in order, and otherwise\naround the first of its words in the text, so the snippet needn't\nhold the term as it was sent.",
-          "type": "string"
-        },
-        "turnId": {
-          "description": "The turn the match is in, as `session/turns/list` names it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "session",
-        "snippet",
-        "matched"
-      ],
-      "type": "object"
-    },
-    "SessionSettings": {
-      "description": "What a session's turns run with.",
-      "properties": {
-        "alias": {
-          "description": "The alias the model was chosen by, if any.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "baseUrl": {
-          "description": "The provider's endpoint.",
-          "type": "string"
-        },
-        "contextWindow": {
-          "description": "The context window, in tokens.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "effort": {
-          "description": "The reasoning effort sent, if any.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "mode": {
-          "$ref": "#/$defs/TrustMode",
-          "description": "The trust mode."
-        },
-        "model": {
-          "description": "The model's id.",
-          "type": "string"
-        },
-        "modelProvider": {
-          "description": "The provider's id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "model",
-        "modelProvider",
-        "baseUrl",
-        "contextWindow",
-        "mode"
-      ],
-      "type": "object"
-    },
-    "SessionSettingsUpdateParams": {
-      "additionalProperties": false,
-      "description": "`session/settings/update`: what the session's next turns run with, as\nCodex's `thread/settings/update`. Only what's given changes. A running\nturn keeps its own; `session/settings/updated` follows once applied.\nThe provider can't change: a model of another provider is refused.",
-      "properties": {
-        "effort": {
-          "description": "The reasoning effort, such as `high`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/TrustMode"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The trust mode."
-        },
-        "model": {
-          "description": "The model: an id, or an alias of the session's provider.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionSettingsUpdateResponse": {
-      "description": "The answer to `session/settings/update`.",
-      "type": "object"
-    },
-    "SessionSettingsUpdatedNotification": {
-      "description": "`session/settings/updated`: a session's settings changed. Codex's\n`thread/settings/updated`.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "sessionSettings": {
-          "$ref": "#/$defs/SessionSettings",
-          "description": "All of its settings, as they are now. Codex's `threadSettings`."
-        }
-      },
-      "required": [
-        "sessionId",
-        "sessionSettings"
-      ],
-      "type": "object"
-    },
-    "SessionSortKey": {
-      "description": "What `session/list` orders by. Codex's `ThreadSortKey`.",
-      "oneOf": [
-        {
-          "const": "created_at",
-          "description": "When the session was created.",
-          "type": "string"
-        },
-        {
-          "const": "updated_at",
-          "description": "When it was last written.",
-          "type": "string"
-        }
-      ]
-    },
-    "SessionSourceKind": {
-      "description": "How a session came to be. Codex's `ThreadSourceKind`, without its\neditor and its kinds of sub-agent.",
-      "oneOf": [
-        {
-          "const": "cli",
-          "description": "Started in the terminal UI.",
-          "type": "string"
-        },
-        {
-          "const": "exec",
-          "description": "Started by `koda exec`.",
-          "type": "string"
-        },
-        {
-          "const": "appServer",
-          "description": "Started by another client of the server, such as a desktop app.",
-          "type": "string"
-        },
-        {
-          "const": "subAgent",
-          "description": "Started by a session, for one of its sub-agents.",
-          "type": "string"
-        },
-        {
-          "const": "unknown",
-          "description": "From before a session's source was recorded.",
-          "type": "string"
-        }
-      ]
-    },
-    "SessionStartParams": {
-      "additionalProperties": false,
-      "description": "`session/start`: a new session, as Codex's `thread/start`. An earlier\none is opened with `session/resume`.",
-      "properties": {
-        "approvalPolicy": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ApprovalPolicy"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Who answers the session's requests. Without one, the client does."
-        },
-        "baseUrl": {
-          "description": "The provider's endpoint, for a local server or a gateway. Without\none, the provider's default, or a resumed session's own. Given\nwithout `modelProvider` for a new session, it names the provider\ntoo, as `koda --base-url` does: by its host, else by its port, as a\nserver of the user's own, which gets no provider's key.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "config": {
-          "additionalProperties": true,
-          "description": "Config values for this session only, over the config file and the\nhost's own, as `-c key=value` gives them and as Codex's\n`thread/start` takes a `config` map: dotted keys, JSON values.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "cwd": {
-          "description": "The folder the session works in, as Codex's `thread/start` takes a\n`cwd`: an absolute path to an existing folder. Without one, the\nhost's. One shared server serves every project this way.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "ephemeral": {
-          "description": "A session not meant to be kept, such as a review: `session/list`\nleaves it out and its client deletes it when done. Codex's\n`ephemeral` thread isn't written to disk at all; Koda's is stored\nlike any other while it lasts, so it can be resumed after a restart.\nIgnored when resuming.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "model": {
-          "description": "The model: an id, or an alias such as `claude-opus`, which follows\nits line's newest model. Without one, the provider's default, or a\nresumed session's own choice, an alias resolved again.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "modelProvider": {
-          "description": "The provider, by id (`anthropic`, `lm-studio`, …, as\n`modelProvider/list` gives them). A new session without one uses the\nhost's; a resumed one keeps the provider it was started with, as\nCodex's `thread/resume` does. A session's provider never changes.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "worktree": {
-          "description": "Work in a new worktree of `cwd`'s repository, as `koda --worktree`\ndoes: a detached checkout of its `HEAD` in Koda's worktrees folder,\nas Codex's worktrees are, the session recorded as its owner. Codex\nmakes its worktrees in its clients; Koda's app has its server make\nthem. Refused outside a git repository and in one with no commit.\nIgnored when resuming.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "SessionStartResponse": {
-      "description": "The answer to `session/start`.",
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/Session",
-          "description": "The session, ready for a turn."
-        }
-      },
-      "required": [
-        "session"
-      ],
-      "type": "object"
-    },
-    "SessionStartedNotification": {
-      "description": "`session/started`: a session is ready for its first turn.",
-      "properties": {
-        "kodaVersion": {
-          "description": "The Koda release, such as `0.8.0`, which says which protocol the\nstream speaks: a reader that can't read it should stop.",
-          "type": "string"
-        },
-        "session": {
-          "$ref": "#/$defs/Session",
-          "description": "The session."
-        }
-      },
-      "required": [
-        "session",
-        "kodaVersion"
-      ],
-      "type": "object"
-    },
-    "SessionStatus": {
-      "description": "What a session is doing. Codex's `ThreadStatus`.",
-      "oneOf": [
-        {
-          "description": "Stored, and not open on the host.",
-          "properties": {
-            "type": {
-              "const": "notLoaded",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "Open, with nothing running and nothing asked.",
-          "properties": {
-            "type": {
-              "const": "idle",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type"
-          ],
-          "type": "object"
-        },
-        {
-          "description": "A turn is running, or the session is waiting on an answer.",
-          "properties": {
-            "activeFlags": {
-              "description": "What it is waiting on, if anything.",
-              "items": {
-                "$ref": "#/$defs/SessionActiveFlag"
-              },
-              "type": "array"
-            },
-            "type": {
-              "const": "active",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "activeFlags"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "SessionStatusChangedNotification": {
-      "description": "`session/status/changed`: what a session is doing changed, for every\nclient, as Codex's `thread/status/changed`.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "status": {
-          "$ref": "#/$defs/SessionStatus",
-          "description": "What it is doing now."
-        }
-      },
-      "required": [
-        "sessionId",
-        "status"
-      ],
-      "type": "object"
-    },
-    "SessionTokenUsageUpdatedNotification": {
-      "description": "`session/tokenUsage/updated`: what an open session's model calls have\nused, and how full its context is. Codex's `thread/tokenUsage/updated`,\nsent before each model call and when a turn's last call is done.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
-        "tokenUsage": {
-          "$ref": "#/$defs/TokenUsage",
-          "description": "The counts."
-        },
-        "turnId": {
-          "description": "The turn.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId",
-        "turnId",
-        "tokenUsage"
-      ],
-      "type": "object"
-    },
-    "SessionTurnsListParams": {
-      "additionalProperties": false,
-      "description": "`session/turns/list`: a page of a session's turns, with their items, as\nCodex's `thread/turns/list` pages a thread's. A client that loads only a\nsession's recent turns (a phone, a long session) fetches older ones as it\nneeds them.",
-      "properties": {
-        "cursor": {
-          "description": "Where to go on from: an earlier answer's `nextCursor`, or its\n`backwardsCursor` with the other `sortDirection`. Without one, the\nnewest turns (or the oldest, ascending).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "limit": {
-          "description": "How many turns at most: 25 without one, at most 100.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "sessionId": {
-          "description": "The session, by its full id; open or not.",
-          "type": "string"
-        },
-        "sortDirection": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SortDirection"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Newest first (`desc`, without one) or oldest first (`asc`)."
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionTurnsListResponse": {
-      "description": "The answer to `session/turns/list`.",
-      "properties": {
-        "backwardsCursor": {
-          "description": "Opaque; pass it as `cursor` with the other `sortDirection` to read\nback from this page's first turn, that turn included, to catch what\nchanged in it (a turn that was running). Absent on an empty page.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "data": {
-          "description": "The turns, in the order asked for, each with its items. A turn still\nrunning is `inProgress`, with the items it has so far.",
-          "items": {
-            "$ref": "#/$defs/Turn"
-          },
-          "type": "array"
-        },
-        "nextCursor": {
-          "description": "Opaque; pass it as `cursor` for the next page in the same order.\nAbsent when there are no more.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "data"
-      ],
-      "type": "object"
-    },
-    "SessionUnarchiveParams": {
-      "additionalProperties": false,
-      "description": "`session/unarchive`: bring an archived session back, as Codex's\n`thread/unarchive` does, with the sessions of the sub-agents it ran. It\nis listed again and can be resumed; this doesn't open it.\n`session/unarchived` follows, one for each session restored, to every\nclient.",
-      "properties": {
-        "sessionId": {
-          "description": "The session, by its full id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionUnarchiveResponse": {
-      "description": "The answer to `session/unarchive`: the session, as `session/read` gives\nit without its turns.",
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/Session",
-          "description": "The restored session."
-        }
-      },
-      "required": [
-        "session"
-      ],
-      "type": "object"
-    },
-    "SessionUnarchivedNotification": {
-      "description": "`session/unarchived`: an archived session was brought back, for every\nclient. Codex's `thread/unarchived`.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionUnsubscribeParams": {
-      "additionalProperties": false,
-      "description": "`session/unsubscribe`: the client is done with a session, as Codex's\n`thread/unsubscribe`. On the shared server (`koda serve`) only this\nclient stops hearing it: a running turn goes on, and the session closes\nafter a minute (`session_unload_delay_secs`) with no client and nothing\ngoing on: no turn, no request waiting, no background agent or command. On a host of one client\n(`koda serve --stdio`, in-process) it is the last client, so the session\ncloses now and its running turn stops. `session/resume` with its id opens\nit again.",
-      "properties": {
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "sessionId"
-      ],
-      "type": "object"
-    },
-    "SessionUnsubscribeResponse": {
-      "description": "The answer to `session/unsubscribe`.",
-      "properties": {
-        "status": {
-          "$ref": "#/$defs/SessionUnsubscribeStatus",
-          "description": "What happened."
-        }
-      },
-      "required": [
-        "status"
-      ],
-      "type": "object"
-    },
-    "SessionUnsubscribeStatus": {
-      "description": "What `session/unsubscribe` did. Codex also has `notSubscribed`, for a\nsession other clients still hold; a Koda host has one client.",
-      "oneOf": [
-        {
-          "const": "unsubscribed",
-          "description": "The session was open, and now isn't.",
-          "type": "string"
-        },
-        {
-          "const": "notLoaded",
-          "description": "No session with that id was open.",
-          "type": "string"
-        }
-      ]
     },
     "SkillErrorInfo": {
       "description": "A skill file that couldn't be loaded.",
@@ -6318,7 +4666,7 @@
       "type": "object"
     },
     "StateReadResponse": {
-      "description": "The model, provider, effort, context window, mode and sandbox a new\nsession starts with.",
+      "description": "The model, provider, effort, context window, mode and sandbox a new\nthread starts with.",
       "properties": {
         "baseUrl": {
           "description": "The address requests go to.",
@@ -6331,7 +4679,7 @@
           "type": "integer"
         },
         "effort": {
-          "description": "The reasoning effort chosen for new sessions; absent when none is, so\neach model runs at its own default.",
+          "description": "The reasoning effort chosen for new threads; absent when none is, so\neach model runs at its own default.",
           "type": [
             "string",
             "null"
@@ -6375,8 +4723,8 @@
           "description": "The item it belongs to.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -6385,7 +4733,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "itemId",
         "delta"
@@ -6412,23 +4760,1675 @@
       ],
       "type": "object"
     },
+    "Thread": {
+      "description": "A thread: one stored conversation. Codex's `Thread`. What it's running\nwith (`model` through `instruction_sources`) is there only while it is\nopen, as from `thread/start`; `thread/list` gives stored threads\nwithout it.",
+      "properties": {
+        "agentRole": {
+          "description": "Which agent a sub-agent's thread runs (`explore`, `task`, ...), as\nCodex's `agentRole`. Absent for any other thread.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contextWindow": {
+          "description": "The context window in tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "description": "When it was created, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "cwd": {
+          "description": "The project it works in; absent for threads too old to record it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ephemeral": {
+          "description": "A side conversation or a review, started with `ephemeral`: its\nclient deletes it, and `thread/list` leaves it out.",
+          "type": "boolean"
+        },
+        "forkedFromId": {
+          "description": "The thread it was forked from, as Codex's `forkedFromId`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gitInfo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where its folder's repository stood when it opened: the commit, the\nbranch and `origin`. Codex's `Thread.gitInfo`, which Codex takes when\na thread starts and stores; Koda reads it again each time the\nthread opens (`thread/start`, `thread/resume`, `thread/fork`), so\na resumed thread shows the branch it is on now. Absent outside a\nrepository and for a thread that isn't open."
+        },
+        "id": {
+          "description": "The thread's id, for resuming it.",
+          "type": "string"
+        },
+        "instructionSources": {
+          "description": "The instruction files (`AGENTS.md` and the like) its prompt carries,\nin that order: the global one, then the project's from the git root\ndown. Codex's `instructionSources`, as of the thread's opening.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrustMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What Koda may do without asking: the mode an open thread runs in,\nand for a listed one the mode it last ran in, which resuming it\nkeeps."
+        },
+        "model": {
+          "description": "The model id, such as `claude-sonnet-5-5`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProvider": {
+          "description": "The provider, such as `lm-studio` or `anthropic`. Codex's\n`modelProvider`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its title, set from the first prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "originator": {
+          "description": "The client that started it, by the name it gave in `initialize`, as\nCodex's `originator`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentThreadId": {
+          "description": "The thread whose sub-agent it is, as Codex's `parentThreadId`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "default": "",
+          "description": "The first user message; empty before there is one.",
+          "type": "string"
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What an open thread's turns run with: the model and the alias it\nwas chosen by, the provider and its endpoint, the reasoning effort\nand the mode, as Codex's `thread/start` answers with them.\n`thread/settings/updated` follows each change."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it came to be, as Codex's `Thread.source`: started in the\nterminal UI, by `koda exec`, by another client of the server, or by a\nthread for a sub-agent. Absent for a thread from before this was\nrecorded."
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is doing now, as Codex's `Thread.status`;\n`thread/status/changed` follows each change."
+        },
+        "tools": {
+          "description": "The tools the model is offered.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "turns": {
+          "description": "Its turns, oldest first, each with its items. Filled only by\n`thread/resume` and by `thread/read` with\n`includeTurns`, as Codex's `Thread.turns` is.\n\nEach turn is the one the client saw: its id, status, usage and\nitems. A running one is `inProgress`, with the items it has so far. A\nsub-agent's steps are turns of its own thread, not items here. A turn\nthat never ended, Koda having stopped mid-way, reads as interrupted.\n\nThreads from before Koda stored turns (0.6.4 and earlier) are\nrebuilt from the messages the model read, which keep less: a turn's id\nis its first message's, an interrupted turn followed by a new prompt\nreads as one turn, a tool call's status is read from its output, its\n`detail` and `changes` are missing, a sub-agent's tool calls and\ncompactions aren't listed, and turns have no usage or duration.",
+          "items": {
+            "$ref": "#/$defs/Turn"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "description": "When its last message was stored, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ThreadActiveFlag": {
+      "description": "What an active thread is waiting on. Codex's `ThreadActiveFlag`.",
+      "oneOf": [
+        {
+          "const": "waitingOnApproval",
+          "description": "A yes or no: a tool call's approval, the loop cap, or an MCP\nserver's request.",
+          "type": "string"
+        },
+        {
+          "const": "waitingOnUserInput",
+          "description": "An answer to the model's question.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadArchiveParams": {
+      "additionalProperties": false,
+      "description": "`thread/archive`: put a stored thread away, as Codex's\n`thread/archive` does. It stays stored and readable (`thread/read`,\n`thread/fork`), but `thread/list` leaves it out unless asked for\narchived ones, and `thread/resume` refuses it until\n`thread/unarchive`. An open one is closed first, its running turn\nstopped and its unanswered requests withdrawn. The threads of the\nsub-agents it ran are archived with it. `thread/archived` follows, one\nfor each thread archived, to every client. A worktree Koda made for it is\nremoved, unless another thread still works there.",
+      "properties": {
+        "discardWorktreeChanges": {
+          "description": "Remove the thread's own worktree even though it has uncommitted\nchanges or commits on no branch, discarding them, as Claude Code's\ndesktop app's \"Archive anyway\" does. Without it, archiving such a\nthread is refused, the error's data saying so (`{\"worktreeChanges\":\ntrue, \"worktree\": path, \"uncommittedChanges\": bool,\n\"commitsOnNoBranch\": n}`); a worktree with nothing to lose is removed\neither way.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread, by its full id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadArchiveResponse": {
+      "description": "The answer to `thread/archive`.",
+      "type": "object"
+    },
+    "ThreadArchivedNotification": {
+      "description": "`thread/archived`: a thread was archived, for every client. Codex's\n`thread/archived`.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadCompactStartParams": {
+      "additionalProperties": false,
+      "description": "`thread/compact/start`: compact an open thread's history now, as\nCodex's `thread/compact/start`. Answered at once; the compaction runs as\na turn of its own (`turn/started`, a `contextCompaction` item with the\n`manual` trigger, `turn/completed`). A running turn is stopped first and\nends interrupted. The compaction's turn can be interrupted, not steered.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadCompactStartResponse": {
+      "description": "The answer to `thread/compact/start`.",
+      "type": "object"
+    },
+    "ThreadContextReadParams": {
+      "additionalProperties": false,
+      "description": "`thread/context/read`.",
+      "properties": {
+        "threadId": {
+          "description": "An open thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadContextReadResponse": {
+      "description": "The answer to `thread/context/read`.",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/ContextBreakdown",
+          "description": "The thread's context as it stands."
+        }
+      },
+      "required": [
+        "context"
+      ],
+      "type": "object"
+    },
+    "ThreadDeleteParams": {
+      "additionalProperties": false,
+      "description": "`thread/delete`: delete a stored thread. An open one is closed first,\nits running turn stopped, as Codex's `thread/delete` does.",
+      "properties": {
+        "threadId": {
+          "description": "The thread, by its full id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadDeleteResponse": {
+      "description": "The answer to `thread/delete`.",
+      "type": "object"
+    },
+    "ThreadDeletedNotification": {
+      "description": "`thread/deleted`: a thread was deleted. Codex's `thread/deleted`.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadForkParams": {
+      "additionalProperties": false,
+      "description": "`thread/fork`: a new thread with a copy of a stored one's history,\nopened and ready for a turn, as Codex's `thread/fork` does. The copy\nis named \"Fork of\" the source's name and keeps its provider, endpoint,\nmodel and mode unless others are named, as `thread/resume` opens a\nthread; the source is left as it was. Whatever the source has stored\nis copied, so a turn still running there is copied as far as it has\ngot.",
+      "properties": {
+        "approvalPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who answers the fork's requests. Without one, the client does."
+        },
+        "baseUrl": {
+          "description": "The provider's endpoint, as `thread/start` takes it with\n`modelProvider`, and as `thread/resume` does without.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config": {
+          "additionalProperties": true,
+          "description": "Config values for the copy only, as `thread/start` takes them. A\n`mode` among them is the copy's, instead of the source's.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The folder the copy works in, as `thread/start` takes it; the copy\nbelongs to it. Without one, the source's folder, a worktree included;\nrefused when that folder is gone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ephemeral": {
+          "description": "A copy not meant to be kept, such as a side conversation: see\n`thread/start`'s `ephemeral`, and Codex's on `thread/fork`.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "The model: an id or an alias, as `thread/start` takes it. Without\none, the source's if `modelProvider` isn't given, or is the source's\nown and comes with a `baseUrl`; else the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProvider": {
+          "description": "The provider, by id, as `thread/start` takes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread to fork, by its full id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadForkResponse": {
+      "description": "The answer to `thread/fork`: the fork, opened, with its turns, as\n`thread/resume` returns a resumed thread.",
+      "properties": {
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The fork, ready for a turn."
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalClearParams": {
+      "additionalProperties": false,
+      "description": "`thread/goal/clear`: remove an open thread's goal. A turn on it that\nis running goes on to its end; no other starts. `thread/goal/cleared`\nfollows when there was one.",
+      "properties": {
+        "threadId": {
+          "description": "An open thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalClearResponse": {
+      "description": "The answer to `thread/goal/clear`.",
+      "properties": {
+        "cleared": {
+          "description": "Whether the thread had a goal.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cleared"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalClearedNotification": {
+      "description": "`thread/goal/cleared`: a thread's goal was removed.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalGetParams": {
+      "additionalProperties": false,
+      "description": "`thread/goal/get`: an open thread's goal.",
+      "properties": {
+        "threadId": {
+          "description": "An open thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalGetResponse": {
+      "description": "The answer to `thread/goal/get`.",
+      "properties": {
+        "goal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Goal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The goal, if the thread has one."
+        }
+      },
+      "type": "object"
+    },
+    "ThreadGoalHeldNotification": {
+      "description": "`thread/goal/held`: Koda stopped starting turns on the goal, which\nstays set, after goal turns in a row that ran no tool, as Claude\nCode stops a goal loop that answers without working. The user's next\nmessage, or `/goal resume`, goes on with it. Koda's own.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        },
+        "turnId": {
+          "description": "The turn after which it stopped.",
+          "type": "string"
+        },
+        "turns": {
+          "description": "How many goal turns in a row ran no tool.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threadId",
+        "turnId",
+        "turns"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalJudgedNotification": {
+      "description": "`thread/goal/judged`: with `goal_judge = \"evaluator\"` (Claude Code's\nway), the check after a turn on an active goal found it met, not yet\nmet, or impossible. It waits while background work goes on.",
+      "properties": {
+        "reason": {
+          "description": "Why, in a sentence or two, if it said.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        },
+        "turnId": {
+          "description": "The turn it judged.",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/GoalVerdict",
+          "description": "What it found."
+        }
+      },
+      "required": [
+        "threadId",
+        "turnId",
+        "verdict"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalSetParams": {
+      "additionalProperties": false,
+      "description": "`thread/goal/set`: set an open thread's goal, or change it.\n\nWith an `objective` and no goal, a new goal starts, active unless\n`status` says otherwise. With a goal, the fields given change it: a new\nobjective is told to the model at its next step. Without an objective,\nthe thread must have a goal. Setting an active goal on an idle thread\nstarts a turn on it. `thread/goal/updated` follows.",
+      "properties": {
+        "objective": {
+          "description": "The objective: not empty, at most 4,000 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The status."
+        },
+        "threadId": {
+          "description": "An open thread.",
+          "type": "string"
+        },
+        "tokenBudget": {
+          "description": "The token budget: a positive number, or `null` for none. Absent\nkeeps it.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalSetResponse": {
+      "description": "The answer to `thread/goal/set`.",
+      "properties": {
+        "goal": {
+          "$ref": "#/$defs/Goal",
+          "description": "The goal now."
+        }
+      },
+      "required": [
+        "goal"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalUpdatedNotification": {
+      "description": "`thread/goal/updated`: a thread's goal was set or changed, by a client,\nby the model, or by Koda as it counted a turn's use or stopped the goal.",
+      "properties": {
+        "goal": {
+          "$ref": "#/$defs/Goal",
+          "description": "The goal now."
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        },
+        "turnId": {
+          "description": "The turn that changed it, if one did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "threadId",
+        "goal"
+      ],
+      "type": "object"
+    },
+    "ThreadHeldBackAnswerParams": {
+      "additionalProperties": false,
+      "description": "`thread/heldBack/answer`: allow a command held back, this once, or leave\nit. Allowed, the working model is told to run it again, in the running turn\nor a new one; that exact command then runs without another check.",
+      "properties": {
+        "allow": {
+          "description": "Whether it may run once.",
+          "type": "boolean"
+        },
+        "itemId": {
+          "description": "The command's item.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "itemId",
+        "allow"
+      ],
+      "type": "object"
+    },
+    "ThreadHeldBackAnswerResponse": {
+      "description": "The answer to `thread/heldBack/answer`.",
+      "type": "object"
+    },
+    "ThreadHeldBackNotification": {
+      "description": "`thread/heldBack`: the commands held back that the user can still allow,\nwhole, the newest last. Sent when the list changes, and to a client that\njoins. The user's next prompt empties it.",
+      "properties": {
+        "commands": {
+          "description": "The commands.",
+          "items": {
+            "$ref": "#/$defs/HeldBackCommand"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "commands"
+      ],
+      "type": "object"
+    },
+    "ThreadListCwd": {
+      "anyOf": [
+        {
+          "description": "One folder.",
+          "type": "string"
+        },
+        {
+          "description": "Several.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "`thread/list`'s `cwd`: one folder or several. Codex's\n`ThreadListCwdFilter`."
+    },
+    "ThreadListParams": {
+      "additionalProperties": false,
+      "description": "`thread/list`: stored threads, newest first. Codex's `thread/list`.\nA thread started with `ephemeral` is never listed, and an archived one\nonly with `archived`.",
+      "properties": {
+        "archived": {
+          "description": "Optional archived filter; when set to true, only archived threads\nare returned. If false or null, only non-archived threads are\nreturned.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "Where to go on from: an earlier answer's `nextCursor`, as Codex's\n`thread/list` pages. It names the last thread of that page, so a\nthread made meanwhile doesn't shift the next; send the same\nfilters and order with it. Without one, the first page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadListCwd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the threads of this folder, or of these; without one, every\nfolder's, as Codex's `thread/list` takes `cwd`. `~` is the home\nfolder, a relative path is taken from the host's folder, and `.` and\n`..` are resolved by the path's text, as Codex's does; symlinks are\nnot followed, so list a folder by the `cwd` its threads report."
+        },
+        "limit": {
+          "description": "How many at most; without one, 50.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "modelProviders": {
+          "description": "Only threads of these providers, by id; without any, every\nprovider's.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "parentThreadId": {
+          "description": "Only the sub-agent threads this thread started, as Codex's\n`parentThreadId`. They are listed whatever `sourceKinds` says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "searchTerm": {
+          "description": "Only threads whose name or preview contains this text, as Codex's\n`thread/list` takes `searchTerm`. ASCII letters match in either\ncase, other letters only as written (Codex's match case exactly).\nSpaces around it are dropped; empty is as without one. What was\nsaid in a thread is searched with `thread/search`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sortDirection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SortDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which way; without one, newest first."
+        },
+        "sortKey": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSortKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to order by; without one, when each was created, as Codex's."
+        },
+        "sourceKinds": {
+          "description": "Only threads that came to be one of these ways. Without any, as in\nCodex's `thread/list`, the ones a person started: `cli`, `appServer`\nand `unknown`.",
+          "items": {
+            "$ref": "#/$defs/ThreadSourceKind"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ThreadListResponse": {
+      "description": "The answer to `thread/list`.",
+      "properties": {
+        "data": {
+          "description": "The threads, without what open ones are running with.",
+          "items": {
+            "$ref": "#/$defs/Thread"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "description": "Opaque; pass it as `cursor` for the next page. Absent when there are\nno more, as Codex's `nextCursor`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "ThreadNameSetParams": {
+      "additionalProperties": false,
+      "description": "`thread/name/set`: name a stored thread, as Codex's `thread/name/set`\ndoes. The name replaces the title Koda takes from the first prompt, and\na later prompt doesn't replace it. `thread/name/updated` follows.",
+      "properties": {
+        "name": {
+          "description": "The new name: not empty, at most 100 characters.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The thread, by its full id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ThreadNameSetResponse": {
+      "description": "The answer to `thread/name/set`.",
+      "type": "object"
+    },
+    "ThreadNameUpdatedNotification": {
+      "description": "`thread/name/updated`: a thread was named. Codex's\n`thread/name/updated`.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        },
+        "threadName": {
+          "description": "Its name now. Codex's `threadName`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "threadName"
+      ],
+      "type": "object"
+    },
+    "ThreadPromptSuggestionNotification": {
+      "description": "`thread/promptSuggestion`: what the user may type next, as Claude\nCode's prompt suggestions. Sent after a user's turn ends with a reply,\nin a thread a client of the server started (not a side chat or a\nsub-agent's), unless `prompt_suggestions = false`. It comes after\n`turn/completed`, from one short request on the turn's conversation;\na turn that starts before it arrives drops it.",
+      "properties": {
+        "suggestion": {
+          "description": "The suggested prompt: one line.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        },
+        "turnId": {
+          "description": "The turn it follows.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "turnId",
+        "suggestion"
+      ],
+      "type": "object"
+    },
+    "ThreadReadParams": {
+      "additionalProperties": false,
+      "description": "`thread/read`: a stored thread, without opening it. Codex's\n`thread/read`.",
+      "properties": {
+        "includeTurns": {
+          "default": false,
+          "description": "Whether to return its turns and their items.",
+          "type": "boolean"
+        },
+        "threadId": {
+          "description": "The thread, by its full id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadReadResponse": {
+      "description": "The answer to `thread/read`.",
+      "properties": {
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The thread as `thread/list` gives it, with its turns when asked."
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object"
+    },
+    "ThreadResumeParams": {
+      "additionalProperties": false,
+      "description": "`thread/resume`: open an earlier thread, as Codex's `thread/resume`,\nanswered with it and its turns. One this server has open is joined: the\nanswer has its running turn as it stands, and its notifications follow\nfrom there. A thread another Koda process has open is refused\n(`-32600`, \"thread … already has an active writer\"), as Codex refuses a\nthread with another writer. So is an archived one, and a sub-agent's while\nthe thread that started it is open, since its run goes on there. A thread\nwhose goal is active goes on with it once this is answered, outside Plan.",
+      "properties": {
+        "approvalPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who answers the thread's requests. Without one, the client does."
+        },
+        "baseUrl": {
+          "description": "The provider's endpoint. Without one, the thread's own. Another\nserver than that needs `modelProvider` with it when the thread's\nprovider has a key and the address isn't that provider's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config": {
+          "additionalProperties": true,
+          "description": "Config values for this thread only, as on `thread/start`. A `mode`\namong them is the thread's from then on, instead of its own. Ignored\nfor a thread already open, which the client joins as it is.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The folder to open it in. Without one, the folder it was started in,\nas Codex's `thread/resume` keeps the thread's (the host's for a thread\ntoo old to have recorded one); a recorded folder that no longer exists\nis refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model: an id, or an alias. Without one, the thread's own\nchoice, an alias resolved again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProvider": {
+          "description": "The provider, by id. Without one, the thread's own, which Koda's\nclients keep to, as Codex's `thread/resume` does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread, by its full id; a client matches a shorter one over\n`thread/list`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadResumeResponse": {
+      "description": "The answer to `thread/resume`.",
+      "properties": {
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The thread, with its turns, ready for a turn."
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object"
+    },
+    "ThreadRevertParams": {
+      "additionalProperties": false,
+      "description": "`thread/revert`: take a turn and every turn after it out of an open,\nidle thread's history, as Codex's `thread/revert` replaces a thread's\nhistory with the part before one turn. Files the turns changed stay as\nthey are. Refused while a turn runs, for a turn Koda 0.9.2 or earlier\nran, and across a compaction.",
+      "properties": {
+        "beforeTurnId": {
+          "description": "The first turn taken out, as `thread/turns/list` names it.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "beforeTurnId"
+      ],
+      "type": "object"
+    },
+    "ThreadRevertResponse": {
+      "description": "The answer to `thread/revert`.",
+      "type": "object"
+    },
+    "ThreadRevertedNotification": {
+      "description": "`thread/reverted`: turns were taken out of a thread's history\n(`thread/revert`), sent to every client of it after the answer, so each\nreads the thread again. Codex's `thread/reverted`.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadSearchMatch": {
+      "description": "The text of an item that `thread/search` matched.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "What the user typed.",
+          "type": "string"
+        },
+        {
+          "const": "assistant",
+          "description": "What the model answered.",
+          "type": "string"
+        },
+        {
+          "const": "toolCall",
+          "description": "A tool call's name or arguments.",
+          "type": "string"
+        },
+        {
+          "const": "toolOutput",
+          "description": "A tool call's output.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadSearchParams": {
+      "additionalProperties": false,
+      "description": "`thread/search`: the stored threads in which something was said, one\nresult per thread, in `thread/list`'s order. Codex's `thread/search`.\n\nA thread matches when `searchTerm` occurs, letters in either case, in\none text of its conversation: what the user typed (not the files\nattached to it), what the model answered, or a tool call's name and\narguments; and a tool's output when `includeToolOutput` asks. The\nmodel's reasoning isn't searched. A thread started with `ephemeral` is\nnever found, and an archived one only with `archived`. Every provider's\nthreads are searched.\n\nWhen no thread has the term as written, the search loosens it a step\nat a time, and the first step that finds any thread gives the whole\nanswer, so one answer never mixes them: the term's parts in order in\none text, with any run of white space, `_` and `-` between them\n(`duty_code` finds \"duty code\"); then all of its words in one text, in\nany order; then all of its words somewhere in the thread's texts. The\nparts are what those separators leave of the term, and the words its\nparts of two characters or more. This is Koda's own: Codex's\n`thread/search` looks for the term as written only. The answer has\nCodex's shape and doesn't say which step it came from; `snippet` is the\nthread's text at what matched.\n\nA thread from before Koda stored turns (0.6.4 and earlier) is searched\nas `thread/read` gives it: its user messages are the text the model\nread, attached files included.",
+      "properties": {
+        "archived": {
+          "description": "Optional archived filter; when set to true, only archived threads\nare returned. If false or null, only non-archived threads are\nreturned.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cursor": {
+          "description": "Where to go on from: an earlier answer's `nextCursor`, as on\n`thread/list`; send the same term, filters and order with it.\nWithout one, the first page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadListCwd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the threads of this folder, or of these, as `thread/list`\ntakes `cwd`; without one, every folder's. Koda's own: Codex's\n`thread/search` has no folder filter."
+        },
+        "includeToolOutput": {
+          "description": "Also search what tools returned: file contents, command output.\nOff without it, since a term found there is seldom what the thread\nwas about. Koda's own.",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "How many threads at most: 25 without one, at most 100.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "searchTerm": {
+          "description": "What to look for: text, with no wildcards, looked for as written\nfirst and then more loosely (above). Spaces around it are dropped;\nit can't be empty, or longer than 1000 characters.",
+          "type": "string"
+        },
+        "sortDirection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SortDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which way; without one, newest first."
+        },
+        "sortKey": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSortKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to order by; without one, when each was created, as on\n`thread/list`. Results aren't ranked."
+        },
+        "sourceKinds": {
+          "description": "Only threads that came to be one of these ways. Without any, as on\n`thread/list`, the ones a person started: `cli`, `appServer` and\n`unknown`.",
+          "items": {
+            "$ref": "#/$defs/ThreadSourceKind"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "searchTerm"
+      ],
+      "type": "object"
+    },
+    "ThreadSearchResponse": {
+      "description": "The answer to `thread/search`. Codex's `ThreadSearchResponse`.",
+      "properties": {
+        "data": {
+          "description": "The threads found, one entry each.",
+          "items": {
+            "$ref": "#/$defs/ThreadSearchResult"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "description": "Opaque; pass it as `cursor` for the next page. Absent when there are\nno more, as Codex's `nextCursor`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "ThreadSearchResult": {
+      "description": "A thread `thread/search` found, with the first place in it the term\noccurs. Codex's `ThreadSearchResult`, which has the thread and the\nsnippet; where the match is (`turnId`, `itemId`, `matched`) is Koda's\nown, so a client can open the thread at it. For a looser match the\nplace is the first text that matches; for words spread over a thread,\nthe first text that has any of them.",
+      "properties": {
+        "itemId": {
+          "description": "The item the match is in: the message, or the tool call.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "matched": {
+          "$ref": "#/$defs/ThreadSearchMatch",
+          "description": "Which of the item's texts matched."
+        },
+        "snippet": {
+          "description": "The text around the match, as Codex cuts it: up to 48 characters\nbefore it and 96 after, runs of spaces and line breaks as one\nspace, with `...` at an end that was cut. A looser match is cut\naround the term's parts where they are in order, and otherwise\naround the first of its words in the text, so the snippet needn't\nhold the term as it was sent.",
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The thread, as `thread/list` gives it."
+        },
+        "turnId": {
+          "description": "The turn the match is in, as `thread/turns/list` names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "thread",
+        "snippet",
+        "matched"
+      ],
+      "type": "object"
+    },
+    "ThreadSettings": {
+      "description": "What a thread's turns run with.",
+      "properties": {
+        "alias": {
+          "description": "The alias the model was chosen by, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseUrl": {
+          "description": "The provider's endpoint.",
+          "type": "string"
+        },
+        "contextWindow": {
+          "description": "The context window, in tokens.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "effort": {
+          "description": "The reasoning effort sent, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/TrustMode",
+          "description": "The trust mode."
+        },
+        "model": {
+          "description": "The model's id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "The provider's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "modelProvider",
+        "baseUrl",
+        "contextWindow",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "ThreadSettingsUpdateParams": {
+      "additionalProperties": false,
+      "description": "`thread/settings/update`: what the thread's next turns run with, as\nCodex's `thread/settings/update`. Only what's given changes. A running\nturn keeps its own; `thread/settings/updated` follows once applied.\nThe provider can't change: a model of another provider is refused.",
+      "properties": {
+        "effort": {
+          "description": "The reasoning effort, such as `high`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TrustMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The trust mode."
+        },
+        "model": {
+          "description": "The model: an id, or an alias of the thread's provider.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadSettingsUpdateResponse": {
+      "description": "The answer to `thread/settings/update`.",
+      "type": "object"
+    },
+    "ThreadSettingsUpdatedNotification": {
+      "description": "`thread/settings/updated`: a thread's settings changed. Codex's\n`thread/settings/updated`.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        },
+        "threadSettings": {
+          "$ref": "#/$defs/ThreadSettings",
+          "description": "All of its settings, as they are now. Codex's `threadSettings`."
+        }
+      },
+      "required": [
+        "threadId",
+        "threadSettings"
+      ],
+      "type": "object"
+    },
+    "ThreadSortKey": {
+      "description": "What `thread/list` orders by. Codex's `ThreadSortKey`.",
+      "oneOf": [
+        {
+          "const": "created_at",
+          "description": "When the thread was created.",
+          "type": "string"
+        },
+        {
+          "const": "updated_at",
+          "description": "When it was last written.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadSourceKind": {
+      "description": "How a thread came to be. Codex's `ThreadSourceKind`, without its\neditor and its kinds of sub-agent.",
+      "oneOf": [
+        {
+          "const": "cli",
+          "description": "Started in the terminal UI.",
+          "type": "string"
+        },
+        {
+          "const": "exec",
+          "description": "Started by `koda exec`.",
+          "type": "string"
+        },
+        {
+          "const": "appServer",
+          "description": "Started by another client of the server, such as a desktop app.",
+          "type": "string"
+        },
+        {
+          "const": "subAgent",
+          "description": "Started by a thread, for one of its sub-agents.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "From before a thread's source was recorded.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadStartParams": {
+      "additionalProperties": false,
+      "description": "`thread/start`: a new thread, as Codex's `thread/start`. An earlier\none is opened with `thread/resume`.",
+      "properties": {
+        "approvalPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who answers the thread's requests. Without one, the client does."
+        },
+        "baseUrl": {
+          "description": "The provider's endpoint, for a local server or a gateway. Without\none, the provider's default, or a resumed thread's own. Given\nwithout `modelProvider` for a new thread, it names the provider\ntoo, as `koda --base-url` does: by its host, else by its port, as a\nserver of the user's own, which gets no provider's key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "config": {
+          "additionalProperties": true,
+          "description": "Config values for this thread only, over the config file and the\nhost's own, as `-c key=value` gives them and as Codex's\n`thread/start` takes a `config` map: dotted keys, JSON values.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The folder the thread works in, as Codex's `thread/start` takes a\n`cwd`: an absolute path to an existing folder. Without one, the\nhost's. One shared server serves every project this way.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ephemeral": {
+          "description": "A thread not meant to be kept, such as a review: `thread/list`\nleaves it out and its client deletes it when done. Codex's\n`ephemeral` thread isn't written to disk at all; Koda's is stored\nlike any other while it lasts, so it can be resumed after a restart.\nIgnored when resuming.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model: an id, or an alias such as `claude-opus`, which follows\nits line's newest model. Without one, the provider's default, or a\nresumed thread's own choice, an alias resolved again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProvider": {
+          "description": "The provider, by id (`anthropic`, `lm-studio`, …, as\n`modelProvider/list` gives them). A new thread without one uses the\nhost's; a resumed one keeps the provider it was started with, as\nCodex's `thread/resume` does. A thread's provider never changes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "description": "Work in a new worktree of `cwd`'s repository, as `koda --worktree`\ndoes: a detached checkout of its `HEAD` in Koda's worktrees folder,\nas Codex's worktrees are, the thread recorded as its owner. Codex\nmakes its worktrees in its clients; Koda's app has its server make\nthem. Refused outside a git repository and in one with no commit.\nIgnored when resuming.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ThreadStartResponse": {
+      "description": "The answer to `thread/start`.",
+      "properties": {
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The thread, ready for a turn."
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object"
+    },
+    "ThreadStartedNotification": {
+      "description": "`thread/started`: a thread is ready for its first turn.",
+      "properties": {
+        "kodaVersion": {
+          "description": "The Koda release, such as `0.8.0`, which says which protocol the\nstream speaks: a reader that can't read it should stop.",
+          "type": "string"
+        },
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The thread."
+        }
+      },
+      "required": [
+        "thread",
+        "kodaVersion"
+      ],
+      "type": "object"
+    },
+    "ThreadStatus": {
+      "description": "What a thread is doing. Codex's `ThreadStatus`.",
+      "oneOf": [
+        {
+          "description": "Stored, and not open on the host.",
+          "properties": {
+            "type": {
+              "const": "notLoaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Open, with nothing running and nothing asked.",
+          "properties": {
+            "type": {
+              "const": "idle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A turn is running, or the thread is waiting on an answer.",
+          "properties": {
+            "activeFlags": {
+              "description": "What it is waiting on, if anything.",
+              "items": {
+                "$ref": "#/$defs/ThreadActiveFlag"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "active",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "activeFlags"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ThreadStatusChangedNotification": {
+      "description": "`thread/status/changed`: what a thread is doing changed, for every\nclient, as Codex's `thread/status/changed`.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ThreadStatus",
+          "description": "What it is doing now."
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ThreadTokenUsageUpdatedNotification": {
+      "description": "`thread/tokenUsage/updated`: what an open thread's model calls have\nused, and how full its context is. Codex's `thread/tokenUsage/updated`,\nsent before each model call and when a turn's last call is done.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        },
+        "tokenUsage": {
+          "$ref": "#/$defs/TokenUsage",
+          "description": "The counts."
+        },
+        "turnId": {
+          "description": "The turn.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "turnId",
+        "tokenUsage"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnsListParams": {
+      "additionalProperties": false,
+      "description": "`thread/turns/list`: a page of a thread's turns, with their items, as\nCodex's `thread/turns/list` pages a thread's. A client that loads only a\nthread's recent turns (a phone, a long thread) fetches older ones as it\nneeds them.",
+      "properties": {
+        "cursor": {
+          "description": "Where to go on from: an earlier answer's `nextCursor`, or its\n`backwardsCursor` with the other `sortDirection`. Without one, the\nnewest turns (or the oldest, ascending).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "How many turns at most: 25 without one, at most 100.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sortDirection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SortDirection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Newest first (`desc`, without one) or oldest first (`asc`)."
+        },
+        "threadId": {
+          "description": "The thread, by its full id; open or not.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadTurnsListResponse": {
+      "description": "The answer to `thread/turns/list`.",
+      "properties": {
+        "backwardsCursor": {
+          "description": "Opaque; pass it as `cursor` with the other `sortDirection` to read\nback from this page's first turn, that turn included, to catch what\nchanged in it (a turn that was running). Absent on an empty page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data": {
+          "description": "The turns, in the order asked for, each with its items. A turn still\nrunning is `inProgress`, with the items it has so far.",
+          "items": {
+            "$ref": "#/$defs/Turn"
+          },
+          "type": "array"
+        },
+        "nextCursor": {
+          "description": "Opaque; pass it as `cursor` for the next page in the same order.\nAbsent when there are no more.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "ThreadUnarchiveParams": {
+      "additionalProperties": false,
+      "description": "`thread/unarchive`: bring an archived thread back, as Codex's\n`thread/unarchive` does, with the threads of the sub-agents it ran. It\nis listed again and can be resumed; this doesn't open it.\n`thread/unarchived` follows, one for each thread restored, to every\nclient.",
+      "properties": {
+        "threadId": {
+          "description": "The thread, by its full id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUnarchiveResponse": {
+      "description": "The answer to `thread/unarchive`: the thread, as `thread/read` gives\nit without its turns.",
+      "properties": {
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The restored thread."
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object"
+    },
+    "ThreadUnarchivedNotification": {
+      "description": "`thread/unarchived`: an archived thread was brought back, for every\nclient. Codex's `thread/unarchived`.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUnsubscribeParams": {
+      "additionalProperties": false,
+      "description": "`thread/unsubscribe`: the client is done with a thread, as Codex's\n`thread/unsubscribe`. On the shared server (`koda serve`) only this\nclient stops hearing it: a running turn goes on, and the thread closes\nafter a minute (`thread_unload_delay_secs`) with no client and nothing\ngoing on: no turn, no request waiting, no background agent or command. On a host of one client\n(`koda serve --stdio`, in-process) it is the last client, so the thread\ncloses now and its running turn stops. `thread/resume` with its id opens\nit again.",
+      "properties": {
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadUnsubscribeResponse": {
+      "description": "The answer to `thread/unsubscribe`.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/ThreadUnsubscribeStatus",
+          "description": "What happened."
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "ThreadUnsubscribeStatus": {
+      "description": "What `thread/unsubscribe` did. Codex also has `notSubscribed`, for a\nthread other clients still hold; a Koda host has one client.",
+      "oneOf": [
+        {
+          "const": "unsubscribed",
+          "description": "The thread was open, and now isn't.",
+          "type": "string"
+        },
+        {
+          "const": "notLoaded",
+          "description": "No thread with that id was open.",
+          "type": "string"
+        }
+      ]
+    },
     "TokenUsage": {
-      "description": "A session's token counts. Codex's `ThreadTokenUsage`.",
+      "description": "A thread's token counts. Codex's `ThreadTokenUsage`.",
       "properties": {
         "byAgent": {
           "additionalProperties": {
             "$ref": "#/$defs/Usage"
           },
           "default": {},
-          "description": "`total` by agent, with its model calls: the session's own under\n`main`, each sub-agent's under its name. Koda's own: Codex sends a\nsub-agent's usage in its own thread alone; Koda does that in the\nsub-agent's session, and counts it here too.",
+          "description": "`total` by agent, with its model calls: the thread's own under\n`main`, each sub-agent's under its name. Koda's own: Codex sends a\nsub-agent's usage in its own thread alone; Koda does that in the\nsub-agent's thread, and counts it here too.",
           "type": "object"
         },
         "last": {
           "$ref": "#/$defs/TokenUsageBreakdown",
-          "description": "The latest model call of the session's own: not a sub-agent's."
+          "description": "The latest model call of the thread's own: not a sub-agent's."
         },
         "modelContextWindow": {
-          "description": "The context window, in tokens. A sub-agent's session reports the\nwindow its run has, as each Codex thread's token usage does, so a\nclient can tell one running on a smaller window than its session.",
+          "description": "The context window, in tokens. A sub-agent's thread reports the\nwindow its run has, as each Codex thread's token usage does, so a\nclient can tell one running on a smaller window than its thread.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -6438,7 +6438,7 @@
         },
         "total": {
           "$ref": "#/$defs/TokenUsageBreakdown",
-          "description": "Every model call since the session was created: its turns,\nsub-agents and compactions. A resumed session's count starts from\nwhat its stored calls used, as Codex restores a thread's."
+          "description": "Every model call since the thread was created: its turns,\nsub-agents and compactions. A resumed thread's count starts from\nwhat its stored calls used, as Codex restores a thread's."
         }
       },
       "required": [
@@ -6549,7 +6549,7 @@
           "description": "Why it needs a yes."
         },
         "grantRoot": {
-          "description": "What `acceptForSession` covers for an edit in the user's notes vault:\nthe vault's folder, every later Write and Edit under which (outside\nits `.git`) runs without asking for the rest of the session. Codex's\n`grantRoot` on a file change's approval.",
+          "description": "What `acceptForSession` covers for an edit in the user's notes vault:\nthe vault's folder, every later Write and Edit under which (outside\nits `.git`) runs without asking for the rest of the thread. Codex's\n`grantRoot` on a file change's approval.",
           "type": [
             "string",
             "null"
@@ -6568,7 +6568,7 @@
               "type": "null"
             }
           ],
-          "description": "Set when the command asks to reach a host that isn't on the egress\nproxy's allow-list, as Codex's `networkApprovalContext`: the\nrequest is about the host, not the command. `acceptForSession` then\nallows the host for the session."
+          "description": "Set when the command asks to reach a host that isn't on the egress\nproxy's allow-list, as Codex's `networkApprovalContext`: the\nrequest is about the host, not the command. `acceptForSession` then\nallows the host for the thread."
         },
         "outsideSandbox": {
           "description": "Whether the command asks to run outside the sandbox, with the\nuser's yes for this one call. Koda's own: Codex asks for more than\nthe sandbox gives with `additionalPermissions`. `detail` then starts\nwith [`OUTSIDE_SANDBOX_TAG`].",
@@ -6607,7 +6607,7 @@
           ]
         },
         "repository": {
-          "description": "The repository `acceptForRepository` keeps the `sessionCommands` for,\nby its folder: later sessions don't ask there either. Absent when\nthat answer isn't offered.",
+          "description": "The repository `acceptForRepository` keeps the `sessionCommands` for,\nby its folder: later threads don't ask there either. Absent when\nthat answer isn't offered.",
           "type": [
             "string",
             "null"
@@ -6623,8 +6623,8 @@
             "null"
           ]
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "tool": {
@@ -6637,7 +6637,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "itemId",
         "tool",
@@ -6671,13 +6671,13 @@
           "description": "The tool call.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
-          "type": "string"
-        },
         "stream": {
           "$ref": "#/$defs/OutputStream",
           "description": "Which stream it came from."
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
         },
         "turnId": {
           "description": "The turn.",
@@ -6685,7 +6685,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "itemId",
         "delta",
@@ -6704,8 +6704,8 @@
           "description": "The notice, in a line.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -6714,7 +6714,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "itemId",
         "message"
@@ -6821,7 +6821,7 @@
         },
         {
           "const": "switch_mode",
-          "description": "Changes the session's mode.",
+          "description": "Changes the thread's mode.",
           "type": "string"
         },
         {
@@ -6832,7 +6832,7 @@
       ]
     },
     "TrustMode": {
-      "description": "What Koda may do without asking: Koda's one trust mode, used by the\nengine, `config.toml`'s `mode` and the protocol alike, as Codex keeps\nits approval policy in `codex-protocol`.\n\nAs Codex's sandbox modes: Plan runs every command in a read-only\nsandbox, Auto in one that can write the project. What needs more asks to\nleave the sandbox. Ordered `Plan < Auto`, so [`TrustMode::clamp`] keeps\na sub-agent from exceeding the session that started it.\n\n```\nuse koda_protocol::state::TrustMode;\n\nassert_eq!(TrustMode::Auto.as_str(), \"auto\");\nassert_eq!(TrustMode::Auto.next(), TrustMode::Plan);\nassert_eq!(TrustMode::clamp(TrustMode::Plan, TrustMode::Auto), TrustMode::Plan);\n```",
+      "description": "What Koda may do without asking: Koda's one trust mode, used by the\nengine, `config.toml`'s `mode` and the protocol alike, as Codex keeps\nits approval policy in `codex-protocol`.\n\nAs Codex's sandbox modes: Plan runs every command in a read-only\nsandbox, Auto in one that can write the project. What needs more asks to\nleave the sandbox. Ordered `Plan < Auto`, so [`TrustMode::clamp`] keeps\na sub-agent from exceeding the thread that started it.\n\n```\nuse koda_protocol::state::TrustMode;\n\nassert_eq!(TrustMode::Auto.as_str(), \"auto\");\nassert_eq!(TrustMode::Auto.next(), TrustMode::Plan);\nassert_eq!(TrustMode::clamp(TrustMode::Plan, TrustMode::Auto), TrustMode::Plan);\n```",
       "oneOf": [
         {
           "const": "plan",
@@ -6896,7 +6896,7 @@
           "type": "string"
         },
         "items": {
-          "description": "Its items, in order. Filled only when a stored session's turns are\nreturned, by `session/resume`, `session/read` or\n`session/turns/list`, as Codex's `Turn.items` is; empty on `turn/started` and\n`turn/completed`, whose items come as notifications.",
+          "description": "Its items, in order. Filled only when a stored thread's turns are\nreturned, by `thread/resume`, `thread/read` or\n`thread/turns/list`, as Codex's `Turn.items` is; empty on `turn/started` and\n`turn/completed`, whose items come as notifications.",
           "items": {
             "$ref": "#/$defs/TurnItem"
           },
@@ -6904,7 +6904,7 @@
         },
         "startedAt": {
           "default": null,
-          "description": "When it started, in Unix seconds, as Codex's `Turn.startedAt`. Not\non the `turn/start` response, whose `turn/started` carries it, nor\non turns of sessions stored before 0.8.0.",
+          "description": "When it started, in Unix seconds, as Codex's `Turn.startedAt`. Not\non the `turn/start` response, whose `turn/started` carries it, nor\non turns of threads stored before 0.8.0.",
           "format": "int64",
           "type": [
             "integer",
@@ -6936,8 +6936,8 @@
     "TurnCompletedNotification": {
       "description": "`turn/completed`: the turn is over, however it ended. Exactly one per\nturn.",
       "properties": {
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turn": {
@@ -6946,20 +6946,20 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turn"
       ],
       "type": "object"
     },
     "TurnDiffUpdatedNotification": {
-      "description": "`turn/diff/updated`: what the turn's edits have changed so far, as one\nunified diff (git's format, paths relative to the session's folder), as\nCodex's. Sent after each edit that changes it and again when the turn\ncompletes. Each file is compared with its content when the turn first\nedited it, so a file edited twice shows once; changes made by commands\n(`Bash`) and by sub-agents aren't in it.",
+      "description": "`turn/diff/updated`: what the turn's edits have changed so far, as one\nunified diff (git's format, paths relative to the thread's folder), as\nCodex's. Sent after each edit that changes it and again when the turn\ncompletes. Each file is compared with its content when the turn first\nedited it, so a file edited twice shows once; changes made by commands\n(`Bash`) and by sub-agents aren't in it.",
       "properties": {
         "diff": {
           "description": "The whole diff so far. Empty when the turn's edits have been undone,\nand from an edit Koda couldn't track on: the turn then has no diff.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -6968,7 +6968,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "diff"
       ],
@@ -7003,7 +7003,7 @@
       "oneOf": [
         {
           "const": "tokenBudgetSpent",
-          "description": "The turn spent its token budget (`turn_token_budget`) and stopped\nbefore its next model call. What it did so far stays in the session.",
+          "description": "The turn spent its token budget (`turn_token_budget`) and stopped\nbefore its next model call. What it did so far stays in the thread.",
           "type": "string"
         },
         {
@@ -7020,10 +7020,10 @@
     },
     "TurnInterruptParams": {
       "additionalProperties": false,
-      "description": "`turn/interrupt`: stop a running turn. Named with a sub-agent's session,\nit stops that sub-agent alone. A goal stays active, but Koda starts no turn\non it until the next `turn/start` turn has ended or `session/goal/set`\nsays to go on.",
+      "description": "`turn/interrupt`: stop a running turn. Named with a sub-agent's thread,\nit stops that sub-agent alone. A goal stays active, but Koda starts no turn\non it until the next `turn/start` turn has ended or `thread/goal/set`\nsays to go on.",
       "properties": {
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -7032,7 +7032,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId"
       ],
       "type": "object"
@@ -7042,7 +7042,7 @@
       "type": "object"
     },
     "TurnItem": {
-      "description": "An item of a stored turn, as `session/resume` and `session/read`\nreturn it: what `item/completed` sent, flat, with its times beside its\nown fields, as Codex's `ThreadItem` keeps it (\"the payload stays flat\non the wire\"), and its parent.",
+      "description": "An item of a stored turn, as `thread/resume` and `thread/read`\nreturn it: what `item/completed` sent, flat, with its times beside its\nown fields, as Codex's `ThreadItem` keeps it (\"the payload stays flat\non the wire\"), and its parent.",
       "oneOf": [
         {
           "description": "What the user said: a turn's prompt, or steering text added while it\nran. Steering texts that reached the model together are one item.",
@@ -7219,8 +7219,8 @@
               },
               "type": "array"
             },
-            "receiverSessionIds": {
-              "description": "The sessions of the sub-agents the call ran, as Codex's\n`collabAgentToolCall` item's `receiverThreadIds`: an\n`InvokeAgent` call's, set once it completes. While it runs, the\nsub-agent's turn in its session has the call's id.",
+            "receiverThreadIds": {
+              "description": "The threads of the sub-agents the call ran, as Codex's\n`collabAgentToolCall` item's `receiverThreadIds`: an\n`InvokeAgent` call's, set once it completes. While it runs, the\nsub-agent's turn in its thread has the call's id. The alias is\nwhat items were stored with before 0.10.0.",
               "items": {
                 "type": "string"
               },
@@ -7372,7 +7372,7 @@
           ]
         },
         "startedAtMs": {
-          "description": "When it started, in Unix milliseconds; absent when not recorded, as\nin sessions stored before Koda recorded it.",
+          "description": "When it started, in Unix milliseconds; absent when not recorded, as\nin threads stored before Koda recorded it.",
           "format": "int64",
           "type": [
             "integer",
@@ -7393,8 +7393,8 @@
           "description": "What was repeated.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -7403,7 +7403,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "action",
         "detail"
@@ -7420,8 +7420,8 @@
           },
           "type": "array"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -7430,7 +7430,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "plan"
       ],
@@ -7463,18 +7463,18 @@
               "type": "null"
             }
           ],
-          "description": "The trust mode from this turn on. Without one, the session keeps\nits own."
+          "description": "The trust mode from this turn on. Without one, the thread keeps\nits own."
         },
         "outputSchema": {
           "description": "A JSON Schema the last reply of this turn, and of the turns Koda\nstarts after it on its own (a goal's, a background command's), must\nmatch, as Codex's `outputSchema`. The prompt says so; a reply that\ndoesn't match gets one more model call with the schema enforced by\nthe API. A `turn/start` without one clears it."
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "input"
       ],
       "type": "object"
@@ -7495,8 +7495,8 @@
     "TurnStartedNotification": {
       "description": "`turn/started`.",
       "properties": {
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turn": {
@@ -7505,7 +7505,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turn"
       ],
       "type": "object"
@@ -7537,7 +7537,7 @@
     },
     "TurnSteerParams": {
       "additionalProperties": false,
-      "description": "`turn/steer`: say something to a running turn, which reads it at its next\nstep. Named with a sub-agent's session, it goes to that sub-agent.",
+      "description": "`turn/steer`: say something to a running turn, which reads it at its next\nstep. Named with a sub-agent's thread, it goes to that sub-agent.",
       "properties": {
         "clientUserMessageId": {
           "description": "The client's id for the message, echoed on the `userMessage` item that\ndelivers it.",
@@ -7557,13 +7557,13 @@
           },
           "type": "array"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "expectedTurnId",
         "input"
       ],
@@ -7693,7 +7693,7 @@
           "description": "An image file on the host's machine, read under the Read tool's\nrules. Codex's `localImage`.",
           "properties": {
             "path": {
-              "description": "Its path, relative to the session's folder or absolute.",
+              "description": "Its path, relative to the thread's folder or absolute.",
               "type": "string"
             },
             "type": {
@@ -7738,7 +7738,7 @@
               "type": "string"
             },
             "path": {
-              "description": "Its path, relative to the session's folder or absolute, or\n`server:uri` for an MCP resource.",
+              "description": "Its path, relative to the thread's folder or absolute, or\n`server:uri` for an MCP resource.",
               "type": "string"
             },
             "type": {
@@ -7791,8 +7791,8 @@
           "description": "The question.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session.",
+        "threadId": {
+          "description": "The thread.",
           "type": "string"
         },
         "turnId": {
@@ -7801,7 +7801,7 @@
         }
       },
       "required": [
-        "sessionId",
+        "threadId",
         "turnId",
         "itemId",
         "question",
@@ -7829,8 +7829,8 @@
           "description": "One sentence for a person.",
           "type": "string"
         },
-        "sessionId": {
-          "description": "The session, when it concerns one.",
+        "threadId": {
+          "description": "The thread, when it concerns one.",
           "type": [
             "string",
             "null"
@@ -8130,198 +8130,6 @@
         "$ref": "#/$defs/ServeStopResponse"
       }
     },
-    "session/archive": {
-      "params": {
-        "$ref": "#/$defs/SessionArchiveParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionArchiveResponse"
-      }
-    },
-    "session/backgroundTerminals/clean": {
-      "params": {
-        "$ref": "#/$defs/BackgroundTerminalsCleanParams"
-      },
-      "result": {
-        "$ref": "#/$defs/BackgroundTerminalsCleanResponse"
-      }
-    },
-    "session/backgroundTerminals/list": {
-      "params": {
-        "$ref": "#/$defs/BackgroundTerminalsListParams"
-      },
-      "result": {
-        "$ref": "#/$defs/BackgroundTerminalsListResponse"
-      }
-    },
-    "session/backgroundTerminals/read": {
-      "params": {
-        "$ref": "#/$defs/BackgroundTerminalsReadParams"
-      },
-      "result": {
-        "$ref": "#/$defs/BackgroundTerminalsReadResponse"
-      }
-    },
-    "session/backgroundTerminals/terminate": {
-      "params": {
-        "$ref": "#/$defs/BackgroundTerminalsTerminateParams"
-      },
-      "result": {
-        "$ref": "#/$defs/BackgroundTerminalsTerminateResponse"
-      }
-    },
-    "session/compact/start": {
-      "params": {
-        "$ref": "#/$defs/SessionCompactStartParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionCompactStartResponse"
-      }
-    },
-    "session/context/read": {
-      "params": {
-        "$ref": "#/$defs/SessionContextReadParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionContextReadResponse"
-      }
-    },
-    "session/delete": {
-      "params": {
-        "$ref": "#/$defs/SessionDeleteParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionDeleteResponse"
-      }
-    },
-    "session/fork": {
-      "params": {
-        "$ref": "#/$defs/SessionForkParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionForkResponse"
-      }
-    },
-    "session/goal/clear": {
-      "params": {
-        "$ref": "#/$defs/SessionGoalClearParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionGoalClearResponse"
-      }
-    },
-    "session/goal/get": {
-      "params": {
-        "$ref": "#/$defs/SessionGoalGetParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionGoalGetResponse"
-      }
-    },
-    "session/goal/set": {
-      "params": {
-        "$ref": "#/$defs/SessionGoalSetParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionGoalSetResponse"
-      }
-    },
-    "session/heldBack/answer": {
-      "params": {
-        "$ref": "#/$defs/SessionHeldBackAnswerParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionHeldBackAnswerResponse"
-      }
-    },
-    "session/list": {
-      "params": {
-        "$ref": "#/$defs/SessionListParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionListResponse"
-      }
-    },
-    "session/name/set": {
-      "params": {
-        "$ref": "#/$defs/SessionNameSetParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionNameSetResponse"
-      }
-    },
-    "session/read": {
-      "params": {
-        "$ref": "#/$defs/SessionReadParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionReadResponse"
-      }
-    },
-    "session/resume": {
-      "params": {
-        "$ref": "#/$defs/SessionResumeParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionResumeResponse"
-      }
-    },
-    "session/revert": {
-      "params": {
-        "$ref": "#/$defs/SessionRevertParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionRevertResponse"
-      }
-    },
-    "session/search": {
-      "params": {
-        "$ref": "#/$defs/SessionSearchParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionSearchResponse"
-      }
-    },
-    "session/settings/update": {
-      "params": {
-        "$ref": "#/$defs/SessionSettingsUpdateParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionSettingsUpdateResponse"
-      }
-    },
-    "session/start": {
-      "params": {
-        "$ref": "#/$defs/SessionStartParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionStartResponse"
-      }
-    },
-    "session/turns/list": {
-      "params": {
-        "$ref": "#/$defs/SessionTurnsListParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionTurnsListResponse"
-      }
-    },
-    "session/unarchive": {
-      "params": {
-        "$ref": "#/$defs/SessionUnarchiveParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionUnarchiveResponse"
-      }
-    },
-    "session/unsubscribe": {
-      "params": {
-        "$ref": "#/$defs/SessionUnsubscribeParams"
-      },
-      "result": {
-        "$ref": "#/$defs/SessionUnsubscribeResponse"
-      }
-    },
     "skills/list": {
       "params": {
         "$ref": "#/$defs/SkillsListParams"
@@ -8336,6 +8144,198 @@
       },
       "result": {
         "$ref": "#/$defs/StateReadResponse"
+      }
+    },
+    "thread/archive": {
+      "params": {
+        "$ref": "#/$defs/ThreadArchiveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadArchiveResponse"
+      }
+    },
+    "thread/backgroundTerminals/clean": {
+      "params": {
+        "$ref": "#/$defs/BackgroundTerminalsCleanParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BackgroundTerminalsCleanResponse"
+      }
+    },
+    "thread/backgroundTerminals/list": {
+      "params": {
+        "$ref": "#/$defs/BackgroundTerminalsListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BackgroundTerminalsListResponse"
+      }
+    },
+    "thread/backgroundTerminals/read": {
+      "params": {
+        "$ref": "#/$defs/BackgroundTerminalsReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BackgroundTerminalsReadResponse"
+      }
+    },
+    "thread/backgroundTerminals/terminate": {
+      "params": {
+        "$ref": "#/$defs/BackgroundTerminalsTerminateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/BackgroundTerminalsTerminateResponse"
+      }
+    },
+    "thread/compact/start": {
+      "params": {
+        "$ref": "#/$defs/ThreadCompactStartParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadCompactStartResponse"
+      }
+    },
+    "thread/context/read": {
+      "params": {
+        "$ref": "#/$defs/ThreadContextReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadContextReadResponse"
+      }
+    },
+    "thread/delete": {
+      "params": {
+        "$ref": "#/$defs/ThreadDeleteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadDeleteResponse"
+      }
+    },
+    "thread/fork": {
+      "params": {
+        "$ref": "#/$defs/ThreadForkParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadForkResponse"
+      }
+    },
+    "thread/goal/clear": {
+      "params": {
+        "$ref": "#/$defs/ThreadGoalClearParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadGoalClearResponse"
+      }
+    },
+    "thread/goal/get": {
+      "params": {
+        "$ref": "#/$defs/ThreadGoalGetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadGoalGetResponse"
+      }
+    },
+    "thread/goal/set": {
+      "params": {
+        "$ref": "#/$defs/ThreadGoalSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadGoalSetResponse"
+      }
+    },
+    "thread/heldBack/answer": {
+      "params": {
+        "$ref": "#/$defs/ThreadHeldBackAnswerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadHeldBackAnswerResponse"
+      }
+    },
+    "thread/list": {
+      "params": {
+        "$ref": "#/$defs/ThreadListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadListResponse"
+      }
+    },
+    "thread/name/set": {
+      "params": {
+        "$ref": "#/$defs/ThreadNameSetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadNameSetResponse"
+      }
+    },
+    "thread/read": {
+      "params": {
+        "$ref": "#/$defs/ThreadReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadReadResponse"
+      }
+    },
+    "thread/resume": {
+      "params": {
+        "$ref": "#/$defs/ThreadResumeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadResumeResponse"
+      }
+    },
+    "thread/revert": {
+      "params": {
+        "$ref": "#/$defs/ThreadRevertParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadRevertResponse"
+      }
+    },
+    "thread/search": {
+      "params": {
+        "$ref": "#/$defs/ThreadSearchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadSearchResponse"
+      }
+    },
+    "thread/settings/update": {
+      "params": {
+        "$ref": "#/$defs/ThreadSettingsUpdateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadSettingsUpdateResponse"
+      }
+    },
+    "thread/start": {
+      "params": {
+        "$ref": "#/$defs/ThreadStartParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadStartResponse"
+      }
+    },
+    "thread/turns/list": {
+      "params": {
+        "$ref": "#/$defs/ThreadTurnsListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadTurnsListResponse"
+      }
+    },
+    "thread/unarchive": {
+      "params": {
+        "$ref": "#/$defs/ThreadUnarchiveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadUnarchiveResponse"
+      }
+    },
+    "thread/unsubscribe": {
+      "params": {
+        "$ref": "#/$defs/ThreadUnsubscribeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadUnsubscribeResponse"
       }
     },
     "turn/interrupt": {
@@ -8463,94 +8463,94 @@
         "$ref": "#/$defs/ServerRequestResolvedNotification"
       }
     },
-    "session/archived": {
+    "thread/archived": {
       "params": {
-        "$ref": "#/$defs/SessionArchivedNotification"
+        "$ref": "#/$defs/ThreadArchivedNotification"
       }
     },
-    "session/backgroundTerminals/agentEnded": {
+    "thread/backgroundTerminals/agentEnded": {
       "params": {
         "$ref": "#/$defs/BackgroundAgentEndedNotification"
       }
     },
-    "session/backgroundTerminals/changed": {
+    "thread/backgroundTerminals/changed": {
       "params": {
         "$ref": "#/$defs/BackgroundTerminalsChangedNotification"
       }
     },
-    "session/backgroundTerminals/exited": {
+    "thread/backgroundTerminals/exited": {
       "params": {
         "$ref": "#/$defs/BackgroundTerminalsExitedNotification"
       }
     },
-    "session/deleted": {
+    "thread/deleted": {
       "params": {
-        "$ref": "#/$defs/SessionDeletedNotification"
+        "$ref": "#/$defs/ThreadDeletedNotification"
       }
     },
-    "session/goal/cleared": {
+    "thread/goal/cleared": {
       "params": {
-        "$ref": "#/$defs/SessionGoalClearedNotification"
+        "$ref": "#/$defs/ThreadGoalClearedNotification"
       }
     },
-    "session/goal/held": {
+    "thread/goal/held": {
       "params": {
-        "$ref": "#/$defs/SessionGoalHeldNotification"
+        "$ref": "#/$defs/ThreadGoalHeldNotification"
       }
     },
-    "session/goal/judged": {
+    "thread/goal/judged": {
       "params": {
-        "$ref": "#/$defs/SessionGoalJudgedNotification"
+        "$ref": "#/$defs/ThreadGoalJudgedNotification"
       }
     },
-    "session/goal/updated": {
+    "thread/goal/updated": {
       "params": {
-        "$ref": "#/$defs/SessionGoalUpdatedNotification"
+        "$ref": "#/$defs/ThreadGoalUpdatedNotification"
       }
     },
-    "session/heldBack": {
+    "thread/heldBack": {
       "params": {
-        "$ref": "#/$defs/SessionHeldBackNotification"
+        "$ref": "#/$defs/ThreadHeldBackNotification"
       }
     },
-    "session/name/updated": {
+    "thread/name/updated": {
       "params": {
-        "$ref": "#/$defs/SessionNameUpdatedNotification"
+        "$ref": "#/$defs/ThreadNameUpdatedNotification"
       }
     },
-    "session/promptSuggestion": {
+    "thread/promptSuggestion": {
       "params": {
-        "$ref": "#/$defs/SessionPromptSuggestionNotification"
+        "$ref": "#/$defs/ThreadPromptSuggestionNotification"
       }
     },
-    "session/reverted": {
+    "thread/reverted": {
       "params": {
-        "$ref": "#/$defs/SessionRevertedNotification"
+        "$ref": "#/$defs/ThreadRevertedNotification"
       }
     },
-    "session/settings/updated": {
+    "thread/settings/updated": {
       "params": {
-        "$ref": "#/$defs/SessionSettingsUpdatedNotification"
+        "$ref": "#/$defs/ThreadSettingsUpdatedNotification"
       }
     },
-    "session/started": {
+    "thread/started": {
       "params": {
-        "$ref": "#/$defs/SessionStartedNotification"
+        "$ref": "#/$defs/ThreadStartedNotification"
       }
     },
-    "session/status/changed": {
+    "thread/status/changed": {
       "params": {
-        "$ref": "#/$defs/SessionStatusChangedNotification"
+        "$ref": "#/$defs/ThreadStatusChangedNotification"
       }
     },
-    "session/tokenUsage/updated": {
+    "thread/tokenUsage/updated": {
       "params": {
-        "$ref": "#/$defs/SessionTokenUsageUpdatedNotification"
+        "$ref": "#/$defs/ThreadTokenUsageUpdatedNotification"
       }
     },
-    "session/unarchived": {
+    "thread/unarchived": {
       "params": {
-        "$ref": "#/$defs/SessionUnarchivedNotification"
+        "$ref": "#/$defs/ThreadUnarchivedNotification"
       }
     },
     "turn/completed": {

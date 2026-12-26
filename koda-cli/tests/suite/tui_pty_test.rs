@@ -838,7 +838,7 @@ async fn typed_prompts_come_back_with_up_after_a_restart() {
     let text = std::fs::read_to_string(home.path().join(".config/koda/history.jsonl")).unwrap();
     let entry: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     assert_eq!(entry["text"], "remember this prompt");
-    assert_eq!(entry["thread_id"], thread.as_str());
+    assert_eq!(entry["session_id"], thread.as_str());
 
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.type_text("\x1b[A");

@@ -133,7 +133,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// `review/start` goes on the wire as Codex's, with thread for thread.
+    /// `review/start` goes on the wire as Codex's.
     #[test]
     fn review_start_is_on_the_wire_as_codexs() {
         let cases = [

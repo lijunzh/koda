@@ -50,6 +50,8 @@ struct InterruptedAgent {
     /// The task it was last given.
     prompt: String,
     /// Its own thread; `None` if it was stopped before it had one.
+    /// The alias is what a Koda before 0.10.0 left behind when it was updated.
+    #[serde(alias = "sessionId")]
     thread_id: Option<String>,
     /// The mode its calls ran in: its own trust, or the thread's mode when
     /// that was stricter ([`koda_core::trust::FollowedMode`]).

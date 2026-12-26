@@ -77,6 +77,11 @@ fn folder_of(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+/// Tables and columns say "session" where the rest of Koda says "thread":
+/// renaming them would take them from under an older Koda still running on
+/// the same file, such as the background server while a new `koda exec`
+/// opens it.
+///
 /// The schema's version, kept in SQLite's `user_version`, as Codex's
 /// migrator keeps a ledger. Each version's changes run once, in one
 /// transaction. They only add: an older Koda that opens a newer file runs
@@ -617,6 +622,7 @@ impl Database {
 #[derive(sqlx::FromRow)]
 pub(crate) struct MessageRow {
     pub id: i64,
+    #[sqlx(rename = "session_id")]
     pub thread_id: String,
     pub role: String,
     pub content: Option<String>,
@@ -653,6 +659,7 @@ pub(crate) struct ThreadInfoRow {
     pub source: Option<String>,
     pub originator: Option<String>,
     pub forked_from_id: Option<String>,
+    #[sqlx(rename = "parent_session_id")]
     pub parent_thread_id: Option<String>,
     pub ephemeral: bool,
     pub archived_unix: Option<i64>,
@@ -709,10 +716,11 @@ impl From<MessageRow> for Message {
     }
 }
 
-/// Internal row type for the `thread_events` table (#1108 P1b/P2a).
+/// Internal row type for the `session_events` table (#1108 P1b/P2a).
 #[derive(sqlx::FromRow)]
 pub(crate) struct ThreadEventRow {
     pub id: i64,
+    #[sqlx(rename = "session_id")]
     pub thread_id: String,
     pub kind: String,
     pub payload: String,

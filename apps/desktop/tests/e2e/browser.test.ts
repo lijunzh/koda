@@ -402,7 +402,7 @@ describe.skipIf(!koda)('the browser pane', () => {
     await expect.poll(title, { timeout: 15_000 }).toBe('cookie sid=secret-1');
     await browse(`${base}/storage`);
     await expect.poll(title, { timeout: 15_000 }).toBe('storage abc');
-    const other = await app.evaluate(async ({ thread }) => (await session.fromPartition('koda-browser').cookies.get({ domain: 'other.example' })).length);
+    const other = await app.evaluate(async ({ session }) => (await session.fromPartition('koda-browser').cookies.get({ domain: 'other.example' })).length);
     expect(other).toBe(0);
 
     // Manage imported cookies removes the site: its cookies and its storage.

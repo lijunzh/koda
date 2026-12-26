@@ -3,7 +3,7 @@
 // thread's: it stays, hidden, while its pane isn't drawn (another thread
 // on screen), and closes when its tab does, when its thread is archived or
 // deleted, or with the window's page.
-import { type BrowserWindow, clipboard, dialog, type Thread, thread, shell, systemPreferences, WebContentsView } from 'electron';
+import { type BrowserWindow, clipboard, dialog, type Session, session, shell, systemPreferences, WebContentsView } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -108,7 +108,7 @@ export interface BrowserPaths {
 
 export class BrowserViews {
   private readonly pages = new Map<string, Page>();
-  private readonly configured = new WeakSet<Thread>();
+  private readonly configured = new WeakSet<Session>();
   private stored: Promise<Stored>;
   /** The last write of `browser-storage.json`: the next waits for it. */
   private writing: Promise<void> = Promise.resolve();
@@ -139,7 +139,7 @@ export class BrowserViews {
   private readonly tickets = new Map<string, Ticket>();
   private importing = false;
 
-  private thread(partition: string) {
+  private browserSession(partition: string) {
     const s = session.fromPartition(partition);
     if (!this.configured.has(s)) {
       this.configured.add(s);
@@ -205,7 +205,7 @@ export class BrowserViews {
       if (old.length === 0) continue;
       any = true;
       const origins = old.flatMap((i) => i.origins);
-      if (origins.length > 0) await this.thread(partition).clearData({ dataTypes: ['localStorage'], origins }).catch(() => {});
+      if (origins.length > 0) await this.browserSession(partition).clearData({ dataTypes: ['localStorage'], origins }).catch(() => {});
     }
     if (!any) return;
     await this.save((now) => {
@@ -259,7 +259,7 @@ export class BrowserViews {
   private view(id: string, page: Page): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
-        thread: this.thread(page.partition),
+        thread: this.browserSession(page.partition),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -459,7 +459,7 @@ export class BrowserViews {
           cancelId: 1,
         });
         if (answer.response === 0) {
-          const s = this.thread(page.partition);
+          const s = this.browserSession(page.partition);
           await s.clearData();
           await s.clearAuthCache();
           await this.forget(page.partition);
@@ -554,7 +554,7 @@ export class BrowserViews {
    * Import the chosen sites of a ticket into pane `id`'s browser: cookies,
    * then a Chromium profile's local storage. With `keepSignedIn` while
    * Keep cookies is Until quit, Keep cookies becomes Shared first, as
-   * Claude's "Keep me signed in between threads".
+   * Claude's "Keep me signed in between sessions".
    */
   async importRun(id: unknown, ticketId: unknown, chosen: unknown, keepSignedIn: unknown): Promise<ImportResult> {
     const page = this.page(id);
@@ -570,7 +570,7 @@ export class BrowserViews {
     let key: Buffer | null = null;
     try {
       if (keepSignedIn === true && (await this.keepCookies()) === 'none') await this.setKeepCookies('shared');
-      const s = this.thread(page.partition);
+      const s = this.browserSession(page.partition);
       if (profile.browser !== 'firefox') {
         try {
           key = await keychainKey(profile.browser);
@@ -651,7 +651,7 @@ export class BrowserViews {
   }
 
   /** Write each origin's local storage into `s`, within the time budget; the origins written. */
-  private async seedAll(s: Thread, storage: Map<string, StorageItem[]>): Promise<string[]> {
+  private async seedAll(s: Session, storage: Map<string, StorageItem[]>): Promise<string[]> {
     const done: string[] = [];
     const end = Date.now() + SEED_BUDGET_MS;
     for (const [origin, items] of storage) {
@@ -680,7 +680,7 @@ export class BrowserViews {
     const list = stored.imported[page.partition] ?? [];
     const entry = list.find((i) => i.site === site);
     if (!entry) throw new Error('refused: not an imported site');
-    const s = this.thread(page.partition);
+    const s = this.browserSession(page.partition);
     for (const c of await s.cookies.get({})) {
       if (!c.domain || !under(c.domain, entry.site)) continue;
       const host = c.domain.replace(/^\./, '');
@@ -757,7 +757,7 @@ const blockedText = (browser: string) =>
  * that the app itself serves, so nothing reaches the network, and DevTools'
  * DOMStorage writes each item. The number written.
  */
-async function seed(s: Thread, origin: string, items: readonly StorageItem[], ms: number): Promise<number> {
+async function seed(s: Session, origin: string, items: readonly StorageItem[], ms: number): Promise<number> {
   const view = new WebContentsView({
     webPreferences: { thread: s, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, images: false, webgl: false },
   });

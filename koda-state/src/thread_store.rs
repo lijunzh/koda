@@ -1,6 +1,5 @@
 //! `ThreadStore` — how threads are stored: their messages, turns,
-//! events and metadata. Codex calls the same boundary `ThreadStore`;
-//! Koda says thread where Codex says thread.
+//! events and metadata. Codex calls the same boundary `ThreadStore`.
 //!
 //! Types and trait definition for the storage layer. The engine
 //! depends on this trait, not the concrete SQLite implementation.
@@ -160,7 +159,7 @@ pub struct ThreadEvent {
 /// Metadata key on a sub-agent's thread, holding the id of the thread that
 /// started it. The thread's row holds it too ([`ThreadInfo::parent_thread_id`]);
 /// the key stays for a Koda from before the column.
-pub const PARENT_THREAD_KEY: &str = "parent_thread";
+pub const PARENT_THREAD_KEY: &str = "parent_session";
 
 /// Metadata key a thread's reasoning effort is kept under, "" for none, as
 /// Codex keeps a thread's effort with its model.

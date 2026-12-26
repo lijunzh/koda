@@ -147,6 +147,11 @@ static ALIASES: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
     // Other threads
     m.insert("search_threads".into(), "SearchThreads");
     m.insert("read_thread".into(), "ReadThread");
+    // Their names before 0.10.0, which a resumed thread's history has.
+    m.insert("searchsessions".into(), "SearchThreads");
+    m.insert("search_sessions".into(), "SearchThreads");
+    m.insert("readsession".into(), "ReadThread");
+    m.insert("read_session".into(), "ReadThread");
 
     // Pre-#1325 Phase 5b also mapped `list_background_tasks` /
     // `list_bg_tasks` / `cancel_task` / `wait_task` / `wait_for_task`

@@ -2,7 +2,7 @@
 // prompt box recalls and searches it. Kept where Koda's TUI keeps it, in
 // Codex's record (`~/.config/koda/history.jsonl`, as Codex keeps
 // `~/.codex/history.jsonl`): one JSON object a line,
-// `{"thread_id", "ts", "text"}`, so the app and the TUI share one history.
+// `{"session_id", "ts", "text"}`, so the app and the TUI share one history.
 // The TUI caps the file (500 entries, cut back past 600); the app appends
 // and reads. The main process does both: the page can't touch files.
 import { appendFile, readFile } from 'node:fs/promises';
@@ -47,7 +47,7 @@ export async function appendHistory(file: string, sent: unknown, now: () => numb
   const entry = sent as { threadId?: unknown; text?: unknown } | null;
   if (!entry || typeof entry.text !== 'string' || !entry.text.trim()) return;
   const line = JSON.stringify({
-    thread_id: typeof entry.threadId === 'string' ? entry.threadId : '',
+    session_id: typeof entry.threadId === 'string' ? entry.threadId : '',
     ts: Math.floor(now() / 1000),
     text: entry.text,
   });
