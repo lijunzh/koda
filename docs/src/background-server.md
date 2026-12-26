@@ -14,7 +14,8 @@ two windows at once.
 ## You rarely need to manage it
 
 - **It starts on its own,** with the first `koda` or app that finds none.
-- **It stops on its own** after ten minutes with no window and no work.
+- **It stops on its own** after ten minutes with no window and no work. An active
+  [scheduled job](./scheduled-jobs.md) keeps it running.
 - **It follows upgrades.** After `brew upgrade koda`, the next `koda` replaces the
   older server. If threads are working, it asks first: wait for them, or stop
   them. Windows still open on the old one ask to be started again.

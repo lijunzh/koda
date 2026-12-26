@@ -343,6 +343,13 @@ fn check_tool_inner(
 ) -> ToolApproval {
     let effect = resolve_tool_effect_inner(tool_name, args, registry);
 
+    // A scheduled job isn't an edit: in any mode it is made if the user asked
+    // for it, which the caller finds out, and asked about if not. Its runs
+    // have the thread's mode.
+    if tool_name == crate::tools::jobs::NAME && crate::tools::jobs::changes(args) {
+        return ToolApproval::NeedsConfirmation;
+    }
+
     // Read-only tools always auto-approve in every mode and context
     if effect == ToolEffect::ReadOnly {
         return ToolApproval::AutoApprove;
@@ -1450,7 +1457,8 @@ pub fn thread_allow_keys(
             offer.commands.iter().map(key).collect()
         });
     }
-    if effect != ToolEffect::LocalMutation {
+    // A yes to one job is for that one alone.
+    if effect != ToolEffect::LocalMutation || tool_name == crate::tools::jobs::NAME {
         return None;
     }
     match edit_target(tool_name, args, project_root, notes_vault) {

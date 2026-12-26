@@ -161,6 +161,17 @@ export function approvalQuestion(params: ToolCallApprovalParams): {
       });
     }
   }
+  // What a scheduled job would be in its first line, its instructions under it.
+  if (params.tool === 'ScheduleJob') {
+    const [first, ...rest] = params.detail.split('\n');
+    const description = first.startsWith('Run now') ? 'Once, whatever its schedule' : 'Its card can take it back';
+    return {
+      question: `${first}?`,
+      why: rest.join('\n') || undefined,
+      answers: [{ label: 'Yes', description, response: { decision: 'accept' } }, no],
+      marked: 0,
+    };
+  }
   const fallback = params.outsideSandbox ? 'Run this outside the sandbox?' : params.command ? 'Run this command?' : params.detail;
   const danger = (reading?.lines ?? []).some((line) => line.tone === 'warning');
   return {

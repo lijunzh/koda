@@ -43,6 +43,10 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   'mcpServer/oauth/logout',
   'agent/list',
   'skills/list',
+  // The scheduled jobs, and taking back what the model did to one: the server
+  // goes by its own record of that, so nothing of the page's gets in.
+  'job/list',
+  'job/undo',
 ]);
 
 /** Methods the page may call when its parameters pass a check. */

@@ -106,6 +106,8 @@ pub struct JobRun {
     pub started_at: Option<i64>,
     /// When it ended, in Unix seconds.
     pub ended_at: Option<i64>,
+    /// It said that there is nothing for the user to look at.
+    pub quiet: bool,
 }
 
 /// How a run ended ([`Database::end_run`]).
@@ -121,6 +123,8 @@ pub struct RunEnd {
     pub tokens: i64,
     /// It left a command out that the user can still allow.
     pub needs_user: bool,
+    /// It said that there is nothing for the user to look at.
+    pub quiet: bool,
 }
 
 /// A due run, to claim or to skip.
@@ -166,6 +170,11 @@ pub struct NewJob {
     pub name: String,
     /// What each run is told to do.
     pub prompt: String,
+    /// What it does, in a few words for a list.
+    pub description: Option<String>,
+    /// What it goes on until, as in "until the build passes": for the user to
+    /// read. A run that finds it so ends the job.
+    pub until: Option<String>,
     /// The user's own words that asked for it, when they did.
     pub request: Option<String>,
     /// When it runs.
@@ -212,6 +221,12 @@ pub struct Job {
 pub struct JobUpdate {
     /// A new name.
     pub name: Option<String>,
+    /// A new description, or none.
+    pub description: Option<Option<String>>,
+    /// Another end, or none.
+    pub until: Option<Option<String>>,
+    /// Other words of the user's.
+    pub request: Option<Option<String>>,
     /// New instructions.
     pub prompt: Option<String>,
     /// A new schedule.
@@ -228,7 +243,8 @@ pub struct JobUpdate {
 macro_rules! job_columns {
     () => {
         "id, name, prompt, request, cron, run_at, status, next_run_at, thread_id, created_by, \
-         folder, mode, provider, base_url, model, effort, created_at, updated_at, paused_because"
+         folder, mode, provider, base_url, model, effort, created_at, updated_at, \
+         paused_because, description, until_text"
     };
 }
 
@@ -236,7 +252,7 @@ macro_rules! job_columns {
 macro_rules! run_columns {
     () => {
         "id, job_id, due_at, status, reason, thread_id, summary, needs_user, tokens, started_at, \
-         ended_at"
+         ended_at, quiet"
     };
 }
 
@@ -275,6 +291,8 @@ struct JobRow {
     created_at: i64,
     updated_at: i64,
     paused_because: Option<String>,
+    description: Option<String>,
+    until_text: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -290,6 +308,7 @@ struct RunRow {
     tokens: i64,
     started_at: Option<i64>,
     ended_at: Option<i64>,
+    quiet: bool,
 }
 
 impl TryFrom<RunRow> for JobRun {
@@ -309,6 +328,7 @@ impl TryFrom<RunRow> for JobRun {
             tokens: row.tokens,
             started_at: row.started_at,
             ended_at: row.ended_at,
+            quiet: row.quiet,
         })
     }
 }
@@ -329,6 +349,8 @@ impl TryFrom<JobRow> for Job {
             job: NewJob {
                 name: row.name,
                 prompt: row.prompt,
+                description: row.description,
+                until: row.until_text,
                 request: row.request,
                 schedule,
                 next_run_at: row.next_run_at,
@@ -388,6 +410,39 @@ impl Database {
         Ok(())
     }
 
+    /// Add what the model says of a job when it makes one, and of a run when it
+    /// ends. Called by the schema migration.
+    pub(crate) async fn migrate_job_words(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        for (table, column, add) in [
+            (
+                "scheduled_jobs",
+                "description",
+                "ALTER TABLE scheduled_jobs ADD COLUMN description TEXT",
+            ),
+            (
+                "scheduled_jobs",
+                "until_text",
+                "ALTER TABLE scheduled_jobs ADD COLUMN until_text TEXT",
+            ),
+            (
+                "scheduled_runs",
+                "quiet",
+                "ALTER TABLE scheduled_runs ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0",
+            ),
+        ] {
+            let present: Option<(String,)> =
+                sqlx::query_as("SELECT name FROM pragma_table_info(?) WHERE name = ?")
+                    .bind(table)
+                    .bind(column)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            if present.is_none() {
+                sqlx::query(add).execute(&mut *conn).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Create the runs table, and what a job says of its pause. Called by the
     /// schema migration.
     pub(crate) async fn migrate_job_runs(conn: &mut sqlx::SqliteConnection) -> Result<()> {
@@ -436,8 +491,8 @@ impl Database {
         sqlx::query(
             "INSERT INTO scheduled_jobs (id, name, prompt, request, cron, run_at, status,
                  next_run_at, thread_id, created_by, folder, mode, provider, base_url, model,
-                 effort, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 effort, created_at, updated_at, description, until_text)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&new.name)
@@ -457,6 +512,8 @@ impl Database {
         .bind(&new.effort)
         .bind(now)
         .bind(now)
+        .bind(&new.description)
+        .bind(&new.until)
         .execute_write(&self.pool)
         .await?;
         Ok(Job {
@@ -523,6 +580,15 @@ impl Database {
         if let Some(prompt) = update.prompt {
             stored.job.prompt = prompt;
         }
+        if let Some(description) = update.description {
+            stored.job.description = description;
+        }
+        if let Some(until) = update.until {
+            stored.job.until = until;
+        }
+        if let Some(request) = update.request {
+            stored.job.request = request;
+        }
         if let Some(schedule) = update.schedule {
             stored.job.schedule = schedule;
         }
@@ -538,7 +604,7 @@ impl Database {
         sqlx::query(
             "UPDATE scheduled_jobs
              SET name = ?, prompt = ?, cron = ?, run_at = ?, status = ?, next_run_at = ?,
-                 updated_at = ?, paused_because = ?
+                 updated_at = ?, paused_because = ?, description = ?, until_text = ?, request = ?
              WHERE id = ?",
         )
         .bind(&stored.job.name)
@@ -549,6 +615,9 @@ impl Database {
         .bind(stored.job.next_run_at)
         .bind(stored.updated_at)
         .bind(&stored.paused_because)
+        .bind(&stored.job.description)
+        .bind(&stored.job.until)
+        .bind(&stored.job.request)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -706,7 +775,7 @@ impl Database {
         let row: Option<RunRow> = sqlx::query_as(concat!(
             "UPDATE scheduled_runs
              SET status = ?, reason = ?, summary = ?, tokens = ?, ended_at = ?,
-                 needs_user = ?
+                 needs_user = ?, quiet = ?
              WHERE id = ? AND status = 'running'
              RETURNING ",
             run_columns!()
@@ -717,6 +786,7 @@ impl Database {
         .bind(end.tokens)
         .bind(now)
         .bind(end.needs_user)
+        .bind(end.quiet)
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
@@ -827,6 +897,8 @@ mod tests {
         NewJob {
             name: "Check the build".into(),
             prompt: "Look at the last build.".into(),
+            description: Some("Says whether the build passes".into()),
+            until: None,
             request: Some("check the build every morning".into()),
             schedule,
             next_run_at: Some(2_000),
@@ -878,6 +950,9 @@ mod tests {
             Ok::<_, Infallible>(JobUpdate {
                 name: Some("Build".into()),
                 prompt: Some("Look at it.".into()),
+                description: Some(None),
+                until: Some(Some("it passes".into())),
+                request: Some(Some("until it passes".into())),
                 ..Default::default()
             })
         };
@@ -890,6 +965,9 @@ mod tests {
         assert_eq!(stored, made);
         assert_eq!(stored.job.name, "Build");
         assert_eq!(stored.job.prompt, "Look at it.");
+        assert_eq!(stored.job.description, None);
+        assert_eq!(stored.job.until.as_deref(), Some("it passes"));
+        assert_eq!(stored.job.request.as_deref(), Some("until it passes"));
         assert_eq!(stored.job.next_run_at, Some(2_000), "not moved");
         let update = |_: &Job| {
             Ok::<_, Infallible>(JobUpdate {

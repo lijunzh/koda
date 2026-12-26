@@ -34,12 +34,12 @@ use koda_protocol::thread::{
 use koda_protocol::turn::{TurnStartParams, UserInput};
 use koda_protocol::{ServerNotification, methods};
 use koda_state::db::Database;
-use koda_state::db::jobs::{DueRun, Job, JobRun, JobStatus, RunEnd, RunStatus};
+use koda_state::db::jobs::{DueRun, Job, JobRun, JobStatus, JobUpdate, RunEnd, RunStatus};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::events::Outgoing;
-use crate::jobs::schedule::Schedule;
+use crate::jobs::schedule::{Schedule, moment};
 use crate::jobs::{SCHEDULER, no_job, on_wire, run_on_wire};
 use crate::socket::Router;
 use crate::thread::{TURN_RUNNING, internal, invalid};
@@ -103,6 +103,15 @@ pub(crate) enum Heard {
         job_id: String,
         reply: oneshot::Sender<Result<wire::JobRunResponse, ErrorObject>>,
     },
+    /// The model says how the run going on in `thread_id` ended; answered with
+    /// whether there is one.
+    Reported {
+        thread_id: String,
+        report: Report,
+        reply: oneshot::Sender<Result<(), ErrorObject>>,
+    },
+    /// The user started a turn in `thread_id`, whose run is over.
+    Here { thread_id: String },
     /// Run `run_id` works in thread `thread_id`, which offered the user the
     /// commands `offered` before.
     Began {
@@ -132,6 +141,19 @@ pub(crate) enum Heard {
         thread_id: String,
         offered: Vec<String>,
     },
+}
+
+/// What a run's model says of it as it ends (`ScheduleJob`'s `report`).
+#[derive(Debug, Clone)]
+pub(crate) struct Report {
+    /// There is nothing for the user to look at.
+    pub quiet: bool,
+    /// Only the user can go on from here.
+    pub needs_user: bool,
+    /// The result in a sentence.
+    pub summary: String,
+    /// The job has reached its end.
+    pub finished: bool,
 }
 
 /// The way to a server's scheduler, and what the router asks of it at once.
@@ -187,8 +209,29 @@ impl Jobs {
 
     /// `job/run`: the scheduler's answer.
     pub(crate) async fn run(&self, job_id: String) -> Result<wire::JobRunResponse, ErrorObject> {
+        self.ask(|reply| Heard::Run { job_id, reply }).await
+    }
+
+    /// Take down what the model says of the run going on in `thread_id`.
+    pub(crate) async fn report(
+        &self,
+        thread_id: String,
+        report: Report,
+    ) -> Result<(), ErrorObject> {
+        self.ask(|reply| Heard::Reported {
+            thread_id,
+            report,
+            reply,
+        })
+        .await
+    }
+
+    async fn ask<T>(
+        &self,
+        what: impl FnOnce(oneshot::Sender<Result<T, ErrorObject>>) -> Heard,
+    ) -> Result<T, ErrorObject> {
         let (reply, answer) = oneshot::channel();
-        self.tell(Heard::Run { job_id, reply });
+        self.tell(what(reply));
         answer
             .await
             .unwrap_or_else(|_| Err(internal("Koda's scheduler has stopped")))
@@ -219,6 +262,8 @@ struct Live {
     held: bool,
     /// What the model said last.
     said: Option<String>,
+    /// What it reported.
+    report: Option<Report>,
     tokens: i64,
 }
 
@@ -340,6 +385,14 @@ impl Scheduler {
             Heard::Run { job_id, reply } => {
                 let _ = reply.send(self.run_now(&job_id).await);
             }
+            Heard::Reported {
+                thread_id,
+                report,
+                reply,
+            } => {
+                let _ = reply.send(self.reported(&thread_id, report).await);
+            }
+            Heard::Here { thread_id } => self.nothing_to_allow(&thread_id).await,
             Heard::Began {
                 run_id,
                 thread_id,
@@ -665,6 +718,7 @@ impl Scheduler {
                 waits: false,
                 held: false,
                 said: None,
+                report: None,
                 tokens: 0,
             },
         );
@@ -692,6 +746,33 @@ impl Scheduler {
             }
             starting.router.jobs.tell(heard);
         });
+    }
+
+    /// The model says how the run in `thread_id` ended. The run itself goes on
+    /// until its turn is over; a job that has reached its end runs no more.
+    async fn reported(&mut self, thread_id: &str, report: Report) -> Result<(), ErrorObject> {
+        let Some((_, live)) = self.live_in(thread_id) else {
+            return Err(invalid("no scheduled run goes on in this thread"));
+        };
+        let (job_id, finished) = (live.job_id.clone(), report.finished);
+        live.report = Some(report);
+        if !finished {
+            return Ok(());
+        }
+        let _in_order = self.router.jobs.changes.lock().await;
+        let done = |_: &Job| {
+            Ok::<_, std::convert::Infallible>(JobUpdate {
+                status: Some(JobStatus::Finished),
+                next_run_at: Some(None),
+                ..Default::default()
+            })
+        };
+        self.db
+            .update_job(&job_id, self.now(), done)
+            .await
+            .map_err(|e| internal(format!("couldn't finish the job: {e:#}")))?;
+        self.tell_job(&job_id).await;
+        Ok(())
     }
 
     /// A turn of run `run_id` is over: so is the run, unless background work
@@ -803,14 +884,19 @@ impl Scheduler {
         if let Some(thread) = live.as_ref().and_then(|live| live.thread_id.as_deref()) {
             self.router.stop_listening(thread, run_id);
         }
+        let report = live.as_ref().and_then(|live| live.report.as_ref());
         let end = RunEnd {
+            // One that failed after all isn't quiet.
+            quiet: status == RunStatus::Completed && report.is_some_and(|report| report.quiet),
             status,
             reason,
-            // Its questions are gone with its turn; what was held back isn't.
-            needs_user: live.as_ref().is_some_and(|live| live.held),
-            summary: live
-                .as_ref()
-                .and_then(|live| live.said.as_deref())
+            // Its questions are gone with its turn; what was held back isn't, nor
+            // what it said only they can do.
+            needs_user: live.as_ref().is_some_and(|live| live.held)
+                || report.is_some_and(|report| report.needs_user),
+            summary: report
+                .map(|report| report.summary.as_str())
+                .or(live.as_ref().and_then(|live| live.said.as_deref()))
                 .and_then(beginning),
             tokens: live.map_or(0, |live| live.tokens),
         };
@@ -878,6 +964,7 @@ impl Scheduler {
                 status: RunStatus::Stopped,
                 reason: Some("Koda stopped while it ran.".to_string()),
                 needs_user: held,
+                quiet: false,
                 summary: None,
                 tokens: 0,
             };
@@ -1018,11 +1105,7 @@ impl Starting {
 
     /// When `run` was due and when the job last ran, for the model.
     async fn timing(&self, job: &Job, run: &JobRun) -> String {
-        let words = |at: i64| {
-            let at = Timestamp::from_second(at).unwrap_or(self.now);
-            let at = self.tz.to_datetime(at);
-            at.strftime("%A, %B %-d, %Y at %-I:%M %p").to_string()
-        };
+        let words = |at: i64| moment(at, &self.tz);
         let now = self.now.as_second();
         let mut said = format!("It is {}.", words(now));
         if now - run.due_at > 2 * 60 {
@@ -1148,7 +1231,9 @@ pub(crate) fn overheard(
         });
     }
     if !has_run {
-        return None;
+        return (method == "turn/started").then(|| Heard::Here {
+            thread_id: thread_id(),
+        });
     }
     match method {
         "turn/completed" => Some(Heard::TurnEnded {
@@ -1181,6 +1266,7 @@ mod tests {
             waits: false,
             held: false,
             said: None,
+            report: None,
             tokens: 0,
         }
     }

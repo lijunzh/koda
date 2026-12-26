@@ -389,6 +389,15 @@ pub enum EngineEvent {
         max: usize,
     },
 
+    /// What the `ScheduleJob` call `id` did to a job, for its card. Comes before
+    /// the call's result.
+    JobChanged {
+        /// Matches the `id` from `ToolCallStart`.
+        id: String,
+        /// The job before and after.
+        change: Box<koda_protocol::job::JobChange>,
+    },
+
     /// The commands the second model held back that the user can still allow,
     /// whole ([`crate::auto_review::Reviews::held`]).
     HeldBack {

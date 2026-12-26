@@ -705,16 +705,24 @@ fn approval_request_lines(
                 Span::styled(reason.to_string(), Style::default().fg(Color::DarkGray)),
             ]),
         ],
-        (None, None) => vec![Line::from(vec![
-            Span::styled("  ", Style::default()),
-            Span::styled(
-                tool_name.to_string(),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!("  {detail}"), Style::default().fg(Color::DarkGray)),
-        ])],
+        (None, None) => {
+            // The rest under it: a scheduled job's instructions.
+            let mut rest = detail.lines();
+            let first = rest.next().unwrap_or_default();
+            let gray = Style::default().fg(Color::DarkGray);
+            let mut lines = vec![Line::from(vec![
+                Span::styled("  ", Style::default()),
+                Span::styled(
+                    tool_name.to_string(),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  {first}"), gray),
+            ])];
+            lines.extend(rest.map(|line| Line::from(Span::styled(format!("    {line}"), gray))));
+            lines
+        }
     };
     // A sub-agent's request says which agent asks, as Codex heads
     // one with its thread.
@@ -1412,7 +1420,25 @@ mod panic_hook_tests {
 
 #[cfg(test)]
 mod ask_user_height_tests {
-    use super::{UserInputOption, ask_user_menu_height, ask_user_suffix, outside_sandbox_request};
+    use super::{
+        UserInputOption, approval_request_lines, ask_user_menu_height, ask_user_suffix,
+        outside_sandbox_request,
+    };
+
+    #[test]
+    fn a_question_of_several_lines_keeps_them() {
+        let detail = "Schedule \u{201c}Watch\u{201d}: Every hour\nLook at the build.";
+        let limits = (false, usize::MAX);
+        let lines = approval_request_lines("ScheduleJob", detail, None, None, limits);
+        let shown: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            shown,
+            [
+                "  ScheduleJob  Schedule \u{201c}Watch\u{201d}: Every hour",
+                "    Look at the build."
+            ]
+        );
+    }
 
     #[test]
     fn an_outside_sandbox_request_splits_into_command_and_reason() {

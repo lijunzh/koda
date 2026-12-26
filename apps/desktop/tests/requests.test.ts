@@ -75,6 +75,16 @@ describe('an approval', () => {
     expect(asks({ tool: 'Edit', detail: 'Edit file: a' }).question).toBe('Edit file: a');
   });
 
+  it('asks about a scheduled job in words, with its instructions under them', () => {
+    const detail = 'Schedule “Watch”: Every hour, in this thread\nLook at the build.\nSay if it fails.';
+    expect(asks({ tool: 'ScheduleJob', detail })).toMatchObject({
+      question: 'Schedule “Watch”: Every hour, in this thread?',
+      why: 'Look at the build.\nSay if it fails.',
+      marked: 0,
+    });
+    expect(labels({ tool: 'ScheduleJob', detail })).toEqual(['Yes', 'No']);
+  });
+
   it('marks no answer where Koda found a danger, and names the delete', () => {
     expect(asks({ command: 'diskutil list', reading: reading('clear') }).marked).toBe(0);
     const danger = asks({ command: 'rm -rf a', reading: reading('warning', { yes: 'Yes, delete' }) });

@@ -18,6 +18,7 @@ import type {
   CommandAction,
   GoalVerdict,
   Item,
+  JobChange,
   LoopGuardAction,
   McpServerStartupState,
   Thread,
@@ -643,6 +644,8 @@ export type Row =
   | { kind: 'tool'; key: string; call: ToolCall; children: ToolCall[] }
   | { kind: 'message'; key: string; text: string; streaming: boolean }
   | { kind: 'compaction'; key: string; text: string }
+  /** What the model did to a scheduled job. */
+  | { kind: 'job'; key: string; change: JobChange }
   /** A finished review, as Claude Code's Code review card: its text, and what was reviewed. */
   | { kind: 'review'; key: string; text: string; hint: string | null }
   | { kind: 'note'; key: string; text: string; tone: 'stopped' | Notice['tone'] };
@@ -777,6 +780,8 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       }
       // The next-step box is drawn under the turn, not as work done.
       if (item.type === 'toolCall' && item.tool === WRAP_UP) continue;
+      // Nor is what was done to a scheduled job: its card says it.
+      if (item.type === 'toolCall' && item.jobChange) continue;
       if (item.type === 'toolCall') {
         if (!group) {
           // Its own key: its first call can be opened apart from it.
@@ -823,6 +828,10 @@ export function turnRows(turn: TurnView, view: View): Row[] {
     }
     closeGroup();
     noticesBefore(Number.POSITIVE_INFINITY, closeGroup);
+  }
+  // Under what the model says of them, as the next-step box is.
+  for (const item of top) {
+    if (item.type === 'toolCall' && item.jobChange) rows.push({ kind: 'job', key: `job-${item.id}`, change: item.jobChange });
   }
 
   if (turn.status === 'interrupted') rows.push({ kind: 'note', key: `${turn.id}-end`, text: 'Stopped', tone: 'stopped' });

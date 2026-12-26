@@ -40,6 +40,7 @@ use crate::thread::{
     self, GoalRequest, OpenRequests, ThreadCommand, ThreadContext, ThreadHandles, internal, invalid,
 };
 
+mod job_keeper;
 mod memories;
 mod thread_archive;
 
@@ -957,15 +958,12 @@ impl Host {
                 let _ = reply.send(read.and_then(to_json));
                 return;
             }
+            ClientRequest::JobCreate { params, .. } => {
+                let _ = reply.send(self.create_job(params, None).await.and_then(to_json));
+                return;
+            }
             ClientRequest::JobUpdate { params, .. } => {
-                let _in_order = self.job_changes.lock().await;
-                let updated = crate::jobs::update(&self.context.db, params).await;
-                let told = updated.as_ref().ok().map(|updated| {
-                    ServerNotification::JobUpdated(koda_protocol::job::JobUpdatedNotification {
-                        job: updated.job.clone(),
-                    })
-                });
-                self.answer_then_say(reply, updated, told);
+                let _ = reply.send(self.update_job(params).await.and_then(to_json));
                 return;
             }
             // In a task: the scheduler asks the host for what a run takes.
@@ -984,32 +982,13 @@ impl Host {
                 let _ = reply.send(runs.and_then(to_json));
                 return;
             }
+            ClientRequest::JobUndo { params, .. } => {
+                let _ = reply.send(self.undo_job(params).await.and_then(to_json));
+                return;
+            }
             ClientRequest::JobDelete { params, .. } => {
-                let in_order = self.job_changes.lock().await;
-                let threads = match crate::jobs::delete(&self.context.db, &params.job_id).await {
-                    Ok(threads) => threads,
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                        return;
-                    }
-                };
-                let deleted = threads.is_some();
-                if deleted {
-                    let gone = koda_protocol::job::JobDeletedNotification {
-                        job_id: params.job_id,
-                    };
-                    let gone = ServerNotification::JobDeleted(gone);
-                    let _ = self.context.events.send(Outgoing::Notification(gone));
-                }
-                drop(in_order);
-                // Its runs' threads are put away with it, as Claude Code
-                // archives a deleted task's: they can be brought back.
-                for thread_id in threads.into_iter().flatten() {
-                    if let Ok((_, archived)) = self.archive_thread(thread_id, false).await {
-                        self.tell_archived(archived).await;
-                    }
-                }
-                let _ = reply.send(to_json(koda_protocol::job::JobDeleteResponse { deleted }));
+                let removed = self.remove_job(&params.job_id, None).await;
+                let _ = reply.send(removed.and_then(to_json));
                 return;
             }
             ClientRequest::FeedbackSave { params, .. } => {
@@ -2077,17 +2056,104 @@ impl Host {
         }
     }
 
-    /// Answer `reply`, then tell every client what came of it.
-    fn answer_then_say<T: serde::Serialize>(
+    /// `job/create`, and tell every client. `made_in` is the thread whose model
+    /// makes it and the endpoint of its provider.
+    async fn create_job(
         &self,
-        reply: oneshot::Sender<Answer>,
-        done: Result<T, ErrorObject>,
-        told: Option<ServerNotification>,
-    ) {
-        let _ = reply.send(done.and_then(to_json));
-        if let Some(told) = told {
-            let _ = self.context.events.send(Outgoing::Notification(told));
+        params: koda_protocol::job::JobCreateParams,
+        made_in: Option<(String, String)>,
+    ) -> Result<koda_protocol::job::JobCreateResponse, ErrorObject> {
+        let folder = thread_folder(&params.cwd)?;
+        if let Some(thread_id) = &params.thread_id {
+            let stored = self.stored(thread_id).await?;
+            if stored.archived_unix.is_some()
+                || stored.ephemeral
+                || stored.parent_thread_id.is_some()
+            {
+                return Err(invalid("a job can't come back to that thread"));
+            }
         }
+        let _in_order = self.job_changes.lock().await;
+        let made = crate::jobs::create(&self.context.db, params, &folder, made_in).await?;
+        self.tell_of_job(&made.job);
+        Ok(made)
+    }
+
+    /// `job/update`, and tell every client.
+    async fn update_job(
+        &self,
+        params: koda_protocol::job::JobUpdateParams,
+    ) -> Result<koda_protocol::job::JobUpdateResponse, ErrorObject> {
+        let _in_order = self.job_changes.lock().await;
+        let updated = crate::jobs::update(&self.context.db, params).await?;
+        self.tell_of_job(&updated.job);
+        Ok(updated)
+    }
+
+    /// `job/delete`, and tell every client. Its runs' threads are put away with
+    /// it, as Claude Code archives a deleted task's: they can be brought back.
+    /// Not `but`, the thread that asks, whose turn goes on.
+    async fn remove_job(
+        &self,
+        id: &str,
+        but: Option<&str>,
+    ) -> Result<koda_protocol::job::JobDeleteResponse, ErrorObject> {
+        let in_order = self.job_changes.lock().await;
+        let threads = crate::jobs::delete(&self.context.db, id).await?;
+        let deleted = threads.is_some();
+        if deleted {
+            let gone = koda_protocol::job::JobDeletedNotification { job_id: id.into() };
+            let gone = ServerNotification::JobDeleted(gone);
+            let _ = self.context.events.send(Outgoing::Notification(gone));
+        }
+        drop(in_order);
+        for thread_id in threads.into_iter().flatten() {
+            if Some(thread_id.as_str()) != but
+                && let Ok((_, archived)) = self.archive_thread(thread_id, false).await
+            {
+                self.tell_archived(archived).await;
+            }
+        }
+        Ok(koda_protocol::job::JobDeleteResponse { deleted })
+    }
+
+    /// `job/undo`, and tell every client.
+    async fn undo_job(
+        &self,
+        params: koda_protocol::job::JobUndoParams,
+    ) -> Result<koda_protocol::job::JobUndoResponse, ErrorObject> {
+        use koda_protocol::job::{JobChange, JobUndoResponse};
+        let (db, thread_id, item_id) = (&self.context.db, &params.thread_id, &params.item_id);
+        let change = crate::jobs::kept_change(db, thread_id, item_id).await?;
+        let job = match change {
+            JobChange {
+                before: None,
+                after,
+            } => {
+                let made = after.map(|job| job.id).unwrap_or_default();
+                self.remove_job(&made, Some(thread_id)).await?;
+                None
+            }
+            JobChange {
+                before: Some(before),
+                after,
+            } => {
+                let _in_order = self.job_changes.lock().await;
+                let back = crate::jobs::put_back(db, before, after).await?;
+                self.tell_of_job(&back);
+                Some(back)
+            }
+        };
+        crate::jobs::forget_change(db, thread_id, item_id).await;
+        Ok(JobUndoResponse { job })
+    }
+
+    fn tell_of_job(&self, job: &koda_protocol::job::Job) {
+        let told = koda_protocol::job::JobUpdatedNotification { job: job.clone() };
+        let _ = self
+            .context
+            .events
+            .send(Outgoing::Notification(ServerNotification::JobUpdated(told)));
     }
 
     /// Stored thread `id`, for `thread/archive` and `thread/unarchive`.
@@ -2769,6 +2835,12 @@ impl Host {
                 self.me.clone(),
                 id.clone(),
             )));
+        // And the scheduled jobs, where they run.
+        if self.context.jobs.is_some() {
+            let sink = opened.task.sink();
+            let keeper = job_keeper::HostJobs::new(self.me.clone(), id.clone(), &sink);
+            opened.handles.agent.tools.set_job_keeper(Arc::new(keeper));
+        }
         // A resumed thread comes back with its turns, as Codex's
         // `thread/resume` does.
         if resuming {
@@ -3389,6 +3461,8 @@ mod tests {
         koda_state::db::jobs::NewJob {
             name: "Check the build".into(),
             prompt: "Look at the last build.".into(),
+            description: None,
+            until: None,
             request: Some("check the build on workdays".into()),
             schedule: koda_state::db::jobs::JobSchedule::Cron("0 9 * * 1-5".into()),
             next_run_at: Some(4_000_000_000),

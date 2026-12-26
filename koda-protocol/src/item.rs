@@ -141,6 +141,10 @@ pub enum Item {
             skip_serializing_if = "Vec::is_empty"
         )]
         receiver_thread_ids: Vec<String>,
+        /// What a `ScheduleJob` call did to a job, on completion, for the
+        /// client's card. Absent when it changed none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job_change: Option<Box<crate::job::JobChange>>,
     },
     /// A review (`review/start`) began: the reviewer's tool calls follow in
     /// the turn, but not its own text. Codex's.

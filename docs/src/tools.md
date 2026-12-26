@@ -23,6 +23,7 @@ needs your approval is in [Trust modes](./approval.md#what-asks-in-auto).
 | `WrapUp` | Leave a recap and [one next step](./desktop-conversation.md#the-next-step) at the end of a turn |
 | `RecallContext` | Search this thread's earlier messages |
 | `SearchThreads`, `ReadThread` | Search and read [your other threads](#other-threads) |
+| `ScheduleJob` | Make, list, change and remove [scheduled jobs](./scheduled-jobs.md), where the [background server](./background-server.md) runs |
 | `CreateGoal`, `GetGoal`, `UpdateGoal` | Work with the thread's [goal](./commands.md#goal) |
 | `ListMcpResources`, `ListMcpResourceTemplates`, `ReadMcpResource` | Find and read what [MCP servers](./mcp.md#resources) offer |
 

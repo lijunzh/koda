@@ -127,6 +127,8 @@ struct OpenCall {
     /// The file change it makes, for the turn's diff: set for the thread's
     /// own `Edit` and `Write` calls when Koda could preview them.
     applied: Option<AppliedEdit>,
+    /// What it did to a scheduled job.
+    job_change: Option<Box<koda_protocol::job::JobChange>>,
     /// How many output lines it has sent.
     deltas: usize,
 }
@@ -563,6 +565,11 @@ impl EventProjector {
             EngineEvent::ContextUsage { max, .. } if parent.is_none() => {
                 self.tokens.model_context_window = Some(max as u64);
             }
+            EngineEvent::JobChanged { id, change } => {
+                if let Some(call) = self.calls.get_mut(&id) {
+                    call.job_change = Some(change);
+                }
+            }
             EngineEvent::HeldBack { commands } if parent.is_none() => {
                 out.push(notification(ServerNotification::ThreadHeldBack(
                     koda_protocol::turn::ThreadHeldBackNotification {
@@ -769,6 +776,7 @@ impl EventProjector {
             changes: changes.clone(),
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
+            job_change: None,
         };
         self.calls.insert(
             id,
@@ -781,6 +789,7 @@ impl EventProjector {
                 changes,
                 progress: Vec::new(),
                 applied,
+                job_change: None,
                 deltas: 0,
             },
         );
@@ -847,7 +856,8 @@ impl EventProjector {
         };
         self.agent_names.remove(&id);
         let receiver_thread_ids = self.agent_threads.remove(&id).unwrap_or_default();
-        let call = self.calls.remove(&id);
+        let mut call = self.calls.remove(&id);
+        let job_change = call.as_mut().and_then(|call| call.job_change.take());
         let (tool, arguments, effect, call_parent, detail, changes, progress, applied) = match call
         {
             Some(c) => (
@@ -889,6 +899,7 @@ impl EventProjector {
             changes,
             progress,
             receiver_thread_ids,
+            job_change,
         };
         out.push(self.item_completed(item));
         if tracked {
@@ -1601,6 +1612,7 @@ impl EventProjector {
                 changes: call.changes,
                 progress: call.progress,
                 receiver_thread_ids: Vec::new(),
+                job_change: call.job_change,
             };
             out.push(self.item_completed(item));
         }

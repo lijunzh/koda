@@ -11,7 +11,8 @@ use koda_protocol::job::{
 use koda_protocol::rpc::ErrorObject;
 use koda_protocol::state::TrustMode;
 use koda_state::db::Database;
-use koda_state::db::jobs::{Job, JobRun, JobSchedule, JobStatus, JobUpdate, RunStatus};
+use koda_state::db::jobs::{Job, JobRun, JobSchedule, JobStatus, JobUpdate, NewJob, RunStatus};
+use koda_state::thread_store::ThreadStore;
 
 use crate::thread::{internal, invalid};
 use schedule::Schedule;
@@ -29,8 +30,12 @@ const NEEDS_USER_FOR: i64 = 24 * 60 * 60;
 
 /// The longest name a job may have, in characters: a thread's.
 const MAX_NAME: usize = 100;
-/// The longest instructions, in characters.
+/// The longest instructions, in characters; the user's own words too.
 const MAX_PROMPT: usize = 20_000;
+/// The longest description, and end, in characters.
+const MAX_WORDS: usize = 200;
+/// How many jobs may be active at once: Claude Code's 50 in a session.
+const MAX_ACTIVE: usize = 50;
 
 /// `job/list`.
 pub(crate) async fn list(db: &Database) -> Result<JobListResponse, ErrorObject> {
@@ -50,6 +55,64 @@ pub(crate) async fn read(db: &Database, id: &str) -> Result<JobReadResponse, Err
     })
 }
 
+/// `job/create`, in `folder`. `made_in` is the thread whose model makes it and
+/// the endpoint of its provider; a client's own takes the config's.
+pub(crate) async fn create(
+    db: &Database,
+    params: wire::JobCreateParams,
+    folder: &std::path::Path,
+    made_in: Option<(String, String)>,
+) -> Result<wire::JobCreateResponse, ErrorObject> {
+    let (now, tz) = (Timestamp::now(), TimeZone::system());
+    let active = db.list_jobs().await.map_err(unread)?;
+    let active = active.iter().filter(|job| job.status == JobStatus::Active);
+    if active.count() >= MAX_ACTIVE {
+        return Err(invalid(format!(
+            "there are {MAX_ACTIVE} scheduled jobs already; pause or remove one first"
+        )));
+    }
+    let schedule = stored(params.schedule);
+    let read = Schedule::read(&schedule).map_err(invalid)?;
+    let next = read.next(now, &tz);
+    let next = next.ok_or_else(|| invalid("that time has passed; give the job a new one"))?;
+    let (created_by, base_url) = made_in.unzip();
+    let new = NewJob {
+        name: checked("a job's name", &params.name, MAX_NAME).map_err(invalid)?,
+        prompt: checked("a job's instructions", &params.prompt, MAX_PROMPT).map_err(invalid)?,
+        description: words("a job's description", params.description, MAX_WORDS)?,
+        until: words("a job's end", params.until, MAX_WORDS)?,
+        request: words("the request", params.request, MAX_PROMPT)?,
+        schedule: match read {
+            // One space between the fields, however it was written.
+            Schedule::Cron(cron) => JobSchedule::Cron(cron.text().into()),
+            Schedule::Once(_) => schedule,
+        },
+        next_run_at: Some(next.as_second()),
+        thread_id: params.thread_id,
+        created_by,
+        folder: folder.to_string_lossy().into_owned(),
+        mode: params.mode.as_str().into(),
+        provider: params.model_provider,
+        base_url,
+        model: params.model,
+        effort: params.effort,
+    };
+    let job = db.create_job(new, now.as_second()).await;
+    let job = job.map_err(|e| internal(format!("couldn't make the job: {e:#}")))?;
+    Ok(wire::JobCreateResponse {
+        job: on_wire(job, now, &tz),
+    })
+}
+
+/// `text` without the space around it, `None` when there is none, if it has at
+/// most `most` characters.
+fn words(what: &str, text: Option<String>, most: usize) -> Result<Option<String>, ErrorObject> {
+    match text.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(text) => checked(what, text, most).map(Some).map_err(invalid),
+    }
+}
+
 /// `job/update`.
 pub(crate) async fn update(
     db: &Database,
@@ -66,6 +129,110 @@ pub(crate) async fn update(
     Ok(JobUpdateResponse {
         job: on_wire(job, now, &tz),
     })
+}
+
+/// Where a thread keeps what call `item_id` did to a job, for `job/undo`: the
+/// server's own record, so a client can't have a job made it was never shown.
+fn change_key(item_id: &str) -> String {
+    format!("job_change:{item_id}")
+}
+
+/// Keep what a call did to a job, to take it back.
+pub(crate) async fn keep_change(
+    db: &Database,
+    thread_id: &str,
+    item_id: &str,
+    change: &wire::JobChange,
+) {
+    let change = serde_json::to_string(change).unwrap_or_default();
+    let key = change_key(item_id);
+    if let Err(e) = db.set_metadata(thread_id, &key, &change).await {
+        tracing::warn!("couldn't keep a job's change to take it back: {e:#}");
+    }
+}
+
+/// What call `item_id` did to a job, unless it was taken back.
+pub(crate) async fn kept_change(
+    db: &Database,
+    thread_id: &str,
+    item_id: &str,
+) -> Result<wire::JobChange, ErrorObject> {
+    let kept = db.get_metadata(thread_id, &change_key(item_id)).await;
+    kept.map_err(unread)?
+        .and_then(|kept| serde_json::from_str(&kept).ok())
+        .ok_or_else(|| invalid("there is nothing to take back, or it was already"))
+}
+
+/// It was taken back.
+pub(crate) async fn forget_change(db: &Database, thread_id: &str, item_id: &str) {
+    // Nothing reads as no change.
+    if let Err(e) = db.set_metadata(thread_id, &change_key(item_id), "").await {
+        tracing::warn!("couldn't note that a job's change was taken back: {e:#}");
+    }
+}
+
+/// Make the job as it was `before`, where it still is as `after`; where there is
+/// none after, make it again.
+pub(crate) async fn put_back(
+    db: &Database,
+    before: wire::Job,
+    after: Option<wire::Job>,
+) -> Result<wire::Job, ErrorObject> {
+    let (now, tz) = (Timestamp::now(), TimeZone::system());
+    let schedule = stored(before.schedule);
+    let next = Schedule::read(&schedule).map_err(invalid)?.next(now, &tz);
+    // Its time may have come meanwhile.
+    let (status, next_run_at) = match (before.status, next) {
+        (wire::JobStatus::Active, Some(next)) => (JobStatus::Active, Some(next.as_second())),
+        (wire::JobStatus::Paused, _) => (JobStatus::Paused, None),
+        (wire::JobStatus::Active | wire::JobStatus::Finished, _) => (JobStatus::Finished, None),
+    };
+    let put = |e: anyhow::Error| internal(format!("couldn't put the job back: {e:#}"));
+    let since = || invalid("the job was changed since; change it as you want it");
+    let id = match after {
+        Some(after) => {
+            let stored = db.get_job(&after.id).await.map_err(unread)?;
+            if stored.ok_or_else(since)?.updated_at != after.updated_at {
+                return Err(since());
+            }
+            after.id
+        }
+        None => {
+            let new = NewJob {
+                name: before.name.clone(),
+                prompt: before.prompt.clone(),
+                description: before.description.clone(),
+                until: before.until.clone(),
+                request: before.request.clone(),
+                schedule: schedule.clone(),
+                next_run_at,
+                thread_id: before.thread_id,
+                created_by: before.created_by_thread_id,
+                folder: before.cwd,
+                mode: before.mode.as_str().into(),
+                provider: before.model_provider,
+                base_url: None,
+                model: before.model,
+                effort: before.effort,
+            };
+            db.create_job(new, now.as_second()).await.map_err(put)?.id
+        }
+    };
+    let update = |_: &Job| {
+        Ok::<_, std::convert::Infallible>(JobUpdate {
+            name: Some(before.name),
+            prompt: Some(before.prompt),
+            description: Some(before.description),
+            until: Some(before.until),
+            request: Some(before.request),
+            schedule: Some(schedule),
+            status: Some(status),
+            next_run_at: Some(next_run_at),
+        })
+    };
+    let job = db.update_job(&id, now.as_second(), update).await;
+    let Ok(job) = job.map_err(put)?.ok_or_else(since)?;
+    Ok(on_wire(job, now, &tz))
 }
 
 /// `job/delete`: the threads its runs were given, `None` when there was no such
@@ -127,6 +294,7 @@ pub(crate) fn run_on_wire(run: JobRun, now: i64) -> wire::JobRun {
         tokens: run.tokens,
         started_at: run.started_at,
         ended_at: run.ended_at,
+        quiet: run.quiet,
     }
 }
 
@@ -153,6 +321,14 @@ fn changed(
         .prompt
         .map(|prompt| checked("a job's instructions", &prompt, MAX_PROMPT))
         .transpose()?;
+    // Empty for none.
+    let said = |what: &str, text: Option<String>, most: usize| match text {
+        None => Ok(None),
+        text => words(what, text, most).map(Some).map_err(|e| e.message),
+    };
+    let description = said("a job's description", params.description, MAX_WORDS)?;
+    let until = said("a job's end", params.until, MAX_WORDS)?;
+    let request = said("the request", params.request, MAX_PROMPT)?;
     let new_schedule = params.schedule.map(stored);
     let read = Schedule::read(new_schedule.as_ref().unwrap_or(&job.job.schedule));
     let status = match params.status {
@@ -204,6 +380,9 @@ fn changed(
     Ok(JobUpdate {
         name,
         prompt,
+        description,
+        until,
+        request,
         schedule,
         status: (status != job.status).then_some(status),
         next_run_at,
@@ -223,7 +402,7 @@ fn checked(what: &str, text: &str, most: usize) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-fn stored(schedule: wire::JobSchedule) -> JobSchedule {
+pub(crate) fn stored(schedule: wire::JobSchedule) -> JobSchedule {
     match schedule {
         wire::JobSchedule::Cron { expression } => JobSchedule::Cron(expression),
         wire::JobSchedule::Once { run_at } => JobSchedule::Once(run_at),
@@ -248,6 +427,8 @@ pub(crate) fn on_wire(job: Job, now: Timestamp, tz: &TimeZone) -> wire::Job {
         id,
         name: job.name,
         prompt: job.prompt,
+        description: job.description,
+        until: job.until,
         request: job.request,
         schedule: match job.schedule {
             JobSchedule::Cron(expression) => wire::JobSchedule::Cron { expression },
@@ -277,7 +458,6 @@ pub(crate) fn on_wire(job: Job, now: Timestamp, tz: &TimeZone) -> wire::Job {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koda_state::db::jobs::NewJob;
 
     fn job(schedule: JobSchedule, status: JobStatus) -> Job {
         let next_run_at = (status == JobStatus::Active).then_some(77);
@@ -286,6 +466,8 @@ mod tests {
             job: NewJob {
                 name: "Check the build".into(),
                 prompt: "Look at the last build.".into(),
+                description: None,
+                until: None,
                 request: None,
                 schedule,
                 next_run_at,

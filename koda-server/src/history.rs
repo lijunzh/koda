@@ -563,6 +563,7 @@ fn rebuild_from(messages: &[Message], progress: &mut HashMap<String, Vec<String>
                         exit_code: None,
                         duration_ms: None,
                         receiver_thread_ids: Vec::new(),
+                        job_change: None,
                     },
                 );
             }

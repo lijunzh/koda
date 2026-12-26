@@ -182,6 +182,18 @@ impl ToolCallSummary {
             "WriteStdin" => ToolCallKind::Generic {
                 value: Some(write_stdin_summary(args)),
             },
+            // `create "Check my pull requests"`: a job is meant by its id
+            // otherwise.
+            "ScheduleJob" => {
+                let action = first_string(args, &["action"]).unwrap_or_default();
+                let name = first_string(args, &["name"]);
+                ToolCallKind::Generic {
+                    value: Some(match name {
+                        Some(name) => format!("{action} {name:?}"),
+                        None => action,
+                    }),
+                }
+            }
             _ => ToolCallKind::Generic {
                 value: first_string_in_object(args),
             },

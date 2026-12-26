@@ -3428,6 +3428,35 @@ button.link {
   gap: 8px;
 }
 
+/* A scheduled job the model made or changed, under the turn that did */
+.job-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  font-size: 14px;
+}
+.job-card > .icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--muted);
+}
+.job-card-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.job-card strong {
+  font-weight: 600;
+}
+.job-card button {
+  flex: none;
+}
+
 /* Import cookies, over the app, as Settings is */
 .import-cookies {
   width: min(520px, calc(100vw - 80px));
@@ -4216,6 +4245,12 @@ button.link {
 }
 
 /* An approval: the question, what Koda read in the command, the answers */
+/* A scheduled job's instructions keep their lines, and leave the answers in view */
+.approval-why {
+  white-space: pre-line;
+  max-height: 12em;
+  overflow-y: auto;
+}
 .approval-head {
   display: flex;
   flex-direction: column;

@@ -185,6 +185,22 @@ pub enum Outcome {
     Ask,
 }
 
+/// Whether the user asked for something in words of theirs that the working
+/// model quotes ([`Reviews::asked_for`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskedFor {
+    /// They typed it: the whole of what they typed then.
+    Typed(String),
+    /// They picked an answer that says it, which the model or Koda wrote.
+    Picked,
+    /// They didn't say it, or this is a scheduled job's run.
+    No,
+}
+
+/// The fewest characters a quote of the user's words has, unless it is all they
+/// said: "it" is in most prompts.
+const MIN_QUOTE: usize = 10;
+
 /// The reviewer's answer.
 #[derive(Debug, Deserialize)]
 struct Answer {
@@ -290,6 +306,42 @@ impl Reviews {
         if ran {
             self.keep(db, thread_id).await;
         }
+    }
+
+    /// Whether `quote` is something the user said in this thread, what they said
+    /// last first. In a scheduled job's run nothing is, until they start a turn
+    /// of their own: what they said before was for something else.
+    ///
+    /// The whole of what they typed comes back, not the quote: a model that
+    /// quotes "push it" leaves out the "don't" before it.
+    pub fn asked_for(&self, quote: Option<&str>) -> AskedFor {
+        let plain = |text: &str| {
+            let words: Vec<_> = text.split_whitespace().collect();
+            let text = words.join(" ").to_lowercase();
+            text.trim_matches(['"', '\'', '\u{201c}', '\u{201d}'])
+                .to_string()
+        };
+        let quote = plain(quote.unwrap_or_default());
+        let state = self.state();
+        if quote.is_empty() || state.run.is_some() {
+            return AskedFor::No;
+        }
+        let whole = quote.chars().count() < MIN_QUOTE;
+        let says = |said: &&Said| {
+            let text = plain(&said.text);
+            !said.scheduled && (text == quote || !whole && text.contains(&quote))
+        };
+        match state.words.iter().rev().find(says) {
+            Some(said) if said.typed => AskedFor::Typed(said.text.clone()),
+            Some(_) => AskedFor::Picked,
+            None => AskedFor::No,
+        }
+    }
+
+    /// Whether a scheduled job's run goes on, until the user starts a turn of
+    /// their own.
+    pub(crate) fn in_run(&self) -> bool {
+        self.state().run.is_some()
     }
 
     /// Whether nobody is here to be asked ([`Self::start_run`]).
@@ -1086,6 +1138,53 @@ mod tests {
             "{prompt}"
         );
         assert!(again.unattended());
+    }
+
+    /// What the user is said to have asked for is looked for in what they said:
+    /// typed, it comes back whole, with the limits beside it. Not what a job's
+    /// request says, and nothing in a job's run.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quote_is_looked_for_in_what_the_user_said() {
+        let (_dir, db, thread) = store().await;
+        let reviews = Reviews::default();
+        let every = "Every weekday at 9,\ncheck my PRs. Don't merge any.";
+        for said in [
+            said(every),
+            Said {
+                typed: false,
+                ..said("Yes, schedule it")
+            },
+            Said {
+                scheduled: true,
+                ..said("push main every night")
+            },
+            said("Ok"),
+        ] {
+            reviews.hear(&db, &thread, said).await;
+        }
+        let typed = |text: &str| AskedFor::Typed(text.into());
+        for (quote, expected) in [
+            (every, typed(every)),
+            (
+                "\u{201c}every weekday at 9, check my PRs\u{201d}",
+                typed(every),
+            ),
+            ("Yes, schedule it", AskedFor::Picked),
+            ("ok", typed("Ok")),
+            // In what they said, but of nothing.
+            ("check", AskedFor::No),
+            ("push main every night", AskedFor::No),
+            ("every hour, check my PRs", AskedFor::No),
+            (" ", AskedFor::No),
+        ] {
+            assert_eq!(reviews.asked_for(Some(quote)), expected, "{quote}");
+        }
+        assert_eq!(reviews.asked_for(None), AskedFor::No);
+        reviews.start_run(&db, &thread, None).await;
+        assert_eq!(reviews.asked_for(Some(every)), AskedFor::No);
+        // Also once they answered something in it.
+        reviews.attended(&db, &thread).await;
+        assert_eq!(reviews.asked_for(Some(every)), AskedFor::No);
     }
 
     /// A job's words count in its own runs only: not once the user goes on

@@ -1,0 +1,331 @@
+//! `ScheduleJob`: the model makes, lists, changes and removes scheduled jobs,
+//! as the user asks for them in a thread, and says at the end of a job's run
+//! whether there is something for them to look at.
+//!
+//! One tool with an action, as Codex's desktop app gives its model one
+//! (`automation_update`). Offered only where a scheduler runs, in a thread of
+//! the shared server, which gives the thread's tools a [`JobKeeper`].
+//!
+//! **A job the user asked for needs no yes; any other does.** The model quotes
+//! their words, and Koda looks for the quote among what they said in the thread
+//! ([`Reviews::asked_for`]): not found, or in a run that Koda started by itself,
+//! the user is asked. The front ends show what was done as a card that can take
+//! it back.
+//!
+//! [`Reviews::asked_for`]: crate::auto_review::Reviews::asked_for
+
+use crate::auto_review::AskedFor;
+use crate::providers::ToolDefinition;
+use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
+use crate::trust::TrustMode;
+use async_trait::async_trait;
+use koda_protocol::job::JobChange;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The tool's name.
+pub const NAME: &str = "ScheduleJob";
+
+/// What a call does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobAction {
+    /// Every job.
+    List,
+    /// A new job.
+    Create,
+    /// Another name, time or wording.
+    Change,
+    /// No more runs until it is resumed.
+    Pause,
+    /// Runs again.
+    Resume,
+    /// A run now.
+    Run,
+    /// Gone.
+    Remove,
+    /// How the scheduled run going on in this thread ended.
+    Report,
+}
+
+/// What a run found, for whether the user is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Found {
+    /// Nothing to look at.
+    Nothing,
+    /// Something worth a look.
+    Something,
+    /// Something only the user can decide or do.
+    NeedsUser,
+}
+
+/// A call's arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct JobAsk {
+    /// What to do.
+    pub action: JobAction,
+    /// The job's id, for all but a list, a new job and a report.
+    pub job: Option<String>,
+    /// What it is called.
+    pub name: Option<String>,
+    /// What each run is told to do.
+    pub instructions: Option<String>,
+    /// What it does, for a list.
+    pub description: Option<String>,
+    /// When, again and again.
+    pub cron: Option<String>,
+    /// When, once.
+    pub at: Option<String>,
+    /// What it goes on until.
+    pub until: Option<String>,
+    /// Each run comes back to this thread.
+    pub in_this_thread: Option<bool>,
+    /// The user's words that ask for this.
+    pub request: Option<String>,
+    /// What the run found.
+    pub found: Option<Found>,
+    /// The same in words.
+    pub summary: Option<String>,
+    /// The job is done and doesn't run again.
+    pub finished: Option<bool>,
+}
+
+/// Where a call comes from.
+#[derive(Debug)]
+pub struct Asking<'a> {
+    /// The call's id, by which what it does can be taken back.
+    pub call_id: Option<&'a str>,
+    /// The user's own words that ask for it, whole, when they typed them.
+    pub words: Option<String>,
+    /// Whether a scheduled job's run is what goes on, and not a turn of the
+    /// user's.
+    pub in_run: bool,
+    /// The mode the turn runs in: a new job's.
+    pub mode: TrustMode,
+    /// The folder the turn works in: a new job's.
+    pub folder: &'a Path,
+}
+
+/// Keeps the jobs for a thread's `ScheduleJob`: the shared server's host.
+#[async_trait]
+pub trait JobKeeper: Send + Sync {
+    /// What a call would do, for the user to say yes or no to; an error for one
+    /// that can't be done, which they aren't asked about.
+    async fn describe(&self, ask: &JobAsk) -> Result<String, String>;
+
+    /// Do it: what the model reads, and what changed.
+    async fn act(
+        &self,
+        ask: JobAsk,
+        asking: Asking<'_>,
+    ) -> Result<(String, Option<JobChange>), String>;
+}
+
+/// Read a call's arguments, or say what is wrong with them.
+pub fn parse(args: &Value) -> Result<JobAsk, String> {
+    serde_json::from_value(args.clone()).map_err(|e| format!("{NAME}: {e}"))
+}
+
+/// Whether a call changes a job or starts a run, which needs the user's words
+/// or their yes.
+pub(crate) fn changes(args: &Value) -> bool {
+    !matches!(args["action"].as_str(), Some("list" | "report"))
+}
+
+/// `ScheduleJob`.
+pub struct ScheduleJobTool;
+
+#[async_trait]
+impl Tool for ScheduleJobTool {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: NAME.to_string(),
+            description: "Make, list, change, pause, resume, run or remove the user's scheduled \
+                jobs: instructions that Koda runs by itself at a time, once or again and again, \
+                also with no window open. Use it when the user asks for something later, at a \
+                time or regularly (\"every weekday at 9\", \"remind me on Friday\", \"check every \
+                10 minutes until it passes\"), not for a wait within this turn.\n\
+                - `list` first when the user means a job that exists: it gives the ids.\n\
+                - Quote the user's own words that ask for it in `request`, exactly. Without \
+                words of theirs, they are asked first. Don't make a job nobody asked for.\n\
+                - Write `instructions` for a reader who has seen nothing of this thread: what to \
+                do, where, and what is worth telling. With `in_this_thread` the runs do see it.\n\
+                - A job runs in this thread's folder and mode, with its model. The user can \
+                change those on the job's page; you can't.\n\
+                - The user sees a card with the schedule, the next run and an undo button, so \
+                don't repeat all of it.\n\
+                - In a scheduled run, end with `report`: whether there is something to look at, \
+                and in a few words what. With `finished`, when the instructions say the job ends \
+                and it has, it doesn't run again."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list", "create", "change", "pause", "resume", "run", "remove",
+                            "report"
+                        ],
+                    },
+                    "job": {
+                        "type": "string",
+                        "description": "The job's id, for `change`, `pause`, `resume`, `run` and \
+                            `remove`."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "What the job is called, as a short instruction: \"Check \
+                            my pull requests\". For `create`; for `change` if it changes, as all \
+                            below."
+                    },
+                    "instructions": {
+                        "type": "string",
+                        "description": "What each run is told to do, in full."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "What it does for the user in under ten words, for a \
+                            list: \"Tells you which pull requests need you\"."
+                    },
+                    "cron": {
+                        "type": "string",
+                        "description": "When it runs, again and again: minute, hour, day of the \
+                            month, month and day of the week, in the computer's local time. \
+                            \"30 8 * * 1-4\" is Monday to Thursday at 8:30. This or `at`."
+                    },
+                    "at": {
+                        "type": "string",
+                        "description": "When it runs, once, in the computer's local time: \
+                            \"2026-12-29T15:00\". `date` in Bash tells the time now. This or \
+                            `cron`."
+                    },
+                    "until": {
+                        "type": "string",
+                        "description": "What a repeating job goes on until, if anything, to be \
+                            read after the word \"until\": \"the build passes\". Say it in \
+                            `instructions` too."
+                    },
+                    "in_this_thread": {
+                        "type": "boolean",
+                        "description": "Whether each run comes back to this thread and knows \
+                            what was said: for a follow-up, a reminder or a wait. Otherwise \
+                            each run is a new thread. For `create` only."
+                    },
+                    "request": {
+                        "type": "string",
+                        "description": "The user's own words in this thread that ask for this, \
+                            copied exactly. For all but `list` and `report`."
+                    },
+                    "found": {
+                        "type": "string",
+                        "enum": ["nothing", "something", "needs_user"],
+                        "description": "For `report`: `nothing` keeps quiet, `something` is \
+                            worth a look, `needs_user` is for what only the user can decide or \
+                            do."
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "For `report`: the result in one sentence, for a list of \
+                            runs."
+                    },
+                    "finished": {
+                        "type": "boolean",
+                        "description": "For `report`: the job has reached its end and doesn't \
+                            run again."
+                    }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        }
+    }
+
+    fn classify(&self, args: &Value) -> ToolEffect {
+        if changes(args) {
+            ToolEffect::LocalMutation
+        } else {
+            ToolEffect::ReadOnly
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
+        let (output, success) = match schedule(ctx, args).await {
+            Ok(done) => (done, true),
+            Err(why) => (why, false),
+        };
+        ToolResult {
+            output,
+            success,
+            full_output: None,
+            images: Vec::new(),
+            exit_code: None,
+        }
+    }
+}
+
+async fn schedule(ctx: &ToolExecCtx<'_>, args: &Value) -> Result<String, String> {
+    let ask = parse(args)?;
+    let Some((keeper, reviews)) = &ctx.jobs else {
+        return Err("Scheduled jobs need Koda's shared server, which this thread isn't on.".into());
+    };
+    let words = match reviews.asked_for(ask.request.as_deref()) {
+        AskedFor::Typed(words) => Some(words),
+        AskedFor::Picked | AskedFor::No => None,
+    };
+    let asking = Asking {
+        call_id: ctx.sink.map(|(_, id)| id),
+        words,
+        in_run: reviews.in_run(),
+        mode: *ctx.trust,
+        folder: ctx.project_root,
+    };
+    let (told, change) = keeper.act(ask, asking).await?;
+    if let (Some(change), Some((sink, id))) = (change, ctx.sink) {
+        sink.emit(crate::engine::EngineEvent::JobChanged {
+            id: id.to_string(),
+            change: Box::new(change),
+        });
+    }
+    Ok(told)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_list_and_a_report_change_nothing() {
+        for (args, expected) in [
+            (json!({"action": "list"}), false),
+            (json!({"action": "report"}), false),
+            (json!({"action": "create"}), true),
+            (json!({"action": "run"}), true),
+            // Unread, it can't be let through.
+            (json!({}), true),
+        ] {
+            assert_eq!(changes(&args), expected, "{args}");
+        }
+    }
+
+    #[test]
+    fn a_call_that_cant_be_read_says_what_is_wrong() {
+        for (args, wrong) in [
+            (json!({}), "missing field `action`"),
+            (json!({"action": "stop"}), "unknown variant `stop`"),
+            (
+                json!({"action": "report", "found": "x"}),
+                "unknown variant `x`",
+            ),
+        ] {
+            let error = parse(&args).unwrap_err();
+            assert!(error.contains(wrong), "{error}");
+        }
+    }
+}

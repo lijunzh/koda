@@ -222,7 +222,8 @@ export function firstNewRow(turns: readonly TurnView[], view: View, seen: string
   }
   for (const turn of turns.slice(from)) {
     for (const row of turnRows(turn, view)) {
-      if (row.kind === 'note' || row.kind === 'user') continue;
+      // A job's card stands under its turn, whatever came after the call.
+      if (row.kind === 'note' || row.kind === 'user' || row.kind === 'job') continue;
       const ids = row.kind === 'lookups' ? row.calls.map((call) => call.id) : [row.key];
       if (ids.every((id) => !old.has(id))) return row.key;
     }

@@ -437,13 +437,14 @@ async fn run_registry_tool(
         sub_agent_cache.invalidate();
     }
     // `Bash` streams its output; `WebSearch` and `WebFetch` report what
-    // their model requests used; `TodoWrite` sends the plan;
+    // their model requests used; `TodoWrite` sends the plan and `ScheduleJob`
+    // what it changed;
     // `Monitor`, like `Bash`, needs its call's id to be named in a
     // network question. A call run early, while the reply streams
     // (Anthropic's), always gets the sink.
     let streaming = if matches!(
         tc.function_name.as_str(),
-        "Bash" | "Monitor" | "WebSearch" | "WebFetch" | "TodoWrite"
+        "Bash" | "Monitor" | "WebSearch" | "WebFetch" | "TodoWrite" | tools::jobs::NAME
     ) {
         Some((sink, tc.id.as_str()))
     } else {
@@ -918,6 +919,12 @@ async fn admit(
     }
 
     let mut approval = approval_in_mode(call, mode, caller_spawner);
+    if tc.function_name == tools::jobs::NAME && approval == ToolApproval::NeedsConfirmation {
+        approval = match check_job(call).await? {
+            ControlFlow::Continue(approval) => approval,
+            ControlFlow::Break(exit) => return Ok(ControlFlow::Break(exit)),
+        };
+    }
     // A `kill` of Koda's own processes inside a longer command can't work
     // in the sandbox, approved or not: say how instead of asking.
     if mode != TrustMode::Plan
@@ -1040,6 +1047,41 @@ async fn admit(
         }
     }
     Ok(ControlFlow::Continue(asked))
+}
+
+/// Whether the user asked for what a `ScheduleJob` call does to a job, in words
+/// of theirs that it quotes; otherwise they are asked. Breaks for one that can't
+/// be done, before anyone is asked.
+async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval>> {
+    use crate::auto_review::AskedFor;
+    let Call { tc, args, ctx, .. } = call;
+    let read = match tools::jobs::parse(args) {
+        Ok(ask) => match ctx.tools.job_keeper() {
+            Some(keeper) => keeper.describe(&ask).await.map(|_| ask),
+            None => Ok(ask),
+        },
+        Err(why) => Err(why),
+    };
+    match read {
+        Ok(ask) => Ok(ControlFlow::Continue(
+            match ctx.tools.reviews().asked_for(ask.request.as_deref()) {
+                AskedFor::Typed(_) | AskedFor::Picked => ToolApproval::AutoApprove,
+                AskedFor::No => ToolApproval::NeedsConfirmation,
+            },
+        )),
+        Err(why) => {
+            record_tool_result(tc, &why, false, None, &[], Ran::default(), ctx).await?;
+            Ok(ControlFlow::Break(Exit::Skip))
+        }
+    }
+}
+
+/// What a `ScheduleJob` call would do, for the question about it: only its
+/// keeper knows the job it means and says its schedule in words.
+async fn describe_job(call: &Call<'_, '_>) -> Option<String> {
+    let ask = tools::jobs::parse(&call.args).ok()?;
+    let keeper = call.ctx.tools.job_keeper()?;
+    keeper.describe(&ask).await.ok()
 }
 
 /// AskUser: pause inference, show the question, wait for the answer.
@@ -1348,7 +1390,11 @@ async fn ask_decision(
         ref cancel,
         ..
     } = **ctx;
-    let detail = tools::describe_action(&tc.function_name, parsed_args);
+    let detail = match tc.function_name.as_str() {
+        tools::jobs::NAME => describe_job(call).await,
+        _ => None,
+    };
+    let detail = detail.unwrap_or_else(|| tools::describe_action(&tc.function_name, parsed_args));
     let command = tools::approval_command(&tc.function_name, parsed_args, project_root);
     let grant_root = trust::grant_root(
         &tc.function_name,
@@ -1468,7 +1514,14 @@ pub(crate) async fn until_stopped<T>(
 fn finishes_on_stop(tool: &str) -> bool {
     matches!(
         tool,
-        "InvokeAgent" | "SpawnAgent" | "Write" | "Edit" | "TodoWrite" | "CreateGoal" | "UpdateGoal"
+        "InvokeAgent"
+            | "SpawnAgent"
+            | "Write"
+            | "Edit"
+            | "TodoWrite"
+            | "CreateGoal"
+            | "UpdateGoal"
+            | tools::jobs::NAME
     )
 }
 
@@ -1739,6 +1792,7 @@ mod tests {
             "TodoWrite",
             "CreateGoal",
             "UpdateGoal",
+            "ScheduleJob",
             "InvokeAgent",
             "SpawnAgent",
         ];
@@ -1752,7 +1806,7 @@ mod tests {
             "docs__save",
         ];
         let catalog = tools::ToolCatalog::default_static();
-        for (tools, finishes) in [(finish, true), (cut_off, false)] {
+        for (tools, finishes) in [(&finish[..], true), (&cut_off[..], false)] {
             for tool in tools {
                 assert!(!finishes || catalog.has_tool(tool), "{tool} is no tool");
                 // It isn't done when it is first looked at.

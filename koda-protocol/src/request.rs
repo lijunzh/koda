@@ -389,7 +389,7 @@ client_requests! {
         params: crate::command_exec::CommandExecTerminateParams,
         response: crate::command_exec::CommandExecEmptyResponse,
     },
-    /// Every scheduled job. Koda's own, as the five after it.
+    /// Every scheduled job. Koda's own, as the seven after it.
     JobList => "job/list" {
         params: crate::job::JobListParams,
         response: crate::job::JobListResponse,
@@ -399,10 +399,20 @@ client_requests! {
         params: crate::job::JobReadParams,
         response: crate::job::JobReadResponse,
     },
+    /// Make a job.
+    JobCreate => "job/create" {
+        params: crate::job::JobCreateParams,
+        response: crate::job::JobCreateResponse,
+    },
     /// Rename, reword, reschedule, pause or resume a job.
     JobUpdate => "job/update" {
         params: crate::job::JobUpdateParams,
         response: crate::job::JobUpdateResponse,
+    },
+    /// Take back what the model did to a job.
+    JobUndo => "job/undo" {
+        params: crate::job::JobUndoParams,
+        response: crate::job::JobUndoResponse,
     },
     /// Run a job now.
     JobRun => "job/run" {
