@@ -432,6 +432,12 @@ pub(crate) const PASTE_MARKER_CHARS: usize = 800;
 /// A paste of more than this many lines goes in as a marker too.
 pub(crate) const PASTE_MARKER_LINES: usize = 3;
 
+/// Pasted text with its lines ended by `\n`: iTerm2 and tmux send `\r`, which
+/// ran them together, as Codex notes.
+pub(crate) fn pasted_lines(pasted: &str) -> String {
+    pasted.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Whether `pasted` goes in the input box as a marker rather than as text.
 pub(crate) fn is_large_paste(pasted: &str) -> bool {
     pasted.chars().count() > PASTE_MARKER_CHARS || pasted.lines().count() > PASTE_MARKER_LINES

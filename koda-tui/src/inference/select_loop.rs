@@ -272,17 +272,16 @@ impl TuiContext {
         cmd_tx: &mpsc::Sender<TurnCommand>,
         cmd_rx: &mut mpsc::Receiver<TurnCommand>,
     ) -> anyhow::Result<()> {
-        // The prompts listed to rewind to were the thread's before this
-        // turn: picked after it, one would take more out than it said.
-        if matches!(self.menu, crate::tui_types::MenuContent::Rewind(_)) {
-            self.menu = crate::tui_types::MenuContent::None;
-        }
-        // Nor does an Esc from before it count toward Esc twice.
+        // An Esc from before the turn doesn't count toward Esc twice.
         self.rewind_armed_at = None;
         // Text typed just before a turn Koda started by itself may still be
         // held as a possible paste. The turn's keys and pastes go straight
         // into the input box, so the held text goes in first.
         self.flush_paste_burst_before_modified_input();
+        // After it, since text put in the box can open the list of commands.
+        // The prompts listed to rewind to were the thread's before this turn:
+        // picked after it, one would take more out than it said.
+        self.close_menu_for_turn();
         // The prompt, and what goes back to the input box if it can't start.
         let mut watch = None;
         // `/review` or `/compact`, as typed, and the review's target, for the
@@ -404,6 +403,11 @@ impl TuiContext {
                     SelectArm::Crossterm(ev) => {
                         quit_requested |= self.handle_inference_crossterm(ev, &stop, cmd_tx).await;
                     }
+                    // The request the turn waits on is about to show: it comes
+                    // first, or it would be lost with the turn's view.
+                    SelectArm::Command(TurnCommand::OpenAgent { .. }) if self.has_request() => {
+                        self.typed_at = None;
+                    }
                     SelectArm::Command(TurnCommand::OpenAgent { target }) => {
                         // As `/side` mid-turn: the turn goes on without the
                         // TUI, which follows it again on the way back.
@@ -412,6 +416,20 @@ impl TuiContext {
                     }
                     SelectArm::Command(TurnCommand::StopAgent { target }) => {
                         self.stop_target(target).await;
+                    }
+                    // Leaving this turn now would lose its answer, or the
+                    // request it waits on, which is about to show.
+                    SelectArm::Command(TurnCommand::Side { question })
+                        if self.side.is_some() || self.has_request() =>
+                    {
+                        let why = if self.side.is_some() {
+                            "Another conversation is open here: Ctrl+C on an empty prompt goes \
+                             back to the main one, where /side works."
+                        } else {
+                            "Koda waits for your answer. Give it first, then ask on the side."
+                        };
+                        crate::tui_output::warn_msg(&mut self.scroll_buffer, why.into());
+                        self.put_in_front(format!("/side {question}").trim_end());
                     }
                     SelectArm::Command(TurnCommand::Side { question }) => {
                         // The turn goes on without the TUI, which opens a side
@@ -764,6 +782,22 @@ impl TuiContext {
         stop: &super::TurnStop,
         cmd_tx: &mpsc::Sender<TurnCommand>,
     ) -> bool {
+        let ev = match self.wizard_event(ev).await {
+            Some(ev) => ev,
+            None => {
+                self.typed_at = Some(std::time::Instant::now());
+                self.frame_requester.schedule_frame();
+                return false;
+            }
+        };
+        let before = self.textarea.text().to_string();
+        let typed = crate::tui_context::types(&ev);
+        let is_key = matches!(
+            ev,
+            crossterm::event::Event::Key(_) | crossterm::event::Event::Paste(_)
+        );
+        let answers = self.is_asking();
+        let was_chat = matches!(self.prompt_mode, crate::tui_types::PromptMode::Chat);
         let quit = super::crossterm_handler::handle_crossterm_event_inline(
             ev,
             stop,
@@ -787,8 +821,56 @@ impl TuiContext {
             &mut self.plan_shown,
         )
         .await;
+        if was_chat && self.pending_approval_id.is_some() {
+            // `f` on an approval asks for the reason in the box.
+            self.set_aside_for_dialog(before);
+        } else if is_key && !answers {
+            self.note_typing(&before, typed);
+        }
         self.frame_requester.schedule_frame();
         quit
+    }
+
+    /// An event for the wizard the input box belongs to (an API key, an
+    /// address, a feedback note) when a turn started by itself under it: what
+    /// is typed there is no message to the model. Gives back what isn't the
+    /// wizard's.
+    async fn wizard_event(
+        &mut self,
+        ev: crossterm::event::Event,
+    ) -> Option<crossterm::event::Event> {
+        use crate::tui_types::ProviderWizard;
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+        let Some(wizard) = &self.provider_wizard else {
+            return Some(ev);
+        };
+        match ev {
+            Event::Paste(text) => self.textarea.insert_str(&crate::input::pasted_lines(&text)),
+            Event::Key(key) => match (key.code, key.modifiers) {
+                (KeyCode::Esc, _) | (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
+                    self.close_wizard();
+                }
+                (KeyCode::Enter, _) => {
+                    // These two go on to start a thread on the provider.
+                    if matches!(
+                        wizard,
+                        ProviderWizard::ApiKey { .. } | ProviderWizard::Url { .. }
+                    ) {
+                        crate::tui_output::warn_msg(
+                            &mut self.scroll_buffer,
+                            "Koda is working in this thread. Press Enter again once it is done, \
+                             or Esc to close this."
+                                .into(),
+                        );
+                    } else {
+                        self.handle_wizard_submit().await;
+                    }
+                }
+                _ => self.textarea.input(key),
+            },
+            ev => return Some(ev),
+        }
+        None
     }
 
     /// One host message, then the ones already waiting.

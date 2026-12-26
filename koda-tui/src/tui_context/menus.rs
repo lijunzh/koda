@@ -95,12 +95,54 @@ impl TuiContext {
     /// Enter Ctrl+R reverse history search mode.
     pub(crate) fn open_history_search(&mut self) {
         self.menu = MenuContent::HistorySearch {
+            draft: (self.textarea.text().to_string(), self.pastes.list.clone()),
             query: String::new(),
             matches: Vec::new(),
             selected: 0,
         };
         // Clear the input so the best match can be previewed.
         self.textarea.set_text_clearing_elements("");
+    }
+
+    /// Leave the search with what was being written back in the input box.
+    fn close_history_search(&mut self) {
+        let menu = std::mem::replace(&mut self.menu, MenuContent::None);
+        if let MenuContent::HistorySearch { draft, .. } = menu {
+            self.textarea.set_text_clearing_elements("");
+            self.pastes.list = draft.1;
+            let markers = self.markers();
+            self.mark_in_box(&draft.0, markers);
+        }
+    }
+
+    /// A turn starts: close the list that is open, which takes no keys during
+    /// one and would keep the turn's requests from showing. A request stays, and
+    /// so does the wizard the input box belongs to.
+    pub(crate) fn close_menu_for_turn(&mut self) {
+        match &self.menu {
+            MenuContent::HistorySearch { .. } => self.close_history_search(),
+            MenuContent::Slash(_)
+            | MenuContent::File { .. }
+            | MenuContent::Rewind(_)
+            | MenuContent::ShortcutsOverlay => self.menu = MenuContent::None,
+            MenuContent::Model(_)
+            | MenuContent::Provider(_)
+            | MenuContent::ProviderModels(..)
+            | MenuContent::Key(_)
+            | MenuContent::Thread(_)
+            | MenuContent::ArchiveConfirm(..)
+            | MenuContent::PlanImplement(_)
+            | MenuContent::Feedback { .. } => {
+                self.menu = MenuContent::None;
+                self.fork_on_pick = false;
+                crate::tui_output::dim_msg(
+                    &mut self.scroll_buffer,
+                    "Koda started a turn, which closed the list. Open it again once it is done."
+                        .into(),
+                );
+            }
+            _ => {}
+        }
     }
 
     /// Update the textarea to preview the currently selected match.
@@ -570,6 +612,7 @@ impl TuiContext {
             query,
             matches,
             selected,
+            ..
         } = &mut self.menu
         else {
             return None;
@@ -617,14 +660,13 @@ impl TuiContext {
                 *matches = new_matches;
             }
             // Enter → accept (textarea already shows the match)
-            (KeyCode::Enter, _) => {
+            (KeyCode::Enter, _) if !matches.is_empty() => {
                 self.menu = MenuContent::None;
                 return Some(true);
             }
-            // Esc / Ctrl+G → cancel, clear textarea
-            (KeyCode::Esc, _) | (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
-                self.menu = MenuContent::None;
-                self.textarea.set_text_clearing_elements("");
+            // Esc / Ctrl+G → cancel: what was being written is back
+            (KeyCode::Esc | KeyCode::Enter, _) | (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
+                self.close_history_search();
                 return Some(true);
             }
             _ => return Some(true), // consume everything else
@@ -760,18 +802,24 @@ impl TuiContext {
                 return Some(true);
             }
             KeyCode::Esc => {
-                self.menu = MenuContent::None;
                 self.fork_on_pick = false;
-                if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
-                    self.prompt_mode = PromptMode::Chat;
-                    self.provider_wizard = None;
-                    self.textarea.set_text_clearing_elements("");
-                }
+                self.close_wizard();
                 return Some(true);
             }
             _ => {}
         }
         None
+    }
+
+    /// Close the menu, and the wizard that waits on the input box with what was
+    /// typed into it.
+    pub(crate) fn close_wizard(&mut self) {
+        self.menu = MenuContent::None;
+        if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
+            self.prompt_mode = PromptMode::Chat;
+            self.provider_wizard = None;
+            self.textarea.set_text_clearing_elements("");
+        }
     }
 
     fn menu_navigate(&mut self, dir: i8) {

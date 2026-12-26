@@ -543,6 +543,7 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             query,
             matches,
             selected,
+            ..
         } => draw_lines(
             frame,
             history_search_lines(query, matches, *selected, menu_area.width),

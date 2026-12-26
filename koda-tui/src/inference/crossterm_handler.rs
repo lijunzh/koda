@@ -89,6 +89,7 @@ pub(super) async fn handle_crossterm_event_inline(
             }
         }
         Event::Paste(text) => {
+            let text = input::pasted_lines(&text);
             if let MenuContent::Question(question) = menu {
                 question.paste(&text);
                 return false;
@@ -210,11 +211,19 @@ async fn handle_inference_key_inline(
     }
     let stops_turn = key.code == KeyCode::Esc
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
-    if stops_turn {
+    // A background agent outlives the turn, and so does its request.
+    let outlives = matches!(
+        menu,
+        MenuContent::Approval {
+            background: true,
+            ..
+        }
+    );
+    if stops_turn && !outlives {
         close_dialog(menu, prompt_mode, pending_approval_id, textarea);
     }
 
-    if matches!(menu, MenuContent::Approval { .. }) {
+    if matches!(menu, MenuContent::Approval { .. }) && !stops_turn {
         handle_approval_key(
             key,
             menu,
@@ -362,6 +371,10 @@ async fn handle_approval_key(
     else {
         return;
     };
+    // Ctrl+Y and Ctrl+A are the input box's keys, not a yes.
+    if !crate::tui_context::plain(key) {
+        return;
+    }
     let approval_id = id.clone();
     let background = *background;
     let decision = match key.code {
@@ -425,6 +438,9 @@ async fn handle_loop_cap_key(
     let MenuContent::LoopCap { id } = menu else {
         return;
     };
+    if !crate::tui_context::plain(key) {
+        return;
+    }
     let id = id.clone();
     let decision = match key.code {
         KeyCode::Char('y') | KeyCode::Char('Y') => Some(LoopCapDecision::Continue200),
@@ -632,7 +648,7 @@ async fn submit_steer(
             return;
         }
         if is_slash_command_attempt(&text) {
-            textarea.set_text_clearing_elements("");
+            // It stays in the box: it may be a path that starts a message.
             crate::tui_output::warn_msg(
                 scroll_buffer,
                 "Slash commands are disabled during inference. \
