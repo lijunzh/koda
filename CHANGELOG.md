@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **A prompt you rewind to keeps its long pastes marked as pasted** when you send it again, in the desktop app and the terminal.
+- **A prompt you rewind to keeps apart what isn't your own words** when you send it again: long pastes from the terminal, lines quoted with `> `, and what was piped into `koda exec`. In the terminal too, a line that starts with `> ` is now a quote, which permits nothing.
 
 ## [0.9.12] - 2026-12-25
 
