@@ -133,7 +133,7 @@ pub async fn run_headless(
         koda_state::db::goals::validate_objective(&with_piped(objective, &run))
             .map_err(|why| anyhow::anyhow!("{why}, what is piped in included"))?;
     }
-    let (texts, attached) = prompt_inputs(&run);
+    let input = prompt_input(&run);
 
     let mut client = InProcessClient::start(StartArgs {
         config_file: koda_tui::user_config::file()?,
@@ -228,7 +228,7 @@ pub async fn run_headless(
             set_goal(&client, &session_id, &with_piped(objective, &run)).await?;
             None
         }
-        None => Some(start_turn(&client, &session_id, &run, texts, attached).await?),
+        None => Some(start_turn(&client, &session_id, &run, input).await?),
     };
     let mut stopped_by = None;
     let completed = TurnLoop {
@@ -277,34 +277,24 @@ pub async fn run_headless(
     Ok(stopped_by.map_or(code, Stop::exit_code))
 }
 
-/// The prompt's text parts and what follows them: mentioned paths, then
+/// The prompt's parts: its text, then the paths it mentions, then its
 /// images. What was piped in is a part of its own, not marked as typed.
 /// `@path` mentions go to the host, which reads them; dragged-in images are
 /// loaded here. Neither is looked for in what was piped in: an `@name` in a
 /// diff or a log is no wish to attach a file.
-fn prompt_inputs(run: &Run) -> (Vec<UserInput>, Vec<UserInput>) {
+fn prompt_input(run: &Run) -> Vec<UserInput> {
     let processed = input::process_input(&run.prompt);
     let prompt = if run.typed {
         UserInput::typed(processed.prompt)
     } else {
         UserInput::text(processed.prompt)
     };
-    let texts = std::iter::once(prompt)
+    let images = run.images.iter().chain(&processed.images);
+    std::iter::once(prompt)
         .chain(stdin_block(run).map(UserInput::text))
-        .collect();
-    let attached: Vec<UserInput> = processed
-        .mentions
-        .iter()
-        .map(UserInput::mention)
-        .chain(
-            run.images
-                .iter()
-                .cloned()
-                .chain(processed.images)
-                .map(|image| UserInput::image(&image.media_type, &image.base64)),
-        )
-        .collect();
-    (texts, attached)
+        .chain(processed.mentions.iter().map(UserInput::mention))
+        .chain(images.map(|image| UserInput::image(&image.media_type, &image.base64)))
+        .collect()
 }
 
 /// `text` with what was piped in after it, as `codex exec` puts it
@@ -430,12 +420,11 @@ async fn start_turn(
     client: &InProcessClient,
     session_id: &str,
     run: &Run,
-    texts: Vec<UserInput>,
-    attached: Vec<UserInput>,
+    input: Vec<UserInput>,
 ) -> Result<Turn> {
     let params = TurnStartParams {
         session_id: session_id.to_string(),
-        input: texts.iter().cloned().chain(attached).collect(),
+        input,
         client_user_message_id: None,
         mode: None,
         output_schema: run.output_schema.clone(),
@@ -447,7 +436,7 @@ async fn start_turn(
             Err(koda_client::RequestError::Server { error, .. })
                 if error.message == "a turn is already running" =>
             {
-                if let Some(turn) = join_goal_turn(client, &params, &texts).await? {
+                if let Some(turn) = join_goal_turn(client, &params).await? {
                     return Ok(turn);
                 }
             }
@@ -462,22 +451,14 @@ async fn start_turn(
 async fn join_goal_turn(
     client: &InProcessClient,
     params: &TurnStartParams,
-    texts: &[UserInput],
 ) -> Result<Option<Turn>> {
     use koda_client::protocol::session::SessionReadParams;
     use koda_client::protocol::turn::TurnSteerParams;
-    // Codex refuses a schema the running turn wasn't given; steering
-    // reaches the model as text.
+    // Codex refuses a schema the running turn wasn't given.
     if params.output_schema.is_some() {
         anyhow::bail!(
             "Koda is working on this session's goal, and a prompt with --output-schema \
              can't join its turn; run again once the goal's turn has ended"
-        );
-    }
-    if params.input.len() > texts.len() {
-        anyhow::bail!(
-            "Koda is working on this session's goal, and only text can join its turn; \
-             run again without images or @-mentions, or once the goal's turn has ended"
         );
     }
     let read = client
@@ -499,7 +480,7 @@ async fn join_goal_turn(
         .request::<methods::TurnSteer>(TurnSteerParams {
             session_id: params.session_id.clone(),
             expected_turn_id: turn.id.clone(),
-            input: texts.to_vec(),
+            input: params.input.clone(),
             client_user_message_id: None,
         })
         .await;

@@ -268,13 +268,13 @@ pub struct KodaSession {
     /// field. Default is `None` (no forwarder spawned).
     pub event_forwarder: Option<tokio_util::task::AbortOnDropHandle<()>>,
 
-    /// Steering text a turn read but hasn't put in the conversation.
+    /// Messages a running turn was sent, read but not put in the conversation.
     ///
     /// Lives here, like [`Self::bg_agents`], so it survives the turn however
     /// that ends, including a future dropped after
     /// [`crate::inference::CANCEL_GRACE`]. Clients read it with
     /// [`Self::take_queued_steers`].
-    pub queued_steers: Vec<String>,
+    pub queued_steers: Vec<crate::engine::Steer>,
     /// The last turn's request, kept as it ended with a reply, for the
     /// suggested next prompt ([`crate::prompt_suggestion`]); taken with
     /// [`Self::take_suggestion_request`].
@@ -291,7 +291,7 @@ pub struct KodaSession {
     /// The subfolders' instruction files already sent with a mentioned
     /// path, each sent once while the session is open
     /// ([`Self::user_message`]).
-    pub sent_folder_instructions: std::collections::HashSet<std::path::PathBuf>,
+    pub sent_folder_instructions: crate::user_input::SentFolderInstructions,
 }
 
 /// A background agent an earlier process of a session ran until it
@@ -886,6 +886,7 @@ impl KodaSession {
             cancel: effective_cancel.clone(),
             cmd_rx,
             queued_steers: &mut self.queued_steers,
+            sent_folder_instructions: &self.sent_folder_instructions,
             git_snapshot: &self.git_snapshot,
             bg_agents: &self.bg_agents,
             sub_agent_cache: &self.sub_agent_cache,
@@ -1144,16 +1145,17 @@ impl KodaSession {
             .take()
     }
 
-    /// Take the steering text that didn't reach the model, oldest first.
+    /// Take the messages sent to the turn that didn't reach the model, oldest
+    /// first.
     ///
     /// A client that sends [`EngineCommand::QueueNext`] calls this after each
-    /// turn, once it has stopped sending. Text is left over when the turn was
+    /// turn, once it has stopped sending. One is left over when the turn was
     /// cancelled, stopped on a limit or failed, or when it arrived just as the
     /// turn ended. Left alone, it would go out with the next prompt.
     pub fn take_queued_steers(
         &mut self,
         cmd_rx: &mut mpsc::Receiver<EngineCommand>,
-    ) -> Vec<String> {
+    ) -> Vec<crate::engine::Steer> {
         CommandInbox::new(cmd_rx, &mut self.queued_steers).take_steers()
     }
 

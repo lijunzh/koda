@@ -1181,7 +1181,7 @@ impl Host {
             .ok_or_else(|| invalid(format!("no open session {id:?}")))
     }
 
-    /// `turn/steer` to a sub-agent's session: its run reads the text at its
+    /// `turn/steer` to a sub-agent's session: its run reads the message at its
     /// next step, as `SendMessage` reaches a background agent. Its turn's
     /// id is the one answered: a blocking run's is its call's.
     async fn steer_sub_agent(
@@ -1189,16 +1189,13 @@ impl Host {
         mut params: koda_protocol::turn::TurnSteerParams,
     ) -> Result<koda_protocol::turn::TurnSteerResponse, ErrorObject> {
         use koda_core::tools::bg_agents::SessionSteer;
-        let text = koda_protocol::turn::text_of(&params.input);
-        if text.trim().is_empty() {
-            return Err(invalid("turn/steer needs text"));
-        }
+        crate::session::steerable_input(&params.input)?;
         let tools = &self.starter_of(&params.session_id).await?.tools;
         // Shared with the sub-agent.
         let as_sent = params.input.clone();
         crate::session::learn_addresses(tools.known_addresses(), &mut params.input);
         let agents = tools.bg_registry.agents();
-        match agents.steer_session(&params.session_id, &text) {
+        match agents.steer_session(&params.session_id, params.input) {
             SessionSteer::Queued => {
                 // What they tell it holds for its commands too.
                 let starter = self.starter_id(&params.session_id).await?;

@@ -42,14 +42,16 @@ pub(crate) enum TurnCommand {
         request: RequestId,
         response: serde_json::Value,
     },
-    /// Text for the model, sent with `turn/steer`. `typed` is how the input
-    /// box had it, with a marker for each paste.
-    Steer { typed: String, text: String },
+    /// A message for the model, sent with `turn/steer`, as the input box had
+    /// it. Its pastes and images are taken from the input box's.
+    Steer { text: String },
     /// Text for after the turn (`Tab`), sent as the next prompt once the
     /// turn completes. Its pastes and images are taken from the input box's.
     Queue { text: String },
     /// Allow the command held back last, once (`Ctrl+X`).
     AllowHeldBack,
+    /// Paste the clipboard's image into the input box (`Ctrl+V`).
+    PasteImage,
     /// Take the message queued last back into the input box (`Alt+Up`).
     Unqueue,
     /// `/side` typed mid-turn: leave the turn running and open a side

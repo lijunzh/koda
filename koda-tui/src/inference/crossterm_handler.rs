@@ -613,10 +613,7 @@ async fn submit_steer(
             .push_with_pastes(input_history.1, &text, &pastes.list);
         *history_idx = None;
 
-        // The model gets each paste where its marker is.
-        let typed = text;
-        let text = input::expand_pastes(&typed, &pastes.take());
-        let _ = cmd_tx.send(TurnCommand::Steer { typed, text }).await;
+        let _ = cmd_tx.send(TurnCommand::Steer { text }).await;
     }
 }
 
@@ -732,6 +729,14 @@ async fn handle_general_key(
             // Ctrl+T: hide or show the plan under the status line, as
             // Claude Code's task list.
             *plan_shown = !*plan_shown;
+        }
+        (KeyCode::Char('v'), m)
+            if m == KeyModifiers::CONTROL
+                || m == KeyModifiers::ALT
+                || m == KeyModifiers::CONTROL | KeyModifiers::ALT =>
+        {
+            // The clipboard's image, as at idle.
+            let _ = cmd_tx.send(TurnCommand::PasteImage).await;
         }
         (KeyCode::Char('x'), m) if m.contains(KeyModifiers::CONTROL) => {
             let _ = cmd_tx.send(TurnCommand::AllowHeldBack).await;

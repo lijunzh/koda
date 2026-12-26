@@ -6,11 +6,12 @@
 //! A turn stopped or failed sends nothing: the queue goes back to the input
 //! box, as Codex puts queued messages back in its composer.
 
-use crate::input::ImageData;
+use crate::input::{self, ImageData};
+use koda_client::protocol::turn::UserInput;
 use std::collections::VecDeque;
 
-/// One message waiting for the turn to end, with the pastes and images its
-/// markers stand for.
+/// One message waiting for the turn to end, or for the running turn's model
+/// to take it, with the pastes and images its markers stand for.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct QueuedMessage {
     /// What was typed, markers included.
@@ -42,6 +43,16 @@ impl QueuedMessage {
             pastes: mine,
             images: mine_images,
         }
+    }
+
+    /// What the host is sent for it: each paste where its marker is, then
+    /// the paths it mentions and its images.
+    pub(crate) fn input(&self) -> Vec<UserInput> {
+        let typed = input::process_input(&self.text);
+        let mut images = input::images_by_marker(&self.text, &self.images);
+        images.extend(typed.images);
+        let text = input::expand_pastes(&typed.prompt, &self.pastes);
+        input::parts(text, typed.mentions, images)
     }
 }
 
@@ -108,6 +119,27 @@ mod tests {
         assert_eq!(pastes, [("[Pasted text #1]".into(), "one".into())]);
         assert_eq!(images.len(), 1);
         assert_eq!(images[0].0, "[Image #2]");
+    }
+
+    #[test]
+    fn a_message_is_sent_with_its_pastes_mentions_and_images() {
+        let message = QueuedMessage {
+            text: "see [Pasted text #1], @src/a.rs and [Image #1]".into(),
+            pastes: vec![("[Pasted text #1]".into(), "a long paste".into())],
+            images: vec![("[Image #1]".into(), image())],
+        };
+        let input = message.input();
+        let [UserInput::Text { text, typed, .. }, rest @ ..] = input.as_slice() else {
+            panic!("the text goes first: {input:?}");
+        };
+        assert!(typed);
+        assert!(text.contains("a long paste"), "{text}");
+        assert!(!text.contains("[Pasted text #1]"), "{text}");
+        let attached = [
+            UserInput::mention("src/a.rs"),
+            UserInput::image("image/png", "AA=="),
+        ];
+        assert_eq!(rest, attached);
     }
 
     #[test]

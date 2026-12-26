@@ -5,6 +5,7 @@
 // a file or link dragged anywhere but the prompt box is refused.
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import type { Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
@@ -59,29 +60,86 @@ async function newSession(replies: Reply[], files: (project: string) => string[]
   return { page, project: real };
 }
 
+/** Paste an image's bytes into the prompt box, as a screenshot is. */
+async function pasteDot(page: Page) {
+  await page.getByRole('textbox', { name: 'Prompt' }).evaluate((el, bytes) => {
+    const data = new DataTransfer();
+    data.items.add(new File([new Uint8Array(bytes)], 'image.png', { type: 'image/png' }));
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, Array.from(PNG));
+}
+
 describe.skipIf(!koda)('attaching to a prompt', () => {
-  it('queues a file sent with Enter until the running turn finishes', async () => {
-    const held = gate();
-    const { page } = await newSession([{ text: 'Ready.', after: held }, { text: 'File read.' }], (project) => [
-      path.join(project, 'notes.md'),
-    ]);
+  it('adds files, an image and a mention to the running turn, and gives them back when it stops or ↑ takes them', async () => {
+    const first = gate();
+    const second = gate();
+    const { page } = await newSession(
+      [{ text: 'Ready.', after: first }, { text: 'File read.' }, { text: 'Never said.', after: second }, { text: 'Both read.' }],
+      (project) => [path.join(project, 'notes.md')],
+    );
     const box = page.getByRole('textbox', { name: 'Prompt' });
+    const chips = page.getByTestId('attachments');
+    const waiting = page.getByTestId('steers-waiting');
+    const attach = async () => {
+      await page.getByRole('button', { name: 'Add to the prompt' }).click();
+      await page.getByRole('menuitem', { name: 'Add files or photos' }).click();
+      await chips.getByText('notes.md').waitFor();
+    };
     await box.fill('First question');
     await box.press('Enter');
+    await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(1);
     await page.getByTestId('working').waitFor({ timeout: 30_000 });
 
-    await page.getByRole('button', { name: 'Add to the prompt' }).click();
-    await page.getByRole('menuitem', { name: 'Add files or photos' }).click();
-    await page.getByTestId('attachments').getByText('notes.md').waitFor();
-    await box.fill('Read this file');
+    // Enter: into the running turn, whose next call has the file and the image.
+    await attach();
+    await pasteDot(page);
+    await expect.poll(() => chips.getByRole('listitem').count()).toBe(2);
     await box.press('Enter');
-    await page.getByTestId('queued').getByText('Read this file').waitFor();
-    expect(await box.inputValue()).toBe('');
-
-    held.open();
+    await waiting.getByText(/^notes\.md, /).waitFor({ timeout: 30_000 });
+    expect(await chips.count()).toBe(0);
+    first.open();
     await page.getByText('File read.').waitFor({ timeout: 30_000 });
     expect(model!.bodies()[1]).toContain('PAPAYA-42');
-    expect(await page.getByTestId('queued').count()).toBe(0);
+    expect(model!.bodies()[1]).toContain('data:image/png;base64,');
+    expect(await waiting.count()).toBe(0);
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+    // One turn: its message shows the file.
+    expect(await page.getByTestId('user-message').nth(1).getByLabel('Attached').textContent()).toContain('notes.md');
+
+    // ⌘↩ queues one; ↑ takes it back with its file.
+    await box.fill('Second question');
+    await box.press('Enter');
+    await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(3);
+    await page.getByTestId('working').waitFor({ timeout: 30_000 });
+    await attach();
+    await box.fill('Read this file');
+    await box.press('Meta+Enter');
+    await page.getByTestId('queued').getByText('Read this file').waitFor();
+    expect(await chips.count()).toBe(0);
+    await box.press('ArrowUp');
+    await expect.poll(() => box.inputValue()).toBe('Read this file');
+    await chips.getByText('notes.md').waitFor();
+
+    // Stopped before the model took them: both messages come back whole.
+    await box.press('Enter');
+    await waiting.getByText('Read this file').waitFor({ timeout: 30_000 });
+    await box.pressSequentially('and @mai');
+    await page.getByTestId('mention-list').getByText('src/main.rs').waitFor({ timeout: 10_000 });
+    await box.press('Enter');
+    await expect.poll(() => box.inputValue()).toBe('and @src/main.rs ');
+    await box.press('Meta+Enter');
+    await page.getByTestId('queued').getByText('and @src/main.rs').waitFor();
+    await page.getByRole('button', { name: 'Stop' }).click();
+    await expect.poll(() => box.inputValue(), { timeout: 30_000 }).toBe('Read this file\n\nand @src/main.rs');
+    await chips.getByText('notes.md').waitFor();
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+    await box.press('Enter');
+    await page.getByText('Both read.').waitFor({ timeout: 30_000 });
+    const last = JSON.parse(model!.bodies()[3]) as { messages: unknown[] };
+    const sent = JSON.stringify(last.messages.at(-1));
+    expect(sent).toContain('PAPAYA-42');
+    expect(sent).toContain('MANGO-7');
+    second.open();
   });
 
   it('sends a file added with +, then one @ found, and shows each with its message', async () => {
@@ -124,11 +182,7 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
     const box = page.getByRole('textbox', { name: 'Prompt' });
 
     // A paste with an image's bytes: the main process saves it to attach.
-    await box.evaluate((el, bytes) => {
-      const data = new DataTransfer();
-      data.items.add(new File([new Uint8Array(bytes)], 'image.png', { type: 'image/png' }));
-      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-    }, Array.from(PNG));
+    await pasteDot(page);
     await page.getByTestId('attachments').getByText('Pasted image').waitFor({ timeout: 10_000 });
     // Its chip shows a thumbnail of it, made by the main process.
     const thumb = page.getByTestId('attachments').getByTestId('thumbnail');

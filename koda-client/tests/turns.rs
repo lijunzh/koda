@@ -721,18 +721,6 @@ async fn a_steer_reaches_the_model_as_a_user_message() {
     let mut messages = koda.until_request().await;
     let approval = last_request(&messages).id().clone();
 
-    // Steering reaches the model as text: other parts go with turn/start.
-    let refused = server_error(
-        koda.client
-            .request::<methods::TurnSteer>(TurnSteerParams {
-                session_id: koda.session.clone(),
-                expected_turn_id: turn_id.clone(),
-                input: vec![UserInput::text("see"), UserInput::mention("a.txt")],
-                client_user_message_id: None,
-            })
-            .await,
-    );
-    assert!(refused.message.contains("text parts only"), "{refused:?}");
     let steered = koda.steer(&turn_id, "Also mention b", "s1").await.unwrap();
     assert_eq!(steered, turn_id);
     koda.answer(&approval, json!({"decision": "accept"})).await;
@@ -765,6 +753,104 @@ async fn a_steer_reaches_the_model_as_a_user_message() {
         requests[1]["messages"]
             .to_string()
             .contains("Also mention b")
+    );
+    koda.client.shutdown().await;
+}
+
+/// Files, images and skills join a running turn with the text, as in Codex:
+/// each is read as the turn takes the message, and the item keeps the parts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attachments_join_the_running_turn() {
+    let server = model(vec![asked_write("call_1", "a.txt"), text("Checked.")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join(".koda/skills/checklist")).unwrap();
+    std::fs::write(
+        project.join(".koda/skills/checklist/SKILL.md"),
+        "---\nname: checklist\ndescription: checks\n---\nRun every test first.\n",
+    )
+    .unwrap();
+    std::fs::write(project.join("notes.txt"), "before\n").unwrap();
+    let mut takes_images = config(&server);
+    takes_images.input_modalities = Some(vec![
+        koda_config::InputModality::Text,
+        koda_config::InputModality::Image,
+    ]);
+    let mut koda = Koda::start_in(takes_images, dir).await;
+    let turn_id = koda.turn("Write a.txt").await;
+    let mut messages = koda.until_request().await;
+    let approval = last_request(&messages).id().clone();
+
+    let steer = |input: Vec<UserInput>, id: &str| TurnSteerParams {
+        session_id: koda.session.clone(),
+        expected_turn_id: turn_id.clone(),
+        input,
+        client_user_message_id: Some(id.to_string()),
+    };
+    // Nothing to say, and an image that isn't one: refused, as neither
+    // could reach the model.
+    for (input, why) in [
+        (vec![UserInput::text(" ")], "needs input"),
+        (
+            vec![UserInput::Image {
+                url: "https://example.invalid/a.png".into(),
+            }],
+            "data: URL",
+        ),
+    ] {
+        let refused = koda
+            .client
+            .request::<methods::TurnSteer>(steer(input, "s0"));
+        let refused = server_error(refused.await);
+        assert!(refused.message.contains(why), "{refused:?}");
+    }
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGO4IyICAALUAQVZcNPCAAAAAElFTkSuQmCC";
+    let first = vec![
+        UserInput::text("Use $checklist on"),
+        UserInput::mention("notes.txt"),
+        UserInput::image("image/png", PNG),
+    ];
+    let second = vec![
+        UserInput::text("and this"),
+        UserInput::LocalImage {
+            path: "gone.png".into(),
+        },
+    ];
+    for (input, id) in [(&first, "s1"), (&second, "s2")] {
+        let steered = koda
+            .client
+            .request::<methods::TurnSteer>(steer(input.clone(), id));
+        assert_eq!(steered.await.unwrap().turn_id, turn_id);
+    }
+    // Read when the turn takes the message, not when it was sent.
+    std::fs::write(koda.project.join("notes.txt"), "after\n").unwrap();
+    koda.answer(&approval, json!({"decision": "accept"})).await;
+    messages.extend(koda.until("turn/completed").await);
+    assert_eq!(turn_completed(&messages).status, TurnStatus::Completed);
+
+    let delivered = completed(&messages)
+        .into_iter()
+        .find_map(|item| match item {
+            Item::UserMessage {
+                content,
+                client_user_message_ids: ids,
+                ..
+            } if ids == &["s1", "s2"] => Some(content.clone()),
+            _ => None,
+        });
+    assert_eq!(delivered, Some([first, second].concat()));
+    let requests = chat_requests(&server).await;
+    assert_eq!(requests.len(), 2, "all in the same turn");
+    let sent = requests[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(sent["role"], "user");
+    let sent = sent.to_string();
+    assert!(sent.contains("after") && !sent.contains("before"), "{sent}");
+    assert!(sent.contains("Run every test first."), "{sent}");
+    assert!(sent.contains(PNG), "{sent}");
+    assert!(
+        sent.contains("and this") && sent.contains("gone.png isn't an image Koda can read"),
+        "{sent}"
     );
     koda.client.shutdown().await;
 }
@@ -6416,6 +6502,7 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("project")).unwrap();
     std::fs::write(dir.path().join("project/notes.txt"), "42\n").unwrap();
+    std::fs::write(dir.path().join("project/more.txt"), "forty-three\n").unwrap();
     let mut koda = Koda::start_in(config(&server), dir).await;
     koda.turn("Ask a sub-agent about the notes").await;
     let (child, turn) = koda.sub_agent_turn().await;
@@ -6425,9 +6512,10 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
         .request::<methods::TurnSteer>(TurnSteerParams {
             session_id: child.clone(),
             expected_turn_id: turn.clone(),
-            input: vec![UserInput::typed(
-                "Also say how many lines it has. See https://typed.invalid",
-            )],
+            input: vec![
+                UserInput::typed("Also say how many lines it has. See https://typed.invalid"),
+                UserInput::mention("more.txt"),
+            ],
             client_user_message_id: None,
         })
         .await
@@ -6456,6 +6544,9 @@ async fn a_running_sub_agent_takes_a_message_sent_to_its_session() {
         "{}",
         requests[2]["messages"]
     );
+    // With the file it mentions.
+    let sent = requests[2]["messages"].to_string();
+    assert!(sent.contains("forty-three"), "{sent}");
     // Once its run has ended, there is nothing to send to.
     let error = server_error(
         koda.client

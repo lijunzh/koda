@@ -306,19 +306,19 @@ pub struct TurnInterruptResponse {}
 pub struct TurnSteerParams {
     /// The session.
     pub session_id: String,
-    /// The turn the text is for. Refused when it isn't the one running.
+    /// The turn the message is for. Refused when it isn't the one running.
     pub expected_turn_id: String,
-    /// What the user said, as Codex's `input`. Only text parts for now:
-    /// steering reaches the model as text, so images, mentions and skills
-    /// go with `turn/start`.
+    /// What the user sent, as `turn/start` takes it. The files, images and
+    /// skills it names are read as the turn takes the message; an image that
+    /// can't be read by then is said to the model in its place.
     pub input: Vec<UserInput>,
-    /// The client's id for the text, echoed on the `userMessage` item that
+    /// The client's id for the message, echoed on the `userMessage` item that
     /// delivers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_user_message_id: Option<String>,
 }
 
-/// The answer to `turn/steer`: the text is queued for the turn.
+/// The answer to `turn/steer`: the message is queued for the turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSteerResponse {

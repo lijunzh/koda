@@ -84,7 +84,7 @@ sessions, in the TUI too. The rest of Koda's settings are in
 | ⌘, | Settings |
 | ⌘B | Hide or show the sidebar |
 | ⌘[ ⌘] | Back and Forward |
-| Enter | Send, add text to the running turn or queue files, mentions and skills |
+| Enter | Send, or add to the running turn |
 | Shift Enter | A new line in the prompt |
 | Esc | Stop the turn; close a menu |
 | ⌘⇧I | The model menu |

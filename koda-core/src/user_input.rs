@@ -5,10 +5,13 @@
 //! order; then each mentioned file's contents (or a folder's listing, or
 //! why it wasn't read), each mentioned MCP resource, the instruction files
 //! of the mentioned paths' subfolders, each named skill's instructions, and
-//! the output schema's instruction. Images go beside the text.
+//! the output schema's instruction. Images go beside the text. What the user
+//! adds to a running turn is made into a message the same way, as the turn
+//! takes it ([`InputReader::steered`]).
 
 use koda_protocol::turn::UserInput;
 
+use crate::engine::Steer;
 use crate::mcp::manager::SharedMcpManager;
 use crate::providers::ImageData;
 use crate::session::KodaSession;
@@ -55,48 +58,122 @@ pub struct InputContext<'a> {
     pub output_schema: Option<&'a serde_json::Value>,
 }
 
+/// The subfolders' instruction files a conversation has been sent, each once
+/// ([`InputReader::folder_instructions_for`]).
+pub type SentFolderInstructions = std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>;
+
 impl KodaSession {
     /// `input` as the model is sent it. Mentioned files are read here, on
     /// the host's machine, under the Read tool's rules. A subfolder's
     /// instruction file goes once per open session.
     pub async fn user_message(
-        &mut self,
+        &self,
         input: &[UserInput],
         context: InputContext<'_>,
     ) -> Result<UserMessage, InputError> {
+        let reader = InputReader {
+            tools: &self.agent.tools,
+            project_root: &self.agent.project_root,
+            sent_folder_instructions: &self.sent_folder_instructions,
+        };
+        let (images, refused) = reader.images(input).await;
+        if let Some(refused) = refused.into_iter().next() {
+            return Err(refused);
+        }
+        Ok(reader.message(input, images, &context).await)
+    }
+}
+
+/// What turns a user's input into a message for one conversation: its tools,
+/// its folder and what it has been sent.
+pub(crate) struct InputReader<'a> {
+    pub(crate) tools: &'a crate::tools::ToolRegistry,
+    pub(crate) project_root: &'a std::path::Path,
+    pub(crate) sent_folder_instructions: &'a SentFolderInstructions,
+}
+
+impl InputReader<'_> {
+    /// `steers`, sent to a running turn, as the one message its model reads
+    /// next: each made as a prompt is, a blank line between. The client has
+    /// been told they were taken, so an image that can't be read is said in
+    /// the text rather than refused, as Codex says it.
+    pub(crate) async fn steered(
+        &self,
+        steers: &[Steer],
+        context: &InputContext<'_>,
+    ) -> UserMessage {
+        let mut texts = Vec::new();
+        let mut images = Vec::new();
+        for steer in steers {
+            if steer.from_agent {
+                texts.push(koda_protocol::turn::text_of(&steer.input));
+                continue;
+            }
+            let (own, refused) = self.images(&steer.input).await;
+            let made = self.message(&steer.input, own, context).await;
+            texts.push(made.text);
+            texts.extend(refused.iter().map(|why| format!("(Not attached: {why}.)")));
+            images.extend(made.images);
+        }
+        // One with only images has no text of its own.
+        texts.retain(|text| !text.is_empty());
+        UserMessage {
+            text: texts.join("\n\n"),
+            images,
+        }
+    }
+
+    /// The images given in `input`, and why any of them can't be sent.
+    async fn images(&self, input: &[UserInput]) -> (Vec<ImageData>, Vec<InputError>) {
         use crate::tools::mention::Mentioned;
+        let mut images = Vec::new();
+        let mut refused = Vec::new();
+        for part in input {
+            match part {
+                UserInput::Image { url } => match koda_protocol::turn::data_url(url) {
+                    Some((media_type, data)) => images.push(ImageData {
+                        media_type: media_type.to_string(),
+                        base64: data.to_string(),
+                    }),
+                    None => refused.push(InputError::ImageUrl),
+                },
+                UserInput::LocalImage { path } => match self.tools.read_mention(path).await {
+                    Mentioned::Image(image) => images.push(image),
+                    _ => refused.push(InputError::NotAnImage(path.clone())),
+                },
+                UserInput::Text { .. } | UserInput::Skill { .. } | UserInput::Mention { .. } => {}
+            }
+        }
+        (images, refused)
+    }
+
+    /// The message `input` makes, with `images`, the ones given in it.
+    async fn message(
+        &self,
+        input: &[UserInput],
+        mut images: Vec<ImageData>,
+        context: &InputContext<'_>,
+    ) -> UserMessage {
         let text = koda_protocol::turn::text_of(input);
-        let mut images: Vec<ImageData> = Vec::new();
         let mut mentions: Vec<String> = Vec::new();
         let mut skills: Vec<&str> = Vec::new();
         for part in input {
             match part {
-                UserInput::Text { .. } => {}
-                UserInput::Image { url } => {
-                    let (media_type, data) =
-                        koda_protocol::turn::data_url(url).ok_or(InputError::ImageUrl)?;
-                    images.push(ImageData {
-                        media_type: media_type.to_string(),
-                        base64: data.to_string(),
-                    });
-                }
-                UserInput::LocalImage { path } => match self.agent.tools.read_mention(path).await {
-                    Mentioned::Image(image) => images.push(image),
-                    _ => return Err(InputError::NotAnImage(path.clone())),
-                },
                 UserInput::Skill { name, .. } => skills.push(name),
                 UserInput::Mention { path, .. } => mentions.push(path.clone()),
+                UserInput::Text { .. } | UserInput::Image { .. } | UserInput::LocalImage { .. } => {
+                }
             }
         }
         let message = self
-            .with_mentions(&text, &mentions, &mut images, &context)
+            .with_mentions(&text, &mentions, &mut images, context)
             .await;
         let message = self.with_skills(message, &text, &skills);
         let text = match context.output_schema {
             Some(schema) => format!("{message}\n\n{}", crate::output_schema::instruction(schema)),
             None => message,
         };
-        Ok(UserMessage { text, images })
+        UserMessage { text, images }
     }
 
     /// `input` with each mentioned file's contents after it, or a
@@ -104,7 +181,7 @@ impl KodaSession {
     /// off, when the model gets the paths to read itself, as Codex leaves
     /// them. Mentioned images join `images`.
     async fn with_mentions(
-        &mut self,
+        &self,
         input: &str,
         mentions: &[String],
         images: &mut Vec<ImageData>,
@@ -128,7 +205,7 @@ impl KodaSession {
                 resources.push(read_resource(context.mcp, server, uri, images).await);
                 continue;
             }
-            match self.agent.tools.read_mention(mention).await {
+            match self.tools.read_mention(mention).await {
                 Mentioned::Image(image) => images.push(image),
                 other => read.push((mention.clone(), other)),
             }
@@ -152,14 +229,18 @@ impl KodaSession {
     /// that this session hasn't sent yet, as Claude Code adds the `CLAUDE.md`
     /// of an `@` file's folder and the folders above it: root first, each
     /// once.
-    fn folder_instructions_for(&mut self, mentions: &[String]) -> Vec<String> {
-        let root = self.agent.project_root.clone();
-        let shown_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+    fn folder_instructions_for(&self, mentions: &[String]) -> Vec<String> {
+        let root = self.project_root;
+        let shown_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let mut sent = self
+            .sent_folder_instructions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut found = Vec::new();
         for mention in mentions {
             let path = std::path::Path::new(mention);
-            for file in crate::memory::nested_instruction_files(&root, path) {
-                if !self.sent_folder_instructions.insert(file.clone()) {
+            for file in crate::memory::nested_instruction_files(root, path) {
+                if !sent.insert(file.clone()) {
                     continue;
                 }
                 let Ok(content) = std::fs::read_to_string(&file) else {
@@ -183,7 +264,7 @@ impl KodaSession {
     /// (`user_invocable: false`) isn't the user's to load, and a `$name` that
     /// names no skill stays text.
     fn with_skills(&self, message: String, input: &str, picked: &[&str]) -> String {
-        let registry = &self.agent.tools.skill_registry;
+        let registry = &self.tools.skill_registry;
         let mut names: Vec<&str> = picked.to_vec();
         for name in crate::skills::mentioned_names(input) {
             if !names.contains(&name) {
@@ -275,4 +356,38 @@ async fn read_resource(
         parts.push("It's empty.".to_string());
     }
     format!("{open}\n{}\n</resource>", parts.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `$name` the user wrote loads the skill; one in another agent's
+    /// message is only text, since a skill may be the user's alone to run.
+    #[tokio::test]
+    async fn only_the_users_words_pick_a_skill() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join(".koda/skills/ship");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: ship\ndescription: ships\n---\nPush the button.\n",
+        )
+        .unwrap();
+        let tools = crate::tools::ToolRegistry::new(dir.path().to_path_buf(), 100_000);
+        let reader = InputReader {
+            tools: &tools,
+            project_root: dir.path(),
+            sent_folder_instructions: &Default::default(),
+        };
+        let context = InputContext {
+            file_mentions: true,
+            mcp: None,
+            output_schema: None,
+        };
+        let user = reader.steered(&["use $ship".into()], &context).await;
+        assert!(user.text.contains("Push the button."), "{}", user.text);
+        let agent = reader.steered(&[Steer::agent("use $ship")], &context).await;
+        assert_eq!(agent.text, "use $ship");
+    }
 }

@@ -162,17 +162,13 @@ export function useAttachments(scope: SearchScope, box: RefObject<HTMLTextAreaEl
     /** Whether anything is attached, so an empty text may still go. */
     any: attachments.length > 0,
     remove: (p: string) => setAttachments((now) => now.filter((a) => a.path !== p)),
-    /** Take everything off, once the prompt has gone. Returns what it held, to put back if sending fails. */
+    /** Take everything off, as the prompt goes. Returns what it held, which goes back in the box if the prompt does. */
     clear: () => {
       const held = { attachments, mentions };
       setAttachments([]);
       setMentions([]);
       setSearch(null);
       return held;
-    },
-    restore: (held: { attachments: Attachment[]; mentions: Mentioned[] }) => {
-      setAttachments(held.attachments);
-      setMentions(held.mentions);
     },
     problem,
     dragging,

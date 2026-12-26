@@ -1,9 +1,9 @@
 //! What the TUI keeps about a turn the host is running.
 //!
-//! The steering text sent during the turn, until the model receives it: the
-//! host drops text a turn never delivers, so the TUI puts it back in the
-//! input box itself, as Codex's TUI does. Each text goes with a client
-//! message id, and the `userMessage` item the model received carries the
+//! The messages sent during the turn, until the model receives them: the
+//! host drops one a turn never delivers, so the TUI puts it back in the
+//! input box itself, with its pastes and images, as Codex's TUI does. Each
+//! goes with a client message id, and the `userMessage` item the model received carries the
 //! ids it delivered, which is how Codex's TUI matches them too. And the
 //! turn's `turn/completed`, once it arrives.
 
@@ -14,14 +14,16 @@ use koda_client::protocol::ServerNotification;
 use koda_client::protocol::item::Item;
 use koda_client::protocol::turn::Turn;
 
+use crate::queued::QueuedMessage;
+
 /// One turn's undelivered steering text and how it ended.
 #[derive(Debug, Default)]
 pub(crate) struct TurnTracker {
     /// The turn's id, from `turn/start`.
     turn_id: String,
-    /// Steering text sent and not yet received by the model, oldest first,
-    /// with the client message id it went with.
-    steers: VecDeque<(String, String)>,
+    /// Messages sent to the turn and not yet received by the model, oldest
+    /// first, each with the client message id it went with.
+    steers: VecDeque<(String, QueuedMessage)>,
     /// How many steers this turn has sent, for their ids.
     sent: usize,
     /// `turn/completed`, once it has arrived.
@@ -93,18 +95,18 @@ impl TurnTracker {
         self.proposed_plan
     }
 
-    /// Keep `text`, about to go with `turn/steer`, until the model receives
-    /// it. Returns the client message id to send it with.
-    pub(crate) fn steer_sent(&mut self, text: String) -> String {
+    /// Keep `message`, about to go with `turn/steer`, until the model
+    /// receives it. Returns the client message id to send it with.
+    pub(crate) fn steer_sent(&mut self, message: QueuedMessage) -> String {
         self.sent += 1;
         let id = format!("{}-steer-{}", self.turn_id, self.sent);
-        self.steers.push_back((id.clone(), text));
+        self.steers.push_back((id.clone(), message));
         id
     }
 
-    /// Steering text the model never received, oldest first.
-    pub(crate) fn take_unsent_steers(&mut self) -> Vec<String> {
-        self.steers.drain(..).map(|(_, text)| text).collect()
+    /// Messages the model never received, oldest first.
+    pub(crate) fn take_unsent_steers(&mut self) -> Vec<QueuedMessage> {
+        self.steers.drain(..).map(|(_, message)| message).collect()
     }
 }
 
@@ -127,6 +129,19 @@ mod tests {
                 completed_at_ms: 0,
             },
         ))
+    }
+
+    fn message(text: &str) -> QueuedMessage {
+        QueuedMessage {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    /// The text of each message the model never received.
+    fn unsent(tracker: &mut TurnTracker) -> Vec<String> {
+        let unsent = tracker.take_unsent_steers();
+        unsent.into_iter().map(|message| message.text).collect()
     }
 
     fn reply(turn: &str, text: &str) -> ServerEvent {
@@ -160,26 +175,26 @@ mod tests {
     #[test]
     fn steering_text_the_model_never_got_comes_back_in_order() {
         let mut tracker = TurnTracker::new("t1".into());
-        let one = tracker.steer_sent("one".into());
-        tracker.steer_sent("two".into());
-        tracker.steer_sent("three".into());
+        let one = tracker.steer_sent(message("one"));
+        tracker.steer_sent(message("two"));
+        tracker.steer_sent(message("three"));
         tracker.observe_message(&delivered("t1", &[&one]));
-        assert_eq!(tracker.take_unsent_steers(), ["two", "three"]);
+        assert_eq!(unsent(&mut tracker), ["two", "three"]);
     }
 
     #[test]
     fn another_turns_delivery_is_not_this_ones() {
         let mut tracker = TurnTracker::new("t2".into());
-        let one = tracker.steer_sent("one".into());
+        let one = tracker.steer_sent(message("one"));
         tracker.observe_message(&delivered("t1", &[&one]));
-        assert_eq!(tracker.take_unsent_steers(), ["one"]);
+        assert_eq!(unsent(&mut tracker), ["one"]);
     }
 
     #[test]
     fn each_steer_has_its_own_id() {
         let mut tracker = TurnTracker::new("t1".into());
-        let one = tracker.steer_sent("one".into());
-        let two = tracker.steer_sent("two".into());
+        let one = tracker.steer_sent(message("one"));
+        let two = tracker.steer_sent(message("two"));
         assert_ne!(one, two);
         tracker.observe_message(&delivered("t1", &[&one, &two]));
         assert!(tracker.take_unsent_steers().is_empty());

@@ -5,6 +5,7 @@
 //! after a turn is the host's (`model_post_turn_compact_threshold_percent`), as in
 //! Codex, and runs inside the turn.
 
+use crate::queued::QueuedMessage;
 use crate::tui_context::TuiContext;
 use crate::tui_types::TuiState;
 
@@ -19,7 +20,7 @@ impl TuiContext {
     /// A turn that didn't complete (stopped, failed, or Koda quitting) puts
     /// the queued messages back there too, as Codex does; a completed one
     /// leaves them for the event loop to send.
-    pub(super) fn post_turn_cleanup(&mut self, unsent: Vec<String>, completed: bool) {
+    pub(super) fn post_turn_cleanup(&mut self, unsent: Vec<QueuedMessage>, completed: bool) {
         self.tui_state = TuiState::Idle;
         self.inference_start = None;
 
@@ -41,25 +42,28 @@ impl TuiContext {
             );
         }
 
-        // Steering text the turn didn't deliver goes back in the composer, so
-        // it isn't lost and doesn't go out behind the next prompt. Nothing
+        // A message the turn didn't deliver goes back in the composer, with
+        // its pastes and images, so it isn't lost and doesn't go out behind the next prompt. Nothing
         // runs until the user presses Enter: they may have stopped the turn
         // on purpose, and a new turn can block on a single-slot local server
         // that is still busy with the cancelled one (#825).
-        let returned = if completed {
-            Vec::new()
-        } else {
-            self.queued.drain()
-        };
-        if !unsent.is_empty() || !returned.is_empty() {
-            let mut unsent = unsent;
+        let mut returned = unsent;
+        if !completed {
+            returned.extend(self.queued.drain());
+        }
+        if !returned.is_empty() {
+            let mut texts = Vec::new();
+            let mut pastes = Vec::new();
             for message in returned {
-                unsent.push(message.text);
-                self.pastes.list.extend(message.pastes);
+                texts.push(message.text);
+                pastes.extend(message.pastes);
                 self.pasted_images.extend(message.images);
             }
+            // Ahead of the draft's, as their text is: two pastes can have
+            // the same marker, and each goes to its marker in this order.
+            self.pastes.list.splice(..0, pastes);
             let has_draft = !self.textarea.text().is_empty();
-            let draft = unsent_steers_as_draft(&unsent, has_draft);
+            let draft = unsent_steers_as_draft(&texts, has_draft);
             self.textarea.insert_str_at(0, &draft);
             self.scroll_buffer.push(Line::from(vec![
                 Span::raw("  "),
@@ -105,7 +109,7 @@ impl TuiContext {
 
 /// What to put in front of the composer when queued text comes back unsent.
 ///
-/// `steers` is oldest first, as `TurnTracker::take_unsent_steers` gives them. A draft
+/// `steers` is oldest first: those sent to the turn, then the queue. A draft
 /// already in the composer stays after it, one blank line down.
 fn unsent_steers_as_draft(steers: &[String], has_draft: bool) -> String {
     let joined = steers.join("\n\n");

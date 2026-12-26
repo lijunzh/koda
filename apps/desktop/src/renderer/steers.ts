@@ -1,6 +1,7 @@
-// Text added to a running turn (`turn/steer`), kept until the model has it.
-// A turn that is stopped or fails drops the steering text it hadn't taken
-// yet; the prompt box gets that text back, as the TUI's does.
+// Messages added to a running turn (`turn/steer`), kept until the model has
+// them. A turn that is stopped or fails drops those it hadn't taken yet; the
+// prompt box gets them back with what was attached, as the TUI's does.
+import type { Attachment, Mentioned } from './attach';
 import type { Comment } from './comments';
 import type { TurnView } from './transcript';
 
@@ -11,6 +12,9 @@ export interface SentSteer {
   text: string;
   /** The comments that went with it. */
   comments?: Comment[];
+  /** What was attached to it, and the files `@` put in its text. */
+  attachments?: Attachment[];
+  mentions?: Mentioned[];
 }
 
 export interface Settled {

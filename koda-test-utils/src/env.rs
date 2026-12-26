@@ -310,6 +310,7 @@ impl Env {
             cancel,
             cmd_rx: &mut cmd_rx,
             queued_steers: &mut Vec::new(),
+            sent_folder_instructions: &Default::default(),
             bg_agents: &bg_agents,
             sub_agent_cache: &sub_agent_cache,
             output_schema: self.output_schema.as_ref(),

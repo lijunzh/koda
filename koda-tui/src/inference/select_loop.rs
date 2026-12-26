@@ -520,8 +520,8 @@ impl TuiContext {
         }
     }
 
-    /// Send a prompt: as a steer to the goal turn that is running when the
-    /// prompt can join it, otherwise as a `turn/start`.
+    /// Send a prompt: as a steer to the goal turn that is running, if one
+    /// is, otherwise as a `turn/start`.
     async fn start_with_prompt(
         &mut self,
         running: Option<(String, Vec<ServerEvent>)>,
@@ -529,37 +529,21 @@ impl TuiContext {
         images: Vec<crate::input::ImageData>,
         mentions: Vec<String>,
     ) -> anyhow::Result<(String, Vec<ServerEvent>)> {
-        let input = self.side_boundary(message);
-        // Text alone can join a running turn.
-        let joinable = images.is_empty() && mentions.is_empty();
+        let input = crate::input::parts(self.side_boundary(message), mentions, images);
         if let Some((turn_id, sent)) = running {
-            if joinable {
-                if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
-                    self.hold_first(sent);
-                    return Err(e);
-                }
-                // Its `turn/started` was taken.
-                let joined = without_start(sent, &turn_id, &self.session.id);
-                return anyhow::Ok((turn_id, joined));
+            if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
+                self.hold_first(sent);
+                return Err(e);
             }
-            // The host refuses a second turn, and the idle loop
-            // follows this one.
-            self.hold_first(sent);
+            // Its `turn/started` was taken.
+            let joined = without_start(sent, &turn_id, &self.session.id);
+            return anyhow::Ok((turn_id, joined));
         }
         let response = self
             .client
             .request::<methods::TurnStart>(TurnStartParams {
                 session_id: self.session.id.clone(),
-                // The text, then what it mentioned and pasted, the
-                // order the model is sent them in.
-                input: std::iter::once(UserInput::typed(input.clone()))
-                    .chain(mentions.into_iter().map(UserInput::mention))
-                    .chain(
-                        images
-                            .into_iter()
-                            .map(|image| UserInput::image(&image.media_type, &image.base64)),
-                    )
-                    .collect(),
+                input: input.clone(),
                 client_user_message_id: None,
                 mode: None,
                 output_schema: None,
@@ -570,7 +554,7 @@ impl TuiContext {
             // Koda started a turn on the goal as the prompt went out:
             // the prompt joins it once it says which.
             Err(koda_client::RequestError::Server { error, .. })
-                if joinable && error.message.contains("a turn is already running") =>
+                if error.message.contains("a turn is already running") =>
             {
                 // `sent` starts with the turn's `turn/started`: a steer
                 // refused (the turn ended, or it's a compaction) puts it
@@ -793,8 +777,8 @@ impl TuiContext {
         quit_requested: bool,
     ) {
         // What a key handler sent as the turn ended, which the loop no longer
-        // reads: text queued with Tab joins the queue, so the next prompt
-        // sends it, and steering text goes back to the input box as any the
+        // reads: a message queued with Tab joins the queue, so the next prompt
+        // sends it, and one for the turn goes back to the input box as any the
         // host refuses does. A `/side` question is dropped with the turn.
         while let Ok(command) = cmd_rx.try_recv() {
             if !matches!(command, TurnCommand::Side { .. }) {
@@ -882,14 +866,18 @@ impl TuiContext {
 
     /// Take note of one of the host's messages, then show it: a request as
     /// its dialog, a notification of this turn's through the renderer.
-    /// Send `input` to a turn Koda started on the session's goal, as text
-    /// typed during it is sent.
-    async fn steer_goal_turn(&mut self, turn_id: &str, input: String) -> anyhow::Result<()> {
+    /// Send `input` to a turn Koda started on the session's goal, as a
+    /// message typed during it is sent.
+    async fn steer_goal_turn(
+        &mut self,
+        turn_id: &str,
+        input: Vec<UserInput>,
+    ) -> anyhow::Result<()> {
         self.client
             .request::<methods::TurnSteer>(TurnSteerParams {
                 session_id: self.session.id.clone(),
                 expected_turn_id: turn_id.to_string(),
-                input: vec![UserInput::typed(input)],
+                input,
                 client_user_message_id: None,
             })
             .await
@@ -1055,14 +1043,23 @@ impl TuiContext {
     /// Send what a key handler asked for: an answer as the response to its
     /// request, steering text as `turn/steer`.
     async fn send_turn_command(&mut self, command: TurnCommand, tracker: &mut TurnTracker) {
-        let (typed, text) = match command {
+        let message = match command {
             TurnCommand::Answer { request, response } => {
                 if let Err(e) = self.client.resolve_server_request(request, response).await {
                     tracing::warn!("an answer didn't reach Koda's host: {e}");
                 }
                 return;
             }
-            TurnCommand::Steer { typed, text } => (typed, text),
+            TurnCommand::Steer { text } => crate::queued::QueuedMessage::take(
+                text,
+                &mut self.pastes.list,
+                &mut self.pasted_images,
+            ),
+            TurnCommand::PasteImage => {
+                self.paste_clipboard_image();
+                self.frame_requester.schedule_frame();
+                return;
+            }
             TurnCommand::Queue { text } => {
                 let message = crate::queued::QueuedMessage::take(
                     text,
@@ -1087,6 +1084,8 @@ impl TuiContext {
             | TurnCommand::OpenAgent { .. }
             | TurnCommand::StopAgent { .. } => return,
         };
+        let input = message.input();
+        let typed = super::crossterm_handler::truncate_preview(&message.text, 80);
         // Kept until the model receives it. If the turn has just ended the
         // host refuses it, and it comes back to the input box with the rest.
         // A sub-agent's session takes the text for its run, which reads it
@@ -1095,7 +1094,7 @@ impl TuiContext {
         let client_user_message_id = if self.in_agent_view() {
             None
         } else {
-            Some(tracker.steer_sent(text.clone()))
+            Some(tracker.steer_sent(message))
         };
         let turn = tracker.turn_id().to_string();
         let steered = self
@@ -1103,7 +1102,7 @@ impl TuiContext {
             .request::<methods::TurnSteer>(TurnSteerParams {
                 session_id: self.session.id.clone(),
                 expected_turn_id: turn,
-                input: vec![UserInput::typed(text)],
+                input,
                 client_user_message_id,
             })
             .await;
@@ -1115,7 +1114,6 @@ impl TuiContext {
             }
             Err(e) => {
                 tracing::debug!("turn/steer: {e}");
-                let typed = super::crossterm_handler::truncate_preview(&typed, 80);
                 let line = if self.in_agent_view() {
                     format!("Not sent: {typed} ({e})")
                 } else {
