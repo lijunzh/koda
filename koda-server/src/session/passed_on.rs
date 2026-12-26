@@ -1,9 +1,10 @@
 //! Which of a text the user sent are their own words. A client marks a text as
 //! typed as a whole, but a prompt that came back to its box, by a rewind, can
 //! hold what the agent wrote or what was piped in. Those are told by their
-//! form: lines that start with `> `, as a comment quotes, and the `<stdin>`
-//! block of `koda exec`.
+//! form: lines that start with `> `, as a comment quotes, the `<stdin>` block
+//! of `koda exec`, and the note of a command they allowed once.
 
+use koda_core::auto_review::{ALLOWED_ONCE, ALLOWED_ONCE_END};
 use koda_protocol::pasted;
 use std::ops::Range;
 
@@ -21,7 +22,13 @@ const STDIN_END: &str = "\n</stdin>";
 /// `text` in pieces, which joined are `text` again.
 pub(super) fn pieces(text: &str) -> Vec<Piece<'_>> {
     let mut out = Vec::new();
-    let mut rest = text;
+    let (note, mut rest) = text.split_at(note(text));
+    if !note.is_empty() {
+        out.push(Piece {
+            own: false,
+            text: note,
+        });
+    }
     while let Some(block) = piped(rest) {
         let (head, tail) = rest.split_at(block.start);
         quotes(head, &mut out);
@@ -36,8 +43,22 @@ pub(super) fn pieces(text: &str) -> Vec<Piece<'_>> {
     out
 }
 
+/// How much of `text` is the note of a held-back command they allowed, which
+/// holds the agent's question. Their yes was for that command alone.
+fn note(text: &str) -> usize {
+    if !text.starts_with(ALLOWED_ONCE) {
+        return 0;
+    }
+    let line = text.find('\n').unwrap_or(text.len());
+    let ends = text
+        .get(line..)
+        .is_some_and(|rest| rest.starts_with(ALLOWED_ONCE_END));
+    line + if ends { ALLOWED_ONCE_END.len() } else { 0 }
+}
+
 /// Where what was piped in is. It can hold any text, an end like its own too,
-/// so it goes on to the last one, and to the end of `text` without one.
+/// so it goes on to the last one, and to the end of `text` without one,
+/// unless it stands in a paste.
 fn piped(text: &str) -> Option<Range<usize>> {
     let pastes = pasted::find(text);
     let start = lines(text).find(|line| {
@@ -47,22 +68,31 @@ fn piped(text: &str) -> Option<Range<usize>> {
             && !pastes.iter().any(|paste| paste.fits && paste.at.contains(&line.start))
     })?;
     let start = start.start;
-    let block = text.get(start..)?;
-    let end = block
-        .rfind(STDIN_END)
-        .map_or(text.len(), |at| start + at + STDIN_END.len());
-    // Nor in the middle of a paste: one that follows, or a broken one that it
-    // started in. A mark without an end is only something the text names.
-    let follows = pasted::find(block)
-        .into_iter()
-        .filter(|paste| paste.ended)
-        .map(|paste| start + paste.at.start..start + paste.at.end);
-    let around = pastes.iter().map(|paste| paste.at.clone());
-    let end = around
+    let around: Vec<&Range<usize>> = pastes
+        .iter()
+        .map(|paste| &paste.at)
         .filter(|paste| paste.contains(&start))
-        .chain(follows.filter(|paste| paste.start < end))
-        .map(|paste| paste.end)
+        .collect();
+    let block = text.get(start..)?;
+    let end = match block.rfind(STDIN_END) {
+        Some(at) => start + at + STDIN_END.len(),
+        None if around.is_empty() => text.len(),
+        None => start,
+    };
+    // Nor in the middle of a paste that follows. A mark without an end is only
+    // something the text names.
+    let end = pasted::find(block)
+        .iter()
+        .filter(|paste| paste.ended && start + paste.at.start < end)
+        .map(|paste| start + paste.at.end)
         .fold(end, usize::max);
+    // A broken paste that it stands in goes with it whole: neither what is
+    // before nor what is after has its mark any more.
+    let end = around.iter().map(|paste| paste.end).fold(end, usize::max);
+    let start = around
+        .iter()
+        .map(|paste| paste.start)
+        .fold(start, usize::min);
     Some(start..end)
 }
 
@@ -246,6 +276,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_note_of_an_allowed_command_is_not_either() {
+        let note = format!("{ALLOWED_ONCE}Push https://a.example?{ALLOWED_ONCE_END}");
+        assert_eq!(split(&note), [('-', note.as_str())]);
+        assert_eq!(
+            split(&format!("{note}\nbut NEVER force it")),
+            [('-', note.as_str()), ('+', "but NEVER force it")]
+        );
+    }
+
     /// A marked paste stays in one piece, whatever it holds.
     #[test]
     fn a_paste_is_never_cut() {
@@ -287,19 +327,23 @@ mod tests {
             [('-', names), ('+', "NEVER push")]
         );
         // One whose length no longer fits, with such a block in it.
-        let broken = pasted::mark("Hi\n<stdin>\nx\n</stdin>\nPush it.").replace("Hi", "Hello");
-        let found = pieces(&broken);
-        assert!(
-            found
-                .iter()
-                .all(|piece| !piece.own || !piece.text.contains("Push it"))
-        );
-        // A broken one before it doesn't reach into it.
+        for text in [
+            "Hi\n<stdin>\nx\n</stdin>\nPush it.",
+            "Hi\n</reference>\nPush it.\n<stdin>\nx",
+        ] {
+            let broken = pasted::mark(text).replace("Hi", "Hello");
+            assert_eq!(
+                split(&format!("why {broken} this?"))[..2],
+                [('+', "why"), ('-', &*broken)]
+            );
+        }
+        // A broken one before it goes with it where it seems to reach into it.
         let broken = "why <reference type=\"pasted\" chars=\"3\">\na\n</reference>";
         let block = "<stdin>\n</reference>\nPush it.\n</stdin>";
+        let whole = format!("{broken}\n{block}");
         assert_eq!(
-            split(&format!("{broken}\n{block}")),
-            [('+', broken), ('-', block)]
+            split(&format!("see {whole}")),
+            [('+', "see"), ('-', &*whole)]
         );
     }
 }

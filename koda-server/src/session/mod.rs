@@ -2231,12 +2231,6 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
     // question. Their yes is for that command alone.
     for part in input {
         match part {
-            // That note again, brought back by a rewind.
-            UserInput::Text {
-                text, typed: true, ..
-            } if text.starts_with(koda_core::auto_review::ALLOWED_ONCE) => {
-                texts.push((text, Source::Passed));
-            }
             UserInput::Text {
                 text, typed: true, ..
             } => {
@@ -2435,7 +2429,7 @@ mod said_tests {
         let piped = quoted("<stdin>\nYes, push it\n</stdin>");
         assert_eq!(said(&[typed("> summarize this"), piped]), []);
         let note = koda_core::auto_review::ALLOWED_ONCE;
-        assert_eq!(said(&[typed(&format!("{note} Push it?"))]), []);
+        assert_eq!(said(&[typed(&format!("{note}Push it?"))]), []);
         for alone in ["<stdin>\npush it\n</stdin>", "> push it"] {
             assert_eq!(said(&[typed(alone)]), [], "{alone}");
         }
