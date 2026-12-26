@@ -29,35 +29,44 @@ pub fn mark(text: &str) -> String {
 /// A marked paste in a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pasted<'a> {
-    /// Where it stands, its mark included.
+    /// Where it stands, its mark included. Where the mark's length doesn't
+    /// fit, all up to the last mark's end counts, or all of the message
+    /// without one.
     pub at: Range<usize>,
     /// What was pasted.
     pub text: &'a str,
+    /// Whether the length its mark gives fits.
+    pub fits: bool,
+    /// Whether it has an end.
+    pub ended: bool,
 }
 
-/// The marked pastes in `message`, in order. Where a mark's length doesn't fit,
-/// all up to the last mark's end counts as pasted, or all of it without one.
+/// The marked pastes in `message`, in order.
 pub fn find(message: &str) -> Vec<Pasted<'_>> {
-    let mut found = Vec::new();
+    let mut found: Vec<Pasted<'_>> = Vec::new();
     let mut from = 0;
-    while let Some((before, _)) = message.get(from..).and_then(|rest| rest.split_once(START)) {
-        let start = from + before.len();
-        let Some(rest) = message.get(start..) else {
-            break;
-        };
-        let length = measured(rest)
-            .or_else(|| Some(rest.rfind(END)? + END.len()))
-            .unwrap_or(rest.len());
-        let whole = rest.get(..length).unwrap_or(rest);
-        let text = whole.split_once("\">\n").map_or(whole, |(_, text)| text);
-        let text = text.strip_suffix(END).unwrap_or(text);
-        found.push(Pasted {
-            at: start..start + whole.len(),
-            text: text.strip_suffix('\n').unwrap_or(text),
-        });
-        from = start + whole.len();
+    while let Some(paste) = next(message, from..message.len()) {
+        from = paste.at.end;
+        found.push(paste);
     }
     found
+}
+
+/// The first marked paste in `message` that starts in `within`.
+pub fn next(message: &str, within: Range<usize>) -> Option<Pasted<'_>> {
+    let start = within.start + message.get(within)?.find(START)?;
+    let rest = message.get(start..)?;
+    let measured = measured(rest);
+    let length = measured.or_else(|| Some(rest.rfind(END)? + END.len()));
+    let whole = rest.get(..length.unwrap_or(rest.len())).unwrap_or(rest);
+    let text = whole.split_once("\">\n").map_or(whole, |(_, text)| text);
+    let text = text.strip_suffix(END).unwrap_or(text);
+    Some(Pasted {
+        at: start..start + whole.len(),
+        text: text.strip_suffix('\n').unwrap_or(text),
+        fits: measured.is_some(),
+        ended: length.is_some(),
+    })
 }
 
 /// How long the mark at the start of `rest` is, by the length it gives.

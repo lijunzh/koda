@@ -318,6 +318,9 @@ fn same(held: &HeldBackCommand, command: &str, folder: &str) -> bool {
 /// in it is the model's own, so it isn't kept as the user's words.
 pub const ALLOWED_ONCE: &str = "Allowed, this once: ";
 
+/// How that ends, on a line of its own.
+pub const ALLOWED_ONCE_END: &str = "\nRun that same command again, word for word.";
+
 /// What the working model is told when the user allows `command` once.
 pub fn allowed_once(command: &HeldBackCommand) -> String {
     let what = command
@@ -326,7 +329,7 @@ pub fn allowed_once(command: &HeldBackCommand) -> String {
         .or_else(|| command.command.lines().next())
         .unwrap_or_default();
     format!(
-        "{ALLOWED_ONCE}{}\nRun that same command again, word for word.",
+        "{ALLOWED_ONCE}{}{ALLOWED_ONCE_END}",
         cut(what.trim(), 200).replace('\n', " ")
     )
 }
