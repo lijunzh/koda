@@ -16,6 +16,8 @@ import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { unseen } from './comments';
 import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
+import { added } from './dictation';
+import { carriedOver, editDraft } from './drafts';
 import { usePromptHistory } from './HistoryRecall';
 import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS, takesNothing } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
@@ -202,16 +204,16 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
     }
   };
 
-  const send = async (whole = text, seen = true) => {
+  const send = async (whole = text, seen = true, dictated = false) => {
     const prompt = whole.trim();
     if ((!prompt && !attach.any) || starting) return;
     const typed = attach.any ? null : commandOf(prompt, COMMANDS);
-    if (!typed) return start(prompt, choice?.mode, whole, seen);
+    if (!typed) return start(prompt, choice?.mode, { whole, seen, dictated });
     // A command nobody saw as it is stays in the box, for an Enter of its own.
     if (!seen) return;
     const { command, args } = typed;
     // `/plan` with a prompt: that prompt starts the thread, in Plan.
-    if (command.name === 'plan' && args) return start(args, 'plan', whole, true);
+    if (command.name === 'plan' && args) return start(args, 'plan', { whole, seen, dictated });
     // What follows a command that takes nothing stays in the box: it may be a prompt.
     if (args && START_COMMANDS.includes(command) && takesNothing(command)) return setError(`/${command.name} takes no arguments.`);
     if (command.name === 'skills' && !folder) return setError('Choose a folder first: /skills lists the skills there.');
@@ -242,7 +244,7 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
    * Start the thread with `prompt`, in `wanted`, from what the box said, `whole`.
    * Not `seen`, its words were dictated and nobody saw them as they are.
    */
-  const start = async (prompt: string, wanted: Mode | undefined, whole: string, seen: boolean) => {
+  const start = async (prompt: string, wanted: Mode | undefined, { whole, seen, dictated }: { whole: string; seen: boolean; dictated: boolean }) => {
     setStarting(true);
     setError(null);
     try {
@@ -266,6 +268,12 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
       const mode = thread.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (wanted && wanted !== mode) await window.koda.setMode(thread.id, wanted);
       if (whole.trim()) recallHistory.remember(whole.trim(), thread.id);
+      // What was typed while the last words came is the thread's: its box takes this one's place.
+      const later = dictated ? added(whole, written.current).trimStart() : '';
+      if (later) {
+        editDraft(thread.id, (draft) => ({ ...draft, text: later }));
+        carriedOver.add(thread.id);
+      }
       onStarted(thread, seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt)));
     } catch (e) {
       setError((e as Error).message);
@@ -316,7 +324,7 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
                 label="Prompt"
                 add={<AttachButton attach={attach} />}
                 canSend={attach.any}
-                onSend={(d) => void latest.current(d.text, d.shown)}
+                onSend={(d) => void latest.current(d.text, d.shown, true)}
                 onPasteFiles={attach.onPaste}
               />
             )}

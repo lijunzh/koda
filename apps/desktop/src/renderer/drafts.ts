@@ -86,6 +86,9 @@ export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   for (const watcher of watchers.get(key) ?? []) watcher();
 }
 
+/** Threads whose box takes over what was being typed in another, until it shows: the cursor goes behind it. */
+export const carriedOver = new Set<string>();
+
 const droppedWatchers = new Set<(key: string) => void>();
 
 /** Call `watcher` for each prompt box that goes. */
