@@ -5,8 +5,8 @@
 //! (`codex-rs/state/src/runtime/memories.rs`, its memories v2), in a
 //! SQLite file of their own, and so does Koda.
 //!
-//! - **`stage1_outputs`**: one row per thread, Codex's with "thread" for
-//!   "thread" and "rollout": the summary a model wrote of the thread, a
+//! - **`stage1_outputs`**: one row per thread, Codex's with `session` in
+//!   its columns for "thread" and "rollout": the summary a model wrote of the thread, a
 //!   slug for a file name, the thread's updated time the summary was made
 //!   from (`source_updated_at`), and how often and when it was last used.
 //!   A thread extracted again replaces its row.
@@ -606,10 +606,10 @@ impl MemoryStore {
         .await?;
         row.map(|row| {
             Ok(Stage1Output {
-                thread_id: row.try_get("thread_id")?,
+                thread_id: row.try_get("session_id")?,
                 source_updated_at: row.try_get("source_updated_at")?,
-                thread_summary: row.try_get("thread_summary")?,
-                thread_slug: row.try_get("thread_slug")?,
+                thread_summary: row.try_get("session_summary")?,
+                thread_slug: row.try_get("session_slug")?,
                 generated_at: row.try_get("generated_at")?,
                 usage_count: row.try_get("usage_count")?,
                 last_usage: row.try_get("last_usage")?,

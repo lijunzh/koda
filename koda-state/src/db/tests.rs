@@ -2045,8 +2045,8 @@ async fn test_open_drops_the_owned_files_table() {
 /// versions 2 and 3 add.
 async fn as_koda_0_7_12_left_it(db: &Database) {
     for sql in [
-        "DROP INDEX idx_threads_root_recent",
-        "DROP INDEX idx_threads_recent",
+        "DROP INDEX idx_sessions_root_recent",
+        "DROP INDEX idx_sessions_recent",
         "ALTER TABLE sessions DROP COLUMN archived_at",
         "ALTER TABLE sessions DROP COLUMN source",
         "ALTER TABLE sessions DROP COLUMN originator",

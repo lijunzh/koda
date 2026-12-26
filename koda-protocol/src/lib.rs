@@ -3,10 +3,9 @@
 //!
 //! Codex's app-server protocol is the model (`codex-rs/app-server-protocol`):
 //! a connection opens with `initialize`, methods are named `noun/verb`, and
-//! fields are camelCase. Koda differs in three ways. Messages keep
-//! `"jsonrpc": "2.0"`, so standard JSON-RPC libraries work unmodified. A
-//! conversation is a thread, not a thread. And the catalog is Koda's own,
-//! much smaller one.
+//! fields are camelCase. Koda differs in two ways. Messages keep
+//! `"jsonrpc": "2.0"`, so standard JSON-RPC libraries work unmodified. And
+//! the catalog is Koda's own, much smaller one.
 //!
 //! The protocol grows with the code that serves it: a method or
 //! notification is added in the change that first sends or answers it.

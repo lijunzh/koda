@@ -144,6 +144,7 @@ pub fn budget_within(
 
 #[derive(sqlx::FromRow)]
 struct GoalRow {
+    #[sqlx(rename = "session_id")]
     thread_id: String,
     goal_id: String,
     objective: String,

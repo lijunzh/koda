@@ -133,8 +133,13 @@ pub enum Item {
         /// The threads of the sub-agents the call ran, as Codex's
         /// `collabAgentToolCall` item's `receiverThreadIds`: an
         /// `InvokeAgent` call's, set once it completes. While it runs, the
-        /// sub-agent's turn in its thread has the call's id.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// sub-agent's turn in its thread has the call's id. The alias is
+        /// what items were stored with before 0.10.0.
+        #[serde(
+            default,
+            alias = "receiverSessionIds",
+            skip_serializing_if = "Vec::is_empty"
+        )]
         receiver_thread_ids: Vec<String>,
     },
     /// A review (`review/start`) began: the reviewer's tool calls follow in

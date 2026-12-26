@@ -76,7 +76,7 @@ pub enum ConfigLayerSource {
     },
     /// `-c key=value` on the command line that started the host, for this
     /// run only.
-    ThreadFlags,
+    SessionFlags,
 }
 
 /// A layer and its version.

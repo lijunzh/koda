@@ -459,7 +459,7 @@ async fn finish_preflight_compaction(
                 notice: too_large.then(|| {
                     Notice::Warn(
                         "\u{26a0}\u{fe0f} Context is full but history is too large for \
-                         this model to summarize. Start a new thread (/thread) or \
+                         this model to summarize. Start a new thread (/new) or \
                          switch to a model with a larger context window."
                             .to_string(),
                     )

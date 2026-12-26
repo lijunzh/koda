@@ -50,6 +50,8 @@ struct InterruptedAgent {
     /// The task it was last given.
     prompt: String,
     /// Its own thread; `None` if it was stopped before it had one.
+    /// The alias is what a Koda before 0.10.0 left behind when it was updated.
+    #[serde(alias = "sessionId")]
     thread_id: Option<String>,
     /// The mode its calls ran in: its own trust, or the thread's mode when
     /// that was stricter ([`koda_core::trust::FollowedMode`]).
@@ -259,6 +261,30 @@ impl ThreadTask {
             {
                 tracing::warn!("the thread's input is full; the stopped commands weren't told");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Koda before 0.10.0, stopped for an update, left its agents' threads
+    /// as `sessionId`: without them the newer one would start each agent over.
+    #[test]
+    fn an_older_kodas_agents_keep_their_threads() {
+        for field in ["sessionId", "threadId"] {
+            let mut agent = serde_json::json!({
+                "id": "a1", "agentName": "explore", "prompt": "look", "mode": "auto",
+            });
+            agent[field] = "child".into();
+            let left = serde_json::json!({"agents": [agent]}).to_string();
+            let read: Interrupted = serde_json::from_str(&left).unwrap();
+            assert_eq!(
+                read.agents[0].thread_id.as_deref(),
+                Some("child"),
+                "{field}"
+            );
         }
     }
 }

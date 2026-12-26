@@ -97,7 +97,6 @@ struct ThreadFlags {
         display_order = 15,
         short = 's',
         long = "resume",
-        alias = "thread",
         value_name = "THREAD"
     )]
     resume: Option<String>,

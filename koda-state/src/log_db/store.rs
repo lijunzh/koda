@@ -1,5 +1,5 @@
 //! The log database: `<config>/db/logs_1.db`, Codex's `logs` table and
-//! limits with `thread_id` where Codex has `thread_id`.
+//! limits. Its `session_id` column is Codex's `thread_id`: the lines' thread.
 
 use super::{LogEntry, LogQuery, LogRow};
 use crate::busy_retry::{PoolWriteExt as _, WriteQueryExt as _};
@@ -207,7 +207,7 @@ enum Partition {
 impl Partition {
     fn column(self) -> &'static str {
         match self {
-            Self::Thread => "thread_id",
+            Self::Thread => "session_id",
             Self::Threadless => "process_uuid",
         }
     }
@@ -315,7 +315,7 @@ fn filters(select: &mut QueryBuilder<Sqlite>, query: &LogQuery) {
             if !first {
                 select.push(" OR ");
             }
-            select.push("thread_id = ").push_bind(id.clone());
+            select.push("session_id = ").push_bind(id.clone());
             first = false;
         }
         if query.threadless {

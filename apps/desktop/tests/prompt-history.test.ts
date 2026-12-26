@@ -44,11 +44,11 @@ describe("the history file, the TUI's and Codex's record", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'koda-history-'));
     const file = path.join(dir, 'history.jsonl');
     expect(await readHistory(file)).toEqual([]);
-    writeFileSync(file, '{"thread_id":"tui","ts":1,"text":"from the TUI"}\nnot json\n', { mode: 0o600 });
+    writeFileSync(file, '{"session_id":"tui","ts":1,"text":"from the TUI"}\nnot json\n', { mode: 0o600 });
     await appendHistory(file, { threadId: 's1', text: 'from the app' }, () => 2_000);
     await appendHistory(file, { threadId: 's1', text: '   ' });
     expect(await readHistory(file)).toEqual(['from the TUI', 'from the app']);
-    expect(readFileSync(file, 'utf8').split('\n')[2]).toBe('{"thread_id":"s1","ts":2,"text":"from the app"}');
+    expect(readFileSync(file, 'utf8').split('\n')[2]).toBe('{"session_id":"s1","ts":2,"text":"from the app"}');
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });

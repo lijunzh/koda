@@ -423,7 +423,7 @@ pub(crate) fn read(
         }];
         if !loaded.flags.is_empty() {
             layers.push(ConfigLayer {
-                name: ConfigLayerSource::ThreadFlags,
+                name: ConfigLayerSource::SessionFlags,
                 version: loaded.flags_version(),
                 config: serde_json::to_value(&loaded.flags).unwrap_or(Value::Null),
             });
@@ -439,7 +439,7 @@ pub(crate) fn read(
 
 fn flags_layer(loaded: &Loaded) -> ConfigLayerMetadata {
     ConfigLayerMetadata {
-        name: ConfigLayerSource::ThreadFlags,
+        name: ConfigLayerSource::SessionFlags,
         version: loaded.flags_version(),
     }
 }
@@ -1481,11 +1481,11 @@ model_max_output_tokens = 4096
         )
         .unwrap();
         assert_eq!(read.config.model.as_deref(), Some("claude-opus"));
-        assert_eq!(read.origins["model"].name, ConfigLayerSource::ThreadFlags);
+        assert_eq!(read.origins["model"].name, ConfigLayerSource::SessionFlags);
         let layers = read.layers.unwrap();
         assert_eq!(layers.len(), 2);
         assert_eq!(layers[0].config["model"], "claude-sonnet");
-        assert_eq!(layers[1].name, ConfigLayerSource::ThreadFlags);
+        assert_eq!(layers[1].name, ConfigLayerSource::SessionFlags);
 
         let written = write(&file, batch(&[("model", json!("claude-haiku"))], None)).unwrap();
         assert_eq!(written.status, WriteStatus::OkOverridden);

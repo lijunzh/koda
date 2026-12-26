@@ -148,6 +148,7 @@ pub struct LogRow {
     /// Spans, message and fields.
     pub body: Option<String>,
     /// The thread it was logged in, if any.
+    #[sqlx(rename = "session_id")]
     pub thread_id: Option<String>,
     /// The process that logged it.
     pub process_uuid: Option<String>,

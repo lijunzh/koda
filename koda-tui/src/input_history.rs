@@ -6,7 +6,7 @@
 //! the host's database. The record is Codex's, one JSON object per line:
 //!
 //! ```text
-//! {"thread_id":"<id>","ts":<unix seconds>,"text":"<what was typed>"}
+//! {"session_id":"<id>","ts":<unix seconds>,"text":"<what was typed>"}
 //! ```
 //!
 //! As in Codex, each line is written whole under an exclusive advisory lock,
@@ -38,6 +38,8 @@ const LOCK_WAIT: Duration = Duration::from_millis(100);
 /// One line of the file, in Codex's shape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
+    /// The thread it was typed in; the record says `session_id`, as Codex's.
+    #[serde(rename = "session_id")]
     thread_id: String,
     ts: u64,
     text: String,
@@ -278,7 +280,7 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
         let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        assert_eq!(first["thread_id"], "s1");
+        assert_eq!(first["session_id"], "s1");
         assert_eq!(first["text"], "hello");
         assert!(first["ts"].as_u64().unwrap() > 1_700_000_000);
     }

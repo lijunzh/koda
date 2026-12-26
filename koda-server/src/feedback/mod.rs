@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(report["title"], format!("[Bug]: Koda thread {parent}"));
 
         let stored: serde_json::Value = serde_json::from_str(&files[2].1).unwrap();
-        assert_eq!(stored["threads"][0]["id"], parent.as_str());
+        assert_eq!(stored["sessions"][0]["id"], parent.as_str());
         let messages = stored["messages"].as_array().unwrap();
         assert!(
             messages

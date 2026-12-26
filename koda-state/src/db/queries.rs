@@ -1573,11 +1573,11 @@ impl ThreadStore for Database {
     async fn export_thread(&self, thread_id: &str) -> Result<serde_json::Value> {
         // The tables that hold a thread's own rows, by the column naming it.
         const TABLES: [(&str, &str); 5] = [
-            ("threads", "id"),
-            ("thread_metadata", "thread_id"),
-            ("messages", "thread_id"),
-            ("turn_records", "thread_id"),
-            ("thread_events", "thread_id"),
+            ("sessions", "id"),
+            ("session_metadata", "session_id"),
+            ("messages", "session_id"),
+            ("turn_records", "session_id"),
+            ("session_events", "session_id"),
         ];
         let mut export = serde_json::Map::new();
         for (table, column) in TABLES {

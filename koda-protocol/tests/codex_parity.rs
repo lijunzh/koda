@@ -1,8 +1,7 @@
 //! Koda's protocol against Codex's app-server protocol, field by field.
 //!
-//! Koda follows Codex's protocol, saying "thread" where Codex says
-//! "thread". This walks every method, notification and server request Koda
-//! has, pairs it with Codex's of the same name, and compares their params
+//! Koda follows Codex's protocol. This walks every method, notification and
+//! server request Koda has, pairs it with Codex's of the same name, and compares their params
 //! and results down through the types they reach: each field Koda has must
 //! be one Codex has under the same name, each value a string enum of Koda's
 //! can take must be one Codex's takes, spelled the same, or a deviation
@@ -271,11 +270,6 @@ fn inner(schema: &Value) -> &Value {
     schema
 }
 
-/// Codex's name for a Koda name: "thread" is Codex's "thread".
-fn codex_name(name: &str) -> String {
-    name.replace("thread", "thread").replace("Thread", "Thread")
-}
-
 /// What differs, each as `kind`, `where`, with what each side has where
 /// that helps (an enum's values).
 #[derive(Default)]
@@ -306,7 +300,7 @@ impl Walk {
         // Values only Codex's takes aren't checked, as fields.
         if let (Some(ours), Some(theirs)) = (koda.string_values(k), codex.string_values(c)) {
             for value in &ours {
-                if !theirs.contains(value) && !theirs.contains(&codex_name(value)) {
+                if !theirs.contains(value) {
                     self.differences.insert(
                         ("values".into(), format!("{name}.{value}")),
                         format!(
@@ -325,7 +319,7 @@ impl Walk {
             // times), then each variant by its tag.
             let theirs = codex.fields_beside_variants(c);
             for field in koda.fields_beside_variants(k) {
-                if !theirs.contains(&codex_name(&field)) && !theirs.contains(&field) {
+                if !theirs.contains(&field) {
                     self.differences
                         .insert(("fields".into(), format!("{name}.{field}")), String::new());
                 }
@@ -355,8 +349,7 @@ impl Walk {
         }
         let theirs = codex.properties(c);
         for (field, schema) in &ours {
-            let matched = theirs.get(&codex_name(field)).or_else(|| theirs.get(field));
-            match matched {
+            match theirs.get(field) {
                 Some(their_schema) => self.compare(
                     koda,
                     codex,
@@ -397,7 +390,7 @@ fn codex_methods(codex: &Defs, kind: &str) -> BTreeMap<String, Value> {
 /// params). `None` when Codex has neither.
 fn codex_response(codex: &Defs, params: &Value, result: &Value) -> Option<String> {
     let from_params = type_name(params).map(|name| name.replace("Params", "Response"));
-    let from_result = type_name(result).map(|name| codex_name(&name));
+    let from_result = type_name(result);
     [from_params, from_result]
         .into_iter()
         .flatten()
@@ -444,7 +437,7 @@ fn differences_between(koda_schema: &Value, bundle: &Value) -> BTreeMap<(String,
     ] {
         let theirs = codex_methods(&codex, kind);
         for (method, spec) in koda_schema[group].as_object().into_iter().flatten() {
-            let Some(params) = theirs.get(&codex_name(method)) else {
+            let Some(params) = theirs.get(method) else {
                 walk.differences
                     .insert(("methods".into(), method.clone()), String::new());
                 continue;
@@ -524,7 +517,7 @@ fn koda_s_protocol_is_codex_s_or_a_recorded_deviation() {
 }
 
 /// The walk itself, on two small schemas: a field under Codex's name
-/// (`threadId` for `threadId`) matches, one under another name doesn't,
+/// matches, one under another name doesn't,
 /// a tagged union is compared by its tags, and a method Codex lacks is
 /// reported.
 #[test]

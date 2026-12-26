@@ -112,8 +112,8 @@ Options:
       --no-daemon
           Run in this process instead of on the background server.
           
-          By default an interactive thread runs on `koda serve`, which Koda starts when needed, so
-          a thread goes on after its window closes.
+          By default an interactive thread runs on `koda serve`, which Koda starts when needed, so a
+          thread goes on after its window closes.
 
       --remote <ADDR>
           Connect to a background server at this address (unix://PATH).

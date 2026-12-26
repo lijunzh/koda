@@ -72,6 +72,8 @@ describe('used', () => {
 describe('what is stored and sent', () => {
   it('reads the file, and the default for anything it can’t', () => {
     expect(parseStored('{"keepCookies":"thread","threads":["a","../b",3]}')).toEqual({ keepCookies: 'thread', threads: ['a'], imported: {} });
+    // As Koda before 0.10.0 wrote it: read as none, its saved sign-ins would be deleted.
+    expect(parseStored('{"keepCookies":"session","sessions":["a"]}')).toEqual({ keepCookies: 'thread', threads: ['a'], imported: {} });
     expect(parseStored('{"keepCookies":"forever"}')).toEqual({ keepCookies: 'none', threads: [], imported: {} });
     expect(parseStored(null)).toEqual({ keepCookies: 'none', threads: [], imported: {} });
   });
