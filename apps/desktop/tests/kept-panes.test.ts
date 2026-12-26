@@ -110,6 +110,7 @@ describe('a kept Files pane', () => {
     // A save waiting as the tab closes goes with them, too.
     const tab = (tabs: 'files'[]) => updatePanel('s', (p) => ({ ...p, side: { ...p.side, tabs } }));
     tab(['files']);
+    keptFiles.set('s', (v) => ({ ...v, file: { ...v.file!, text: 'two!\n' }, saved: 'unsaved' }));
     saveLater('s', 'a.txt', 'two!\n');
     tab([]);
     expect(koda.fileWrite).toHaveBeenLastCalledWith({ threadId: 's', path: 'a.txt', text: 'two!\r\n' });
