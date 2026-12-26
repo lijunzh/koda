@@ -6,6 +6,7 @@ mod models;
 mod pages;
 mod pastes;
 mod plan;
+mod questions;
 mod sessions;
 mod stops;
 mod sub_agents;

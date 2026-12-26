@@ -1014,7 +1014,7 @@ async fn admit_call(
     Ok(ControlFlow::Continue(asked))
 }
 
-/// AskUser: pause inference, show question in TUI, wait for typed answer.
+/// AskUser: pause inference, show the question, wait for the answer.
 /// Handled here (not in execute_one_tool) because it needs sink + cmd_rx.
 /// Continues for any other tool.
 async fn answer_ask_user(

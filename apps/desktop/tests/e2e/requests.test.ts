@@ -217,7 +217,7 @@ describe.skipIf(!koda)('requests', () => {
     expect(await page.getByTestId('working').textContent()).toContain('Waiting for your answer');
     // A lettered choice per row with what it means, as Claude Code asks, the recommended one marked.
     expect(await card.textContent()).toContain('Needs your input');
-    expect(await card.getByRole('button', { name: /^red/ }).textContent()).toBe('Ared (Recommended)Matches the door.');
+    expect(await card.getByRole('button', { name: /^red/ }).textContent()).toBe('AredRecommendedMatches the door.');
     expect(await card.getByRole('button', { name: /^red/ }).getAttribute('aria-current')).toBe('true');
     expect(await card.getByRole('button', { name: /^blue/ }).getAttribute('aria-current')).toBeNull();
     // A click answers.
@@ -236,6 +236,42 @@ describe.skipIf(!koda)('requests', () => {
     await page.keyboard.press('Meta+Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'Red it is.' }).waitFor({ timeout: 30_000 });
     expect(model!.bodies().at(-1)).toContain('red (Recommended)');
+  });
+
+  it('goes on without an answer after Skip', async () => {
+    const { page } = await turn([{ tool: 'AskUser', args: { question: 'Which color?', options: ['red', 'blue'] } }, { text: 'I pick one.' }], 'Paint it');
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    await card.getByRole('button', { name: 'Skip' }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'I pick one.' }).waitFor({ timeout: 30_000 });
+    expect(await card.count()).toBe(0);
+    expect(model!.bodies().at(-1)).toContain('User did not provide an answer.');
+  });
+
+  it('shows what a sub-agent that asks is doing', async () => {
+    const { page, notes } = await turn(
+      [
+        { tool: 'InvokeAgent', args: { agent_name: 'task', prompt: 'Clean the project up.' } },
+        // The sub-agent.
+        { tool: 'Bash', args: { command: 'rm -f notes.txt' } },
+        { text: 'Left it.' },
+        // The session again.
+        { text: 'The notes stay.' },
+      ],
+      'Ask a sub-agent to clean up',
+    );
+    const card = page.getByTestId('request');
+    await card.waitFor({ timeout: 30_000 });
+    expect(await card.textContent()).toContain('task asks');
+    await card.getByRole('button', { name: 'View agent' }).click();
+    const pane = page.getByTestId('sub-agent-pane');
+    await pane.waitFor({ timeout: 30_000 });
+    await expect.poll(() => pane.getByTestId('user-message').textContent(), { timeout: 30_000 }).toContain('Clean the project up.');
+    // Looking answers nothing.
+    expect(await card.count()).toBe(1);
+    await card.getByRole('button', { name: /^.?No/ }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'The notes stay.' }).waitFor({ timeout: 30_000 });
+    expect(existsSync(notes)).toBe(true);
   });
 
   it("doesn't take a double click for the next question's answer", async () => {

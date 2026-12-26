@@ -30,6 +30,16 @@ pub(crate) fn show_request(
             crate::notifications::notify(Notification::UserInputRequested {
                 question: params.question.clone(),
             });
+            if !params.options.is_empty() {
+                *menu = MenuContent::Question(Box::new(
+                    crate::widgets::question_menu::QuestionMenu::new(
+                        id.clone(),
+                        params.question.clone(),
+                        params.options.clone(),
+                    ),
+                ));
+                return;
+            }
             *prompt_mode = PromptMode::WizardInput {
                 label: "Answer".into(),
                 mask: false,
@@ -37,7 +47,7 @@ pub(crate) fn show_request(
             *menu = MenuContent::AskUser {
                 id: id.clone(),
                 question: params.question.clone(),
-                options: params.options.clone(),
+                options: Vec::new(),
                 form: None,
             };
         }

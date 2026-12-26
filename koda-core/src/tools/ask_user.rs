@@ -1,8 +1,8 @@
 //! AskUser tool — explicit clarification requests from the model.
 //!
 //! When the model needs information it cannot infer from context, it calls
-//! this tool instead of guessing or stalling. The question appears in the TUI
-//! menu area; the user types their answer and presses Enter.
+//! this tool instead of guessing or stalling. The user picks one of the
+//! choices, or types an answer.
 //!
 //! ## Parameters
 //!
@@ -36,7 +36,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
         name: "AskUser".to_string(),
         description: "Ask the user a specific question when you need clarification \
             before proceeding. Use this instead of guessing. \
-            Keep the question short and direct. \
+            Keep the question to one short, direct sentence. What the user needs to \
+            see to decide, such as a draft or what you found, goes in your message \
+            before the call. \
             Provide options when the answer is one of a known set of choices, \
             with the one you recommend first."
             .to_string(),
@@ -58,7 +60,9 @@ pub fn definitions() -> Vec<ToolDefinition> {
                             },
                             "description": {
                                 "type": "string",
-                                "description": "One short sentence on what picking it means or costs"
+                                "description": "One short sentence on what you will do if the \
+                                    user picks it: what you change, run or send, and any \
+                                    cost"
                             }
                         },
                         "required": ["label", "description"]

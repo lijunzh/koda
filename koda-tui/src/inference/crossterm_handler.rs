@@ -89,12 +89,18 @@ pub(super) async fn handle_crossterm_event_inline(
             }
         }
         Event::Paste(text) => {
+            if let MenuContent::Question(question) = menu {
+                question.paste(&text);
+                return false;
+            }
             // A clipboard with an image and no text, as at idle.
             if text.is_empty() {
                 if !matches!(prompt_mode, PromptMode::WizardInput { .. }) {
                     let _ = cmd_tx.send(TurnCommand::PasteImage).await;
                 }
-            } else if input::is_large_paste(&text) {
+            } else if input::is_large_paste(&text)
+                && !matches!(prompt_mode, PromptMode::WizardInput { .. })
+            {
                 pastes.insert(textarea, &text);
             } else {
                 textarea.insert_str(&text);
@@ -163,7 +169,9 @@ async fn handle_inference_key_inline(
     // "Esc cancels inference" handler grabs it. The textarea decides via
     // `should_handle_vim_insert_escape` so this file does not need to
     // know whether vim is enabled.
-    if textarea.should_handle_vim_insert_escape(key) {
+    // A question's list has text of its own, which knows no vim.
+    let asked = matches!(menu, MenuContent::Question(_));
+    if !asked && textarea.should_handle_vim_insert_escape(key) {
         textarea.input(key);
         return false;
     }
@@ -222,6 +230,17 @@ async fn handle_inference_key_inline(
 
     if matches!(menu, MenuContent::LoopCap { .. }) {
         handle_loop_cap_key(key, menu, cmd_tx).await;
+        return false;
+    }
+
+    if let MenuContent::Question(question) = menu {
+        if let Some(answer) = question.key(key) {
+            let id = question.id.clone();
+            *menu = MenuContent::None;
+            let _ = cmd_tx
+                .send(TurnCommand::answer(id, UserInputResponse { answer }))
+                .await;
+        }
         return false;
     }
 
@@ -806,7 +825,7 @@ pub(super) fn close_dialog(
     if typing
         || matches!(
             menu,
-            MenuContent::Approval { .. } | MenuContent::LoopCap { .. }
+            MenuContent::Approval { .. } | MenuContent::Question(_) | MenuContent::LoopCap { .. }
         )
     {
         *menu = MenuContent::None;

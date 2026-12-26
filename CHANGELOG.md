@@ -6,8 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **A question in the terminal is a list to pick from,** with `↑`/`↓` and Enter or by number, and what you type instead goes to its last row. You had to type the answer, and a number reached the model as the number alone, which didn't tell it the choice. Enter now takes the marked choice; with nothing typed it used to go on without an answer.
+- **A question's choices say what Koda will do** if you pick them, and what you need to see to decide comes in the message above.
+- **A question in the desktop app has a Skip button,** and a badge on the choice Koda recommends.
+- **View agent on a sub-agent's approval in the desktop app** shows what that agent is doing.
+
 ### Fixed
 
+- **A long paste as the answer to a question in the terminal reaches the model.** It got the `[Pasted text #1]` marker.
 - **`/compact`, `/review`, `/init`, `/diff commit` and `/plan` with a prompt wait for a running turn's end** when you press Enter, in the desktop app and the terminal, and then run in their place among the queued messages. The app said to wait, and the terminal cleared them.
 - **A command queued with ⌘↩ in the desktop app runs after the turn.** It went to the model as text. Any other command runs at once. One that is refused comes back to the box, and the rest of the queue goes on.
 - **Text after a command that takes none stays in the desktop app's prompt box,** with a message. `/new fix the test` opened a new session without it.

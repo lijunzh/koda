@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
 import { readAllowedCommands, removeAllowedCommand } from '../src/main/allowed-commands';
-import { approvalQuestion, elicitationEscape, formContent, formFields, forSession, withRequests, without } from '../src/renderer/requests';
+import { approvalQuestion, elicitationEscape, formContent, formFields, forSession, recommendation, withRequests, without } from '../src/renderer/requests';
 
 const ask = (id: number, sessionId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
@@ -44,6 +44,20 @@ describe('requests', () => {
     expect(formContent(fields, { name: ' Ada ', count: '3', color: 'red' })).toEqual({ name: 'Ada', count: 3, ok: false, color: 'red' });
     expect(formContent(fields, { count: '3' })).toBeNull();
     expect(formContent(fields, { name: 'a', count: '3.5' })).toBeNull();
+  });
+});
+
+describe("a question's choice", () => {
+  it('has a badge for the recommendation at the end of its label', () => {
+    for (const [label, shown] of [
+      ['Red (Recommended)', 'Red'],
+      ['Red (recommended) ', 'Red'],
+      ['Red', null],
+      ['The (Recommended) one', null],
+      ['(Recommended)', null],
+    ] as const) {
+      expect(recommendation(label), label).toEqual({ label: shown ?? label, recommended: shown !== null });
+    }
   });
 });
 

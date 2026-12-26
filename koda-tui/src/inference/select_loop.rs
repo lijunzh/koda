@@ -655,9 +655,9 @@ impl TuiContext {
         // line's place.
         let waiting = match &self.menu {
             MenuContent::Approval { .. } => Some("Waiting for your approval"),
-            MenuContent::AskUser { .. } | MenuContent::LoopCap { .. } => {
-                Some("Waiting for your answer")
-            }
+            MenuContent::Question(_)
+            | MenuContent::AskUser { .. }
+            | MenuContent::LoopCap { .. } => Some("Waiting for your answer"),
             _ => None,
         };
         let working =
