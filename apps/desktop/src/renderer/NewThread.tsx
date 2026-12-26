@@ -5,6 +5,7 @@
 // the main process checks that, so the page never sends a path of its own.
 // `/` and `$` list the folder's skills, and `/` the commands that work without
 // a thread; another says that it needs one, and never goes to the model.
+import { keepNewThreadText, newThreadText } from './newThreadText';
 import { Logo } from './Logo';
 import { useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -29,36 +30,12 @@ interface Props {
   threads: ThreadsState;
   /** The thread is started: open it, and send `input` as its first turn. */
   onStarted(thread: Thread, input: UserInput[]): void;
+  /** The pane the page is in, by its key: what is typed is kept by it. */
+  pane: number;
   /** Open a thread there already, by its id, for `/resume <id>`. */
   onResume(id: string, archived: boolean): void;
   /** Close the pane, when there are others. */
   onClose?(): void;
-}
-
-const KEPT = 'koda.newThread';
-
-/** What was typed on this page as the app quit, for its first page now. */
-let left = (() => {
-  try {
-    return localStorage.getItem(KEPT) ?? '';
-  } catch {
-    return '';
-  }
-})();
-
-function leftFromLastStart(): string {
-  const text = left;
-  left = '';
-  return text;
-}
-
-function keepForNextStart(text: string) {
-  try {
-    if (text) localStorage.setItem(KEPT, text);
-    else localStorage.removeItem(KEPT);
-  } catch {
-    // held until the app closes
-  }
 }
 
 /** What the server starts a thread with, and what the user changed of it. */
@@ -69,7 +46,7 @@ interface Choice {
   mode: Mode;
 }
 
-export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
+export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props) {
   const folders = byFolder(threads)
     .map((group) => group.folder)
     .filter((folder): folder is string => Boolean(folder));
@@ -82,10 +59,8 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
   const folder = picked ?? led.current;
   const [defaults, setDefaults] = useState<Choice | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [text, setText] = useState(leftFromLastStart);
-  useEffect(() => keepForNextStart(text), [text]);
-  // The page left: what was typed in it goes with it, as ever.
-  useEffect(() => () => keepForNextStart(''), []);
+  const [text, setText] = useState(() => newThreadText(pane));
+  useEffect(() => keepNewThreadText(pane, text), [pane, text]);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   // Claude Code's Worktree toggle: off by default, offered in a git

@@ -262,7 +262,11 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
     if (!all.length || sending.current) return;
     sending.current = true;
     // One added while they go stays.
-    const went = () => setComments((now) => (now.length > all.length ? now.filter((c) => !all.includes(c)) : NO_COMMENTS));
+    const went = () =>
+      setComments((now) => {
+        const left = now.filter((c) => !all.includes(c));
+        return left.length ? left : NO_COMMENTS;
+      });
     const input = reviewInput(all);
     const running = runningTurn(transcript);
     // The one being typed is one of them now: kept with them if they can't go.

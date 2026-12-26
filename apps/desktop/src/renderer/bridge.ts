@@ -22,7 +22,7 @@ interface KodaBridge {
   platform: string;
   onFullScreen(listener: (full: boolean) => void): () => void;
   /** Which threads a notification may be about: those listed, and not those on screen. */
-  setAttention(sent: { threads: Array<{ id: string; title: string }>; viewing: string[] }): Promise<void>;
+  setAttention(sent: { threads: Array<{ id: string; title: string; active: boolean }>; viewing: string[] }): Promise<void>;
   /** A notification about thread `id` was clicked. */
   onOpenThread(listener: (id: string) => void): () => void;
   status(): Promise<ServerStatus>;

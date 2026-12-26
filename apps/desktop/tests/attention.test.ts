@@ -35,7 +35,9 @@ describe('notifications', () => {
     // A thread at work in a terminal, never opened here.
     expect(status('t', active())).toBeNull();
     expect(status('t', { type: 'idle' })).toBeNull();
-    away.viewing(['b', 'c']);
+    const viewed = (active: boolean) =>
+      attention({ threads: [{ id: 'b', title: 'B', active }, { id: 'c', title: 'C' }], viewing: ['b', 'c'] });
+    away.viewing(viewed(false));
     // Opened, not finished: nothing ran.
     expect(status('b', { type: 'idle' })).toBeNull();
     expect(status('b', active())).toBeNull();
@@ -43,6 +45,10 @@ describe('notifications', () => {
     expect(status('b', active('waitingOnApproval'))).toBeNull();
     expect(status('b', active())).toBeNull();
     expect(status('b', active('waitingOnUserInput'))).toBe('Koda needs your input.');
+    // At work since before the app started, seen, and left.
+    const later = new OffScreen();
+    later.viewing(viewed(true));
+    expect(later.notice({ method: 'thread/status/changed', params: { threadId: 'b', status: { type: 'idle' } } })).toBe('Finished.');
     // Another thread's is its own.
     expect(status('c', { type: 'idle' })).toBeNull();
     expect(status('b', { type: 'idle' })).toBe('Finished.');

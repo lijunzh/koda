@@ -61,4 +61,32 @@ it('gives back comments, on the lines they quote, and one written since beside t
   const [restored] = draftOf('a').comments;
   expect(comments.follow(restored, 'zero\none\ntwo\nthree\n')).toMatchObject({ now: [3, 3] });
   expect(comments.follow(restored, 'one\nthree\n')).toMatchObject({ now: null });
+  // In two places now: better none than a wrong one.
+  expect(comments.follow(restored, 'one\ntwo\ntwo\n')).toMatchObject({ now: null });
+  // One that had moved is stored where it was by then, and a cut quote is found.
+  const long = Array.from({ length: 70 }, (_, i) => `line ${i}`);
+  const cut = comments.withoutFiles({ ...restored, lines: [1, 70], now: [3, 72], quote: [...long.slice(0, 60), '…'].join('\n') } as typeof restored);
+  expect(comments.follow(cut, ['a', 'b', ...long].join('\n'))).toMatchObject({ lines: [3, 72], now: [3, 72] });
+});
+
+it('keeps what is typed on a New thread page while its pane shows one, and gives the first page what the last start left', async () => {
+  held.clear();
+  vi.resetModules();
+  const first = await import('../src/renderer/newThreadText');
+  expect(first.newThreadText(1)).toBe('');
+  first.keepNewThreadText(1, 'a long prompt');
+  // The server's page stood in its place, and the page is drawn again.
+  expect(first.newThreadText(1)).toBe('a long prompt');
+  first.newThreadText(2);
+  first.keepNewThreadText(2, '');
+  first.onlyNewThreads([1]);
+
+  vi.resetModules();
+  const next = await import('../src/renderer/newThreadText');
+  expect(next.newThreadText(7)).toBe('a long prompt');
+  expect(next.newThreadText(8)).toBe('');
+  next.keepNewThreadText(7, 'a long prompt');
+  // Its pane shows a thread now.
+  next.onlyNewThreads([8]);
+  expect(held.size).toBe(0);
 });

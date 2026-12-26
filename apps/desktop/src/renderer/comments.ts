@@ -90,16 +90,16 @@ export function removeComment<T extends Commented>(box: T, id: string): T {
  * files they are on, which can be long and private. `follow` then goes by the quote.
  */
 export function withoutFiles<C extends Comment | null>(comment: C): C {
-  return comment && 'path' in comment ? { ...comment, before: '' } : comment;
+  return comment && 'path' in comment ? { ...comment, before: '', lines: comment.now ?? comment.lines } : comment;
 }
 
-/** Where the text `now` has the lines quoted: at `lines` still, or at the only place that has them. */
-function linesOf(quote: string, now: string, lines: LineRange): LineRange | null {
+/** The only place where the text `now` has the lines quoted; better none than a wrong one. A long quote ends in `…`. */
+function linesOf(quote: string, now: string, [from, to]: LineRange): LineRange | null {
   const text = now.split('\n');
-  const quoted = quote.split('\n');
+  const cut = quote.endsWith('…');
+  const quoted = (cut ? quote.slice(0, -1).trimEnd() : quote).split('\n');
   const at = text.flatMap((_, i) => (quoted.every((line, n) => text[i + n] === line) ? [i + 1] : []));
-  if (at.includes(lines[0])) return lines;
-  return at.length === 1 ? [at[0], at[0] + quoted.length - 1] : null;
+  return at.length === 1 ? [at[0], at[0] + to - from] : null;
 }
 
 /** `comment` with the lines it is on in its file's text `now`; the same one if they haven't moved. */
