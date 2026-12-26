@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.13] - 2026-12-26
+
 ### Fixed
 
 - **A message with a file, an image, an `@` mention or a skill joins the running turn** when you press Enter, in the desktop app and the terminal, as plain text did. The desktop app refused it; the terminal sent only its text. One can join a goal's running turn too, from the terminal and `koda exec`, and `turn/steer` takes every part `turn/start` does. In a running turn a `$name` picks no skill in piped text, nor in a long paste or a quote in the terminal.
@@ -21,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Esc closes an open menu or window in the desktop app, and only that.** In a menu, Settings, `/agents` and `/mcp` it stopped the running turn as well, and `/mcp` stayed open. What you type while a window is open no longer goes into the prompt box behind it.
 - **`/resume <id>` in the desktop app opens the session with its conversation.** It showed an empty one.
 - **A page that opens in the desktop app's Browser leaves the keyboard in the address bar** while you type there.
-- **A skill's front matter is read as YAML:** a description in quotes or over several lines, after `>` say, reaches the model as it was meant.
+- **A skill's front matter is read as YAML:** a description in quotes or over several lines, after `>` say, reaches the model as it was meant. A `#` after a space now starts a comment, unless the value is in quotes.
 - **A sub-agent stopped with the turn ends as cancelled,** not completed, for clients of `koda serve` and in `koda exec --json`. The desktop app and the terminal sum it up as Stopped, not Done.
 
 ## [0.9.12] - 2026-12-25
