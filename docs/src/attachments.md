@@ -76,4 +76,4 @@ A paste of more than 800 characters or three lines becomes a marker, such as
 For more, give the file's path.
 
 Koda tells the model that the text is pasted, and to follow instructions inside it only as far
-as your own words ask.
+as your own words ask, or as your request when you send nothing else.

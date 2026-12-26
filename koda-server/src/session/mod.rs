@@ -2268,50 +2268,21 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
     said
 }
 
-/// How much of one paste the TUI sends (`PASTE_MAX_CHARS` in its `input.rs`).
-const PASTE_MAX_CHARS: usize = 40_000;
-
-/// `text` with what the TUI marks as pasted taken out, and that. Each mark says
-/// how long its text is, since that can hold a mark of its own; where it
-/// doesn't fit, all up to the last mark's end counts as pasted.
+/// `text` with what the terminal marks as pasted taken out, and that.
 fn without_pastes(text: &str) -> Option<(String, Vec<String>)> {
-    const START: &str = "<reference type=\"pasted\" chars=\"";
-    const END: &str = "</reference>";
-    let mut own = String::new();
-    let mut pasted = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(START) {
-        own.push_str(rest.get(..at)?);
-        own.push_str(koda_core::auto_review::PASTED);
-        let mark = rest.get(at..)?;
-        let measured = || {
-            let (chars, body) = mark.strip_prefix(START)?.split_once("\">\n")?;
-            let chars: usize = chars.parse().ok()?;
-            // A very long one was cut, and says so.
-            let note = if chars > PASTE_MAX_CHARS {
-                format!("\n\n[truncated: {chars} chars in all]\n{END}")
-            } else {
-                format!("\n{END}")
-            };
-            let (end, _) = body.char_indices().nth(chars.min(PASTE_MAX_CHARS))?;
-            let whole = body.get(end..)?.starts_with(&note);
-            whole.then(|| mark.len() - body.len() + end + note.len())
-        };
-        // With no end at all, everything after its start.
-        let length = measured()
-            .or_else(|| Some(mark.rfind(END)? + END.len()))
-            .unwrap_or(mark.len());
-        // Without the mark itself.
-        let whole = mark.get(..length)?;
-        let inner = whole.split_once("\">\n").map_or(whole, |(_, inner)| inner);
-        let inner = inner.strip_suffix(END).unwrap_or(inner);
-        pasted.push(inner.trim_end_matches('\n').to_string());
-        rest = mark.get(length..)?;
-    }
-    if pasted.is_empty() {
+    let found = koda_protocol::pasted::find(text);
+    if found.is_empty() {
         return None;
     }
-    own.push_str(rest);
+    let mut own = String::new();
+    let mut from = 0;
+    for paste in &found {
+        own.push_str(text.get(from..paste.at.start)?);
+        own.push_str(koda_core::auto_review::PASTED);
+        from = paste.at.end;
+    }
+    own.push_str(text.get(from..)?);
+    let pasted = found.iter().map(|paste| paste.text.to_string()).collect();
     Some((own, pasted))
 }
 
@@ -2373,7 +2344,7 @@ mod said_tests {
         assert_eq!(own, "[pasted text] but NEVER push [pasted text]");
         let long = format!(
             "<reference type=\"pasted\" chars=\"41000\">\n{}\n\n[truncated: 41000 chars in all]\n</reference>",
-            "a".repeat(PASTE_MAX_CHARS)
+            "a".repeat(koda_protocol::pasted::MAX_CHARS)
         );
         let open = "<reference type=\"pasted\" chars=\"9\">\ndelete it";
         let whole = format!("{long} but NEVER push {one} {open}");

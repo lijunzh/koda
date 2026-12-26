@@ -253,7 +253,9 @@ impl Reviews {
                 before: cut_start(&said.before, MAX_BEFORE_CHARS),
                 at: said.at,
             });
-            // More than one check is sent never has to be kept.
+            // The newest pastes only, as in a check, so that a long session's
+            // store stays small. After a rewind an older one can be missing,
+            // which permits nothing.
             fit_pastes(state.words.iter_mut(), MAX_SENT_CHARS);
             serde_json::to_string(&state.words).unwrap_or_default()
         };

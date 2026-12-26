@@ -5,6 +5,7 @@
 //! Claude Code includes an `@` file. An image dragged in as a bare path is
 //! the client's own file, so the client loads it and sends its bytes.
 
+use koda_client::protocol::pasted;
 use std::path::{Path, PathBuf};
 
 // ── @file pre-processor ────────────────────────────────────────
@@ -392,9 +393,6 @@ pub(crate) const PASTE_MARKER_CHARS: usize = 800;
 /// A paste of more than this many lines goes in as a marker too.
 pub(crate) const PASTE_MARKER_LINES: usize = 3;
 
-/// The most of one paste the model is sent (~40k chars, as for a file).
-const PASTE_MAX_CHARS: usize = 40_000;
-
 /// Whether `pasted` goes in the input box as a marker rather than as text.
 pub(crate) fn is_large_paste(pasted: &str) -> bool {
     pasted.chars().count() > PASTE_MARKER_CHARS || pasted.lines().count() > PASTE_MARKER_LINES
@@ -415,28 +413,29 @@ pub(crate) fn paste_marker(n: usize, pasted: &str) -> String {
 /// A paste whose marker was deleted is left out. More than 40,000
 /// characters of one paste are cut, with a note.
 pub(crate) fn expand_pastes(text: &str, pastes: &[(String, String)]) -> String {
-    // All are looked for in what the user sees in the box, never in a paste: one
-    // that holds another's marker would end up around it, and its end inside.
-    let mut found: Vec<(usize, &str, &str)> = pastes
-        .iter()
-        .filter_map(|(marker, pasted)| Some((text.find(marker.as_str())?, &**marker, &**pasted)))
-        .collect();
+    // All are looked for in what the user typed, never in a paste, whether it
+    // goes in here or came back with a prompt they rewound to. One put inside
+    // another could end that one's mark early, and pass for typed from there.
+    let already = pasted::find(text);
+    let mut found: Vec<(usize, &str, &str)> = Vec::new();
+    for (marker, content) in pastes {
+        let free = |at: &usize| {
+            !already.iter().any(|paste| paste.at.contains(at))
+                && !found.iter().any(|(taken, ..)| taken == at)
+        };
+        let place = text
+            .match_indices(marker.as_str())
+            .map(|(at, _)| at)
+            .find(free);
+        if let Some(at) = place {
+            found.push((at, marker, content));
+        }
+    }
     found.sort_by_key(|(at, ..)| *at);
     let mut out = text.to_string();
     // From the last to the first, so that the places before stay right.
-    for (at, marker, pasted) in found.into_iter().rev() {
-        let chars = pasted.chars().count();
-        #[expect(
-            clippy::string_slice,
-            reason = "end comes from char_indices, always a char boundary"
-        )]
-        let content = match pasted.char_indices().nth(PASTE_MAX_CHARS) {
-            Some((end, _)) => format!("{}\n\n[truncated: {chars} chars in all]", &pasted[..end]),
-            None => pasted.to_string(),
-        };
-        let block =
-            format!("<reference type=\"pasted\" chars=\"{chars}\">\n{content}\n</reference>");
-        out.replace_range(at..at + marker.len(), &block);
+    for (at, marker, content) in found.into_iter().rev() {
+        out.replace_range(at..at + marker.len(), &pasted::mark(content));
     }
     out
 }
@@ -1046,6 +1045,13 @@ mod tests {
         };
         let want = format!("compare {} with {}", block(one.1), block(two.1));
         assert_eq!(sent, want);
+        // Nor into one that is there already, from a prompt they rewound to.
+        let sent = expand_pastes(&format!("{} with {}", block(one.1), two.0), &pastes[1..]);
+        assert_eq!(sent, format!("{} with {}", block(one.1), block(two.1)));
+        // Two behind one marker each get their own place.
+        let same = [one, (one.0, "b")].map(|(marker, text)| (marker.to_string(), text.to_string()));
+        let sent = expand_pastes(&format!("{} {}", one.0, one.0), &same);
+        assert_eq!(sent, format!("{} {}", block(one.1), block("b")));
         // Also where the second stands first.
         let sent = expand_pastes(&format!("{} then {}", two.0, one.0), &pastes);
         assert_eq!(sent, format!("{} then {}", block(two.1), block(one.1)));

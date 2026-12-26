@@ -23,6 +23,8 @@
 "item/toolCall/outputDelta" = "Koda's one toolCall item: Codex's item/commandExecution/outputDelta"
 "item/toolCall/progress" = "Koda's one toolCall item: Codex's item/mcpToolCall/progress"
 "item/toolCall/requestApproval" = "Koda's one approval request: Codex's item/commandExecution/requestApproval and item/fileChange/requestApproval"
+"session/heldBack" = "Lists what the second model held back, for the prompt that allows one; Codex's clients gather its review events"
+"session/heldBack/answer" = "Allows one by its id; Codex's thread/approveGuardianDeniedAction takes the whole review event"
 # The shared server's own lifecycle; Codex manages its daemon outside the
 # protocol (app-server-daemon).
 "serve/stop" = "Koda's shared server: stop, or make way for a newer Koda (Codex's daemon manager does this outside the protocol)"
