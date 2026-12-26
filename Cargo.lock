@@ -178,9 +178,9 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2105,7 +2105,7 @@ dependencies = [
 
 [[package]]
 name = "koda-cli"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "clap",
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "koda-client"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "koda-config",
  "koda-core",
@@ -2153,7 +2153,7 @@ dependencies = [
 
 [[package]]
 name = "koda-command"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "regex",
  "schemars",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "koda-config"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "koda-protocol",
  "serde",
@@ -2177,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "koda-core"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2228,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "koda-git"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2237,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "koda-mcp"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "koda-memory"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "koda-config",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "koda-oss"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "libc",
@@ -2290,7 +2290,7 @@ dependencies = [
 
 [[package]]
 name = "koda-protocol"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "schemars",
  "serde",
@@ -2300,7 +2300,7 @@ dependencies = [
 
 [[package]]
 name = "koda-providers"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2321,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "koda-sandbox"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "koda-search"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "bzip2-sys",
  "cc",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "koda-server"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2384,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "koda-skills"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "koda-config",
  "saphyr",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "koda-state"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2432,7 +2432,7 @@ dependencies = [
 
 [[package]]
 name = "koda-tui"
-version = "0.9.13"
+version = "0.9.14"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
@@ -3414,9 +3414,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.109"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34611df00ec4384840ce3db3961b9140195898b223594a99760834a95c39a2b0"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]
