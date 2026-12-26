@@ -93,12 +93,13 @@ to the session's model. **Settings > Conversation** turns them off, as
 
 A card marked **Needs your input** appears above the prompt box when Koda needs an
 approval, asks a question, reaches its step limit, or an MCP server wants something.
-A question's choices each say what they mean. Click one to answer, or press its letter
-while the keyboard isn't in a text box, or type your own under **Something else**. The one Koda recommends comes first and is marked, so ⌘↵
-takes it, and Esc skips the question. An approval is answered the same way: it says [what
+A question's choices each say what Koda will do. Click one to answer, or press its letter
+while the keyboard isn't in a text box, or type your own under **Something else**. The one
+Koda recommends comes first with a badge, and ⌘↵ takes it. **Skip**, or Esc, lets Koda go on
+without an answer. An approval is answered the same way: it says [what
 Koda reads in the command](./approval.md#what-a-prompt-tells-you), with **Show the command**
 below, and marks no answer when that can do harm. Esc on an approval stops the turn. A sub-agent's
-approval is refused alone.
+approval is refused alone, and **View agent** beside its name shows what it is doing.
 
 If the session is open in the TUI too, the first answer counts. A system
 notification tells you when the app isn't in front.

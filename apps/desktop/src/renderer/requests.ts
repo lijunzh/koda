@@ -62,6 +62,17 @@ export function forSession(pending: readonly Pending[], sessionId: string): Pend
   return pending.filter((p) => p.params.sessionId === sessionId);
 }
 
+/**
+ * A choice's label without the "(Recommended)" that the model ends it with,
+ * and whether it did: the card shows a badge for it. The answer keeps the
+ * label as the model wrote it.
+ */
+export function recommendation(label: string): { label: string; recommended: boolean } {
+  const plain = label.replace(/\s*\(recommended\)\s*$/i, '');
+  // One that says nothing else stays as it is.
+  return plain && plain !== label ? { label: plain, recommended: true } : { label, recommended: false };
+}
+
 /** The last part of a folder's path, as a person names it. */
 export function folderName(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path;

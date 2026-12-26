@@ -240,7 +240,10 @@ pub enum MenuContent {
         /// Auto keys, since it may ask while no turn runs.
         background: bool,
     },
-    /// AskUser input bar — the model is asking a clarifying question.
+    /// The model's question with choices to pick from.
+    Question(Box<crate::widgets::question_menu::QuestionMenu>),
+    /// A question answered in the input box: the model's without choices, or
+    /// an MCP server's form.
     AskUser {
         /// The host's request this answers.
         id: koda_client::protocol::rpc::RequestId,

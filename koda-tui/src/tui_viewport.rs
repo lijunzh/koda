@@ -68,11 +68,17 @@ pub(crate) fn draw_viewport(
     let avail_input_width = area.width.saturating_sub(prompt_width_estimate);
     let input_height = textarea.desired_height(avail_input_width).max(1);
 
-    let menu_height = menu_height(menu, area);
+    // A question with choices takes the input box's place, as in Claude Code:
+    // its last row is where another answer is typed.
+    let question = match menu {
+        MenuContent::Question(question) => Some(question),
+        _ => None,
+    };
+    let box_rows = if question.is_some() { 0 } else { 1 };
 
     // Bg-activity overlay height (#1210): 0 when no live work, so the chrome
     // reflows automatically as fan-out agents come and go.
-    let child_activity_height =
+    let mut child_activity_height =
         crate::widgets::child_activity_overlay::ChildActivityOverlay::height_for(
             child_activity_total,
         );
@@ -90,7 +96,21 @@ pub(crate) fn draw_viewport(
     // the status bar — saves 1 row of persistent chrome.
     // The working area sits right above the prompt, where Claude Code draws
     // its status line and task list. Never more than half the screen.
-    let working_height = (working.len() as u16).min(area.height / 2);
+    let mut working_height = (working.len() as u16).min(area.height / 2);
+    let menu_height = match question {
+        Some(question) => {
+            // It comes before all but a line of the conversation and the rule
+            // above it: the working area and then the activity get what is left.
+            let room = area.height.saturating_sub(2);
+            let height = question.height(area.width, room);
+            working_height = working_height.min(room - height);
+            if child_activity_height > room - height - working_height {
+                child_activity_height = 0;
+            }
+            height
+        }
+        None => menu_height(menu, area),
+    };
     let [
         history_area,
         working_rows,
@@ -101,13 +121,13 @@ pub(crate) fn draw_viewport(
         status_row,
         menu_area,
     ] = Layout::vertical([
-        Constraint::Min(1),                        // history: fill remaining space
-        Constraint::Length(working_height),        // working area (0 at idle)
-        Constraint::Length(1),                     // top separator (─────)
-        Constraint::Length(input_height),          // input textarea
-        Constraint::Length(1),                     // bottom separator (─────)
+        Constraint::Min(1),                          // history: fill remaining space
+        Constraint::Length(working_height),          // working area (0 at idle)
+        Constraint::Length(1),                       // top separator (─────)
+        Constraint::Length(input_height * box_rows), // input textarea
+        Constraint::Length(box_rows),                // bottom separator (─────)
         Constraint::Length(child_activity_height), // #1210 live bg-activity overlay (0 when empty)
-        Constraint::Length(1),                     // status bar
+        Constraint::Length(box_rows),              // status bar
         Constraint::Length(menu_height),           // dropdown menu (0 when inactive)
     ])
     .areas(area);
@@ -132,14 +152,17 @@ pub(crate) fn draw_viewport(
     frame.render_widget(top_separator, top_sep_row);
 
     // ── Input textarea ──────────────────────────────────
-    render_input(
-        frame,
-        textarea,
-        prompt_mode,
-        (state, mode),
-        side.as_deref(),
-        input_rows,
-    );
+    match question {
+        Some(question) => question.draw(frame, menu_area),
+        None => render_input(
+            frame,
+            textarea,
+            prompt_mode,
+            (state, mode),
+            side.as_deref(),
+            input_rows,
+        ),
+    }
 
     // ── Bottom separator (#1194/#1195) ────────────────────────────
     // Plain horizontal rule mirroring the top separator, drawn ALWAYS
@@ -197,7 +220,8 @@ pub(crate) fn draw_viewport(
 /// The height of the active menu, in rows (0 when there is none).
 fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
     match menu {
-        MenuContent::None => 0u16,
+        // A question's height is `QuestionMenu::height`.
+        MenuContent::None | MenuContent::Question(_) => 0u16,
         MenuContent::Approval { .. } => {
             let most = area.height.saturating_sub(AROUND_APPROVAL);
             let rows = approval_rows(menu, area.width, most);
@@ -509,9 +533,7 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             ..
         } => {
             let suffix = ask_user_suffix(form.as_deref());
-            let hints =
-                ask_user_hints(question, options, suffix, menu_area.width, menu_area.height);
-            let lines = ask_user_lines(question, hints, suffix);
+            let lines = ask_user_lines(question, ask_user_hint(options), suffix);
             // `Wrap { trim: false }` mirrors the height calculation in
             // `ask_user_menu_height` so what we draw matches what we
             // reserved space for. See #1024.
@@ -531,7 +553,8 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             crate::widgets::shortcuts_overlay::build_overlay_lines(menu_area.width),
             menu_area,
         ),
-        MenuContent::None => {}
+        // Drawn with the typed answer, in the input box's place.
+        MenuContent::None | MenuContent::Question(_) => {}
     }
 }
 
@@ -801,24 +824,18 @@ fn loop_cap_lines() -> Vec<Line<'static>> {
 }
 
 /// The question, and its choices or how to answer.
-fn ask_user_lines(question: &str, hints: Vec<String>, suffix: &'static str) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(vec![
-        Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
-        Span::styled(question.to_string(), Style::default().fg(Color::White)),
-    ])];
-    for hint in hints {
-        lines.push(Line::from(vec![
-            Span::styled("  ", Style::default()),
+fn ask_user_lines(question: &str, hint: String, suffix: &'static str) -> Vec<Line<'static>> {
+    vec![
+        Line::from(vec![
+            Span::styled("  \u{2753} ", Style::default().fg(Color::Cyan)),
+            Span::styled(question.to_string(), Style::default().fg(Color::White)),
+        ]),
+        Line::from(vec![
+            Span::raw("  "),
             Span::styled(hint, Style::default().fg(Color::DarkGray)),
-        ]));
-    }
-    if let Some(last) = lines.last_mut() {
-        last.push_span(Span::styled(
-            suffix,
-            Style::default().fg(Color::Rgb(80, 80, 80)),
-        ));
-    }
-    lines
+            Span::styled(suffix, Style::default().fg(Color::Rgb(80, 80, 80))),
+        ]),
+    ]
 }
 
 /// The history search: its header, then the matches that fit.
@@ -864,56 +881,18 @@ fn history_search_lines<'a>(
 
 // ── AskUser dynamic height (#1024) ─────────────────────
 
-/// The lines under an AskUser menu's question: how to answer, or the
-/// choices, one to a line where the model says what they mean and `max_rows`
-/// has room for that; else the choices alone, so that none is cut off.
-fn ask_user_hints(
-    question: &str,
-    options: &[UserInputOption],
-    suffix: &str,
-    width: u16,
-    max_rows: u16,
-) -> Vec<String> {
+/// The line under an AskUser menu's question: how to answer, or an MCP
+/// form's choices.
+fn ask_user_hint(options: &[UserInputOption]) -> String {
     if options.is_empty() {
-        return vec!["Type your answer and press Enter".to_string()];
-    }
-    if options.iter().any(|option| !option.description.is_empty()) {
-        let explained: Vec<String> = options
-            .iter()
-            .enumerate()
-            .map(|(i, option)| match option.description.as_str() {
-                "" => format!("[{}] {}", i + 1, option.label),
-                means => format!("[{}] {}: {means}", i + 1, option.label),
-            })
-            .collect();
-        if ask_user_rows(question, &explained, suffix, width) <= max_rows.into() {
-            return explained;
-        }
+        return "Type your answer and press Enter".to_string();
     }
     let choices: Vec<String> = options
         .iter()
         .enumerate()
         .map(|(i, option)| format!("[{}] {}", i + 1, option.label))
         .collect();
-    vec![format!("Choices: {}", choices.join("  "))]
-}
-
-/// The rows the question and `hints` wrap to at `width`, `suffix` after the last.
-fn ask_user_rows(question: &str, hints: &[String], suffix: &str, width: u16) -> usize {
-    use crate::wrap_util::visual_line_count;
-
-    // The Paragraph wraps each `Line` independently, so we measure
-    // each line's full text (prefix + content + suffix) at viewport
-    // width \u2014 not at "width minus prefix". Continuation rows wrap to
-    // column 0 just like ratatui does.
-    let rows = |text: String| visual_line_count(&text, width as usize);
-    let last = hints.len().saturating_sub(1);
-    let hint_rows: usize = hints
-        .iter()
-        .enumerate()
-        .map(|(i, hint)| rows(format!("  {hint}{}", if i == last { suffix } else { "" })))
-        .sum();
-    rows(format!("  \u{2753} {question}")) + hint_rows
+    format!("Choices: {}", choices.join("  "))
 }
 
 /// Compute the dynamic height for an AskUser menu so the question (and
@@ -961,15 +940,15 @@ fn ask_user_suffix(form: Option<&crate::elicitation_form::ElicitationForm>) -> &
 fn ask_user_menu_height(
     question: &str,
     options: &[UserInputOption],
-    suffix: &str,
+    suffix: &'static str,
     viewport_width: u16,
     viewport_height: u16,
 ) -> u16 {
     // Cap at half the viewport (min 2) so the menu can't eat the
     // history panel on a tiny terminal or with a giant question.
     let cap = (viewport_height / 2).max(2);
-    let hints = ask_user_hints(question, options, suffix, viewport_width, cap);
-    let total = ask_user_rows(question, &hints, suffix, viewport_width) as u16;
+    let lines = ask_user_lines(question, ask_user_hint(options), suffix);
+    let total = u16::try_from(wrapped_height(&lines, viewport_width)).unwrap_or(u16::MAX);
     total.clamp(2, cap)
 }
 
@@ -1432,10 +1411,7 @@ mod panic_hook_tests {
 
 #[cfg(test)]
 mod ask_user_height_tests {
-    use super::{
-        UserInputOption, ask_user_hints, ask_user_lines, ask_user_menu_height, ask_user_suffix,
-        outside_sandbox_request,
-    };
+    use super::{UserInputOption, ask_user_menu_height, ask_user_suffix, outside_sandbox_request};
 
     #[test]
     fn an_outside_sandbox_request_splits_into_command_and_reason() {
@@ -1505,34 +1481,6 @@ mod ask_user_height_tests {
         // Hint becomes "Choices: [1] option-0  [2] option-1  …" which is
         // > 80 chars → at least 2 hint rows + 1 question row.
         assert!(h >= 3, "many options must wrap the hint row, got {h}");
-    }
-
-    /// Choices the model explains go one to a line, each with what it means.
-    #[test]
-    fn explained_choices_take_a_line_each() {
-        let option = |label: &str, description: &str| UserInputOption {
-            label: label.into(),
-            description: description.into(),
-        };
-        let opts = [option("Keep it", "Nothing changes."), option("Drop it", "")];
-        let suffix = ask_user_suffix(None);
-        let hints = |rows| ask_user_hints("Which?", &opts, suffix, 80, rows);
-        let lines: Vec<String> = ask_user_lines("Which?", hints(12), suffix)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(
-            lines[1..],
-            [
-                "  [1] Keep it: Nothing changes.",
-                "  [2] Drop it  \u{00b7} Esc to stop"
-            ]
-        );
-        let h = ask_user_menu_height("Which?", &opts, suffix, 80, 24);
-        assert_eq!(h, 3);
-        // No room for that: every choice, without what it means.
-        assert_eq!(hints(2), ["Choices: [1] Keep it  [2] Drop it"]);
-        assert_eq!(ask_user_menu_height("Which?", &opts, suffix, 80, 4), 2);
     }
 
     /// Hard cap: menu can never exceed half the viewport height, even
@@ -1907,6 +1855,84 @@ mod approval_tests {
                 "[esc] stop",
             ] {
                 assert!(shown.contains(text), "{width}: {text:?} in {shown:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+    use crate::widgets::child_activity_overlay::{ActivityRow, ActivityStatus};
+    use crate::widgets::question_menu::QuestionMenu;
+    use koda_client::protocol::rpc::RequestId;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    /// On a short screen the plan and the running agents give way to the
+    /// question the turn waits on, not the other way round.
+    #[test]
+    fn a_question_comes_before_the_plan_and_the_agents() {
+        let options = vec!["Red".into(), "Blue".into()];
+        let menu = MenuContent::Question(Box::new(QuestionMenu::new(
+            RequestId::Integer(1),
+            "Which color?".into(),
+            options,
+        )));
+        let agent = ActivityRow {
+            icon: "\u{1f916}",
+            label: "explore".into(),
+            age: "4s".into(),
+            activity: None,
+            selected: false,
+            status: ActivityStatus::Running,
+        };
+        let working = vec![Line::from("a step of the plan"); 7];
+        let agents = vec![agent; 3];
+        for height in 3..40 {
+            let mut terminal = Terminal::new(TestBackend::new(60, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw_viewport(
+                        frame,
+                        &TextArea::new(),
+                        "stub-model",
+                        TrustMode::Auto,
+                        true,
+                        100,
+                        TuiState::Inferring,
+                        &PromptMode::Chat,
+                        1,
+                        &menu,
+                        &ScrollBuffer::new(100),
+                        None,
+                        None,
+                        std::path::Path::new("/project"),
+                        &agents,
+                        agents.len(),
+                        "",
+                        None,
+                        &working,
+                    );
+                })
+                .unwrap();
+            let screen = terminal.backend().to_string();
+            assert!(
+                screen.contains("\u{276f} 1. Red"),
+                "{height} rows:\n{screen}"
+            );
+            // Six rows are its question, choices and keys, under the
+            // conversation's line and the rule.
+            if height >= 8 {
+                assert!(screen.contains("esc to stop"), "{height} rows:\n{screen}");
+                assert!(
+                    screen.contains("\u{2500}\u{2500}"),
+                    "{height} rows:\n{screen}"
+                );
+            }
+            // With room for all of it, all of it shows.
+            if height >= 25 {
+                assert!(screen.contains("a step of the plan"), "{screen}");
+                assert!(screen.contains("explore"), "{screen}");
             }
         }
     }

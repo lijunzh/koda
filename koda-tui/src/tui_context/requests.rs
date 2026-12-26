@@ -75,6 +75,9 @@ impl TuiContext {
             &mut self.prompt_mode,
             &mut self.renderer,
         );
+        if matches!(self.menu, MenuContent::Question(_)) {
+            self.child_activity.leave_panel();
+        }
     }
 
     /// The request on screen, if one is.
@@ -83,6 +86,7 @@ impl TuiContext {
             MenuContent::Approval { id, .. }
             | MenuContent::AskUser { id, .. }
             | MenuContent::LoopCap { id } => Some(id),
+            MenuContent::Question(question) => Some(&question.id),
             _ => None,
         }
     }
