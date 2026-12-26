@@ -4,7 +4,7 @@
 // turn's own Stop steps aside meanwhile, so there is one square, and it never
 // stops the turn. What is said is kept in `dictation.ts`.
 import { type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { type Dictated, dictation, type DictationBox, LEVELS, type Listening, placeIn, useDictationOffered } from './dictation';
+import { type Dictated, dictation, type DictationBox, LEVELS, gap, type Listening, placeIn, useDictationOffered } from './dictation';
 import { MicrophoneIcon, ReturnIcon } from './Icons';
 import type { MicrophoneProblem } from './microphone';
 import { windowOpen } from './useDialog';
@@ -48,10 +48,13 @@ function onWindowKey(e: globalThis.KeyboardEvent) {
     if (active !== null) void store.finish(active);
     else box!.toggle();
   } else if (e.key === 'Escape' && !e.isComposing && !menuOpen(document) && !menuOpen((e.target as Node | null)?.ownerDocument ?? document)) {
-    // The box that listens, wherever the key was pressed; or this one, if its
-    // last words are coming. Another box's words, on their way to a thread
-    // that may not be on screen any more, aren't this key's.
-    const key = active ?? boxAt(e.target)?.key;
+    // The box that listens, wherever the key was pressed; or the one it was
+    // pressed in, if its last words are coming. Another box's words, on their
+    // way to a thread that may not be on screen any more, aren't this key's,
+    // nor are any when it was pressed in Find or a terminal.
+    const el = e.target as Element | null;
+    const inBox = el && 'closest' in el && (el.closest('[data-dictating]') || el === el.ownerDocument.body);
+    const key = active ?? (inBox ? boxAt(el)?.key : undefined);
     if (key === undefined || !store.listening(key)) return;
     // Before a card's Esc and the turn's: this press ends the dictation and nothing else.
     e.preventDefault();
@@ -93,7 +96,7 @@ export interface PromptDictation {
   /** For a screen reader. */
   status: ReactNode;
   /** End it, then do with the box's text what the key or button does, once. */
-  endWith(act: (dictated: Dictated) => void): void;
+  endWith(act: (dictated: Dictated) => void, more?: () => void): void;
   type(typed: string): void;
   stop(): void;
 }
@@ -127,9 +130,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     return () => {
       onScreen.delete(me);
       quiet();
-      // Off the screen: a thread's words go to its draft, all others go.
-      if (keep) void store.finish(key);
-      else store.cancel(key);
+      store.leave(key, keep);
     };
   }, [offered, key]);
 
@@ -165,7 +166,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
         {said}
       </span>
     ),
-    endWith: (act) => store.finishWith(key, act),
+    endWith: (act, more) => store.finishWith(key, act, more),
     type: (typed) => store.type(key, typed),
     stop: () => void store.finish(key),
   };
@@ -201,6 +202,7 @@ export function ListeningRow({
   canSend,
   onSend,
   onQueue,
+  onMore,
   onPasteFiles,
 }: {
   dictate: PromptDictation;
@@ -214,6 +216,8 @@ export function ListeningRow({
   onSend(dictated: Dictated): void;
   /** ⌘↩: hold it for after the running turn; none, ⌘↩ sends. */
   onQueue?(dictated: Dictated): void;
+  /** What was typed after that is in the box now. */
+  onMore?(): void;
   onPasteFiles(e: ClipboardEvent<HTMLElement>): void;
 }) {
   const row = useRef<HTMLDivElement>(null);
@@ -236,7 +240,14 @@ export function ListeningRow({
   const [from, to] = placeIn(text, shows);
   const [before, after] = [text.slice(0, from), text.slice(to)];
   const words = [settled, guess].filter(Boolean).join(' ');
-  const send = () => dictate.endWith(onSend);
+  // The newest words stay in sight.
+  const shown = useRef<HTMLDivElement>(null);
+  const newest = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const [el, end] = [shown.current, newest.current];
+    if (el && end) el.scrollTop += end.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom + 5;
+  }, [words, before]);
+  const send = () => dictate.endWith(onSend, onMore);
   /** A click leaves the focus on its button; keys typed until the last words come are the box's. */
   const pressed = (act: () => void) => () => {
     row.current?.focus();
@@ -248,9 +259,10 @@ export function ListeningRow({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (e.repeat) return;
-      if (e.metaKey && onQueue) dictate.endWith(onQueue);
+      if (e.metaKey && onQueue) dictate.endWith(onQueue, onMore);
       else send();
-    } else if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key.length === 1 || e.key === 'Enter')) {
+      // Option types too: `@` on some keyboards.
+    } else if (!e.metaKey && !e.ctrlKey && (e.key.length === 1 || e.key === 'Enter')) {
       e.preventDefault();
       dictate.type(e.key === 'Enter' ? '\n' : e.key);
     }
@@ -272,9 +284,9 @@ export function ListeningRow({
         dictate.type(e.clipboardData.getData('text'));
       }}
     >
-      <div className="dictated" data-testid="dictated" onClick={dictate.stop}>
+      <div className="dictated" data-testid="dictated" ref={shown} onClick={dictate.stop}>
         {before}
-        {before && words && !/\s$/.test(before) && ' '}
+        {gap(before, words)}
         {words ? (
           <>
             {settled}
@@ -284,7 +296,8 @@ export function ListeningRow({
         ) : (
           !before && !after && <span className="guess">Listening…</span>
         )}
-        {after && words && !/^\s/.test(after) && ' '}
+        <span ref={newest} />
+        {words && gap(words, after)}
         {after}
       </div>
       <div className="dictating-row">

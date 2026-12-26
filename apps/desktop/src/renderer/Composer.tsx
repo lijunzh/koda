@@ -23,7 +23,7 @@ import { CommentChips } from './CommentLayer';
 import { type Comment, commentInput, placed, unseen } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts, takesNothing, waitsForTurn } from './commands';
-import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
+import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, queuedOffScreen, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
 import { windowOpen } from './useDialog';
 import { settle, steerId, takesNone } from './steers';
 import { stopTurn } from './stop';
@@ -235,8 +235,7 @@ export function Composer({
    */
   const deliver = async (prompt: string, mode: 'send' | 'comments' | 'queue' = 'send', typed = true) => {
     const alone = mode === 'comments';
-    const prompted = alone ? [] : [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
-    const own = typed ? prompted : unseen(prompted);
+    const own = alone ? [] : typed ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt));
     const comments = takeComments(key);
     if (!comments.length && !own.length) return;
     if (!alone) setText('');
@@ -392,7 +391,11 @@ export function Composer({
   const latest = useRef({ send, queue });
   latest.current = { send, queue };
   const sendDictated = ({ text: whole, shown }: Dictated) => latest.current.send(whole, shown);
-  const queueDictated = ({ text: whole, shown }: Dictated) => latest.current[runningNow.current ? 'queue' : 'send'](whole, shown);
+  const queueDictated = ({ text: whole, shown }: Dictated) => {
+    latest.current[runningNow.current ? 'queue' : 'send'](whole, shown);
+    // Off the screen by now, nothing here sees its turn end.
+    queuedOffScreen(key);
+  };
 
   // ⌘↩ in a comment's box sends the comments with what is typed here; a
   // command typed here stays, for its own Enter.
@@ -506,6 +509,8 @@ export function Composer({
             canSend={attach.any || commented}
             onSend={sendDictated}
             onQueue={running ? queueDictated : undefined}
+            // Typed into since Enter: it isn't the prompt that was sent any more.
+            onMore={() => setPending(null)}
             onPasteFiles={attach.onPaste}
           />
         ) : (

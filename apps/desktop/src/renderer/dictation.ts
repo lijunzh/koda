@@ -86,22 +86,26 @@ interface Session {
 /** Where the words go in a box whose text is `text` by now: at its end, if that changed meanwhile. */
 export const placeIn = (text: string, shows: Listening): readonly [number, number] => (text === shows.text ? shows.at : [text.length, text.length]);
 
-/** `left` and `right` with a space between, where words need one. */
-function joined(left: string, right: string): string {
-  const apart = left && right && !/[\s([{"'`]$/.test(left) && !/^[\s.,;:!?)\]}"'`]/.test(right);
-  return apart ? `${left} ${right}` : left + right;
+/** What goes between `left` and `right`: a space, where words need one. */
+export function gap(left: string, right: string): '' | ' ' {
+  // Behind an opening bracket or quote, or before a closing one or a sentence's punctuation, they don't.
+  const opened = /[\s([{]$|(?:^|\s)["'`]$/.test(left);
+  const closes = /^(?:[\s,;:!?)\]}]|\.(?:\s|$)|["'`](?:\W|$))/.test(right);
+  return left && right && !opened && !closes ? ' ' : '';
 }
+const joined = (left: string, right: string) => left + gap(left, right) + right;
 
 /**
  * What `text` says, whatever its capitals and the punctuation at the ends of
- * its words: that comes with the final text. A sign within a word or before
- * it counts, since it can make an address (`https://`) or pick a skill (`$`).
+ * its words: that comes with the final text. A sign within a word, before it
+ * or by itself counts, since it can make an address (`https://`), pick a skill
+ * (`$`) or be a path (`..`).
  */
 const saidBy = (text: string) =>
   text
     .toLowerCase()
     .replace(/[‘’]/g, "'")
-    .replace(/[.,;:!?…]+(?=\s|$)/g, '')
+    .replace(/(?<=[\p{L}\p{N}'"`)\]])[.,;:!?…]+(?=\s|$)/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -240,17 +244,29 @@ export class DictationStore {
 
   /**
    * As `finish`, then `act` with the box's text, such as sending it: once,
-   * however often it is asked for while the last words are coming.
+   * however often it is asked for while the last words are coming. What was
+   * typed meanwhile goes in the box after that, and then `more` is called.
    */
-  finishWith(key: string, act: (dictated: Dictated) => void): void {
+  finishWith(key: string, act: (dictated: Dictated) => void, more: () => void = () => {}): void {
     const session = this.sessions.get(key);
     if (!session || session.claimed) return;
     session.claimed = true;
     void this.finish(key).then((dictated) => {
       if (!dictated) return;
       act(dictated);
-      if (session.next) session.box.write(session.key, session.box.read(session.key) + session.next);
+      if (!session.next) return;
+      session.box.write(session.key, joined(session.box.read(session.key), session.next));
+      more();
     });
+  }
+
+  /**
+   * Box `key` goes from the screen. With `keep` its words still come to it;
+   * without, they go too, unless its text was already sent on its way.
+   */
+  leave(key: string, keep: boolean): void {
+    if (keep || this.sessions.get(key)?.claimed) void this.finish(key);
+    else this.cancel(key);
   }
 
   /** Drop what was said in box `key`: its text is as it was. */

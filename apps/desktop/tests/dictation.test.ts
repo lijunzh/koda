@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MicrophoneAccess } from '../src/main/dictation';
 import { type DictationBox, type DictationDeps, DictationStore } from '../src/renderer/dictation';
-import { type MicrophoneHeard, microphoneProblem } from '../src/renderer/microphone';
+import { type MicrophoneHeard, microphoneProblem, openMicrophone } from '../src/renderer/microphone';
 import { unseen } from '../src/renderer/comments';
 
 /** A store with a microphone and a recognizer the test plays. */
@@ -65,6 +65,10 @@ describe('dictating', () => {
       ['look at ()', [9, 9], 'main', 'look at (main)', 13],
       ['wait, ', [6, 6], '', 'wait, ', 6],
       ['one\n', [4, 4], 'two', 'one\ntwo', 7],
+      ['open .env', [5, 5], 'the file', 'open the file .env', 13],
+      ['use `foo` here', [4, 4], 'the', 'use the `foo` here', 7],
+      ['say "', [5, 5], 'hello', 'say "hello', 10],
+      ['it is "so"', [10, 10], 'now', 'it is "so" now', 14],
     ] as Array<[string, [number, number], string, string, number]>) {
       const { store, texts, microphones, box } = setUp({ a: text });
       const result = store.start(box('a'), at);
@@ -164,6 +168,8 @@ describe('dictating', () => {
       [['open https', 'example com'], 'Open https://example.com.', false],
       [['use', 'ship'], 'Use $ship.', false],
       [['wait', 'then open a b'], 'Wait: then open a.b', false],
+      [['git', 'add'], 'git add .', false],
+      [['delete everything', 'in'], 'Delete everything in ..', false],
       [['', ''], '', true],
     ] as Array<[[string, string], string, boolean]>) {
       const { store, microphones, box } = setUp();
@@ -195,6 +201,25 @@ describe('dictating', () => {
     store.hear({ id: 1, type: 'final', text: 'go' });
     await vi.waitFor(() => expect(texts.a).toBe('next'));
     expect(sent).toEqual(['go!']);
+  });
+
+  it('lets a box that goes from the screen keep its words, or drop them unless they were sent', async () => {
+    for (const [keep, sending, want] of [
+      [true, false, ['', 'go']],
+      [false, false, ['', '']],
+      [false, true, ['go', 'go']],
+    ] as Array<[boolean, boolean, [string, string]]>) {
+      const { store, texts, microphones, box } = setUp({ a: '' });
+      void store.start(box('a'));
+      await vi.waitFor(() => expect(microphones).toHaveLength(1));
+      await tick();
+      let sent = '';
+      if (sending) store.finishWith('a', ({ text }) => void (sent = text));
+      store.leave('a', keep);
+      store.hear({ id: 1, type: 'final', text: 'go' });
+      await tick();
+      expect([sent, texts.a]).toEqual(want);
+    }
   });
 
   it('counts only the box that listens as active, not one whose last words are coming', async () => {
@@ -279,6 +304,23 @@ describe('a dictation nobody ends', () => {
     store.cancel('b');
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it('turns the microphone off when its sound cannot be read', async () => {
+  const stopped = vi.fn();
+  const closed = vi.fn(async () => {});
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopped }] }) } });
+  vi.stubGlobal('AudioContext', class {
+    audioWorklet = { addModule: () => Promise.reject(new Error('no worklet')) };
+    close = closed;
+  });
+  try {
+    await expect(openMicrophone({ sound: () => {}, lost: () => {} })).rejects.toThrow('no worklet');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(stopped).toHaveBeenCalledTimes(1);
+  expect(closed).toHaveBeenCalledTimes(1);
 });
 
 it('leaves the mark for typed text off words nobody saw, and the other parts as they are', () => {

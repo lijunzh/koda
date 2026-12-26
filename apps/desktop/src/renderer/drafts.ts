@@ -207,6 +207,7 @@ export async function queuedInput(next: Queued, read: (path: string) => Promise<
  * once its turn has ended, as the box would have.
  */
 export function hearForDrafts(batch: readonly RpcMessage[], deps: QueueDeps): void {
+  server = deps;
   for (const message of batch) {
     const params = message.params as { threadId?: string; status?: { type?: string } } | undefined;
     const id = params?.threadId;
@@ -216,6 +217,14 @@ export function hearForDrafts(batch: readonly RpcMessage[], deps: QueueDeps): vo
     // every client as it goes idle; its turns aren't.
     else if (message.method === 'thread/status/changed' && params?.status?.type === 'idle') void sendQueued(id, deps);
   }
+}
+
+/** What `hearForDrafts` was given last. */
+let server: QueueDeps | undefined;
+
+/** Thread `id` has a prompt queued since its last turn may have ended: it goes now if no box shows it and nothing runs. */
+export function queuedOffScreen(id: string): void {
+  if (server) void sendQueued(id, server);
 }
 
 async function sendQueued(id: string, deps: QueueDeps): Promise<void> {

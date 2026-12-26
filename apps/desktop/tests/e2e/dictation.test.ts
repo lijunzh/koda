@@ -97,6 +97,7 @@ describe.skipIf(!koda)('dictation', () => {
     expect(await microphone.count()).toBe(0);
     expect(await row.count()).toBe(0);
     expect(await page.evaluate(() => navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'open', (e: Error) => e.name))).toBe('NotAllowedError');
+    expect(await page.evaluate(() => navigator.permissions.query({ name: 'microphone' }).then((may) => may.state))).toBe('denied');
   });
 
   it('starts and ends with the button or Command+D, and leaves the words in the box to change and send', async () => {
@@ -148,6 +149,7 @@ describe.skipIf(!koda)('dictation', () => {
       [{ text: 'Hello back.' }, { text: 'Never mind.' }],
       [
         { partials: [['Say', 'hello']], final: 'Say hello.' },
+        { partials: [['Read', 'this']], final: 'Read this.' },
         { partials: [['Wrong', 'words']], final: 'Wrong words.' },
         { partials: [['Run the', 'tests']], final: 'Run the tests' },
       ],
@@ -161,9 +163,25 @@ describe.skipIf(!koda)('dictation', () => {
     await asked('Say hello.').waitFor(long);
     await expect.poll(() => box.inputValue(), long).toBe('');
 
+    // The rewind list, open, makes way for it.
+    await box.fill('/rewind');
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog').waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('this').waitFor(long);
+    expect(await page.getByRole('dialog').count()).toBe(0);
+    await page.keyboard.press('Escape');
+    await row.waitFor({ state: 'detached', ...long });
+
     await box.fill('mine');
     await page.keyboard.press('Meta+d');
     await words.getByText('words').waitFor(long);
+    // A menu open over it takes the first Esc.
+    await page.getByRole('button', { name: 'Mode', exact: true }).click();
+    await page.getByRole('menu').waitFor(long);
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'detached', ...long });
+    expect(await row.count()).toBe(1);
     await page.keyboard.press('Escape');
     await row.waitFor({ state: 'detached', ...long });
     expect(await box.inputValue()).toBe('mine');
@@ -174,8 +192,10 @@ describe.skipIf(!koda)('dictation', () => {
 
     await page.keyboard.press('Meta+d');
     await words.getByText('tests').waitFor(long);
-    await page.keyboard.type(', now');
-    await expect.poll(() => box.inputValue(), long).toBe('Run the tests, now');
+    // Option types too, on some keyboards.
+    await page.keyboard.press('Alt+a');
+    await page.keyboard.type('gain, now');
+    await expect.poll(() => box.inputValue(), long).toBe('Run the tests again, now');
     expect(model.calls()).toBe(1);
   });
 
@@ -368,6 +388,159 @@ describe.skipIf(!koda)('dictation', () => {
     writeFileSync(path.join(home, 'HOLD'), '');
     await reply('Second answer.').waitFor(long);
     expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
+  it('sends what was said, not the answer the model offers', async () => {
+    const offered = { tool: 'WrapUp', args: { recap: 'It is fixed.', ask: 'Commit it?', answers: ['Yes, commit', 'Not yet'] } };
+    const { app, page } = await start([offered, { text: 'Fixed.' }, { text: 'Undone.' }], [{ partials: [['No,', 'undo it']], final: 'No, undo it.' }]);
+    const { words, reply, send } = parts(page);
+    const sent = await prompts(app);
+    await ask(page, 'Fix it');
+    await page.getByTestId('next-step').waitFor(long);
+    await send.waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('undo it').waitFor(long);
+    await page.keyboard.press('Meta+Enter');
+    await reply('Undone.').waitFor(long);
+    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'No, undo it.', typed: true }]);
+  });
+
+  it('starts a new thread with what was sent, also when the page is left before the last words come', async () => {
+    const unseen = { partials: [['open https', 'example com']] as Array<[string, string]>, final: 'Open https://example.com.' };
+    const { app, page, home } = await start([{ text: 'First answer.' }, { text: 'Second answer.' }], [unseen, { ...unseen, hold: 'HOLD' }]);
+    const { box, words, row, reply } = parts(page);
+    const sent = await prompts(app);
+    const opening = await holdRequests(app, 'thread/start');
+    await ask(page, 'Alpha question');
+    await expect.poll(() => opening.waiting(), long).toBe(1);
+    await box.fill('something else');
+    await opening.release();
+    await reply('First answer.').waitFor(long);
+
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor(long);
+    // A command nobody saw as it is stays in the box.
+    await box.fill('/plan ');
+    await page.keyboard.press('Meta+d');
+    await words.getByText('example').waitFor(long);
+    await page.keyboard.press('Enter');
+    await row.waitFor({ state: 'detached', ...long });
+    expect(await box.inputValue()).toBe('/plan Open https://example.com.');
+
+    await box.fill('');
+    await page.keyboard.press('Meta+d');
+    await words.getByText('example').waitFor(long);
+    await page.keyboard.press('Enter');
+    await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click();
+    await reply('First answer.').waitFor(long);
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await expect.poll(sent, long).toEqual([
+      ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+    ]);
+    // The history has what was sent, not what the box said by then.
+    const history = readFileSync(path.join(home, 'koda', 'history.jsonl'), 'utf8');
+    expect(history).toContain('Alpha question');
+    expect(history).toContain('Open https://example.com.');
+    expect(history).not.toContain('something else');
+  });
+
+  it('queues for a thread that left the screen, whose turn ends before the last words come', async () => {
+    const turn = gate();
+    const { app, page, home } = await start(
+      [{ text: 'First answer.', after: turn }, { text: 'Second answer.' }],
+      [{ partials: [['open https', 'example com']], final: 'Open https://example.com.', hold: 'HOLD' }],
+    );
+    const { words, stop } = parts(page);
+    const sent = await prompts(app);
+    await ask(page, 'Alpha question');
+    await stop.waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('example').waitFor(long);
+    await page.keyboard.press('Meta+Enter');
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor(long);
+    turn.open();
+    // Its mark in the list goes as its turn ends.
+    const alpha = page.getByRole('navigation').getByRole('button', { name: /Alpha question/ });
+    await expect.poll(() => alpha.locator('.working').count(), long).toBe(0);
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await expect.poll(sent, long).toEqual([
+      ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+    ]);
+  });
+
+  it('ends when the focus goes to another field, which has its own Esc, and keeps the newest words in sight', async () => {
+    const { page, home } = await start([{ text: 'First answer.' }], [{ partials: [['word '.repeat(300).trim(), 'newest']], final: 'Kept.', hold: 'HOLD' }]);
+    const { box, words, row, reply } = parts(page);
+    await ask(page, 'Alpha question');
+    await reply('First answer.').waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('newest').waitFor(long);
+    const below = await words.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    expect(below).toBeLessThan(10);
+    await page.keyboard.press('Meta+f');
+    const find = page.getByRole('textbox', { name: /Find/ });
+    await find.waitFor(long);
+    await page.keyboard.press('Escape');
+    await find.waitFor({ state: 'detached', ...long });
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await expect.poll(() => box.inputValue(), long).toBe('Kept.');
+    expect(await row.count()).toBe(0);
+  });
+
+  it('waits with its thread while that opens, and takes the prompt back when more is said or typed', async () => {
+    const { app, page, home } = await start(
+      [{ text: 'First answer.' }, { text: 'Side answer.' }],
+      [
+        { partials: [['and', 'more']], final: 'and more' },
+        { partials: [['Go', 'now']], final: 'Go now.', hold: 'HOLD' },
+        { partials: [['open https', 'example com']], final: 'Open https://example.com.' },
+      ],
+    );
+    const { box, reply } = parts(page);
+    const sent = await prompts(app);
+    await ask(page, 'Hello?');
+    await reply('First answer.').waitFor(long);
+    const opening = await holdRequests(app, 'thread/fork');
+    await box.click();
+    await page.keyboard.press('Meta+;');
+    const side = page.getByTestId('side-chat');
+    const asks = page.getByRole('textbox', { name: 'Side chat prompt' });
+    const words = side.getByTestId('dictated');
+    const pending = side.getByTestId('send-pending');
+    const dictate = side.getByRole('button', { name: 'Dictate' });
+    await asks.fill('One');
+    await asks.press('Enter');
+    await pending.waitFor(long);
+    await dictate.click();
+    await words.getByText('more').waitFor(long);
+    expect(await pending.count()).toBe(0);
+    await page.keyboard.press('Meta+d');
+    await expect.poll(() => asks.inputValue(), long).toBe('One and more');
+    expect(await pending.count()).toBe(0);
+
+    await asks.fill('');
+    await dictate.click();
+    await words.getByText('now').waitFor(long);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('or later');
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await expect.poll(() => asks.inputValue(), long).toBe('Go now. or later');
+    expect(await pending.count()).toBe(0);
+
+    await asks.fill('');
+    await dictate.click();
+    await words.getByText('example').waitFor(long);
+    await page.keyboard.press('Enter');
+    await pending.waitFor(long);
+    await opening.release();
+    await side.getByTestId('agent-message').filter({ hasText: 'Side answer.' }).waitFor(long);
+    const [, ...asked] = (await sent()) as Array<[string, { text: string; typed?: boolean }]>;
+    expect(asked).toHaveLength(1);
+    expect(asked[0][1].text).toContain('Open https://example.com.');
+    expect(asked[0][1].typed).toBeUndefined();
   });
 
   it('goes on in a side chat that opens meanwhile, and ends when it is hidden', async () => {

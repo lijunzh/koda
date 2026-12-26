@@ -186,6 +186,8 @@ async function main() {
   const dictation = new Dictation({
     program: (TEST && process.env.KODA_DICTATION_RECOGNIZER) || null,
     env: process.env,
+    // A test may hold the last words for as long as its steps take.
+    ...(TEST ? { finalWithinMs: 10 * 60_000 } : {}),
     send: (event) => win?.webContents.send('koda:dictation', event),
     microphone: async () => {
       // The tests' microphone is Chromium's own fake one: the system is never asked.

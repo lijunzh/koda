@@ -234,6 +234,10 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
     if (!problem) setText((now) => (now === whole ? '' : now));
   };
 
+  // What dictated words do once they are here: with what is picked by then.
+  const latest = useRef(send);
+  latest.current = send;
+
   /**
    * Start the thread with `prompt`, in `wanted`, from what the box said, `whole`.
    * Not `seen`, its words were dictated and nobody saw them as they are.
@@ -262,8 +266,7 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
       const mode = thread.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (wanted && wanted !== mode) await window.koda.setMode(thread.id, wanted);
       if (whole.trim()) recallHistory.remember(whole.trim(), thread.id);
-      const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
-      onStarted(thread, seen ? input : unseen(input));
+      onStarted(thread, seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt)));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -313,7 +316,7 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
                 label="Prompt"
                 add={<AttachButton attach={attach} />}
                 canSend={attach.any}
-                onSend={(d) => void send(d.text, d.shown)}
+                onSend={(d) => void latest.current(d.text, d.shown)}
                 onPasteFiles={attach.onPaste}
               />
             )}
