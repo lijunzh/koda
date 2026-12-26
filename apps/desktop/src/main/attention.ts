@@ -32,10 +32,20 @@ export function attention(sent: unknown): Attention {
 }
 
 /**
- * What to tell about the threads that aren't on screen: the server sends
- * this window their status alone, not their turns and requests.
+ * What to tell about the threads that have been on screen and aren't now: the
+ * server sends this window their status alone, not their turns and requests.
+ * It sends every thread's, so one never opened here, a terminal's say, is left
+ * out: its own window tells of it.
  */
 export class OffScreen {
+  /** The threads that have been on screen since the app started. */
+  private readonly opened = new Set<string>();
+
+  /** The threads on screen now. */
+  viewing(ids: Iterable<string>): void {
+    for (const id of ids) this.opened.add(id);
+  }
+
   /** What each thread was last said to be doing. */
   private readonly last = new Map<string, { active: boolean; waits: boolean }>();
 
@@ -49,7 +59,8 @@ export class OffScreen {
     const now = { active: status.type === 'active', waits: flags.length > 0 };
     if (now.active) this.last.set(id, now);
     else this.last.delete(id);
-    if (now.waits && !before?.waits) return flags.includes('waitingOnUserInput') ? 'Koda has a question for you.' : 'Koda needs your approval.';
+    if (!this.opened.has(id)) return null;
+    if (now.waits && !before?.waits) return 'Koda needs your input.';
     return status.type === 'idle' && before?.active ? 'Finished.' : null;
   }
 }

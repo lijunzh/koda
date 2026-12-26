@@ -232,15 +232,15 @@ export function saveFile(threadId: string, path: string, text: string, { over = 
 
 onPaneEnd('files', {
   // Closing the tab lets the open file go. A save already waiting goes first,
-  // while the file's line ends are known; edits auto save is off for stay,
-  // for when the tab opens again.
+  // while the file's line ends are known. Edits that aren't on disk stay, for
+  // when the tab opens again: auto save is off, or the write failed.
   closed: (id) => {
     const held = saving.get(id);
+    const letGo = () => keptFiles.get(id).saved === 'saved' && keptFiles.drop(id);
     if (held) {
       cancelSave(id);
-      void saveFile(id, held.path, held.text, { over: true });
-    } else if (keptFiles.get(id).saved === 'unsaved') return;
-    keptFiles.drop(id);
+      void saveFile(id, held.path, held.text, { over: true }).then(letGo);
+    } else letGo();
   },
   // The thread went: nothing more is written into its folder.
   forgotten: cancelSave,

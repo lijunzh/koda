@@ -115,6 +115,14 @@ describe.skipIf(!koda)('what was written', () => {
     page = open.page;
     await page.getByRole('navigation').getByRole('button', { name: /Beta question/ }).click({ timeout: 30_000 });
     await expect.poll(() => prompt().inputValue(), { timeout: 30_000 }).toBe('Half a thought');
+    // So is a first prompt not sent.
+    await page.keyboard.press('Meta+n');
+    await prompt().fill('A new idea');
+    await closeApp(open);
+    open = await openApp(home);
+    page = open.page;
+    await page.getByTestId('new-thread').waitFor({ timeout: 30_000 });
+    expect(await prompt().inputValue()).toBe('A new idea');
     second.open();
   });
 });

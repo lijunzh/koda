@@ -35,6 +35,32 @@ interface Props {
   onClose?(): void;
 }
 
+const KEPT = 'koda.newThread';
+
+/** What was typed on this page as the app quit, for its first page now. */
+let left = (() => {
+  try {
+    return localStorage.getItem(KEPT) ?? '';
+  } catch {
+    return '';
+  }
+})();
+
+function leftFromLastStart(): string {
+  const text = left;
+  left = '';
+  return text;
+}
+
+function keepForNextStart(text: string) {
+  try {
+    if (text) localStorage.setItem(KEPT, text);
+    else localStorage.removeItem(KEPT);
+  } catch {
+    // held until the app closes
+  }
+}
+
 /** What the server starts a thread with, and what the user changed of it. */
 interface Choice {
   provider: string;
@@ -56,7 +82,10 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
   const folder = picked ?? led.current;
   const [defaults, setDefaults] = useState<Choice | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(leftFromLastStart);
+  useEffect(() => keepForNextStart(text), [text]);
+  // The page left: what was typed in it goes with it, as ever.
+  useEffect(() => () => keepForNextStart(''), []);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   // Claude Code's Worktree toggle: off by default, offered in a git

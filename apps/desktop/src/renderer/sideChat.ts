@@ -19,7 +19,7 @@ import type { UserInput } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
 import { promptParts } from './comments';
 import { renameDictation } from './dictation';
-import { draftOf, dropDraft, editDraft } from './drafts';
+import { draftOf, dropDraft, editDraft, neverStore } from './drafts';
 import { fromThread, type TranscriptState, withEvents } from './transcript';
 
 export interface SideChatState {
@@ -125,6 +125,7 @@ export function startSideChat(threadId: string, question?: string): void {
   if (h.state.opening) return;
   h.early = [];
   h.bounded = false;
+  neverStore(openingDraftKey(threadId));
   setChat(threadId, () => ({ ...CLOSED, opening: true }));
   window.koda.startSideChat({ threadId }).then(
     (answer) => {
@@ -141,6 +142,7 @@ export function startSideChat(threadId: string, question?: string): void {
       const typed = draftOf(openingDraftKey(threadId));
       renameDictation(openingDraftKey(threadId), id);
       dropDraft(openingDraftKey(threadId));
+      neverStore(id);
       editDraft(id, () => typed);
       setChat(threadId, () => ({ id, transcript, inherited, opening: false, error: null }));
       ask(id);

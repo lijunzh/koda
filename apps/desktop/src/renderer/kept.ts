@@ -43,8 +43,8 @@ export function keptByThread<T>(empty: T, stored?: Stored<T>): Kept<T> {
       const before = store.get(id);
       const after = typeof change === 'function' ? (change as (now: T) => T)(before) : change;
       if (after === before) return;
-      if (after === empty) values.delete(id);
-      else values.set(id, after);
+      values.delete(id);
+      if (after !== empty) values.set(id, after);
       stored?.save(values);
       notify(id);
     },

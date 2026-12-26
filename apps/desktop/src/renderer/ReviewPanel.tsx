@@ -81,7 +81,7 @@ type Draft = { key: string; at: Omit<LineComment, 'comment'>; text: string };
 
 const NO_COMMENTS: LineComment[] = [];
 const keptComments = keptByThread<LineComment[]>(NO_COMMENTS, storedByThread('koda.changes.comments', (comments) => comments));
-const keptDraft = keptByThread<Draft | null>(null);
+const keptDraft = keptByThread<Draft | null>(null, storedByThread('koda.changes.comment', (draft) => draft));
 /** Comments a running turn was given and may not have read: a stop gives them back. */
 type SentComments = { id: string; turnId: string; comments: LineComment[] };
 const NONE_SENT: SentComments[] = [];
@@ -257,8 +257,12 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
     return () => there.removeEventListener('keydown', onKey);
   });
 
+  const sending = useRef(false);
   const send = async (all: LineComment[]) => {
-    if (!all.length) return;
+    if (!all.length || sending.current) return;
+    sending.current = true;
+    // One added while they go stays.
+    const went = () => setComments((now) => (now.length > all.length ? now.filter((c) => !all.includes(c)) : NO_COMMENTS));
     const input = reviewInput(all);
     const running = runningTurn(transcript);
     // The one being typed is one of them now: kept with them if they can't go.
@@ -271,17 +275,18 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
           const id = steerId(running.id);
           await call('turn/steer', { threadId, expectedTurnId: running.id, input, clientUserMessageId: id });
           setSent((now) => [...now, { id, turnId: running.id, comments: all }]);
-          setComments(NO_COMMENTS);
+          went();
           return;
         } catch {
           // The turn ended meanwhile: the comments start the next one.
         }
       }
       await call('turn/start', { threadId, input });
-      setComments(NO_COMMENTS);
-      setError(null);
+      went();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      sending.current = false;
     }
   };
 

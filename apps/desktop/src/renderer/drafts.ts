@@ -17,7 +17,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import type { Turn, UserInput } from '../protocol/types.gen';
 import type { Attachment, Mentioned } from './attach';
 import type { RpcMessage } from './bridge';
-import { added, type Comment, commentInput, type Commented, labelOf, placed } from './comments';
+import { added, type Comment, commentInput, type Commented, labelOf, placed, withoutFiles } from './comments';
 import { type SentSteer, withDropped } from './steers';
 import { storedByThread } from './stored';
 
@@ -64,7 +64,16 @@ export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], que
  */
 function toStore(draft: Draft): Draft | null {
   const { text, comments, commenting } = withQueuedBack(draft);
-  return text || comments.length || commenting ? { ...EMPTY_DRAFT, text, comments, commenting } : null;
+  if (!text && !comments.length && !commenting) return null;
+  return { ...EMPTY_DRAFT, text, comments: comments.map(withoutFiles), commenting: withoutFiles(commenting) };
+}
+
+/** The boxes that go with the app: a side chat's, whose fork quitting deletes. */
+const passing = new Set<string>();
+
+/** Don't store box `key`. */
+export function neverStore(key: string): void {
+  passing.add(key);
 }
 
 const stored = storedByThread('koda.drafts', toStore);
@@ -95,9 +104,10 @@ export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   const before = draftOf(key);
   const after = change(before);
   if (after === before) return;
-  if (emptied(after)) drafts.delete(key);
-  else drafts.set(key, after);
-  stored.save(drafts);
+  // Again at the end: the ones not stored any more are the longest untouched.
+  drafts.delete(key);
+  if (!emptied(after)) drafts.set(key, after);
+  stored.save(new Map([...drafts].filter(([id]) => !passing.has(id))));
   for (const watcher of watchers.get(key) ?? []) watcher();
 }
 

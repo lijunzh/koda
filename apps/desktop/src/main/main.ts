@@ -288,6 +288,7 @@ async function main() {
     'koda:attention',
     guarded((sent: unknown) => {
       watched = attention(sent);
+      offScreen.viewing(watched.viewing);
     }),
   );
   conn.on('messages', (batch: Array<{ method?: string; id?: unknown; params?: Record<string, unknown> }>) => {
@@ -633,9 +634,13 @@ async function main() {
       void conn.open();
     }),
   );
+  let relaunching = false;
   ipcMain.handle(
     'koda:relaunch',
     guarded(async () => {
+      // Quitting can take a moment, and a second click would open two apps.
+      if (relaunching) return;
+      relaunching = true;
       // Koda was updated. With a newer `koda` installed, its `koda app` puts
       // the new app in place and opens it once this one has quit; otherwise
       // (a local build, say) the app on disk is already the new one.

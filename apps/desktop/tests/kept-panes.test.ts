@@ -113,7 +113,15 @@ describe('a kept Files pane', () => {
     saveLater('s', 'a.txt', 'two!\n');
     tab([]);
     expect(koda.fileWrite).toHaveBeenLastCalledWith({ threadId: 's', path: 'a.txt', text: 'two!\r\n' });
+    await settled();
     expect(keptFiles.get('s').file).toBeNull();
+    // One that can't be written keeps its edits.
+    tab(['files']);
+    open('not writable');
+    koda.fileWrite.mockRejectedValueOnce(new Error('read-only'));
+    await saveFile('s', 'a.txt', 'not writable');
+    tab([]);
+    expect(keptFiles.get('s').file?.text).toBe('not writable');
     // With auto save off nothing waits: the edits are there when the tab opens again.
     tab(['files']);
     open('by hand');
