@@ -16,6 +16,8 @@ import { type Microphone, type MicrophoneHeard, type MicrophoneProblem, micropho
 export interface DictationBox {
   /** The thread's id, or another name of its own. */
   key: string;
+  /** What may be said in it by name: its project and branch. */
+  names?: string[];
   read(key: string): string;
   write(key: string, text: string): void;
 }
@@ -60,7 +62,7 @@ const QUIET: readonly number[] = Array.from({ length: LEVELS }, () => 0);
 /** What dictation needs of the page and the main process. */
 export interface DictationDeps {
   open(heard: MicrophoneHeard): Promise<Microphone>;
-  start(id: number): Promise<MicrophoneAccess>;
+  start(id: number, names: string[]): Promise<MicrophoneAccess>;
   audio(id: number, pcm: ArrayBuffer): void;
   finish(id: number): Promise<void>;
   cancel(id: number): Promise<void>;
@@ -223,7 +225,7 @@ export class DictationStore {
   private async listen(session: Session): Promise<void> {
     let problem: MicrophoneProblem | null = null;
     try {
-      if ((await this.deps.start(session.id)) === 'blocked') problem = 'blocked';
+      if ((await this.deps.start(session.id, session.box.names ?? [])) === 'blocked') problem = 'blocked';
       else if (!session.over) {
         const microphone = await this.deps.open({
           sound: (pcm, peak) => {
@@ -412,8 +414,9 @@ export class DictationStore {
 }
 
 /** A thread's prompt box: its draft, whichever thread is on screen. */
-export const draftBox = (key: string): DictationBox => ({
+export const draftBox = (key: string, names?: string[]): DictationBox => ({
   key,
+  names,
   read: (now) => draftOf(now).text,
   write: (now, text) => editDraft(now, (d) => ({ ...d, text })),
 });

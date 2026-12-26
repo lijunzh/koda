@@ -209,8 +209,8 @@ contextBridge.exposeInMainWorld('koda', {
   setAppPrefs: (prefs: { notifications: boolean; keepAwake: boolean }) => ipcRenderer.invoke('koda:setAppPrefs', prefs),
   /** Whether speech can be turned into text here: the prompt boxes then have a microphone (`main/dictation.ts`). */
   dictationAvailable: () => ipcRenderer.invoke('koda:dictationAvailable'),
-  /** Begin dictation `id`; resolves with whether the system lets the app use the microphone. */
-  dictationStart: (id: number) => ipcRenderer.invoke('koda:dictationStart', id),
+  /** Begin dictation `id`, where `names` (the project, its branch) may be said; resolves with whether the system lets the app use the microphone. */
+  dictationStart: (id: number, names: string[]) => ipcRenderer.invoke('koda:dictationStart', id, names),
   /** What the microphone heard next: 16 kHz, mono, 16-bit. */
   dictationAudio: (id: number, pcm: ArrayBuffer) => ipcRenderer.send('koda:dictationAudio', id, pcm),
   /** Everything was said: the final text comes to `onDictation`. */

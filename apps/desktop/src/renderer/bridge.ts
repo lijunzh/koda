@@ -74,7 +74,7 @@ interface KodaBridge {
   pickFolder(): Promise<string | null>;
   /** Whether speech can be turned into text here. */
   dictationAvailable(): Promise<boolean>;
-  dictationStart(id: number): Promise<MicrophoneAccess>;
+  dictationStart(id: number, names: string[]): Promise<MicrophoneAccess>;
   dictationAudio(id: number, pcm: ArrayBuffer): void;
   dictationFinish(id: number): Promise<void>;
   dictationCancel(id: number): Promise<void>;

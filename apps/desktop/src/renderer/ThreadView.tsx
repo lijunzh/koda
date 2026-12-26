@@ -876,6 +876,7 @@ export function ThreadView({
               beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
               cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
               folder={folder}
+              branch={thread?.gitInfo?.branch}
               commands={COMMANDS}
               onCommand={runCommand}
               onQueuedCommand={runQueued}

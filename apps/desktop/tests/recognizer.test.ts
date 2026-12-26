@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Dictation, type DictationDeps, dictationEvent } from '../src/main/dictation';
+import { dictationWords } from '../src/main/dictation-words';
 import { scratch } from './helpers';
 
 const program = path.join(__dirname, 'fake-recognizer.mjs');
@@ -104,6 +105,15 @@ describe('dictation in the main process', () => {
     expect(none.available).toBe(false);
     await expect(none.start(1)).rejects.toThrow('there is no recognizer');
   });
+});
+
+it('hints the names the page gives, ahead of the general words, and nothing that is no name', () => {
+  const words = dictationWords(['weather-app', ' feat/week\nview ', '', 7, 'x'.repeat(81), 'weather-app', 'Koda']);
+  expect(words.slice(0, 3)).toEqual(['weather-app', 'feat/week view', 'Koda']);
+  expect(words.filter((word) => word === 'Koda')).toHaveLength(1);
+  expect(words).toContain('worktree');
+  expect(dictationWords('weather-app')).toEqual(dictationWords(undefined));
+  expect(dictationWords(Array.from({ length: 20 }, (_, i) => `name-${i}`)).filter((word) => word.startsWith('name-'))).toHaveLength(8);
 });
 
 it('reads only the lines a recognizer has', () => {

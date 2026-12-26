@@ -226,7 +226,7 @@ async function main() {
     },
   });
   ipcMain.handle('koda:dictationAvailable', guarded(() => dictation.available));
-  ipcMain.handle('koda:dictationStart', guarded((id: unknown) => dictation.start(id)));
+  ipcMain.handle('koda:dictationStart', guarded((id: unknown, names: unknown) => dictation.start(id, names)));
   ipcMain.on('koda:dictationAudio', (event, id: unknown, pcm: unknown) => {
     if (fromOurPage(event)) dictation.audio(id, pcm);
   });

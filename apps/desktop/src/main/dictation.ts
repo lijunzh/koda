@@ -16,6 +16,7 @@
 // What is said stays in memory: neither the sound nor the text is written to
 // a file or a log, and nor is what a broken line from the program held.
 import { type ChildProcess, spawn } from 'node:child_process';
+import { dictationWords } from './dictation-words';
 
 /** What a recognizer says about dictation `id`. After `final` or `error` it says no more. */
 export type DictationEvent =
@@ -54,13 +55,16 @@ export class Dictation {
     return this.deps.program !== null;
   }
 
-  /** Begin dictation `id`; its sound may follow at once. Answers whether the microphone may be used. */
-  async start(id: unknown): Promise<MicrophoneAccess> {
+  /**
+   * Begin dictation `id`, in a prompt box where `names` may be said; its sound
+   * may follow at once. Answers whether the microphone may be used.
+   */
+  async start(id: unknown, names?: unknown): Promise<MicrophoneAccess> {
     if (!this.available) throw new Error('refused: there is no recognizer');
     if (!Number.isSafeInteger(id) || this.open.has(id as number)) throw new Error('refused: a dictation has a new number');
     this.open.set(id as number, null);
     // Started while the system asks, so that it is ready by the first word.
-    this.write({ id, type: 'start', language: 'en', words: [] });
+    this.write({ id, type: 'start', language: 'en', words: dictationWords(names) });
     const access = await this.deps.microphone();
     if (access === 'blocked') this.cancel(id);
     return access;

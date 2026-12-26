@@ -124,7 +124,9 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
     // Drawn with the box's end, which puts the cursor in it.
     flushSync(() => setText(next));
   };
-  const dictate = usePromptDictation(project ? draftBox(draftKey) : { key: boxKey, read: () => written.current, write }, box, Boolean(project));
+  // What may be said here by name, for the recognizer.
+  const names = [project?.name, folder && folderName(folder)].filter((name) => typeof name === 'string');
+  const dictate = usePromptDictation(project ? draftBox(draftKey, names) : { key: boxKey, names, read: () => written.current, write }, box, Boolean(project));
   const dictating = dictate.listening !== null;
   // What was typed before, shared with threads and the TUI: ↑/↓ and Ctrl+R.
   const recallHistory = usePromptHistory((typed: string) => {

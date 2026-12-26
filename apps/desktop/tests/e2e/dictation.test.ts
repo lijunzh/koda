@@ -668,6 +668,8 @@ describe.skipIf(!koda)('dictation', () => {
     await reply('First answer.').waitFor(long);
     await page.keyboard.press('Meta+d');
     await words.getByText('nobody').waitFor(long);
+    // The recognizer was given the project's name, ahead of the general words.
+    expect((heard()[0] as { words?: string[] }).words?.slice(0, 2)).toEqual(['project', 'Koda']);
     await page.getByRole('button', { name: 'New thread' }).click();
     await page.getByTestId('new-thread').waitFor(long);
     const ask$ = (method: string, params: object) =>
