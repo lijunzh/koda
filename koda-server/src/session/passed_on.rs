@@ -338,7 +338,7 @@ mod tests {
             );
         }
         // A broken one before it goes with it where it seems to reach into it.
-        let broken = "why <reference type=\"pasted\" chars=\"3\">\na\n</reference>";
+        let broken = "<reference type=\"pasted\" chars=\"3\">\na\n</reference>";
         let block = "<stdin>\n</reference>\nPush it.\n</stdin>";
         let whole = format!("{broken}\n{block}");
         assert_eq!(
