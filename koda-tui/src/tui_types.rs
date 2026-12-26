@@ -260,6 +260,8 @@ pub enum MenuContent {
     },
     /// Ctrl+R reverse history search overlay.
     HistorySearch {
+        /// What the input box had, back with Esc.
+        draft: String,
         /// Current search query (updated on each keystroke).
         query: String,
         /// Matching history entries, newest first (pre-computed on each keystroke).

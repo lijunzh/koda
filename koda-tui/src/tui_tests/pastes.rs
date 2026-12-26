@@ -39,6 +39,25 @@ async fn a_paste_lands_after_text_typed_just_before_it() {
     }
 }
 
+/// iTerm2 and tmux paste lines ended by `\r`: they stay lines, and count as such.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn lines_pasted_with_carriage_returns_stay_lines() {
+    let mut tui = TestTui::start(vec![]).await;
+    for (pasted, expected) in [
+        (
+            "def f():\r    return 1\r\nf()",
+            "def f():\n    return 1\nf()",
+        ),
+        ("a\rb\rc\rd\re", "[Pasted text #1 +5 lines]"),
+    ] {
+        tui.ctx.textarea.set_text_clearing_elements("");
+        let paste = crossterm::event::Event::Paste(pasted.to_string());
+        tui.ctx.handle_idle_event(paste).await.unwrap();
+        assert_eq!(tui.ctx.textarea.text(), expected);
+    }
+}
+
 /// Text typed just as Koda starts a turn by itself is in the input box
 /// during that turn, ahead of what is pasted then. The turn's keys and
 /// pastes go straight into the box, and the held text stayed out of it

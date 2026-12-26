@@ -2,6 +2,7 @@
 //! commands reach the host and what comes back is drawn. Moved here from
 //! koda-cli's PTY suite, which keeps what only a real terminal shows.
 
+mod drafts;
 mod models;
 mod pages;
 mod pastes;

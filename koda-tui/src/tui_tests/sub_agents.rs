@@ -171,6 +171,37 @@ async fn a_background_agent_asks_while_the_tui_is_idle() {
     .await;
 }
 
+/// Ctrl+C with a background agent's request on screen stops the turn and leaves
+/// the request: the agent outlives the turn. It was closed unanswered, and the
+/// agent waited for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn ctrl_c_leaves_a_background_agents_request() {
+    let args = json!({
+        "agent_name": "task", "prompt": "write a.txt", "run_in_background": true,
+    });
+    let hold = json!({"command": "while [ ! -e never ]; do sleep 0.05; done"});
+    let main = vec![delegate(args), tool_calls(&[("call_1", "Bash", hold)])];
+    let sub = vec![sub_agent_call("sub_write", "Bash", asked_write("a.txt"))];
+    let tui = TestTui::start_on(model_with_a_sub_agent(main, sub).await).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("first prompt").await;
+        driver.wait_for_screen("while [ ! -e never ]").await;
+        driver.wait_for_screen("[n] reject").await;
+        driver.key(super::ctrl('c'));
+        driver.wait_for_screen("Interrupted").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver.wait_for_screen("[n] reject").await;
+        driver.press(KeyCode::Char('y'));
+        let written = driver.project.path().join("a.txt");
+        driver
+            .wait_until(|| written.exists(), "the approved write runs")
+            .await;
+        driver
+    })
+    .await;
+}
+
 /// Esc while a sub-agent works stops the turn and the sub-agent, and nothing
 /// starts another turn. The sub-agent's last status reaches the TUI after
 /// the turn has stopped, which the TUI reads at idle; a finished

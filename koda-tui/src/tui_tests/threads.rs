@@ -1780,6 +1780,36 @@ async fn ctrl_c_back_to_a_running_turn_follows_it_at_once() {
     .await;
 }
 
+/// A second `/side` while the first is being answered is refused, and the first
+/// answer still shows. The TUI had left the turn for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_second_side_question_does_not_cost_the_first_its_answer() {
+    let tui = TestTui::start(vec![
+        text("First answer."),
+        tool_calls(&[("call_1", "Bash", wait_for_go())]),
+        text("Side answer."),
+    ])
+    .await;
+    tui.run(async |driver: Driver| {
+        driver
+            .submit_and_finish("first prompt", "First answer.")
+            .await;
+        driver.submit("/side what now").await;
+        driver.model_call(2).await;
+        driver.wait_for_screen(BUSY_PROMPT).await;
+        driver.submit("/btw and then").await;
+        driver.wait_for_screen("already open").await;
+        go(&driver);
+        driver.wait_for_screen("Side answer.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main thread").await;
+        driver
+    })
+    .await;
+}
+
 /// A review asks nothing, as Codex's reviewer runs with approvals off: its
 /// call that would need a yes is refused without a dialog, and the review
 /// finishes. A background command that exits meanwhile wakes the thread

@@ -95,6 +95,7 @@ impl TuiContext {
     /// Enter Ctrl+R reverse history search mode.
     pub(crate) fn open_history_search(&mut self) {
         self.menu = MenuContent::HistorySearch {
+            draft: self.textarea.text().to_string(),
             query: String::new(),
             matches: Vec::new(),
             selected: 0,
@@ -567,6 +568,7 @@ impl TuiContext {
     /// History search: intercept ALL keys while the search overlay is open.
     fn handle_history_search_key(&mut self, key: crossterm::event::KeyEvent) -> Option<bool> {
         let MenuContent::HistorySearch {
+            draft,
             query,
             matches,
             selected,
@@ -621,10 +623,12 @@ impl TuiContext {
                 self.menu = MenuContent::None;
                 return Some(true);
             }
-            // Esc / Ctrl+G → cancel, clear textarea
+            // Esc / Ctrl+G → cancel: what was being written is back
             (KeyCode::Esc, _) | (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
+                let draft = std::mem::take(draft);
                 self.menu = MenuContent::None;
                 self.textarea.set_text_clearing_elements("");
+                self.put_in_front(&draft);
                 return Some(true);
             }
             _ => return Some(true), // consume everything else
@@ -760,18 +764,24 @@ impl TuiContext {
                 return Some(true);
             }
             KeyCode::Esc => {
-                self.menu = MenuContent::None;
                 self.fork_on_pick = false;
-                if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
-                    self.prompt_mode = PromptMode::Chat;
-                    self.provider_wizard = None;
-                    self.textarea.set_text_clearing_elements("");
-                }
+                self.close_wizard();
                 return Some(true);
             }
             _ => {}
         }
         None
+    }
+
+    /// Close the menu, and the wizard that waits on the input box with what was
+    /// typed into it.
+    pub(crate) fn close_wizard(&mut self) {
+        self.menu = MenuContent::None;
+        if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) {
+            self.prompt_mode = PromptMode::Chat;
+            self.provider_wizard = None;
+            self.textarea.set_text_clearing_elements("");
+        }
     }
 
     fn menu_navigate(&mut self, dir: i8) {

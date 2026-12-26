@@ -11,6 +11,10 @@ use koda_client::protocol::ServerNotification;
 use koda_client::protocol::item::{ApprovalDecision, ToolCallApprovalResponse};
 
 use super::TuiContext;
+
+/// How long the input box has to rest before a request takes the keys, as in
+/// Codex (`PROMPT_TYPING_IDLE_DELAY`).
+const TYPING_RESTS: std::time::Duration = std::time::Duration::from_secs(1);
 use crate::tui_types::{MenuContent, PromptMode};
 
 impl TuiContext {
@@ -57,17 +61,31 @@ impl TuiContext {
         self.pending_approval_id = None;
     }
 
-    /// Show the next queued request once nothing is asking.
+    /// Show the next queued request once nothing is asking, and the user isn't
+    /// in the middle of a message or of giving a key.
     pub(crate) fn show_next_request(&mut self) {
-        if self.shown_request().is_some() || self.pending_approval_id.is_some() {
+        self.give_back_set_aside();
+        if self.shown_request().is_some()
+            || self.pending_approval_id.is_some()
+            || self.provider_wizard.is_some()
+        {
             return;
         }
         if !self.menu.is_none() && !matches!(self.menu, MenuContent::WizardTrail(_)) {
             return;
         }
+        if self.queued_requests.is_empty() {
+            return;
+        }
+        let rested = self.typed_at.map(|at| at.elapsed());
+        if let Some(left) = rested.and_then(|rested| TYPING_RESTS.checked_sub(rested)) {
+            self.frame_requester.schedule_frame_in(left);
+            return;
+        }
         let Some(request) = self.queued_requests.pop_front() else {
             return;
         };
+        let draft = self.textarea.text().to_string();
         crate::inference::ui_handler::show_request(
             &request,
             &mut self.scroll_buffer,
@@ -75,8 +93,38 @@ impl TuiContext {
             &mut self.prompt_mode,
             &mut self.renderer,
         );
+        self.set_aside_for_dialog(draft);
         if matches!(self.menu, MenuContent::Question(_)) {
             self.child_activity.leave_panel();
+        }
+    }
+
+    /// A dialog has just taken the input box: `draft`, the message that was in
+    /// it, waits for it to close. It isn't an answer.
+    pub(crate) fn set_aside_for_dialog(&mut self, draft: String) {
+        if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) && !draft.trim().is_empty() {
+            self.textarea.set_text_clearing_elements("");
+            self.set_aside = Some(draft);
+        }
+    }
+
+    /// The message set aside, back in the input box once no dialog has it.
+    pub(crate) fn give_back_set_aside(&mut self) {
+        if matches!(self.prompt_mode, PromptMode::Chat)
+            && let Some(draft) = self.set_aside.take()
+        {
+            self.put_in_front(&draft);
+        }
+    }
+
+    /// A key or a paste went to the input box, which had `before` in it. A
+    /// message sent, or deleted, is worked on no more.
+    pub(crate) fn note_typing(&mut self, before: &str) {
+        let now = self.textarea.text();
+        if now.is_empty() {
+            self.typed_at = None;
+        } else if self.shown_request().is_none() && now != before {
+            self.typed_at = Some(std::time::Instant::now());
         }
     }
 
@@ -113,6 +161,10 @@ impl TuiContext {
                 .contains(crossterm::event::KeyModifiers::CONTROL)
         {
             return false;
+        }
+        // Ctrl+Y and Ctrl+A are the input box's keys, not a yes.
+        if !plain(key) {
+            return true;
         }
         let decision = match (key.code, always.as_ref()) {
             // A host for good: Claude Code's "Yes, and don't ask again".
@@ -160,4 +212,12 @@ impl TuiContext {
         self.show_next_request();
         true
     }
+}
+
+/// Whether `key` is pressed without Ctrl, Alt or Cmd: only such a letter answers
+/// a request.
+pub(crate) fn plain(key: crossterm::event::KeyEvent) -> bool {
+    key.modifiers
+        .difference(crossterm::event::KeyModifiers::SHIFT)
+        .is_empty()
 }

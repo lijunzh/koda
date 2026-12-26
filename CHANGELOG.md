@@ -17,6 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **A queued `/review` or `/compact` in the terminal waits out a goal.** While a goal was active, the goal's next turn could start first; the terminal then refused the command and dropped it. It now stays at the head of the queue and runs once Koda is idle. One that can't start for another reason comes back to the input box.
+- **Typing a message in the terminal no longer answers an approval.** One that came while you typed took the next `y`, `s` or `a` for its answer, and Ctrl+Y and Ctrl+A counted, too. It now waits until you have paused for a second, as in Codex, and only a plain letter answers it.
+- **An API key typed in `/key` can't go to the model.** It did when a turn started by itself meanwhile, a finished background command's say. The key's box now keeps its keys during a turn, and so do the address of `/provider` and the note of `/feedback`.
+- **`/provider` starts the new thread in the folder you are in.** On the shared background server it started in the folder of whichever `koda` had started that server.
+- **What you are writing in the terminal stays** when you press `↑`, `↓` or `Ctrl+R`, when a question or an approval's feedback takes the input box, when a message that begins with `/` is refused during a turn, and with Esc in vim's Normal mode. `↑` and `↓` move through its lines; with an empty box they go through earlier prompts.
+- **Lines pasted from iTerm2 or tmux stay lines.** They ran together, and a long paste wasn't marked as one.
+- **Ctrl+C during a turn leaves a background agent's approval open.** It vanished, and the agent waited for good.
+- **A second `/side` while the first is being answered no longer loses that answer,** and `/diff review` and `/diff commit` attach no files that the diff names after an `@`.
 
 ## [0.9.14] - 2026-12-26
 

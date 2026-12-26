@@ -413,6 +413,15 @@ impl TuiContext {
                     SelectArm::Command(TurnCommand::StopAgent { target }) => {
                         self.stop_target(target).await;
                     }
+                    // Its answer would be lost: this turn is the side question's.
+                    SelectArm::Command(TurnCommand::Side { .. }) if self.side.is_some() => {
+                        crate::tui_output::warn_msg(
+                            &mut self.scroll_buffer,
+                            "A side conversation is already open: Ctrl+C on an empty prompt \
+                             goes back once it has answered."
+                                .into(),
+                        );
+                    }
                     SelectArm::Command(TurnCommand::Side { question }) => {
                         // The turn goes on without the TUI, which opens a side
                         // conversation and follows the turn again on the way
@@ -764,6 +773,15 @@ impl TuiContext {
         stop: &super::TurnStop,
         cmd_tx: &mpsc::Sender<TurnCommand>,
     ) -> bool {
+        let ev = match self.wizard_event(ev).await {
+            Some(ev) => ev,
+            None => {
+                self.frame_requester.schedule_frame();
+                return false;
+            }
+        };
+        let before = self.textarea.text().to_string();
+        let was_chat = matches!(self.prompt_mode, crate::tui_types::PromptMode::Chat);
         let quit = super::crossterm_handler::handle_crossterm_event_inline(
             ev,
             stop,
@@ -787,8 +805,56 @@ impl TuiContext {
             &mut self.plan_shown,
         )
         .await;
+        if was_chat && self.pending_approval_id.is_some() {
+            // `f` on an approval asks for the reason in the box.
+            self.set_aside_for_dialog(before);
+        } else {
+            self.note_typing(&before);
+        }
         self.frame_requester.schedule_frame();
         quit
+    }
+
+    /// An event for the wizard the input box belongs to (an API key, an
+    /// address, a feedback note) when a turn started by itself under it: what
+    /// is typed there is no message to the model. Gives back what isn't the
+    /// wizard's.
+    async fn wizard_event(
+        &mut self,
+        ev: crossterm::event::Event,
+    ) -> Option<crossterm::event::Event> {
+        use crate::tui_types::ProviderWizard;
+        use crossterm::event::{Event, KeyCode, KeyModifiers};
+        let Some(wizard) = &self.provider_wizard else {
+            return Some(ev);
+        };
+        match ev {
+            Event::Paste(text) => self.textarea.insert_str(&crate::input::pasted_lines(&text)),
+            Event::Key(key) => match (key.code, key.modifiers) {
+                (KeyCode::Esc, _) | (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
+                    self.close_wizard();
+                }
+                (KeyCode::Enter, _) => {
+                    // These two go on to start a thread on the provider.
+                    if matches!(
+                        wizard,
+                        ProviderWizard::ApiKey { .. } | ProviderWizard::Url { .. }
+                    ) {
+                        crate::tui_output::warn_msg(
+                            &mut self.scroll_buffer,
+                            "Koda is working in this thread. Press Enter again once it is done, \
+                             or Esc to close this."
+                                .into(),
+                        );
+                    } else {
+                        self.handle_wizard_submit().await;
+                    }
+                }
+                _ => self.textarea.input(key),
+            },
+            ev => return Some(ev),
+        }
+        None
     }
 
     /// One host message, then the ones already waiting.

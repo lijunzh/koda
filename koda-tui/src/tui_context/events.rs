@@ -29,10 +29,15 @@ impl TuiContext {
                 self.handle_mouse(mouse);
             }
             Event::Paste(text) => {
-                self.handle_idle_paste(&text);
+                let before = self.textarea.text().to_string();
+                self.handle_idle_paste(&input::pasted_lines(&text));
+                self.note_typing(&before);
             }
             Event::Key(key) => {
-                return self.handle_idle_key(key).await;
+                let before = self.textarea.text().to_string();
+                let goes_on = self.handle_idle_key(key).await;
+                self.note_typing(&before);
+                return goes_on;
             }
             Event::FocusGained => crate::notifications::set_focused(true),
             Event::FocusLost => crate::notifications::set_focused(false),
@@ -148,6 +153,13 @@ impl TuiContext {
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 return self.handle_idle_enter().await;
+            }
+            // In a message being written they move the cursor.
+            (KeyCode::Up | KeyCode::Down, KeyModifiers::NONE)
+            | (KeyCode::Char('p' | 'n'), KeyModifiers::CONTROL)
+                if self.is_writing() =>
+            {
+                self.textarea.input(key);
             }
             (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
                 self.history_up();
@@ -346,6 +358,14 @@ impl TuiContext {
         // clearly steering, not asking to exit.
         self.quit_armed_at = None;
         if !self.textarea.text().trim().is_empty() {
+            // Vim's Normal mode: it cancels a pending `d`, and clears nothing.
+            if self.textarea.is_vim_enabled() {
+                self.textarea.input(crossterm::event::KeyEvent::new(
+                    KeyCode::Esc,
+                    KeyModifiers::NONE,
+                ));
+                return false;
+            }
             self.textarea.set_text_clearing_elements("");
             self.history_idx = None;
             return false;
@@ -628,6 +648,18 @@ impl TuiContext {
     }
 
     // ── History ────────────────────────────────────────────────
+
+    /// Whether the input box has a message of the user's own, which going
+    /// through the history would replace: more than a `/` command's start, and
+    /// not an entry recalled and left as it was, with the cursor at an end of
+    /// it. Codex's rule (`should_handle_navigation`).
+    fn is_writing(&self) -> bool {
+        let text = self.textarea.text();
+        let recalled = self.history_idx.and_then(|idx| self.history.get(idx));
+        let at_an_end = [0, text.len()].contains(&self.textarea.cursor());
+        let command = text.starts_with('/') && !text.contains(char::is_whitespace);
+        !text.is_empty() && !command && !(at_an_end && recalled.is_some_and(|entry| entry == text))
+    }
 
     fn history_up(&mut self) {
         if let Some(idx) =
