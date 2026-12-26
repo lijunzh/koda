@@ -36,7 +36,7 @@ pub const MIN_COMPACTABLE_DIVISOR: usize = 5;
 pub const CONTEXT_WARN_THRESHOLD: usize = 80;
 
 /// Characters-per-token ratio for heuristic estimation.
-/// 3.5 aligns better with provider-reported counts for code-heavy sessions
+/// 3.5 aligns better with provider-reported counts for code-heavy threads
 /// than the naive 4.0 estimate.
 pub const CHARS_PER_TOKEN: f64 = 3.5;
 
@@ -405,13 +405,13 @@ const COMPACTION_CONTINUATION_HINT: &str = "Your context was compacted. The text
     the conversation naturally based on the summarized context, with all your tools still \
     available.";
 
-/// The user message that carries a session's compaction summaries, if any.
+/// The user message that carries a thread's compaction summaries, if any.
 ///
 /// Summaries are the only `system` rows in the history.
 fn compaction_message(history: &[koda_state::db::Message]) -> Option<String> {
     let summaries: Vec<&str> = history
         .iter()
-        .filter(|m| m.role == koda_state::session_store::Role::System)
+        .filter(|m| m.role == koda_state::thread_store::Role::System)
         .filter_map(|m| m.content.as_deref())
         .collect();
     (!summaries.is_empty()).then(|| {
@@ -457,7 +457,7 @@ pub fn assemble_messages(
 
     for msg in history
         .iter()
-        .filter(|m| m.role != koda_state::session_store::Role::System)
+        .filter(|m| m.role != koda_state::thread_store::Role::System)
     {
         let role = msg.role.as_str();
         let is_plain_user = role == "user" && msg.tool_call_id.is_none();
@@ -530,8 +530,8 @@ pub fn assemble_messages(
 pub const ABORTED_TOOL_RESULT: &str = "aborted";
 
 /// Give each call in `unanswered` a result, `aborted`, as Codex does for a
-/// fork or a recovered session that has a call but not its output: a
-/// session forked while a tool ran, or a host that stopped mid-turn.
+/// fork or a recovered thread that has a call but not its output: a
+/// thread forked while a tool ran, or a host that stopped mid-turn.
 /// Providers refuse a call with no result.
 fn answer_unanswered(messages: &mut Vec<ChatMessage>, unanswered: &mut Vec<String>) {
     for id in unanswered.drain(..) {
@@ -685,7 +685,7 @@ pub fn is_failed_stop(stop_reason: &str) -> bool {
 pub(crate) fn refusal_message(model: &str, usage: &TokenUsage) -> Option<String> {
     let reason = refusal_reason(model, usage)?;
     Some(format!(
-        "{reason} Rephrase it, use another model, or start a new session: while it \
+        "{reason} Rephrase it, use another model, or start a new thread: while it \
          stays in this one, the next request may be declined too."
     ))
 }
@@ -745,8 +745,8 @@ pub fn rate_limit_backoff(attempt: u32) -> std::time::Duration {
 /// The counts a message row stores for `usage`.
 pub(crate) fn stored_usage(
     usage: &crate::providers::TokenUsage,
-) -> koda_state::session_store::MessageUsage {
-    koda_state::session_store::MessageUsage {
+) -> koda_state::thread_store::MessageUsage {
+    koda_state::thread_store::MessageUsage {
         prompt_tokens: usage.prompt_tokens,
         completion_tokens: usage.completion_tokens,
         cache_read_tokens: usage.cache_read_tokens,
@@ -1091,7 +1091,7 @@ mod tests {
         assert_eq!(out[1].images.as_ref().map(Vec::len), Some(1));
     }
 
-    use koda_state::session_store::{Message, Role};
+    use koda_state::thread_store::{Message, Role};
 
     /// Every provider sees one `system` message and the summary ahead of the
     /// tail, whatever the tail opens with (#1444).
@@ -1168,7 +1168,7 @@ mod tests {
         assert!(text.starts_with("OLDER\n\nNEWER"), "{text}");
     }
 
-    /// A call with no result, as a session forked while a tool ran or a host
+    /// A call with no result, as a thread forked while a tool ran or a host
     /// stopped mid-turn leaves, gets `aborted` before the next message, as
     /// Codex gives it; a call that has its result is left alone.
     #[test]
@@ -1229,7 +1229,7 @@ mod tests {
     fn msg(role: &str, content: Option<&str>, tool_call_id: Option<&str>) -> Message {
         Message {
             id: 0,
-            session_id: String::new(),
+            thread_id: String::new(),
             role: role.parse().unwrap_or(Role::User),
             content: content.map(Into::into),
             full_content: None,
@@ -1380,7 +1380,7 @@ mod tests {
     /// them; after a tool result it is a message of its own.
     #[test]
     fn a_context_note_joins_the_user_message_before_it() {
-        let note = crate::context_notes::plan_message("## Read-only session\n\nRead only.\n");
+        let note = crate::context_notes::plan_message("## Read-only thread\n\nRead only.\n");
         let history = vec![
             msg("user", Some("plan the change"), None),
             msg("user", Some(&note), None),
@@ -1528,7 +1528,7 @@ mod tests {
         );
     }
 
-    /// Tool definitions count toward the budget. The bug-review session
+    /// Tool definitions count toward the budget. The bug-review thread
     /// in #1232 specifically called out "~30 tools" as a non-trivial
     /// share of the baseline — if tools were free, we'd be lying about
     /// the cost.

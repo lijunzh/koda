@@ -34,12 +34,12 @@
 //!
 //! ## Sub-agents
 //!
-//! A sub-agent's turn is its own session's ([`TuiRenderer::render_child`]):
+//! A sub-agent's turn is its own thread's ([`TuiRenderer::render_child`]):
 //! the calls of a blocking one, whose turn has its call's id, go under that
 //! call in the full view only, as Claude Code lists them when expanded; the
 //! overlay shows the latest while it runs. When it ends, its call sums it up:
-//! `Done (3 tool uses · 12s)`. A session read back has its call alone: its
-//! turn is in the sub-agent's session, so the count is left out. A review's
+//! `Done (3 tool uses · 12s)`. A thread read back has its call alone: its
+//! turn is in the sub-agent's thread, so the count is left out. A review's
 //! calls come in its own turn, as Codex's do, and fold under its banner.
 //!
 //! ## Folding (Normal and Verbose)
@@ -89,7 +89,7 @@ struct Call {
     /// result isn't drawn again; the streamed lines are folded in place
     /// ([`ScrollBuffer::fold_since`]).
     stream_start: Option<u64>,
-    /// Its header, not drawn yet: it started while another of the session's
+    /// Its header, not drawn yet: it started while another of the thread's
     /// calls was open (a batch run together), so it is drawn with its
     /// result, where it lands under its own header.
     header: Option<Line<'static>>,
@@ -119,7 +119,7 @@ enum Lookup {
     Command,
 }
 
-/// Which of the session's calls only look: a read, search or listing. They
+/// Which of the thread's calls only look: a read, search or listing. They
 /// fold into one row, as Claude Code folds reads and searches.
 ///
 /// A command counts as what its `commandActions` say it does, as Codex's
@@ -127,7 +127,7 @@ enum Lookup {
 /// read and a search. Since 0.8.0 the host rates no command read-only (the
 /// sandbox decides what one may change), so the actions are what tell a
 /// lookup. A command with a part they can't read keeps its own row, as
-/// Codex gives it a `Ran` cell; in a session stored when the host still rated
+/// Codex gives it a `Ran` cell; in a thread stored when the host still rated
 /// commands, a read-only one counts as a command in the row. Other tools
 /// fold when the host says they only read. A call stored before Koda sent its
 /// effect keeps its own row.
@@ -257,7 +257,7 @@ struct AgentRun {
     /// When its call started, in Unix milliseconds, if recorded.
     started_ms: Option<i64>,
     /// Tool calls it has made; `None` for a call read back, whose
-    /// sub-agent's calls are in its own session.
+    /// sub-agent's calls are in its own thread.
     calls: Option<usize>,
     /// The item its calls' lines and its summary belong to.
     item: u64,
@@ -269,7 +269,7 @@ pub struct TuiRenderer {
     pub tool_history: crate::tool_history::ToolOutputHistory,
     /// Current model name displayed in the status bar.
     pub model: String,
-    /// The open session's own replies, oldest first, as they completed or
+    /// The open thread's own replies, oldest first, as they completed or
     /// were replayed, for `/copy`: Codex's TUI copies what it was sent too.
     replies: Vec<String>,
     /// Reply text not yet drawn: everything after its last `\n`.
@@ -282,7 +282,7 @@ pub struct TuiRenderer {
     ruled: bool,
     /// Streaming markdown renderer.
     md: crate::md_render::MarkdownRenderer,
-    /// The session's own reply and reasoning items being drawn. A
+    /// The thread's own reply and reasoning items being drawn. A
     /// sub-agent's text isn't sent: its answer is.
     messages: HashSet<String>,
     reasoning: HashSet<String>,
@@ -321,7 +321,7 @@ pub struct TuiRenderer {
     stats: TurnStats,
     /// The turn's `WrapUp` call, drawn once the turn has ended.
     next_step: Option<serde_json::Value>,
-    /// The session's folder, which a review's findings are named from.
+    /// The thread's folder, which a review's findings are named from.
     pub root: std::path::PathBuf,
     /// The review running: its `enteredReviewMode` item and what it
     /// reviews.
@@ -432,12 +432,12 @@ impl TuiRenderer {
         }
     }
 
-    /// The open session's own replies, oldest first.
+    /// The open thread's own replies, oldest first.
     pub fn replies(&self) -> &[String] {
         &self.replies
     }
 
-    /// Another session is open: its replies come with its turns.
+    /// Another thread is open: its replies come with its turns.
     pub fn forget_replies(&mut self) {
         self.replies.clear();
     }
@@ -652,9 +652,9 @@ impl TuiRenderer {
         }
     }
 
-    /// Draw one of a sub-agent's session's notifications: one of the turn
+    /// Draw one of a sub-agent's thread's notifications: one of the turn
     /// a blocking sub-agent runs for call `call`, under that call, as its
-    /// calls showed before it had a session of its own. A call this turn
+    /// calls showed before it had a thread of its own. A call this turn
     /// doesn't have draws nothing.
     pub fn render_child(
         &mut self,
@@ -667,7 +667,7 @@ impl TuiRenderer {
         }
     }
 
-    /// Draw one of the session's notifications.
+    /// Draw one of the thread's notifications.
     pub fn render(&mut self, notification: &ServerNotification, buffer: &mut ScrollBuffer) {
         self.render_under(None, notification, buffer);
     }
@@ -809,11 +809,11 @@ impl TuiRenderer {
                 command_actions,
                 ..
             } => {
-                // Another of the session's own calls is open: this one's
+                // Another of the thread's own calls is open: this one's
                 // header waits for its result.
                 let another_open =
                     parent.is_none() && self.calls.values().any(|call| call.parent.is_none());
-                // The session's own lookups fold into a row, and its plan
+                // The thread's own lookups fold into a row, and its plan
                 // updates into the plan panel; anything else ends the row.
                 let mut group = None;
                 let mut quiet = false;
@@ -946,7 +946,7 @@ impl TuiRenderer {
                     tui_output::emit_line(buffer, self.md.render_line(&rest));
                 }
                 // The answer is the last reply that isn't commentary; with
-                // no phase, as in a session stored before it was sent, the
+                // no phase, as in a thread stored before it was sent, the
                 // last reply.
                 if *phase != Some(MessagePhase::Commentary)
                     && let Some(start) = self.message_start.take()
@@ -1341,7 +1341,7 @@ fn push_changes(changes: &[FileUpdateChange], buffer: &mut ScrollBuffer) {
 
 /// What a finished sub-agent did, as Claude Code sums one up:
 /// `Done (3 tool uses · 12s)`, with `what` for how it ended. Without its
-/// call's times, as in a session stored before Koda recorded them, the time is
+/// call's times, as in a thread stored before Koda recorded them, the time is
 /// left out.
 fn agent_summary(calls: Option<usize>, ms: Option<u64>, what: &str) -> Line<'static> {
     let uses = match calls {
@@ -1887,7 +1887,7 @@ mod tests {
             progress: Vec::new(),
             exit_code: None,
             duration_ms: None,
-            receiver_session_ids: Vec::new(),
+            receiver_thread_ids: Vec::new(),
         }
     }
 
@@ -1917,7 +1917,7 @@ mod tests {
                 progress,
                 exit_code: None,
                 duration_ms: None,
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             },
             other => other,
         }
@@ -1928,7 +1928,7 @@ mod tests {
 
     fn started(item: Item) -> ServerNotification {
         ServerNotification::ItemStarted(ItemStartedNotification {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             turn_id: "t".into(),
             item,
             started_at_ms: STARTED_MS,
@@ -1937,7 +1937,7 @@ mod tests {
 
     fn completed(item: Item) -> ServerNotification {
         ServerNotification::ItemCompleted(ItemCompletedNotification {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             turn_id: "t".into(),
             item,
             completed_at_ms: STARTED_MS + 2_000,
@@ -1946,7 +1946,7 @@ mod tests {
 
     fn output(id: &str, delta: &str) -> ServerNotification {
         ServerNotification::ToolCallOutputDelta(ToolCallOutputDeltaNotification {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             turn_id: "t".into(),
             item_id: id.into(),
             delta: delta.into(),
@@ -1956,7 +1956,7 @@ mod tests {
 
     fn reply(id: &str, delta: &str) -> ServerNotification {
         ServerNotification::AgentMessageDelta(TextDeltaNotification {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             turn_id: "t".into(),
             item_id: id.into(),
             delta: delta.into(),
@@ -2275,7 +2275,7 @@ mod tests {
                 changes: vec![change.clone()],
                 command_actions: Vec::new(),
                 progress: Vec::new(),
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             };
             renderer.render(&completed(done), &mut buffer);
             let added: Vec<String> = text(&buffer).split_off(before);
@@ -2344,7 +2344,7 @@ mod tests {
             exit_code: None,
             duration_ms: None,
             status: ToolCallStatus::Declined,
-            output: Some("[plan mode] Not run: this session is read-only".into()),
+            output: Some("[plan mode] Not run: this thread is read-only".into()),
             detail: Some("Write a.txt".into()),
             changes: vec![FileUpdateChange {
                 path: "a.txt".into(),
@@ -2353,7 +2353,7 @@ mod tests {
             }],
             command_actions: Vec::new(),
             progress: Vec::new(),
-            receiver_session_ids: Vec::new(),
+            receiver_thread_ids: Vec::new(),
         };
         renderer.render(&started(blocked.clone()), &mut buffer);
         renderer.render(&completed(blocked), &mut buffer);
@@ -2405,7 +2405,7 @@ mod tests {
         renderer.render(&started(agent.clone()), &mut buffer);
         for (id, file) in [("r1", "a.rs"), ("r2", "b.rs")] {
             let read = call(id, "Read", json!({ "file_path": file }));
-            // The sub-agent's turn, in its own session, has its call's id.
+            // The sub-agent's turn, in its own thread, has its call's id.
             renderer.render_child("a1", &started(read.clone()), &mut buffer);
             renderer.render_child("a1", &output(id, "line\n"), &mut buffer);
             renderer.render_child(
@@ -2424,7 +2424,7 @@ mod tests {
             .iter()
             .find(|l| l.contains("Done (2 tool uses"))
             .unwrap_or_else(|| panic!("{folded:?}"));
-        // From the call's item times, as on a resumed session.
+        // From the call's item times, as on a resumed thread.
         assert!(done.ends_with("2 tool uses \u{00b7} 2s)"), "{done}");
         assert!(folded.iter().any(|l| l.contains("Found it.")), "{folded:?}");
         buffer.set_full(true);
@@ -2492,7 +2492,7 @@ mod tests {
                 progress,
                 exit_code,
                 duration_ms,
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             },
             other => other,
         }
@@ -2507,7 +2507,7 @@ mod tests {
 
     fn reasoning(id: &str, delta: &str) -> ServerNotification {
         ServerNotification::ReasoningTextDelta(TextDeltaNotification {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             turn_id: "t".into(),
             item_id: id.into(),
             delta: delta.into(),
@@ -2856,7 +2856,7 @@ mod tests {
                 progress,
                 exit_code,
                 duration_ms,
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             },
             other => other,
         };
@@ -2941,7 +2941,7 @@ mod tests {
                 progress,
                 exit_code,
                 duration_ms,
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             },
             other => other,
         };
@@ -2976,7 +2976,7 @@ mod tests {
                     progress,
                     exit_code,
                     duration_ms,
-                    receiver_session_ids: Vec::new(),
+                    receiver_thread_ids: Vec::new(),
                 },
                 other => other,
             };
@@ -3185,7 +3185,7 @@ mod tests {
         assert_eq!(renderer.working.label(), "Updating the plan");
         renderer.render(
             &ServerNotification::TurnPlanUpdated(TurnPlanUpdatedNotification {
-                session_id: "s".into(),
+                thread_id: "s".into(),
                 turn_id: "t".into(),
                 plan: vec![PlanStep {
                     step: "Write the code".into(),
@@ -3306,7 +3306,7 @@ mod tests {
 
     /// A stored turn is drawn as it was live: its prompt, reply, calls and
     /// how long it worked. A sub-agent's call sums it up from its stored
-    /// times; its calls are in its own session, so their count is left out.
+    /// times; its calls are in its own thread, so their count is left out.
     #[test]
     fn a_stored_turn_replays_as_it_was_drawn_live() {
         let agent = finished(
@@ -3394,7 +3394,7 @@ mod tests {
             }],
             command_actions: Vec::new(),
             progress: Vec::new(),
-            receiver_session_ids: Vec::new(),
+            receiver_thread_ids: Vec::new(),
         };
         let mut failed = turn(vec![stored(refused, None)], TurnStatus::Failed, None);
         failed.error = Some(koda_client::protocol::turn::TurnError {
@@ -3421,7 +3421,7 @@ mod tests {
 
     /// A sub-agent read back without times, as stored before Koda recorded
     /// them, is summed up with neither its time nor its calls, which are in
-    /// its own session.
+    /// its own thread.
     #[test]
     fn a_sub_agent_without_times_is_summed_up_without_one() {
         let agent = finished(

@@ -11,8 +11,8 @@ brew install llama.cpp      # once
 koda --oss
 ```
 
-Koda downloads a model, starts llama.cpp's server with it, runs your session on it, and stops
-it when you quit. `koda exec --oss` works too, and `koda resume --oss` for a session that ran on
+Koda downloads a model, starts llama.cpp's server with it, runs your thread on it, and stops
+it when you quit. `koda exec --oss` works too, and `koda resume --oss` for a thread that ran on
 that model.
 
 | Machine | Model | Download |
@@ -64,7 +64,7 @@ the model's own size, or as much of it as fits in memory, which can be too littl
 load with far less. Load the model before you start Koda, or name it with `--model`: Koda takes the
 first one the server lists.
 
-**With a remote model in one session:** [Mixing local and remote models](./mixing-models.md).
+**With a remote model in one thread:** [Mixing local and remote models](./mixing-models.md).
 
 ## Choosing a model
 

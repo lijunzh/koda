@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 
-use crate::session_id::Resume;
+use crate::thread_id::Resume;
 use crate::tui_context::TuiContext;
 use crate::tui_types::TuiIo;
 
@@ -87,7 +87,7 @@ impl TestTui {
     }
 
     /// A new TUI in the last one's home and project, on its server, as
-    /// `koda` started again there: `resume` names the session to open.
+    /// `koda` started again there: `resume` names the thread to open.
     pub async fn start_again(driver: Driver, resume: Option<Resume>) -> Self {
         let Driver {
             server,
@@ -136,7 +136,7 @@ impl TestTui {
             mode,
         };
         // Canonical, as `koda` hands it over (`/var` is `/private/var` on
-        // macOS): sessions are listed by the root they were stored under.
+        // macOS): threads are listed by the root they were stored under.
         let root = std::fs::canonicalize(project.path()).unwrap();
         let ctx = TuiContext::new(
             root,
@@ -186,7 +186,7 @@ impl TestTui {
         };
         let (looped, driver) = tokio::join!(self.ctx.run_event_loop(&cmd_tx, &mut cmd_rx), script);
         drop(keys);
-        // As `koda` ends: until the host has stopped, the session is open in
+        // As `koda` ends: until the host has stopped, the thread is open in
         // it, and the next TUI couldn't open it.
         self.ctx.client.shutdown().await;
         looped.unwrap();
@@ -375,13 +375,13 @@ impl Driver {
             .unwrap()
     }
 
-    /// The project's session ids, most recent first.
-    pub async fn sessions(&self) -> Vec<String> {
-        use koda_state::session_store::SessionStore;
+    /// The project's thread ids, most recent first.
+    pub async fn threads(&self) -> Vec<String> {
+        use koda_state::thread_store::ThreadStore;
         let project = std::fs::canonicalize(self.project.path()).unwrap();
         self.db()
             .await
-            .list_sessions(10, &project)
+            .list_threads(10, &project)
             .await
             .unwrap()
             .into_iter()
@@ -389,9 +389,9 @@ impl Driver {
             .collect()
     }
 
-    /// The messages session `id` has stored, as one string.
+    /// The messages thread `id` has stored, as one string.
     pub async fn stored_messages(&self, id: &str) -> String {
-        use koda_state::session_store::SessionStore;
+        use koda_state::thread_store::ThreadStore;
         self.db()
             .await
             .load_all_messages(id)

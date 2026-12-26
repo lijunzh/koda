@@ -25,9 +25,9 @@
 //! moves it.
 //!
 //! Koda keeps no notes of its own: like Codex, it gives the model no tool
-//! to save them. **Memory from past sessions** is generated instead by a
+//! to save them. **Memory from past threads** is generated instead by a
 //! background pipeline after Codex's memories v2. Its first phase is here
-//! as text handling only: [`extraction`] chooses what of a session a model
+//! as text handling only: [`extraction`] chooses what of a thread a model
 //! is given and reads its summary back, and [`redact`] takes secrets out
 //! on the way in and out. The host runs it; nothing here writes a file
 //! yet.
@@ -52,7 +52,7 @@ const GLOBAL_INSTRUCTION_FILES: &[&str] = &["AGENTS.override.md", "AGENTS.md"];
 ///
 /// Pre-fix, every sub-agent dispatch called `memory::load(project_root)`
 /// and re-read `CLAUDE.md` from disk. The bug-review
-/// session that opened #1232 logged `Loaded project memory from
+/// thread that opened #1232 logged `Loaded project memory from
 /// CLAUDE.md (24200 bytes)` four times in a 200ms window for a
 /// parallel-batch fan-out — 4× the disk I/O AND 4× the duplicate
 /// log spam.
@@ -83,7 +83,7 @@ struct CachedEntry {
 /// trivially thread-safe without an external dependency. The cache
 /// is unbounded but in practice only holds entries for paths the
 /// current process has actually touched (typically 1-3 paths per
-/// koda session: the project's instruction files + the global one).
+/// koda thread: the project's instruction files + the global one).
 static MEMORY_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedEntry>>> = OnceLock::new();
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, CachedEntry>> {

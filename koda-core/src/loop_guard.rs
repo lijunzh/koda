@@ -26,7 +26,7 @@
 //! 1. **Consecutive identical calls** — same `(tool, args)` called
 //!    `CONSECUTIVE_REPEAT_THRESHOLD` times in a row → inject feedback.
 //! 2. **Hard iteration cap** — absolute ceiling on the inference
-//!    loop. In the main session the user can extend it. A sub-agent
+//!    loop. In the main thread the user can extend it. A sub-agent
 //!    runs the same loop under the same cap, or its agent file's
 //!    `max_iterations`, and stops there without asking. It has no
 //!    lower cap of its own (#1110): the model is trusted to stop.
@@ -91,7 +91,7 @@ pub struct LoopDetector {
     last_fingerprint: Option<String>,
     /// How many consecutive times we've seen `last_fingerprint`.
     consecutive_count: usize,
-    /// How many times we've detected a loop in this session.
+    /// How many times we've detected a loop in this thread.
     detection_count: u32,
     /// Ring buffer of recent tool names (for display in hard-cap prompt).
     recent: VecDeque<String>,

@@ -9,7 +9,7 @@
 //! | Module | What it does |
 //! |---|---|
 //! | [`agent`] | Agent construction and built-in agent catalog |
-//! | [`tools`] | The built-in tools (files, shell, search, web, sessions, agents) |
+//! | [`tools`] | The built-in tools (files, shell, search, web, threads, agents) |
 //! | [`providers`] | `koda-providers`, re-exported: Anthropic, Gemini and OpenAI-compatible clients |
 //! | [`inference`] | Streaming inference loop with tool execution |
 //! | [`config`] | Configuration loading, agent discovery, settings |
@@ -19,8 +19,8 @@
 //! | [`memory`] | Instruction files (`AGENTS.md`, `CLAUDE.md`) |
 //! | [`skills`] | Expertise modules (prompt injection, zero LLM cost) |
 //!
-//! Sessions are stored by `koda-state` (`koda_state::db`, behind the
-//! `koda_state::session_store::SessionStore` trait), as Codex keeps its
+//! Threads are stored by `koda-state` (`koda_state::db`, behind the
+//! `koda_state::thread_store::ThreadStore` trait), as Codex keeps its
 //! storage outside `codex-core`.
 //!
 //! ## Architecture
@@ -83,11 +83,11 @@ pub mod context_analysis;
 /// What the model is told when the mode or the instruction files change,
 /// in messages after the conversation's start.
 pub mod context_notes;
-/// What fills the context window, by category (`session/context/read`).
+/// What fills the context window, by category (`thread/context/read`).
 pub mod context_usage;
 /// Engine protocol: `EngineEvent` / `EngineCommand` enums.
 pub mod engine;
-/// File lifecycle tracker — tracks files created by Koda per session (#465).
+/// File lifecycle tracker — tracks files created by Koda per thread (#465).
 /// Git context injection — branch, staged/unstaged diffs, recent commits.
 pub mod git;
 pub mod goal;
@@ -135,10 +135,10 @@ pub mod review;
 pub mod sandbox;
 /// Commands allowed for good in one repository.
 pub mod saved_commands;
-/// Session lifecycle — create, resume, list, delete.
-pub mod session;
 /// Search through the shell, as Claude Code does (an experiment).
 pub mod shell_search;
+/// Thread lifecycle — create, resume, list, delete.
+pub mod thread;
 /// Skill discovery and activation (project, user, built-in): the
 /// `koda-skills` crate, under its old path.
 pub use koda_skills as skills;

@@ -53,11 +53,11 @@ pub struct DiscoveredTool {
 const EOF_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long it gets after `SIGTERM`, before it is killed: Codex's
 /// (`PROCESS_GROUP_TERM_GRACE_PERIOD`). With [`EOF_GRACE`], under the four
-/// seconds a session has to stop.
+/// seconds a thread has to stop.
 const TERM_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The process group of a stdio server that is to stop, killed if this is
-/// dropped before it has: a session cut off as Koda exits takes its server
+/// dropped before it has: a thread cut off as Koda exits takes its server
 /// with it, as Codex's `KillProcessGroupOnDrop` does.
 #[cfg(unix)]
 struct StoppingGroup(Option<i32>);
@@ -424,7 +424,7 @@ impl McpClient {
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
-        // It runs as long as the session, so if it kept a pipe of another
+        // It runs as long as the thread, so if it kept a pipe of another
         // command's, whoever reads that pipe would wait as long. Codex's
         // servers get no other files either.
         koda_sandbox::descriptors::stdio_only(&mut cmd);
@@ -935,7 +935,7 @@ fn bearer_token(var: Option<&str>) -> Result<Option<String>> {
     }
 }
 
-/// A client dropped with its stdio server running, as when its session is
+/// A client dropped with its stdio server running, as when its thread is
 /// cut off, kills it: rmcp's own cleanup is a task that an exiting runtime
 /// never runs. A server that has ended is left alone, since its id may be
 /// another process's by now.

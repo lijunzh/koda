@@ -26,9 +26,9 @@
 - [The desktop app](./desktop-app.md)
 - [Working in the app](./desktop-conversation.md)
 
-# Managing sessions
+# Managing threads
 
-- [Session management](./sessions.md)
+- [Thread management](./threads.md)
 - [The background server](./background-server.md)
 - [Context management](./context.md)
 - [Memory](./memory.md)

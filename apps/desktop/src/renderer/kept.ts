@@ -1,26 +1,26 @@
-// Values a session's panes keep while the session isn't on screen, outside
+// Values a thread's panes keep while the thread isn't on screen, outside
 // the component tree, as `drafts.ts` keeps its prompt box: Changes' line
 // comments not yet sent, the Files pane's open file with its edits. A pane
-// makes its view again for each session it shows, and Claude Code's panes
-// are each session's own, so switching away and back mustn't lose them.
-// Each goes with its pane's tab, or with the session (`sidePanels.ts`).
+// makes its view again for each thread it shows, and Claude Code's panes
+// are each thread's own, so switching away and back mustn't lose them.
+// Each goes with its pane's tab, or with the thread (`sidePanels.ts`).
 import { type SetStateAction, useCallback, useSyncExternalStore } from 'react';
 
 export interface Kept<T> {
-  /** Session `id`'s value: the same object until it changes. */
+  /** Thread `id`'s value: the same object until it changes. */
   get(id: string): T;
   /** Change it; the empty value isn't kept. */
   set(id: string, change: SetStateAction<T>): void;
   /** Forget it. */
   drop(id: string): void;
-  /** Session `id`'s value in a component, and the way to change it. */
+  /** Thread `id`'s value in a component, and the way to change it. */
   use(id: string): [T, (change: SetStateAction<T>) => void];
 }
 
 const stores: Array<Kept<unknown>> = [];
 
-/** A value kept per session, `empty` until it is set. */
-export function keptBySession<T>(empty: T): Kept<T> {
+/** A value kept per thread, `empty` until it is set. */
+export function keptByThread<T>(empty: T): Kept<T> {
   const values = new Map<string, T>();
   const watchers = new Map<string, Set<() => void>>();
   const notify = (id: string) => {
@@ -61,7 +61,7 @@ export function keptBySession<T>(empty: T): Kept<T> {
   return store;
 }
 
-/** Session `id` was archived or deleted: everything kept for it goes. */
+/** Thread `id` was archived or deleted: everything kept for it goes. */
 export function dropKept(id: string): void {
   for (const store of stores) store.drop(id);
 }

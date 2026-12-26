@@ -2,8 +2,8 @@
 // the working tree's changes; with a word, a branch first (a branch is a
 // commit too), then a commit, else the words are the reviewer's
 // instructions (`resolve_target` in koda-tui). The words are read here, with
-// git in the session's own folder, which the main process looks up: the page
-// names only the session.
+// git in the thread's own folder, which the main process looks up: the page
+// names only the thread.
 import { folderFor, type FolderDeps } from './folders';
 
 /** Codex's `ReviewTarget`, as `review/start` takes it. */
@@ -39,11 +39,11 @@ export interface ReviewDeps extends FolderDeps {
   git: GitLine;
 }
 
-/** Start a review of what `arg` names in session `sessionId`, inline, as `/review` does. */
-export async function startReview(deps: ReviewDeps, sessionId: unknown, arg: unknown): Promise<void> {
-  if (typeof sessionId !== 'string' || !sessionId) throw new Error('refused: a session id');
+/** Start a review of what `arg` names in thread `threadId`, inline, as `/review` does. */
+export async function startReview(deps: ReviewDeps, threadId: unknown, arg: unknown): Promise<void> {
+  if (typeof threadId !== 'string' || !threadId) throw new Error('refused: a thread id');
   if (typeof arg !== 'string' || arg.length > 10_000) throw new Error('refused: what to review');
-  const cwd = await folderFor(deps, { sessionId, folder: 'project' });
+  const cwd = await folderFor(deps, { threadId, folder: 'project' });
   const target = await resolveTarget(deps.git, cwd, arg);
-  await deps.request('review/start', { sessionId, target });
+  await deps.request('review/start', { threadId, target });
 }

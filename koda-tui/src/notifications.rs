@@ -16,7 +16,7 @@
 //! Kitty, Warp and WezTerm, and the bell elsewhere. Inside tmux an OSC is
 //! wrapped so tmux passes it on (it needs `allow-passthrough on`); the bell
 //! passes without it. A write that fails turns notifications off for the
-//! rest of the session.
+//! rest of the thread.
 
 use std::io::Write;
 use std::sync::Mutex;
@@ -124,7 +124,7 @@ impl Terminal {
     /// The terminal `var` describes, as Codex's terminal detection reads
     /// it: `TERM_PROGRAM` first (unless it names tmux), then the variables
     /// each terminal sets. Inside tmux those come from the outer terminal
-    /// when the session started there.
+    /// when the thread started there.
     pub(crate) fn detect(var: impl Fn(&str) -> Option<String>) -> Self {
         let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
         let tmux = set("TMUX") || set("TMUX_PANE");
@@ -215,7 +215,7 @@ pub(crate) fn should_notify(condition: NotificationCondition, focused: bool) -> 
     }
 }
 
-/// The session's notifier: the settings, read once, and the backend, gone
+/// The thread's notifier: the settings, read once, and the backend, gone
 /// after a failed write.
 struct Notifier {
     settings: Notifications,
@@ -271,7 +271,7 @@ pub(crate) fn notify(notification: Notification) {
     let bytes = backend.sequence(&notification.display(), notifier.terminal);
     let mut out = std::io::stdout();
     if let Err(e) = out.write_all(bytes.as_bytes()).and_then(|()| out.flush()) {
-        tracing::warn!("Couldn't send a notification ({e}); turning them off for this session");
+        tracing::warn!("Couldn't send a notification ({e}); turning them off for this thread");
         notifier.backend = None;
     }
 }

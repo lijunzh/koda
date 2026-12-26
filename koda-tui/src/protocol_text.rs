@@ -232,7 +232,7 @@ mod tests {
             }
         );
         assert_eq!(
-            declined("[plan mode] Not run: this session is read-only"),
+            declined("[plan mode] Not run: this thread is read-only"),
             Declined::Blocked
         );
         // What Koda tells the model, read from where it is written.

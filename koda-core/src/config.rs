@@ -72,7 +72,7 @@ fn drop_project_provider(agent: &mut AgentConfig, file: &Path) {
     tracing::warn!(
         "{}: a project's agent file can't set `provider` or `base_url`, since they decide \
          where your API key goes; ignoring them and its `model`, so the agent runs on the \
-         session's model. Put an agent that needs its own provider in your own agents folder.",
+         thread's model. Put an agent that needs its own provider in your own agents folder.",
         file.display()
     );
     agent.provider = None;
@@ -296,7 +296,7 @@ pub struct KodaConfig {
     /// The most tokens a goal may use, and the budget of one set without
     /// any (`max_goal_token_budget`, as Codex's); `None` for no limit.
     pub max_goal_token_budget: Option<i64>,
-    /// How long a background command may run in a session nobody attends
+    /// How long a background command may run in a thread nobody attends
     /// (`background_time_limit_minutes`, 10 by default, as `claude -p`);
     /// `None` lets it run until it exits.
     pub background_time_limit: Option<std::time::Duration>,
@@ -304,28 +304,28 @@ pub struct KodaConfig {
     /// (`developer_instructions`), as Codex's developer instructions.
     pub developer_instructions: Option<String>,
     /// The user's notes vault (`notes_vault`), resolved and checked to be a
-    /// folder: the session's instructions point at it, and a Write or Edit
+    /// folder: the thread's instructions point at it, and a Write or Edit
     /// there asks first ([`crate::trust`]). `None` when unset.
     pub notes_vault: Option<PathBuf>,
-    /// `[sandbox] allow_local_binding`: this session's commands may use
+    /// `[sandbox] allow_local_binding`: this thread's commands may use
     /// every local port, both ways. Off by default, as Codex's and Claude
-    /// Code's. The session's own, as each Codex thread's sandbox comes from
-    /// its own config: one session opened with it doesn't turn it on, or
+    /// Code's. The thread's own, as each Codex thread's sandbox comes from
+    /// its own config: one thread opened with it doesn't turn it on, or
     /// off, for another in the same server.
     pub allow_local_binding: bool,
     /// `[sandbox.network.domains]`: the hosts set to `"allow"` and to
-    /// `"deny"`, which the session's proxy adds to its list. The
-    /// session's own, as [`Self::allow_local_binding`].
+    /// `"deny"`, which the thread's proxy adds to its list. The
+    /// thread's own, as [`Self::allow_local_binding`].
     pub network_domains: (Vec<String>, Vec<String>),
     /// Tokens one turn may spend (`turn_token_budget`); `None` for no
     /// limit. See [`crate::budget`].
     pub turn_token_budget: Option<u64>,
-    /// `WebSearch` calls a session may make
-    /// (`max_web_searches_per_session`, 200 by default, as Claude Code).
-    pub max_web_searches_per_session: u32,
-    /// `WebSearch` calls the session's budget gets back per hour
+    /// `WebSearch` calls a thread may make
+    /// (`max_web_searches_per_thread`, 200 by default, as Claude Code).
+    pub max_web_searches_per_thread: u32,
+    /// `WebSearch` calls the thread's budget gets back per hour
     /// (`web_search_refills_per_hour`); `None` for Claude Code's default,
-    /// 100 in a session a person attends and none in one nobody does.
+    /// 100 in a thread a person attends and none in one nobody does.
     pub web_search_refills_per_hour: Option<u32>,
     /// What the model takes besides text, from the config file's
     /// `model_input_modalities`; `None` for Koda's table
@@ -342,14 +342,14 @@ pub struct KodaConfig {
     /// Skip injecting project/global memory into the system prompt.
     /// Set by `skip_memory: true` in agent JSON. Default: `false`.
     pub skip_memory: bool,
-    /// Trust mode for this session. Default: `TrustMode::Auto` (#1241).
+    /// Trust mode for this thread. Default: `TrustMode::Auto` (#1241).
     pub trust: crate::trust::TrustMode,
     /// Milliseconds a reply may go silent before the connection counts as
     /// lost, from the config file's `[model_providers.<id>]
     /// stream_idle_timeout_ms`; 0 turns the limit off. `None` keeps the
     /// provider's default.
     pub stream_idle_timeout_ms: Option<u64>,
-    /// The config file's `[memories]`: whether past sessions are
+    /// The config file's `[memories]`: whether past threads are
     /// extracted from in the background, and within what limits. Off by
     /// default.
     pub memories: koda_config::MemoriesConfig,
@@ -566,8 +566,8 @@ impl KodaConfig {
             allow_local_binding: false,
             network_domains: (Vec::new(), Vec::new()),
             turn_token_budget: None,
-            max_web_searches_per_session:
-                crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_SESSION,
+            max_web_searches_per_thread:
+                crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_THREAD,
             web_search_refills_per_hour: None,
             input_modalities: None,
             reported_vision: None,
@@ -581,7 +581,7 @@ impl KodaConfig {
         })
     }
 
-    /// Whether this agent searches through the shell: the session's setting
+    /// Whether this agent searches through the shell: the thread's setting
     /// (`shell_search`), unless its `allowed_tools`, without those its
     /// `disallowed_tools` takes away, names the tools that replaces and not
     /// `Bash` ([`crate::shell_search::names_tools_without_bash`]).
@@ -613,7 +613,7 @@ impl KodaConfig {
         }
     }
 
-    /// A named sub-agent's config: its parent's, as the session runs it now,
+    /// A named sub-agent's config: its parent's, as the thread runs it now,
     /// with the agent file laid over it, as Codex builds a spawned agent's
     /// config from its parent's turn and applies the role on top
     /// (`build_agent_spawn_config`, `apply_role_to_config`).
@@ -624,11 +624,11 @@ impl KodaConfig {
     /// budget, effort, a pinned window). Everything else is the parent's:
     /// the config file's settings (auto-compact limit, developer
     /// instructions, notes vault, shell search, attribution, retries and the
-    /// rest), the model the session runs on, its effort and what the
+    /// rest), the model the thread runs on, its effort and what the
     /// provider reported about it. Built from the agent file alone, as
     /// before, a sub-agent lost all of those, its window included: 32,000
     /// from Koda's table for any Qwen model while LM Studio reported
-    /// 262,144 to the session.
+    /// 262,144 to the thread.
     ///
     /// An agent file that names another provider, endpoint or model gets
     /// that model's own settings (the table's window until its provider is
@@ -657,7 +657,7 @@ impl KodaConfig {
         if let Some(turns) = agent.max_iterations {
             cfg.max_iterations = turns;
         }
-        // A sub-agent's session isn't mined for memories.
+        // A sub-agent's thread isn't mined for memories.
         cfg.memories = koda_config::MemoriesConfig::default();
         // Request-scoped settings are set per call, never inherited.
         cfg.model_settings.task_budget = None;
@@ -669,7 +669,7 @@ impl KodaConfig {
         if own_endpoint {
             cfg.provider_type = persona.provider_type;
             // Its own address, else the one saved for its provider, else the
-            // provider's usual one, as for a session.
+            // provider's usual one, as for a thread.
             let saved = parent.saved_addresses.get(&cfg.provider_type.to_string());
             cfg.base_url = match saved {
                 Some(saved) if agent.base_url.is_none() => saved.clone(),
@@ -718,7 +718,7 @@ impl KodaConfig {
     }
 
     /// The model an agent's file names, for an agent on `provider`: an alias
-    /// stands for its model, as in a session, and another provider's is
+    /// stands for its model, as in a thread, and another provider's is
     /// refused rather than sent as it is.
     fn named_model(agent_name: &str, model: String, provider: ProviderType) -> Result<String> {
         use crate::model_alias;
@@ -818,7 +818,7 @@ impl KodaConfig {
     ///
     /// Without it a named sub-agent kept the window Koda's table guesses
     /// from the model's name: 32,000 for any Qwen model on LM Studio, which
-    /// reported 262,144 to the main session, so the agent compacted every
+    /// reported 262,144 to the main thread, so the agent compacted every
     /// few steps.
     pub fn inherit_model_facts(&mut self, parent: &KodaConfig) -> bool {
         if self.provider_type != parent.provider_type
@@ -1059,8 +1059,8 @@ impl KodaConfig {
             allow_local_binding: false,
             network_domains: (Vec::new(), Vec::new()),
             turn_token_budget: None,
-            max_web_searches_per_session:
-                crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_SESSION,
+            max_web_searches_per_thread:
+                crate::tools::web_search::DEFAULT_MAX_WEB_SEARCHES_PER_THREAD,
             web_search_refills_per_hour: None,
             input_modalities: None,
             reported_vision: None,
@@ -1208,7 +1208,7 @@ mod tests {
 
     // ── A sub-agent's config: its parent's, with the agent file on top ──
 
-    /// The session's config as the config file and the provider left it.
+    /// The thread's config as the config file and the provider left it.
     fn a_configured_parent() -> KodaConfig {
         let mut parent = KodaConfig::default_for_testing(ProviderType::LMStudio);
         parent.model = "qwen3.8-flash-next".into();
@@ -1227,7 +1227,7 @@ mod tests {
         parent
     }
 
-    /// A built-in agent on the session's model is the session's config with
+    /// A built-in agent on the thread's model is the thread's config with
     /// its persona on top, as a Codex spawned agent's is its parent's with
     /// the role applied: the config file's settings, the model and what
     /// the provider reported all carry over. Built from the agent file
@@ -1276,7 +1276,7 @@ mod tests {
 
     /// What an agent file names wins: another model gets its own settings
     /// (the table's window until its provider is asked), keeping the
-    /// session's effort unless the file names one; a pinned window, an
+    /// thread's effort unless the file names one; a pinned window, an
     /// output cap and a turn limit are the file's.
     #[test]
     fn what_the_agent_file_names_wins() {
@@ -1301,7 +1301,7 @@ mod tests {
         );
         assert_eq!(coder.max_iterations, 12);
         assert_eq!(coder.trust, crate::trust::TrustMode::Auto);
-        // Still the session's endpoint and config-file settings.
+        // Still the thread's endpoint and config-file settings.
         assert_eq!(coder.base_url, parent.base_url);
         assert_eq!(coder.auto_compact_token_limit, Some(200_000));
 
@@ -1461,7 +1461,7 @@ mod tests {
     }
 
     /// A name that is no provider's, a misspelled one say, stops the agent, as
-    /// a session and as a sub-agent; it ran on OpenAI. The other names Koda
+    /// a thread and as a sub-agent; it ran on OpenAI. The other names Koda
     /// knows for a provider work.
     #[test]
     fn an_agent_file_with_an_unknown_provider_is_refused() {
@@ -1495,13 +1495,13 @@ mod tests {
     }
 
     /// An alias in an agent's file stands for its model, on the agent's own
-    /// provider and on the session's. Another provider's is refused, saying so.
+    /// provider and on the thread's. Another provider's is refused, saying so.
     #[test]
     fn an_agent_file_can_name_its_model_by_an_alias() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let on_gemini = Some("gemini-flash-latest");
-        for (session, fields, model) in [
+        for (thread, fields, model) in [
             (
                 ProviderType::LMStudio,
                 r#", "provider": "gemini", "model": "gemini-flash""#,
@@ -1529,7 +1529,7 @@ mod tests {
                 None,
             ),
         ] {
-            let mut parent = KodaConfig::default_for_testing(session);
+            let mut parent = KodaConfig::default_for_testing(thread);
             parent.koda_home = Some(home.clone());
             write_agent(&home.join("agents"), "mine", fields);
             match (
@@ -1537,21 +1537,21 @@ mod tests {
                 model,
             ) {
                 (Ok(agent), Some(model)) => {
-                    assert_eq!(agent.model, model, "{session}{fields}");
-                    assert_eq!(agent.model_settings.model, model, "{session}{fields}");
+                    assert_eq!(agent.model, model, "{thread}{fields}");
+                    assert_eq!(agent.model_settings.model, model, "{thread}{fields}");
                 }
                 (Err(refused), None) => {
                     let why = "gemini-flash is a model of gemini, and this agent runs on lm-studio";
                     assert!(refused.to_string().contains(why), "{refused}");
                 }
-                (got, _) => panic!("{session}{fields}: {:?}", got.map(|agent| agent.model)),
+                (got, _) => panic!("{thread}{fields}: {:?}", got.map(|agent| agent.model)),
             }
         }
     }
 
     /// An agent whose file names a provider goes to the address in the file,
     /// else to the one the config file gives that provider, else to the
-    /// provider's own. One that names none stays at its session's.
+    /// provider's own. One that names none stays at its thread's.
     #[test]
     fn an_agent_goes_to_its_providers_saved_address() {
         let tmp = TempDir::new().unwrap();
@@ -1854,7 +1854,7 @@ mod tests {
     #[test]
     fn test_builtin_task_declares_auto_trust() {
         // Built-in `task` declares `trust: "auto"`: its writes run in the
-        // sandbox, and the session's mode clamps it (a Plan session's
+        // sandbox, and the thread's mode clamps it (a Plan thread's
         // task stays read-only).
         let agent = KodaConfig::load_builtin("task").unwrap();
         assert_eq!(agent.trust.as_deref(), Some("auto"));
@@ -2234,7 +2234,7 @@ mod tests {
     #[test]
     fn test_load_agent_json_returns_raw_options() {
         // Built-in agents must not hardcode a model or provider so that
-        // sub-agent dispatch can inherit these from the parent session.
+        // sub-agent dispatch can inherit these from the parent thread.
         let tmp = tempfile::TempDir::new().unwrap();
         for name in ["explore", "task"] {
             let raw = KodaConfig::load_agent_json(tmp.path(), name)
@@ -2342,7 +2342,7 @@ mod tests {
     #[test]
     fn agent_json_trust_field_absent_defaults_to_auto() {
         // An agent JSON that names no mode runs in Auto, clamped by the
-        // session's mode.
+        // thread's mode.
         let cfg = load_with_trust_field("");
         assert_eq!(cfg.trust, crate::trust::TrustMode::Auto);
     }
@@ -2387,7 +2387,7 @@ mod tests {
         // must NOT declare `"trust": "plan"` — it's the main agent
         // and needs to be able to write. If someone copy-pastes the
         // explore.json `"trust": "plan"` line into default.json by
-        // accident, the entire main session would land in Plan and
+        // accident, the entire main thread would land in Plan and
         // every write tool would be blocked. This test catches that
         // class of mistake before it ships.
         let tmp = tempfile::TempDir::new().unwrap();

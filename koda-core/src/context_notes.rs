@@ -1,5 +1,5 @@
 //! What the model is told when something it was told at the start of a
-//! conversation changes: the session's mode, the instruction files, and
+//! conversation changes: the thread's mode, the instruction files, and
 //! the MCP servers it can use.
 //!
 //! A prompt cache reuses only an identical start of a request: the tools,
@@ -25,19 +25,28 @@
 //! open the first message afresh ([`crate::context_notes::forget_window`]).
 
 use koda_state::db::{Message, Role};
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 
-/// Opens the note that the session is in Plan, in either wording.
-const PLAN_OPEN: &str = "<system-reminder>\n## Read-only session";
+/// Opens the note that the thread is in Plan, in either wording.
+const PLAN_OPEN: &str = "<system-reminder>\n## Read-only thread";
 
-/// Told when a session leaves Plan, as Claude Code tells its model
+/// Told when a thread leaves Plan, as Claude Code tells its model
 /// ("You have exited plan mode. You can now make edits, run tools, and take
 /// actions.").
 const PLAN_ENDED: &str = "<system-reminder>\n\
      ## Plan mode ended\n\n\
-     The session is no longer read-only. You can change files, run commands and act \
-     again, as far as the session's mode allows.\n\
+     The thread is no longer read-only. You can change files, run commands and act \
+     again, as far as the thread's mode allows.\n\
      </system-reminder>";
+
+/// [`PLAN_OPEN`] and [`PLAN_ENDED`] as Koda wrote them before 0.10.0, when a
+/// thread was a session. Notes are known by their words, and threads from
+/// then have these: unknown, a thread that left Plan would never be told,
+/// and each note would be sent as a turn of its own.
+const OLDER_PLAN_OPEN: &str = "<system-reminder>\n## Read-only session";
+const OLDER_PLAN_ENDED: &str = "<system-reminder>\n\
+     ## Plan mode ended\n\n\
+     The session is no longer read-only.";
 
 /// Opens every note about changed instruction files.
 const INSTRUCTIONS_OPEN: &str = "<system-reminder>\n## Project Memory (updated)\n";
@@ -45,11 +54,11 @@ const INSTRUCTIONS_OPEN: &str = "<system-reminder>\n## Project Memory (updated)\
 /// Opens every note about changed MCP servers.
 const MCP_OPEN: &str = "<system-reminder>\n## MCP servers (updated)\n";
 
-/// The session metadata that keeps what opened the first user message when
+/// The thread metadata that keeps what opened the first user message when
 /// the context window began.
 pub const INSTRUCTIONS_WINDOW: &str = "instructions_window";
 
-/// The session metadata that keeps the system prompt's MCP sections as the
+/// The thread metadata that keeps the system prompt's MCP sections as the
 /// context window began with them.
 pub const MCP_WINDOW: &str = "mcp_window";
 
@@ -65,7 +74,7 @@ pub struct Expected {
     /// The same block as the files are now.
     pub current: Option<String>,
     /// The system prompt's MCP sections, where they are kept through a
-    /// context window: a session whose model finds MCP tools through tool
+    /// context window: a thread whose model finds MCP tools through tool
     /// search. `None` where the sections follow the servers turn by turn.
     pub mcp: Option<McpSections>,
 }
@@ -110,9 +119,16 @@ fn instructions_message(current: Option<&str>) -> String {
 /// reminders ride on a user message: sent as a turn of its own, it would
 /// need a made-up reply between the two.
 pub fn is_note(text: &str) -> bool {
-    [PLAN_OPEN, PLAN_ENDED, INSTRUCTIONS_OPEN, MCP_OPEN]
-        .iter()
-        .any(|open| text.starts_with(open))
+    [
+        PLAN_OPEN,
+        PLAN_ENDED,
+        OLDER_PLAN_OPEN,
+        OLDER_PLAN_ENDED,
+        INSTRUCTIONS_OPEN,
+        MCP_OPEN,
+    ]
+    .iter()
+    .any(|open| text.starts_with(open))
 }
 
 /// The message that replaces what the system prompt says about MCP
@@ -178,8 +194,11 @@ pub fn pending(history: &[Message], expected: &Expected) -> Vec<String> {
     }
 
     // The mode: Plan's note while in Plan, and that it ended once out.
-    let in_plan = last_note(history, &[PLAN_OPEN, PLAN_ENDED])
-        .is_some_and(|last| !last.starts_with(PLAN_ENDED));
+    let in_plan = last_note(
+        history,
+        &[PLAN_OPEN, OLDER_PLAN_OPEN, PLAN_ENDED, OLDER_PLAN_ENDED],
+    )
+    .is_some_and(|last| last.starts_with(PLAN_OPEN) || last.starts_with(OLDER_PLAN_OPEN));
     match (&expected.plan_note, in_plan) {
         (Some(note), false) => notes.push(plan_message(note)),
         (None, true) => notes.push(PLAN_ENDED.to_string()),
@@ -196,19 +215,19 @@ pub fn pending(history: &[Message], expected: &Expected) -> Vec<String> {
 /// the first turn doesn't pin files the user is still editing or servers
 /// still connecting. A store that fails is `current`.
 pub async fn window(
-    db: &dyn SessionStore,
-    session_id: &str,
+    db: &dyn ThreadStore,
+    thread_id: &str,
     key: &str,
     current: Option<&str>,
     begin: bool,
 ) -> Option<String> {
-    match db.get_metadata(session_id, key).await {
+    match db.get_metadata(thread_id, key).await {
         // Kept as an empty string when there was nothing.
         Ok(Some(kept)) => (!kept.is_empty()).then_some(kept),
         Ok(None) => {
             if begin
                 && let Err(e) = db
-                    .set_metadata(session_id, key, current.unwrap_or_default())
+                    .set_metadata(thread_id, key, current.unwrap_or_default())
                     .await
             {
                 tracing::warn!("Couldn't keep what this context window began with ({key}): {e:#}");
@@ -226,9 +245,9 @@ pub async fn window(
 /// files and the MCP servers as they are then. Called when a compaction
 /// has rewritten the history, which the provider reads from its start
 /// anyway.
-pub async fn forget_window(db: &dyn SessionStore, session_id: &str) {
+pub async fn forget_window(db: &dyn ThreadStore, thread_id: &str) {
     for key in [INSTRUCTIONS_WINDOW, MCP_WINDOW] {
-        if let Err(e) = db.take_metadata(session_id, key).await {
+        if let Err(e) = db.take_metadata(thread_id, key).await {
             tracing::warn!("Couldn't forget what the context window began with ({key}): {e:#}");
         }
     }
@@ -241,7 +260,7 @@ mod tests {
     fn message(role: Role, text: &str) -> Message {
         Message {
             id: 0,
-            session_id: String::new(),
+            thread_id: String::new(),
             role,
             content: Some(text.to_string()),
             full_content: None,
@@ -332,7 +351,7 @@ mod tests {
     #[test]
     fn plan_is_said_on_the_way_in_and_on_the_way_out() {
         let plan = Expected {
-            plan_note: Some("\n## Read-only session (plan mode)\n\nPlan it.\n".to_string()),
+            plan_note: Some("\n## Read-only thread (plan mode)\n\nPlan it.\n".to_string()),
             ..Expected::default()
         };
         let mut history = vec![user("hello")];
@@ -344,7 +363,7 @@ mod tests {
         let entered = pending(&history, &plan);
         assert_eq!(
             entered,
-            ["<system-reminder>\n## Read-only session (plan mode)\n\nPlan it.\n</system-reminder>"]
+            ["<system-reminder>\n## Read-only thread (plan mode)\n\nPlan it.\n</system-reminder>"]
         );
         history.push(user(&entered[0]));
         assert!(pending(&history, &plan).is_empty());
@@ -362,7 +381,7 @@ mod tests {
     #[test]
     fn a_note_the_history_lost_is_sent_again() {
         let plan = Expected {
-            plan_note: Some("\n## Read-only session\n\nRead only.\n".to_string()),
+            plan_note: Some("\n## Read-only thread\n\nRead only.\n".to_string()),
             window: Some(BLOCK.to_string()),
             current: Some(EDITED.to_string()),
             mcp: None,
@@ -383,17 +402,17 @@ mod tests {
         let db = koda_state::db::Database::open(&dir.path().join("notes.db"))
             .await
             .unwrap();
-        let session = db.create_session("default", dir.path()).await.unwrap();
+        let thread = db.create_thread("default", dir.path()).await.unwrap();
 
         // Measuring the context before a turn pins nothing.
         assert_eq!(
-            window(&db, &session, INSTRUCTIONS_WINDOW, Some(BLOCK), false)
+            window(&db, &thread, INSTRUCTIONS_WINDOW, Some(BLOCK), false)
                 .await
                 .as_deref(),
             Some(BLOCK)
         );
         assert_eq!(
-            window(&db, &session, INSTRUCTIONS_WINDOW, Some(EDITED), false)
+            window(&db, &thread, INSTRUCTIONS_WINDOW, Some(EDITED), false)
                 .await
                 .as_deref(),
             Some(EDITED)
@@ -401,32 +420,32 @@ mod tests {
 
         // A turn does, and an edit after it doesn't move the window.
         assert_eq!(
-            window(&db, &session, INSTRUCTIONS_WINDOW, Some(BLOCK), true)
+            window(&db, &thread, INSTRUCTIONS_WINDOW, Some(BLOCK), true)
                 .await
                 .as_deref(),
             Some(BLOCK)
         );
         assert_eq!(
-            window(&db, &session, INSTRUCTIONS_WINDOW, Some(EDITED), true)
+            window(&db, &thread, INSTRUCTIONS_WINDOW, Some(EDITED), true)
                 .await
                 .as_deref(),
             Some(BLOCK)
         );
         assert_eq!(
-            window(&db, &session, INSTRUCTIONS_WINDOW, None, false)
+            window(&db, &thread, INSTRUCTIONS_WINDOW, None, false)
                 .await
                 .as_deref(),
             Some(BLOCK)
         );
 
         // A compaction starts a new one, here with no files left.
-        forget_window(&db, &session).await;
+        forget_window(&db, &thread).await;
         assert_eq!(
-            window(&db, &session, INSTRUCTIONS_WINDOW, None, true).await,
+            window(&db, &thread, INSTRUCTIONS_WINDOW, None, true).await,
             None
         );
         assert_eq!(
-            window(&db, &session, INSTRUCTIONS_WINDOW, Some(BLOCK), true).await,
+            window(&db, &thread, INSTRUCTIONS_WINDOW, Some(BLOCK), true).await,
             None
         );
     }
@@ -443,7 +462,7 @@ mod tests {
         };
         let mut history = vec![user("hello")];
 
-        // Nothing changed, and a session whose sections aren't kept: no note.
+        // Nothing changed, and a thread whose sections aren't kept: no note.
         assert!(pending(&history, &kept(MAIL, MAIL)).is_empty());
         assert!(pending(&history, &Expected::default()).is_empty());
 
@@ -469,14 +488,40 @@ mod tests {
     #[test]
     fn every_note_is_known_as_one() {
         assert!(is_note(&plan_message(
-            "## Read-only session\n\nRead only.\n"
+            "## Read-only thread\n\nRead only.\n"
         )));
         assert!(is_note(PLAN_ENDED));
         assert!(is_note(&instructions_message(Some(BLOCK))));
         assert!(is_note(&instructions_message(None)));
         // The instructions' own block and a user's prompt are not.
         assert!(!is_note(BLOCK));
-        assert!(!is_note("Read-only session, please"));
+        assert!(!is_note("Read-only thread, please"));
+    }
+
+    /// Plan's notes word for word as Koda 0.9.14 stored them: a thread put in
+    /// Plan by it is told when Plan ends, once, and isn't told twice that it
+    /// began.
+    #[test]
+    fn an_older_koda_s_plan_notes_are_known() {
+        let began = "<system-reminder>\n## Read-only session (plan mode)\n\n\
+                     This session is read-only.\n</system-reminder>";
+        let ended = "<system-reminder>\n## Plan mode ended\n\n\
+                     The session is no longer read-only. You can change files, run commands \
+                     and act again, as far as the session's mode allows.\n</system-reminder>";
+        assert!(is_note(began) && is_note(ended));
+        let plan = Expected {
+            plan_note: Some("## Read-only thread\n\nPlan it.\n".to_string()),
+            ..Expected::default()
+        };
+        let out = Expected::default();
+
+        let mut history = vec![user("hello"), user(began)];
+        assert!(pending(&history, &plan).is_empty(), "still in Plan");
+        assert_eq!(pending(&history, &out), [PLAN_ENDED]);
+
+        history.push(user(ended));
+        assert!(pending(&history, &out).is_empty(), "told already");
+        assert_eq!(pending(&history, &plan).len(), 1, "in Plan again");
     }
 
     #[test]

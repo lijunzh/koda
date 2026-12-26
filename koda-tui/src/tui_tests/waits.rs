@@ -1,12 +1,12 @@
 //! The host's messages in order, none lost to a wait: a turn Koda starts
 //! as the TUI changes a setting or compacts is followed, with its
-//! approvals, and the session's settings are mirrored whenever the host
+//! approvals, and the thread's settings are mirrored whenever the host
 //! reports them.
 
 use std::time::Duration;
 
-use koda_client::protocol::goal::SessionGoalSetParams;
-use koda_client::protocol::methods::SessionGoalSet;
+use koda_client::protocol::goal::ThreadGoalSetParams;
+use koda_client::protocol::methods::ThreadGoalSet;
 use koda_test_utils::openai::{model, text, tool_calls};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -23,7 +23,7 @@ fn status_bar(screen: &str) -> &str {
     screen.lines().last().unwrap_or_default()
 }
 
-/// Shift+Tab just as Koda starts a turn on the session's goal: the host
+/// Shift+Tab just as Koda starts a turn on the thread's goal: the host
 /// applies the mode once that turn ends, and the TUI follows the turn, with
 /// its approval. It once waited out the settings report and dropped what
 /// came meanwhile, the turn's start and its approval with it.
@@ -39,8 +39,8 @@ async fn shift_tab_as_a_goal_turn_starts_follows_that_turn() {
     // Koda starts a turn on the goal while the TUI is idle...
     tui.ctx
         .client
-        .request::<SessionGoalSet>(SessionGoalSetParams {
-            session_id: tui.ctx.session.id.clone(),
+        .request::<ThreadGoalSet>(ThreadGoalSetParams {
+            thread_id: tui.ctx.thread.id.clone(),
             objective: Some("Write a.txt".to_string()),
             ..Default::default()
         })
@@ -79,7 +79,7 @@ async fn a_model_change_as_a_turn_starts_shows_once_it_ends() {
     start_turn(&tui.ctx, "first prompt").await;
     tui.driver.model_call(1).await;
     tui.ctx
-        .change_model("stub-picked", ModelScope::Session)
+        .change_model("stub-picked", ModelScope::Thread)
         .await;
 
     tui.run(async |driver: Driver| {
@@ -100,7 +100,7 @@ async fn a_model_change_as_a_turn_starts_shows_once_it_ends() {
     .await;
 }
 
-/// `/compact` just as Koda starts a turn on the session: the TUI says so
+/// `/compact` just as Koda starts a turn on the thread: the TUI says so
 /// and follows that turn, with its approval. The turn's start was dropped
 /// before the compaction went out, and its approval while the TUI waited
 /// for the compaction, which the host runs after the turn: both hung.

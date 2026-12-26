@@ -34,11 +34,11 @@ describe.skipIf(!koda)('popping panes out', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, project);
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await box.fill('Hi');
     await box.press('Enter');
@@ -52,7 +52,7 @@ describe.skipIf(!koda)('popping panes out', () => {
     await page.keyboard.type('export KODA_MARK=popped-$((40+2))\n');
     const side = page.getByTestId('side-panel');
 
-    // Pop out: a window of its own, titled by the pane and the session.
+    // Pop out: a window of its own, titled by the pane and the thread.
     const opened = app.waitForEvent('window');
     await side.getByRole('button', { name: 'Pop out Terminal' }).click();
     const child = await opened;

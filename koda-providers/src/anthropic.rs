@@ -74,7 +74,7 @@ struct ChainSlot {
 impl ChainSlot {
     fn record(&self, id: &str) {
         let mut last = self.chain.last.lock().unwrap_or_else(|e| e.into_inner());
-        // Conversations come and go; a long session shouldn't grow this.
+        // Conversations come and go; a long thread shouldn't grow this.
         if last.len() >= 256 && !last.contains_key(&self.key) {
             last.clear();
         }
@@ -1480,8 +1480,8 @@ const WEB_SEARCH_SYSTEM: &str = "You search the web on behalf of another Claude 
     is waiting for the results and can search again itself. Run one search, then reply with a \
     brief summary of what it found.";
 
-/// One `WebSearch` call on Claude: a separate request to the session's
-/// model with only Anthropic's search tool, at the session's effort
+/// One `WebSearch` call on Claude: a separate request to the thread's
+/// model with only Anthropic's search tool, at the thread's effort
 /// and with no prompt caching, as Claude Code 2.1.354 sends it. The search
 /// isn't forced and thinking isn't turned off: of each line's newest model
 /// only Haiku 5.5 takes thinking turned off, and the others refuse a forced
@@ -1492,9 +1492,9 @@ struct AnthropicWebSearch {
     base_url: String,
     api_key: String,
     model: String,
-    /// The effort the session's own requests carry.
+    /// The effort the thread's own requests carry.
     effort: Option<&'static str>,
-    /// The output cap the session's own requests carry: the search's
+    /// The output cap the thread's own requests carry: the search's
     /// thinking and summary count toward it.
     max_tokens: u32,
 }
@@ -1640,7 +1640,7 @@ impl StreamedMessage {
 }
 
 /// A search response's parts and usage. The usage is read as any call's
-/// is, so the search counts toward the session's tokens, and its searches
+/// is, so the search counts toward the thread's tokens, and its searches
 /// (`server_tool_use.web_search_requests`) are counted too, as Claude Code
 /// counts them.
 fn search_answer(response: &serde_json::Value) -> super::SearchAnswer {
@@ -1888,10 +1888,10 @@ mod web_search_tests {
         crate::ModelSettings::defaults_for(model, &crate::provider_catalog::ProviderType::Anthropic)
     }
 
-    /// A search runs at the effort chosen for the session, else the model's
-    /// default, with the session's output cap, and is streamed.
+    /// A search runs at the effort chosen for the thread, else the model's
+    /// default, with the thread's output cap, and is streamed.
     #[test]
-    fn a_search_carries_the_sessions_effort_and_output_cap() {
+    fn a_search_carries_the_threads_effort_and_output_cap() {
         let provider = AnthropicProvider::new("k".into(), None);
         for (chosen, sent) in [(Some("low"), "low"), (None, "medium")] {
             let mut settings = settings("claude-opus-5-6");

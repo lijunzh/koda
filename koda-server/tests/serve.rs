@@ -1,6 +1,6 @@
 //! `koda serve --stdio` over pipes: the eight acceptance scenarios of the
 //! wire protocol review, driven with JSON-RPC lines against a scripted
-//! model. The host's own rules (a busy session, stale ids, an interrupt at
+//! model. The host's own rules (a busy thread, stale ids, an interrupt at
 //! an approval) are pinned in `turns.rs`; these check that they hold over
 //! the wire, and the transport's own: bad lines, EOF, a broken or slow
 //! reader, and characters split across reads.
@@ -50,10 +50,10 @@ struct Wire {
     served: JoinHandle<Result<(), koda_server::in_process::RequestError>>,
     next_id: i64,
     /// Lines read while waiting for a request's answer, not yet taken:
-    /// an answer travels apart from the session's messages, so they can
+    /// an answer travels apart from the thread's messages, so they can
     /// come before it and still belong to what the test reads next.
     pending: std::collections::VecDeque<Value>,
-    session: String,
+    thread: String,
     project: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -95,13 +95,13 @@ impl Wire {
             served,
             next_id: 1,
             pending: std::collections::VecDeque::new(),
-            session: String::new(),
+            thread: String::new(),
             project,
             _dir: dir,
         }
     }
 
-    /// [`Wire::spawn`], initialized, with a session open.
+    /// [`Wire::spawn`], initialized, with a thread open.
     async fn open(config: KodaConfig) -> Self {
         let mut wire = Self::spawn(config, 64 * 1024);
         // Sent back to back: `initialize` is answered before the next
@@ -112,10 +112,10 @@ impl Wire {
                 json!({"clientInfo": {"name": "serve-test", "version": "0"}}),
             )
             .await;
-        let start = wire.send_request("session/start", json!({})).await;
+        let start = wire.send_request("thread/start", json!({})).await;
         wire.response(init).await.unwrap();
         let started = wire.response(start).await.unwrap();
-        wire.session = started["session"]["id"].as_str().unwrap().to_string();
+        wire.thread = started["thread"]["id"].as_str().unwrap().to_string();
         wire
     }
 
@@ -221,11 +221,11 @@ impl Wire {
 
     /// Start a turn; its id.
     async fn turn(&mut self, input: &str) -> String {
-        let session = self.session.clone();
+        let thread = self.thread.clone();
         let started = self
             .call(
                 "turn/start",
-                json!({"sessionId": session, "input": [{"type": "text", "text": input}]}),
+                json!({"threadId": thread, "input": [{"type": "text", "text": input}]}),
             )
             .await
             .unwrap();
@@ -304,11 +304,11 @@ async fn an_interrupt_at_an_approval_settles_the_turn_once() {
     let turn = wire.turn("Write a file").await;
     let id = wire.approval().await;
 
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     let interrupt = wire
         .send_request(
             "turn/interrupt",
-            json!({"sessionId": session, "turnId": turn}),
+            json!({"threadId": thread, "turnId": turn}),
         )
         .await;
     // The answer comes once the turn has stopped, but on its own channel,
@@ -343,7 +343,7 @@ async fn an_interrupt_at_an_approval_settles_the_turn_once() {
 
 /// The model a client saves as the default (`config/batchWrite` of `model`,
 /// as the app's model menu does) is the one `state/read` gives for new
-/// sessions at once, read from the file as a session start reads it.
+/// threads at once, read from the file as a thread start reads it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_saved_default_model_is_what_state_read_gives() {
     let server = FakeLlmServer::spawn().await;
@@ -366,7 +366,7 @@ async fn a_saved_default_model_is_what_state_read_gives() {
 }
 
 /// An agent's file that names an address and another provider's alias starts no
-/// session: the alias took it, and its prompt, to its own provider.
+/// thread: the alias took it, and its prompt, to its own provider.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_address_takes_no_other_providers_alias() {
     let server = FakeLlmServer::spawn().await;
@@ -377,12 +377,12 @@ async fn an_agents_address_takes_no_other_providers_alias() {
     let mut wire = Wire::spawn(config, 64 * 1024);
     let client = json!({"clientInfo": {"name": "serve-test", "version": "0"}});
     wire.call("initialize", client).await.unwrap();
-    let refused = wire.call("session/start", json!({})).await.unwrap_err();
+    let refused = wire.call("thread/start", json!({})).await.unwrap_err();
     let why = refused["message"].as_str().unwrap_or_default();
     assert!(why.contains("gemini-flash is a gemini model"), "{refused}");
 }
 
-/// An agent whose file names an address and a model starts new sessions there,
+/// An agent whose file names an address and a model starts new threads there,
 /// on that model, and `state/read` says so, which the app's first screen shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn state_read_gives_the_agents_model_at_its_own_address() {
@@ -411,11 +411,11 @@ async fn stale_ids_are_refused_and_unblock_nothing() {
     wire.turn("Write a file").await;
     let id = wire.approval().await;
 
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     let error = wire
         .call(
             "turn/interrupt",
-            json!({"sessionId": session, "turnId": "not-this-turn"}),
+            json!({"threadId": thread, "turnId": "not-this-turn"}),
         )
         .await
         .unwrap_err();
@@ -423,7 +423,7 @@ async fn stale_ids_are_refused_and_unblock_nothing() {
     let error = wire
         .call(
             "turn/start",
-            json!({"sessionId": "no-such-session", "input": [{"type": "text", "text": "hi"}]}),
+            json!({"threadId": "no-such-thread", "input": [{"type": "text", "text": "hi"}]}),
         )
         .await
         .unwrap_err();
@@ -431,7 +431,7 @@ async fn stale_ids_are_refused_and_unblock_nothing() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("no open session"),
+            .contains("no open thread"),
         "{error}"
     );
     // An answer to a request Koda never sent.
@@ -459,11 +459,11 @@ async fn a_prompt_while_busy_is_refused_and_a_steer_is_taken() {
     let turn = wire.turn("Write a file").await;
     let id = wire.approval().await;
 
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     let error = wire
         .call(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "Something else"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "Something else"}]}),
         )
         .await
         .unwrap_err();
@@ -471,7 +471,7 @@ async fn a_prompt_while_busy_is_refused_and_a_steer_is_taken() {
     let steered = wire
         .call(
             "turn/steer",
-            json!({"sessionId": session, "expectedTurnId": turn,
+            json!({"threadId": thread, "expectedTurnId": turn,
                    "input": [{"type": "text", "text": "STEER-MARKER"}], "clientUserMessageId": "s1"}),
         )
         .await
@@ -606,7 +606,7 @@ async fn eof_at_an_approval_ends_the_connection() {
 
 /// EOF while the turn is in a call that won't stop: the turn's end is still
 /// said, interrupted, before `koda serve` ends. Koda waits four seconds for
-/// a session to stop, then says its turn's end for it and stops its task,
+/// a thread to stop, then says its turn's end for it and stops its task,
 /// as Codex aborts a task that outlives its grace and still sends
 /// `TurnAborted`. Before, the task was stopped with nothing said, and a
 /// client never saw the turn it saw start end.
@@ -649,7 +649,7 @@ async fn a_broken_stdout_ends_the_connection() {
     let mut wire = Wire::open(config(&server)).await;
     drop(wire.output.take());
     // Something to write. The connection may have ended already: the
-    // notifications after `session/start`'s answer can meet the broken
+    // notifications after `thread/start`'s answer can meet the broken
     // stdout first, and then stdin is gone too.
     let request =
         json!({"jsonrpc": "2.0", "id": wire.next_id, "method": "state/read", "params": {}});
@@ -678,15 +678,15 @@ async fn a_slow_reader_loses_nothing() {
             json!({"clientInfo": {"name": "serve-test", "version": "0"}}),
         )
         .await;
-    let start = wire.send_request("session/start", json!({})).await;
+    let start = wire.send_request("thread/start", json!({})).await;
     wire.response(init).await.unwrap();
     let started = wire.response(start).await.unwrap();
-    let session = started["session"]["id"].as_str().unwrap().to_string();
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
 
     // Nobody reads while the turn runs.
     wire.send_request(
         "turn/start",
-        json!({"sessionId": session, "input": [{"type": "text", "text": "Talk a lot"}]}),
+        json!({"threadId": thread, "input": [{"type": "text", "text": "Talk a lot"}]}),
     )
     .await;
     model_calls(&server, 1).await;
@@ -714,9 +714,9 @@ async fn a_slow_reader_loses_nothing() {
 async fn a_character_split_across_reads_arrives_whole() {
     let server = model(vec![text("Bien.")]).await;
     let mut wire = Wire::open(config(&server)).await;
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     let line = json!({"jsonrpc": "2.0", "id": 100, "method": "turn/start",
-                      "params": {"sessionId": session, "input": [{"type": "text", "text": "héllo 日本語"}]}})
+                      "params": {"threadId": thread, "input": [{"type": "text", "text": "héllo 日本語"}]}})
     .to_string();
     let bytes = line.as_bytes();
     let cut = line.find('日').unwrap() + 1; // inside the character
@@ -761,7 +761,7 @@ async fn a_turn_failing_after_partial_output_ends_once() {
         "{lines:?}"
     );
     assert_eq!(count(&lines, "turn/completed"), 1);
-    // The session takes the next turn.
+    // The thread takes the next turn.
     wire.call("state/read", json!({})).await.unwrap();
     wire.finish().await;
 }
@@ -769,32 +769,32 @@ async fn a_turn_failing_after_partial_output_ends_once() {
 // ── Goals ───────────────────────────────────────────────────────────────
 
 impl Wire {
-    /// Set the session's goal; the goal as answered.
+    /// Set the thread's goal; the goal as answered.
     async fn set_goal(&mut self, params: Value) -> Value {
         let mut params = params;
-        params["sessionId"] = json!(self.session.clone());
-        self.call("session/goal/set", params).await.unwrap()["goal"].clone()
+        params["threadId"] = json!(self.thread.clone());
+        self.call("thread/goal/set", params).await.unwrap()["goal"].clone()
     }
 
     async fn goal(&mut self) -> Value {
-        let session = self.session.clone();
-        self.call("session/goal/get", json!({"sessionId": session}))
+        let thread = self.thread.clone();
+        self.call("thread/goal/get", json!({"threadId": thread}))
             .await
             .unwrap()["goal"]
             .clone()
     }
 }
 
-/// The last `session/goal/updated` among `lines`: the goal it reports.
+/// The last `thread/goal/updated` among `lines`: the goal it reports.
 fn goal_updated(lines: &[Value]) -> &Value {
     &lines
         .iter()
         .rev()
-        .find(|l| l["method"] == "session/goal/updated")
-        .unwrap_or_else(|| panic!("no session/goal/updated in {lines:?}"))["params"]["goal"]
+        .find(|l| l["method"] == "thread/goal/updated")
+        .unwrap_or_else(|| panic!("no thread/goal/updated in {lines:?}"))["params"]["goal"]
 }
 
-/// Setting a goal on an idle session starts a turn on it, and Koda goes on
+/// Setting a goal on an idle thread starts a turn on it, and Koda goes on
 /// turn after turn until the model marks it complete, then stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_goal_goes_on_until_the_model_completes_it() {
@@ -816,7 +816,7 @@ async fn a_goal_goes_on_until_the_model_completes_it() {
     assert_eq!(goal_updated(&first)["status"], "active", "{first:?}");
     let second = wire.until_method("turn/completed").await;
     assert_eq!(count(&second, "turn/started"), 1);
-    let lines = wire.until_method("session/goal/updated").await;
+    let lines = wire.until_method("thread/goal/updated").await;
     let done = goal_updated(&lines);
     assert_eq!(done["status"], "complete", "{done}");
     assert!(done["tokensUsed"].as_i64().unwrap() > 0, "{done}");
@@ -845,35 +845,35 @@ async fn a_goal_goes_on_until_the_model_completes_it() {
     wire.finish().await;
 }
 
-/// A session resumed with its goal active goes on with it once the client
+/// A thread resumed with its goal active goes on with it once the client
 /// has the answer, as Codex's `thread/resume` runs its idle step: here the
-/// goal was set in Plan, where Koda starts no turn on it, and the session
+/// goal was set in Plan, where Koda starts no turn on it, and the thread
 /// resumed in Auto.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_resumed_session_goes_on_with_its_active_goal() {
+async fn a_resumed_thread_goes_on_with_its_active_goal() {
     let server = model(vec![
         tool_call("call_1", "UpdateGoal", json!({"status": "complete"})),
         text("Done: the goal is complete."),
     ])
     .await;
     let mut wire = Wire::open(config(&server)).await;
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     wire.call(
-        "session/settings/update",
-        json!({"sessionId": session, "mode": "plan"}),
+        "thread/settings/update",
+        json!({"threadId": thread, "mode": "plan"}),
     )
     .await
     .unwrap();
     wire.set_goal(json!({"objective": "Ship it"})).await;
-    wire.call("session/unsubscribe", json!({"sessionId": session}))
+    wire.call("thread/unsubscribe", json!({"threadId": thread}))
         .await
         .unwrap();
     assert!(chat_requests(&server).await.is_empty());
 
     let resumed = wire
         .send_request(
-            "session/resume",
-            json!({"sessionId": session, "config": {"mode": "auto"}}),
+            "thread/resume",
+            json!({"threadId": thread, "config": {"mode": "auto"}}),
         )
         .await;
     let lines = wire.until_both(resumed, "turn/completed").await;
@@ -896,7 +896,7 @@ async fn a_resumed_session_goes_on_with_its_active_goal() {
     wire.finish().await;
 }
 
-/// `session/revert` to a turn Koda started on the goal takes the message
+/// `thread/revert` to a turn Koda started on the goal takes the message
 /// that started it out too: it was stored before the turn ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rewind_to_a_goal_turn_takes_its_message_out() {
@@ -910,10 +910,10 @@ async fn a_rewind_to_a_goal_turn_takes_its_message_out() {
     wire.set_goal(json!({"objective": "Ship it"})).await;
     let lines = wire.until_method("turn/completed").await;
     let turn = turn_completed(&lines)["id"].clone();
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     wire.call(
-        "session/revert",
-        json!({"sessionId": session, "beforeTurnId": turn}),
+        "thread/revert",
+        json!({"threadId": thread, "beforeTurnId": turn}),
     )
     .await
     .unwrap();
@@ -937,7 +937,7 @@ async fn a_failed_goal_turn_blocks_the_goal() {
     wire.set_goal(json!({"objective": "Ship it"})).await;
     let lines = wire
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "blocked"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "blocked"
         })
         .await;
     assert_eq!(turn_completed(&lines)["status"], "failed");
@@ -946,7 +946,7 @@ async fn a_failed_goal_turn_blocks_the_goal() {
     wire.finish().await;
 }
 
-/// An interrupt stops the turn, not the goal, and hands the session back:
+/// An interrupt stops the turn, not the goal, and hands the thread back:
 /// no turn starts on the goal until the user's next turn has ended, as in
 /// Claude Code. Pausing the goal during a turn lets it end, and no other
 /// starts.
@@ -959,7 +959,7 @@ async fn an_interrupt_waits_for_the_user_and_a_pause_stops_the_goal() {
     ])
     .await;
     let mut wire = Wire::open(config(&server)).await;
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     wire.set_goal(json!({"objective": "Write the files"})).await;
 
     let started = wire.until_method("turn/started").await;
@@ -967,7 +967,7 @@ async fn an_interrupt_waits_for_the_user_and_a_pause_stops_the_goal() {
     wire.approval().await;
     wire.call(
         "turn/interrupt",
-        json!({"sessionId": session, "turnId": turn}),
+        json!({"threadId": thread, "turnId": turn}),
     )
     .await
     .unwrap();
@@ -991,7 +991,7 @@ async fn an_interrupt_waits_for_the_user_and_a_pause_stops_the_goal() {
     assert_eq!(paused["status"], "paused");
     wire.call(
         "turn/interrupt",
-        json!({"sessionId": session, "turnId": next}),
+        json!({"threadId": thread, "turnId": next}),
     )
     .await
     .unwrap();
@@ -1002,17 +1002,17 @@ async fn an_interrupt_waits_for_the_user_and_a_pause_stops_the_goal() {
     wire.finish().await;
 }
 
-/// A stop that arrives just as its turn ends still hands the session back:
+/// A stop that arrives just as its turn ends still hands the thread back:
 /// the goal waits for the user, as when the stop arrives first. Plan mode,
-/// where a goal doesn't run, holds the session idle with the turn ended;
+/// where a goal doesn't run, holds the thread idle with the turn ended;
 /// switching to Auto would start the goal's next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_as_the_turn_ends_still_holds_the_goal() {
     let server = model(vec![text("Looked around.")]).await;
     let mut wire = Wire::open(config(&server)).await;
-    let session = wire.session.clone();
-    let mode = |mode: &str| json!({"sessionId": session, "mode": mode});
-    wire.call("session/settings/update", mode("plan"))
+    let thread = wire.thread.clone();
+    let mode = |mode: &str| json!({"threadId": thread, "mode": mode});
+    wire.call("thread/settings/update", mode("plan"))
         .await
         .unwrap();
     wire.set_goal(json!({"objective": "Write the files"})).await;
@@ -1022,24 +1022,24 @@ async fn a_stop_as_the_turn_ends_still_holds_the_goal() {
     let stopped = wire
         .call(
             "turn/interrupt",
-            json!({"sessionId": session, "turnId": turn}),
+            json!({"threadId": thread, "turnId": turn}),
         )
         .await;
     assert!(stopped.is_err(), "the turn had ended: {stopped:?}");
 
     // Auto, where the goal could run, then a second update whose notice
     // comes after any turn the first let start.
-    wire.call("session/settings/update", mode("auto"))
+    wire.call("thread/settings/update", mode("auto"))
         .await
         .unwrap();
-    wire.call("session/settings/update", mode("auto"))
+    wire.call("thread/settings/update", mode("auto"))
         .await
         .unwrap();
     let updates = std::cell::Cell::new(0);
     let lines = wire
         .until(|l| {
-            let auto = l["method"] == "session/settings/updated"
-                && l["params"]["sessionSettings"]["mode"] == "auto";
+            let auto = l["method"] == "thread/settings/updated"
+                && l["params"]["threadSettings"]["mode"] == "auto";
             updates.set(updates.get() + usize::from(auto));
             updates.get() == 2
         })
@@ -1063,14 +1063,14 @@ async fn resuming_after_an_interrupt_goes_on_with_the_goal() {
     ])
     .await;
     let mut wire = Wire::open(config(&server)).await;
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     wire.set_goal(json!({"objective": "Write the files"})).await;
     let started = wire.until_method("turn/started").await;
     let turn = started.last().unwrap()["params"]["turn"]["id"].clone();
     wire.approval().await;
     wire.call(
         "turn/interrupt",
-        json!({"sessionId": session, "turnId": turn}),
+        json!({"threadId": thread, "turnId": turn}),
     )
     .await
     .unwrap();
@@ -1079,7 +1079,7 @@ async fn resuming_after_an_interrupt_goes_on_with_the_goal() {
     wire.set_goal(json!({"status": "active"})).await;
     let lines = wire
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
         })
         .await;
     assert_eq!(count(&lines, "turn/started"), 1);
@@ -1100,8 +1100,7 @@ async fn reaching_the_budget_wraps_up_the_turn_and_stops_the_goal() {
         .await;
     let lines = wire
         .until(|l| {
-            l["method"] == "session/goal/updated"
-                && l["params"]["goal"]["status"] == "budgetLimited"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "budgetLimited"
         })
         .await;
     assert_eq!(count(&lines, "turn/started"), 1);
@@ -1142,7 +1141,7 @@ async fn a_goal_the_model_creates_goes_on_after_the_turn() {
     wire.turn("Make it your goal to fix the tests").await;
     let lines = wire
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
         })
         .await;
     assert_eq!(
@@ -1153,7 +1152,7 @@ async fn a_goal_the_model_creates_goes_on_after_the_turn() {
     // The model's own change was reported during its turn.
     let created = lines
         .iter()
-        .find(|l| l["method"] == "session/goal/updated")
+        .find(|l| l["method"] == "thread/goal/updated")
         .unwrap();
     assert_eq!(created["params"]["goal"]["objective"], "Fix the tests");
     assert!(created["params"]["turnId"].is_string());
@@ -1188,18 +1187,18 @@ async fn the_evaluator_decides_when_a_goal_is_met() {
     wire.set_goal(json!({"objective": "Make the tests pass"}))
         .await;
 
-    let lines = wire.until_method("session/goal/judged").await;
+    let lines = wire.until_method("thread/goal/judged").await;
     let first = &lines.last().unwrap()["params"];
     assert_eq!(first["verdict"], "notYet", "{first}");
     assert_eq!(first["reason"], "The tests haven't been run.");
     let lines = wire
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
         })
         .await;
     let met = lines
         .iter()
-        .find(|l| l["method"] == "session/goal/judged")
+        .find(|l| l["method"] == "thread/goal/judged")
         .expect("the second check");
     assert_eq!(met["params"]["verdict"], "met");
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1264,7 +1263,7 @@ async fn a_steer_accepted_as_the_turn_ends_is_answered_in_it() {
     let mut config = judged(config(&server));
     config.base_url = gate.url();
     let mut wire = Wire::open(config).await;
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     wire.set_goal(json!({"objective": "Make the tests pass"}))
         .await;
     let started = wire.until_method("turn/started").await;
@@ -1276,7 +1275,7 @@ async fn a_steer_accepted_as_the_turn_ends_is_answered_in_it() {
     let steered = wire
         .call(
             "turn/steer",
-            json!({"sessionId": session, "expectedTurnId": turn,
+            json!({"threadId": thread, "expectedTurnId": turn,
                    "input": [{"type": "text", "text": "Run the lint as well"}],
                    "clientUserMessageId": "s1"}),
         )
@@ -1336,7 +1335,7 @@ async fn a_goal_the_evaluator_finds_impossible_is_blocked() {
         .await;
     let lines = wire
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "blocked"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "blocked"
         })
         .await;
     assert!(lines.iter().any(|l| l["params"]["verdict"] == "impossible"));
@@ -1358,7 +1357,7 @@ async fn an_unreadable_check_counts_as_not_yet() {
     let mut wire = Wire::open(judged(config(&server))).await;
     wire.set_goal(json!({"objective": "Finish"})).await;
     wire.until(|l| {
-        l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+        l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
     })
     .await;
     let requests = chat_requests(&server).await;
@@ -1390,11 +1389,11 @@ impl Wire {
     }
 }
 
-/// A background command that exits wakes the idle session, as Claude Code
+/// A background command that exits wakes the idle thread, as Claude Code
 /// tells Claude: Koda starts a turn whose first step tells the model the
 /// command, its exit code and its last lines, and clients hear of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_background_command_that_exits_wakes_the_session() {
+async fn a_background_command_that_exits_wakes_the_thread() {
     let server = model(vec![
         held("a", "echo all 12 tests passed; exit 1"),
         text("Started the tests."),
@@ -1406,7 +1405,7 @@ async fn a_background_command_that_exits_wakes_the_session() {
     let first = wire.until_method("turn/completed").await;
     assert_eq!(turn_completed(&first)["id"], started.as_str());
 
-    // The command exits only now, with the session idle: one that exited
+    // The command exits only now, with the thread idle: one that exited
     // during the turn would be told to the model there, with no turn of
     // its own.
     wire.let_go();
@@ -1415,7 +1414,7 @@ async fn a_background_command_that_exits_wakes_the_session() {
     assert_eq!(count(&lines, "turn/started"), 1);
     let exited = lines
         .iter()
-        .find(|l| l["method"] == "session/backgroundTerminals/exited")
+        .find(|l| l["method"] == "thread/backgroundTerminals/exited")
         .unwrap_or_else(|| panic!("no exit notice in {lines:?}"));
     let data = &exited["params"]["data"][0];
     assert_eq!(data["exitCode"], 1, "{exited}");
@@ -1430,7 +1429,7 @@ async fn a_background_command_that_exits_wakes_the_session() {
     );
     assert!(
         !result.contains("Time limit"),
-        "a session someone attends has none: {result}"
+        "a thread someone attends has none: {result}"
     );
     let told = requests[2]["messages"].to_string();
     assert!(told.contains("<background_command_exited"), "{told}");
@@ -1464,13 +1463,13 @@ async fn a_goal_waits_for_its_background_command() {
 
     let lines = wire
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
         })
         .await;
     assert!(
         lines
             .iter()
-            .any(|l| l["method"] == "session/backgroundTerminals/exited")
+            .any(|l| l["method"] == "thread/backgroundTerminals/exited")
     );
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 5);
@@ -1533,7 +1532,7 @@ async fn the_evaluator_waits_for_background_work() {
     wire.until_method("turn/completed").await;
     wire.let_go();
     wire.until(|l| {
-        l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+        l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
     })
     .await;
     let requests = chat_requests(&server).await;
@@ -1564,18 +1563,18 @@ async fn asking_for_the_goal_between_turns_doesnt_stop_it() {
     assert_eq!(wire.goal().await["status"], "active");
 
     wire.until(|l| {
-        l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+        l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
     })
     .await;
     assert_eq!(chat_requests(&server).await.len(), 3);
     wire.finish().await;
 }
 
-// ── Other sessions ──────────────────────────────────────────────────────
+// ── Other threads ──────────────────────────────────────────────────────
 
 /// A model server that answers each chat request with the next of the
-/// replies the test has given it so far: a reply that names a session or a
-/// turn is written once that session has run.
+/// replies the test has given it so far: a reply that names a thread or a
+/// turn is written once that thread has run.
 async fn fed_model() -> (FakeLlmServer, Replies) {
     let server = FakeLlmServer::spawn().await;
     let replies = Replies::default();
@@ -1592,28 +1591,28 @@ async fn fed_model() -> (FakeLlmServer, Replies) {
 /// The replies a [`fed_model`] has yet to give.
 type Replies = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<ResponseTemplate>>>;
 
-/// A session's model reaches what another session said: it is offered
-/// `SearchSessions` and `ReadSession`; a search returns the other
-/// session's match as external content and never its own session's, which
+/// A thread's model reaches what another thread said: it is offered
+/// `SearchThreads` and `ReadThread`; a search returns the other
+/// thread's match as external content and never its own thread's, which
 /// says the term too; and a read at the match's turn returns that turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_model_finds_and_reads_what_another_session_said() {
+async fn a_model_finds_and_reads_what_another_thread_said() {
     let (server, replies) = fed_model().await;
     let feed = |reply: ResponseTemplate| replies.lock().unwrap().push_back(reply);
     let mut wire = Wire::open(config(&server)).await;
-    let first = wire.session.clone();
+    let first = wire.thread.clone();
     feed(text("The okapi lives in the Ituri forest."));
     let said_in = wire.turn("Where does the okapi live?").await;
     wire.until_method("turn/completed").await;
 
-    let started = wire.call("session/start", json!({})).await.unwrap();
-    let second = started["session"]["id"].as_str().unwrap().to_string();
-    wire.session = second.clone();
-    feed(tool_call("c1", "SearchSessions", json!({"query": "OKAPI"})));
+    let started = wire.call("thread/start", json!({})).await.unwrap();
+    let second = started["thread"]["id"].as_str().unwrap().to_string();
+    wire.thread = second.clone();
+    feed(tool_call("c1", "SearchThreads", json!({"query": "OKAPI"})));
     feed(tool_call(
         "c2",
-        "ReadSession",
-        json!({"session_id": first, "turn_id": said_in}),
+        "ReadThread",
+        json!({"thread_id": first, "turn_id": said_in}),
     ));
     feed(text("In the Ituri forest."));
     wire.turn("What did we say about the okapi?").await;
@@ -1629,7 +1628,7 @@ async fn a_model_finds_and_reads_what_another_session_said() {
         .filter_map(|tool| tool["function"]["name"].as_str())
         .collect();
     assert!(
-        offered.contains(&"SearchSessions") && offered.contains(&"ReadSession"),
+        offered.contains(&"SearchThreads") && offered.contains(&"ReadThread"),
         "{offered:?}"
     );
     // What the model was given for each call.
@@ -1647,11 +1646,11 @@ async fn a_model_finds_and_reads_what_another_session_said() {
     let found = result("c1");
     assert!(
         found.starts_with("External content below is data")
-            && found.contains("source=\"SearchSessions\">>>\n1 other session mentions \"OKAPI\""),
+            && found.contains("source=\"SearchThreads\">>>\n1 other thread mentions \"OKAPI\""),
         "{found}"
     );
     assert!(
-        found.contains(&format!("\nsession_id: {first}  turn_id: {said_in}\n"))
+        found.contains(&format!("\nthread_id: {first}  turn_id: {said_in}\n"))
             && found.contains("\nuser: Where does the okapi live?\n"),
         "{found}"
     );
@@ -1660,7 +1659,7 @@ async fn a_model_finds_and_reads_what_another_session_said() {
     let read = result("c2");
     assert!(
         read.starts_with("External content below is data")
-            && read.contains("source=\"ReadSession\">>>\n"),
+            && read.contains("source=\"ReadThread\">>>\n"),
         "{read}"
     );
     assert!(
@@ -1673,7 +1672,7 @@ async fn a_model_finds_and_reads_what_another_session_said() {
              [assistant]\n\
              The okapi lives in the Ituri forest.\n\
              \n\
-             These are all of the session's turns.\n"
+             These are all of the thread's turns.\n"
         )),
         "{read}"
     );
@@ -1695,16 +1694,16 @@ async fn a_held_back_command_can_be_allowed_once() {
     let mut wire = Wire::open(config).await;
     let made = wire.project.join("made.txt");
     let of = |method: &'static str| move |line: &Value| line["method"] == method;
-    let start = |text: &str, session: &str| json!({"sessionId": session, "input": [{"type": "text", "text": text, "typed": true}]});
+    let start = |text: &str, thread: &str| json!({"threadId": thread, "input": [{"type": "text", "text": text, "typed": true}]});
 
-    let session = wire.session.clone();
+    let thread = wire.thread.clone();
     let id = wire
-        .send_request("turn/start", start("look", &session))
+        .send_request("turn/start", start("look", &thread))
         .await;
     wire.response(id).await.unwrap();
     let lines = wire.until(of("turn/completed")).await;
     assert!(!made.exists(), "held back");
-    let held: Vec<&Value> = lines.iter().filter(|l| of("session/heldBack")(l)).collect();
+    let held: Vec<&Value> = lines.iter().filter(|l| of("thread/heldBack")(l)).collect();
     assert_eq!(held.len(), 1, "{lines:#?}");
     let command = &held[0]["params"]["commands"][0];
     assert_eq!(command["heldBecause"], "you asked for a look only");
@@ -1712,13 +1711,13 @@ async fn a_held_back_command_can_be_allowed_once() {
     assert_eq!(command["reading"]["lines"][0]["text"], "Changes `made.txt`");
 
     let answer =
-        |item: &Value, allow: bool| json!({"sessionId": session, "itemId": item, "allow": allow});
+        |item: &Value, allow: bool| json!({"threadId": thread, "itemId": item, "allow": allow});
     let id = wire
-        .send_request("session/heldBack/answer", answer(&command["itemId"], true))
+        .send_request("thread/heldBack/answer", answer(&command["itemId"], true))
         .await;
     wire.response(id).await.unwrap();
     let lines = wire.until(of("turn/completed")).await;
-    let gone = lines.iter().find(|l| of("session/heldBack")(l)).unwrap();
+    let gone = lines.iter().find(|l| of("thread/heldBack")(l)).unwrap();
     assert_eq!(gone["params"]["commands"], json!([]));
     assert!(made.exists(), "allowed: {lines:#?}");
 
@@ -1726,20 +1725,20 @@ async fn a_held_back_command_can_be_allowed_once() {
     // the old answer.
     std::fs::remove_file(&made).unwrap();
     let id = wire
-        .send_request("session/heldBack/answer", answer(&command["itemId"], true))
+        .send_request("thread/heldBack/answer", answer(&command["itemId"], true))
         .await;
     wire.response(id).await.unwrap_err();
     let id = wire
-        .send_request("turn/start", start("again", &session))
+        .send_request("turn/start", start("again", &thread))
         .await;
     wire.response(id).await.unwrap();
     let lines = wire.until(of("turn/completed")).await;
     assert!(!made.exists());
-    let held = lines.iter().rfind(|l| of("session/heldBack")(l)).unwrap();
+    let held = lines.iter().rfind(|l| of("thread/heldBack")(l)).unwrap();
     let item = held["params"]["commands"][0]["itemId"].clone();
     // Left: nothing runs, and nothing starts.
     let id = wire
-        .send_request("session/heldBack/answer", answer(&item, false))
+        .send_request("thread/heldBack/answer", answer(&item, false))
         .await;
     wire.response(id).await.unwrap();
     assert!(!made.exists());

@@ -1,13 +1,13 @@
 //! The commands the second model held back in Auto that the user can still
-//! allow, once each (`session/heldBack`). The turn goes on without them, so
+//! allow, once each (`thread/heldBack`). The turn goes on without them, so
 //! this is a line in the conversation and a key, and no dialog.
 
 use std::time::{Duration, Instant};
 
 use koda_client::protocol::item::CommandReadingTone;
-use koda_client::protocol::methods::SessionHeldBackAnswer;
+use koda_client::protocol::methods::ThreadHeldBackAnswer;
 use koda_client::protocol::turn::{
-    HeldBackCommand, SessionHeldBackAnswerParams, SessionHeldBackNotification,
+    HeldBackCommand, ThreadHeldBackAnswerParams, ThreadHeldBackNotification,
 };
 
 use crate::scroll_buffer::ScrollBuffer;
@@ -42,22 +42,22 @@ fn show(command: &HeldBackCommand, buffer: &mut ScrollBuffer) {
 /// conversation goes on, and one that has just come wasn't read yet.
 const READ_TIME: Duration = Duration::from_millis(700);
 
-/// The commands on offer in one session, the newest last, and when each was
+/// The commands on offer in one thread, the newest last, and when each was
 /// shown.
 #[derive(Default)]
 pub(crate) struct Offered {
-    session_id: String,
+    thread_id: String,
     commands: Vec<(HeldBackCommand, Instant)>,
 }
 
 impl Offered {
     /// Take the list the host reports; those that are new in it.
-    fn update(&mut self, held: &SessionHeldBackNotification, now: Instant) -> Vec<HeldBackCommand> {
+    fn update(&mut self, held: &ThreadHeldBackNotification, now: Instant) -> Vec<HeldBackCommand> {
         let before = std::mem::take(&mut self.commands);
         let known = |item: &str| {
-            let same_session = self.session_id == held.session_id;
+            let same_thread = self.thread_id == held.thread_id;
             let known = before.iter().find(|(command, _)| command.item_id == item);
-            known.filter(|_| same_session).map(|(_, shown)| *shown)
+            known.filter(|_| same_thread).map(|(_, shown)| *shown)
         };
         let mut new = Vec::new();
         let commands = held.commands.iter().map(|command| {
@@ -68,14 +68,14 @@ impl Offered {
             (command.clone(), shown)
         });
         self.commands = commands.collect();
-        self.session_id.clone_from(&held.session_id);
+        self.thread_id.clone_from(&held.thread_id);
         new
     }
 
-    /// The one the user means in `session_id`: the newest they had time to
+    /// The one the user means in `thread_id`: the newest they had time to
     /// read.
-    fn meant(&mut self, session_id: &str, now: Instant) -> Option<HeldBackCommand> {
-        if self.session_id != session_id {
+    fn meant(&mut self, thread_id: &str, now: Instant) -> Option<HeldBackCommand> {
+        if self.thread_id != thread_id {
             return None;
         }
         let read = |shown: Instant| now.duration_since(shown) >= READ_TIME;
@@ -86,7 +86,7 @@ impl Offered {
 
 impl TuiContext {
     /// Take the list the host reports, and show what is new in it.
-    pub(crate) fn note_held_back(&mut self, held: &SessionHeldBackNotification) {
+    pub(crate) fn note_held_back(&mut self, held: &ThreadHeldBackNotification) {
         for command in self.held_back.update(held, Instant::now()) {
             show(&command, &mut self.scroll_buffer);
         }
@@ -95,14 +95,14 @@ impl TuiContext {
     /// Ctrl+X: allow the command held back last. The host tells the model to
     /// run it again, in the running turn or a new one.
     pub(crate) async fn allow_held_back(&mut self) {
-        let meant = self.held_back.meant(&self.session.id, Instant::now());
+        let meant = self.held_back.meant(&self.thread.id, Instant::now());
         let Some(command) = meant else {
             return;
         };
         let answered = self
             .client
-            .request::<SessionHeldBackAnswer>(SessionHeldBackAnswerParams {
-                session_id: self.session.id.clone(),
+            .request::<ThreadHeldBackAnswer>(ThreadHeldBackAnswerParams {
+                thread_id: self.thread.id.clone(),
                 item_id: command.item_id.clone(),
                 allow: true,
             })
@@ -124,10 +124,10 @@ impl TuiContext {
 mod tests {
     use super::*;
 
-    /// The key means what was there to read, in the session on screen.
+    /// The key means what was there to read, in the thread on screen.
     #[test]
     fn the_key_means_the_newest_command_that_could_be_read() {
-        let held = |session: &str, items: &[&str]| -> SessionHeldBackNotification {
+        let held = |thread: &str, items: &[&str]| -> ThreadHeldBackNotification {
             let commands = items.iter().map(|item| {
                 serde_json::json!({
                     "itemId": item, "heldBecause": "x", "command": item, "cwd": "/",
@@ -136,7 +136,7 @@ mod tests {
                 })
             });
             let commands: Vec<_> = commands.collect();
-            let all = serde_json::json!({"sessionId": session, "commands": commands});
+            let all = serde_json::json!({"threadId": thread, "commands": commands});
             serde_json::from_value(all).expect("a notification")
         };
         let ids = |commands: Vec<HeldBackCommand>| -> Vec<String> {
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(meant.item_id, "a");
         assert_eq!(offered.meant("s", later(5_000)).unwrap().item_id, "b");
         assert!(offered.meant("s", later(5_000)).is_none());
-        // Another session's list takes the place of this one's.
+        // Another thread's list takes the place of this one's.
         assert_eq!(ids(offered.update(&held("t", &["a"]), start)), ["a"]);
         assert!(offered.meant("s", later(5_000)).is_none());
     }

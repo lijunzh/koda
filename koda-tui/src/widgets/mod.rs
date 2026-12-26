@@ -14,7 +14,7 @@ pub mod plan_menu;
 pub mod provider_menu;
 pub mod question_menu;
 pub mod rewind_menu;
-pub mod session_menu;
 pub mod shortcuts_overlay;
 pub mod status_bar;
+pub mod thread_menu;
 pub mod working_area;

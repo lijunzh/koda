@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 describe.skipIf(!koda)('/mcp', () => {
-  it("lists the session's servers, says why one failed, and reconnects", async () => {
+  it("lists the thread's servers, says why one failed, and reconnects", async () => {
     const home = scratch();
     homes.push(home);
     model = await scriptedModel([{ text: 'Hi.' }]);
@@ -30,11 +30,11 @@ describe.skipIf(!koda)('/mcp', () => {
     mkdirSync(project);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.waitFor({ timeout: 30_000 });
     await box.fill('Hello');

@@ -1,5 +1,5 @@
 // The Terminal pane, as Claude Code's desktop app has one beside the
-// session (as of 2026-11-29): a shell in the session's
+// thread (as of 2026-11-29): a shell in the thread's
 // folder, drawn by xterm.js, with a "⋯" menu of Find in terminal (Cmd+F),
 // Cursor style, Blink cursor, Copy on select and Scrollback.
 //
@@ -9,7 +9,7 @@
 // Without WebGL it falls back to the DOM renderer, whose font and colours
 // then come from the app's stylesheet (`.terminal-host`).
 //
-// Koda's shell runs in its sandbox for the session's folder unless the
+// Koda's shell runs in its sandbox for the thread's folder unless the
 // user opens one outside it, which a system dialog confirms each time; the
 // first line says which. The server runs it (`command/exec`, as Codex's);
 // its output comes with the other messages.
@@ -62,10 +62,10 @@ export function outputFor(message: RpcMessage, processId: string): Uint8Array | 
 
 /**
  * A shell the pane started, kept while the pane isn't drawn. Popping the
- * pane out to a window of its own, docking it back, or showing its session
- * again after another session was shown draws the pane again, and the new
+ * pane out to a window of its own, docking it back, or showing its thread
+ * again after another thread was shown draws the pane again, and the new
  * drawing takes the shell over, with what it printed so far. It closes only
- * when its tab does, its session is archived or deleted (`sidePanels.ts`),
+ * when its tab does, its thread is archived or deleted (`sidePanels.ts`),
  * or the page goes.
  */
 interface Shell {
@@ -85,7 +85,7 @@ interface Shell {
   stop(): void;
 }
 
-/** The shells by session: one Terminal pane each. */
+/** The shells by thread: one Terminal pane each. */
 const shells = new Map<string, Shell>();
 const BACKLOG_BYTES = 512 * 1024;
 
@@ -96,28 +96,28 @@ function keep(shell: Shell, bytes: Uint8Array) {
   shell.sink?.(bytes);
 }
 
-function close(sessionId: string, shell: Shell) {
+function close(threadId: string, shell: Shell) {
   shell.stop();
-  if (shells.get(sessionId) === shell) shells.delete(sessionId);
+  if (shells.get(threadId) === shell) shells.delete(threadId);
   if (shell.processId && !shell.ended) void window.koda.terminalClose({ processId: shell.processId }).catch(() => {});
 }
 
 onPaneEnd('terminal', {
   // The Terminal's tab closed: its shell does.
-  closed: (sessionId) => {
-    const shell = shells.get(sessionId);
-    if (shell) close(sessionId, shell);
+  closed: (threadId) => {
+    const shell = shells.get(threadId);
+    if (shell) close(threadId, shell);
   },
-  // The session went: the main process closes its shells as it hears so;
+  // The thread went: the main process closes its shells as it hears so;
   // what is kept here goes.
-  forgotten: (sessionId) => {
-    shells.get(sessionId)?.stop();
-    shells.delete(sessionId);
+  forgotten: (threadId) => {
+    shells.get(threadId)?.stop();
+    shells.delete(threadId);
   },
 });
 
-/** Start a shell for `sessionId`, its output kept as it comes. */
-function startShell(sessionId: string, unsandboxed: boolean, size: { rows: number; cols: number }): Shell {
+/** Start a shell for `threadId`, its output kept as it comes. */
+function startShell(threadId: string, unsandboxed: boolean, size: { rows: number; cols: number }): Shell {
   // Output that comes before the page knows the shell's id waits for it.
   const early: RpcMessage[] = [];
   const shell: Shell = { processId: null, intro: '', backlog: [], size: 0, ended: null, sink: null, drawnIn: null, stop: () => {} };
@@ -144,8 +144,8 @@ function startShell(sessionId: string, unsandboxed: boolean, size: { rows: numbe
     stopMessages();
     stopExit();
   };
-  shells.set(sessionId, shell);
-  void window.koda.terminalStart({ sessionId, unsandboxed, size }).then(
+  shells.set(threadId, shell);
+  void window.koda.terminalStart({ threadId, unsandboxed, size }).then(
     (opened) => {
       if (!opened) {
         say('\x1b[2mNot opened: the shell stays in the sandbox. ⋯ › Restart opens one there.\x1b[0m\r\n');
@@ -161,8 +161,8 @@ function startShell(sessionId: string, unsandboxed: boolean, size: { rows: numbe
         const bytes = outputFor(m, opened.processId);
         if (bytes) keep(shell, bytes);
       }
-      // A tab that closed meanwhile, or a session that went, closes the shell it asked for.
-      if (shells.get(sessionId) !== shell) close(sessionId, shell);
+      // A tab that closed meanwhile, or a thread that went, closes the shell it asked for.
+      if (shells.get(threadId) !== shell) close(threadId, shell);
     },
     (e: Error) => say(`\x1b[31m${e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')}\x1b[0m\r\n`),
   );
@@ -177,12 +177,12 @@ function theme() {
 }
 
 interface Props {
-  sessionId: string;
+  threadId: string;
   /** Buttons at the tab row's right: this pane's "⋯". */
   onActions(actions: ReactNode): void;
 }
 
-export function TerminalPane({ sessionId, onActions }: Props) {
+export function TerminalPane({ threadId, onActions }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const search = useRef<SearchAddon | null>(null);
@@ -260,16 +260,16 @@ export function TerminalPane({ sessionId, onActions }: Props) {
     fit.fit();
     term.current = t;
     search.current = find;
-    // The session's shell: the one this pane had, drawn again, or a new one.
-    let shell = shells.get(sessionId);
+    // The thread's shell: the one this pane had, drawn again, or a new one.
+    let shell = shells.get(threadId);
     if (shell && restarting.current) {
-      close(sessionId, shell);
+      close(threadId, shell);
       shell = undefined;
     }
     restarting.current = false;
     // Taken over in another window (popped out, docked), the pane has the
     // keyboard, as one just moved there; drawn again where it was (its
-    // session shown again), it leaves the keyboard where it is.
+    // thread shown again), it leaves the keyboard where it is.
     const moved = Boolean(shell) && shell!.drawnIn !== el.ownerDocument;
     const adopted = Boolean(shell);
     if (shell) {
@@ -277,7 +277,7 @@ export function TerminalPane({ sessionId, onActions }: Props) {
       for (const bytes of shell.backlog) t.write(bytes);
       if (shell.ended) t.write(shell.ended);
     } else {
-      shell = startShell(sessionId, run.unsandboxed, { rows: t.rows, cols: t.cols });
+      shell = startShell(threadId, run.unsandboxed, { rows: t.rows, cols: t.cols });
     }
     const mine = shell;
     const write = (bytes: Uint8Array | string) => t.write(bytes);
@@ -320,14 +320,14 @@ export function TerminalPane({ sessionId, onActions }: Props) {
       typed.dispose();
       selected.dispose();
       // The shell runs on: the pane drawn next (popped out, docked, or its
-      // session shown again) takes it over. Closing its tab closes it.
+      // thread shown again) takes it over. Closing its tab closes it.
       if (mine.sink === write || mine.sink === focusing) mine.sink = null;
       t.dispose();
       term.current = null;
     };
     // Prefs apply above without a new shell.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, run]);
+  }, [threadId, run]);
 
   const copyOnSelect = useRef(prefs.copyOnSelect);
   copyOnSelect.current = prefs.copyOnSelect;

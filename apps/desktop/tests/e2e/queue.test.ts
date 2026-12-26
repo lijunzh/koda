@@ -1,9 +1,9 @@
 // Queueing a prompt while a turn runs, as Claude Code's desktop app does
 // with ⌘↩ (and Codex's Tab): it waits above the box, ↑ takes it back, and
 // it goes out as the next turn once the running one completes; a stopped
-// turn gives it back to the box. The queue and the draft are the session's:
-// they survive switching to another session and back, and the queue goes
-// to its own session even while another is on screen.
+// turn gives it back to the box. The queue and the draft are the thread's:
+// they survive switching to another thread and back, and the queue goes
+// to its own thread even while another is on screen.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -31,19 +31,19 @@ async function start(replies: Parameters<typeof scriptedModel>[0], before?: stri
   useModel(home, model);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  // A session that has finished, to switch to.
+  // A thread that has finished, to switch to.
   if (before) {
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill(before);
     await prompt.press('Enter');
     await page.getByTestId('agent-message').first().waitFor({ timeout: 30_000 });
   }
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   const first = page.getByRole('textbox', { name: 'Prompt', exact: true });
   await first.fill('first');
   await first.press('Enter');
@@ -168,7 +168,7 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     expect(await page.getByTestId('queued').count()).toBe(0);
   });
 
-  it('keeps a queued command for its session’s own box when the turn ends off screen', async () => {
+  it('keeps a queued command for its thread’s own box when the turn ends off screen', async () => {
     const held = gate();
     const page = await start([{ text: 'Other reply.' }, { text: 'First reply.', after: held }, { text: 'No findings.' }, { text: 'Second reply.' }], 'other work');
     const listed = (name: RegExp) => page.getByRole('navigation').getByRole('button', { name });
@@ -209,7 +209,7 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     held.open();
   });
 
-  it('keeps the queue and the draft across a switch, and sends the queue to its session while another is on screen', async () => {
+  it('keeps the queue and the draft across a switch, and sends the queue to its thread while another is on screen', async () => {
     const held = gate();
     const page = await start([{ text: 'Other reply.' }, { text: 'First reply.', after: held }, { text: 'Tests ran.' }], 'other work');
     const listed = (name: RegExp) => page.getByRole('navigation').getByRole('button', { name });
@@ -230,7 +230,7 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     await expect.poll(() => queued.locator('.queued-text').allTextContents()).toEqual(['then run the tests']);
     expect(await prompt.inputValue()).toBe('a draft not sent');
 
-    // Away again, and the turn completes: the queued prompt goes, to its own session.
+    // Away again, and the turn completes: the queued prompt goes, to its own thread.
     await listed(/other work/).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Other reply.' }).waitFor();
     held.open();

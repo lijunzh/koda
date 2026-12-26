@@ -352,7 +352,7 @@ async fn non_streamed_reasoning_is_returned_and_replayed() {
     assert_eq!(second["messages"][1]["reasoning"], "because");
 }
 
-/// A model list that doesn't come holds a session's start for seconds, not
+/// A model list that doesn't come holds a thread's start for seconds, not
 /// for as long as a reply may take.
 #[tokio::test]
 async fn a_model_list_that_never_comes_leaves_the_window_unknown() {

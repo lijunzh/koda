@@ -89,7 +89,7 @@ pub(crate) async fn client(
         how.running_turns = Some(match choice {
             Restart::AfterTurns => {
                 eprintln!(
-                    "Waiting for {working} working session(s) to finish before Koda's server \
+                    "Waiting for {working} working thread(s) to finish before Koda's server \
                      restarts\u{2026} (Ctrl+C leaves; it restarts once they finish)"
                 );
                 RunningTurns::Wait
@@ -129,9 +129,9 @@ enum Restart {
 }
 
 /// Ask the user what to do with an older server that has `working`
-/// sessions (a turn, or background agents or commands, running), as
+/// threads (a turn, or background agents or commands, running), as
 /// Codex's TUI confirms a restart that "may interrupt active or queued
-/// work"; working sessions aren't interrupted unless the user says so, as
+/// work"; working threads aren't interrupted unless the user says so, as
 /// Claude Code's supervisor leaves them alone. Waiting is the answer when there
 /// is no terminal to ask on.
 async fn choose(theirs: &str, ours: &str, working: u32) -> Restart {
@@ -139,15 +139,15 @@ async fn choose(theirs: &str, ours: &str, working: u32) -> Restart {
     if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
         return Restart::AfterTurns;
     }
-    let sessions = if working == 1 {
-        "1 session".to_string()
+    let threads = if working == 1 {
+        "1 thread".to_string()
     } else {
-        format!("{working} sessions")
+        format!("{working} threads")
     };
     let mut err = std::io::stderr();
     let _ = write!(
         err,
-        "Koda was updated to {ours}. Its server still runs {theirs}, with {sessions} working \
+        "Koda was updated to {ours}. Its server still runs {theirs}, with {threads} working \
          (a turn, or background agents or commands, running).\n  \
          w  wait for them to finish, then restart it (new turns there are refused meanwhile; \
          background work gets a minute, and agents still running go on in the new server)\n  \
@@ -232,7 +232,7 @@ async fn in_process(project_root: &Path, home: &Path) -> anyhow::Result<InProces
 }
 
 /// The host in this process, for a signal to stop. A shared server isn't
-/// here: its sessions go on when a TUI closes.
+/// here: its threads go on when a TUI closes.
 static OWN_HOST: Mutex<Option<HostStopper>> = Mutex::new(None);
 
 /// Stop the host in this process, if there is one, as quitting does.

@@ -165,7 +165,7 @@ async fn a_large_file_fits() {
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 8 << 20);
 }
 
-/// The worker serves a session's writes for as long as it is open, so it
+/// The worker serves a thread's writes for as long as it is open, so it
 /// keeps no pipe of another command's: that one's reader sees its end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_worker_keeps_no_other_commands_pipe_open() {

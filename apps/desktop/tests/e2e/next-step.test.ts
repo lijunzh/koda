@@ -25,7 +25,7 @@ const WRAP_UP = {
   args: { recap: 'The greeting is fixed and tested.', ask: 'Commit it?', answers: ['Yes, commit', 'Not yet'] },
 };
 
-/** A new session with its model scripted with `replies`, and `prompt` sent. */
+/** A new thread with its model scripted with `replies`, and `prompt` sent. */
 async function turn(replies: Reply[], prompt: string) {
   const home = scratch();
   homes.push(home);
@@ -35,11 +35,11 @@ async function turn(replies: Reply[], prompt: string) {
   mkdirSync(project);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   const box = page.getByRole('textbox', { name: 'Prompt' });
   await box.fill(prompt);
   await box.press('Enter');

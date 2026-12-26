@@ -2,7 +2,7 @@
 //!
 //! Each kind of stored data has a file of its own under
 //! `<config>/db/`, as Codex keeps `state`, `logs` and others apart: a busy
-//! or damaged log file can't slow down or harm the sessions. They share how
+//! or damaged log file can't slow down or harm the threads. They share how
 //! they're opened, which this module holds as one spec per file, as Codex's
 //! `RuntimeDbSpec` table does. A version in the file name lets a schema
 //! change that can't migrate start a fresh file.
@@ -23,9 +23,9 @@ pub struct DbSpec {
     pub max_connections: u32,
 }
 
-/// Sessions: messages, turns, settings and keys ([`crate::db::Database`]).
-pub const SESSIONS_DB: DbSpec = DbSpec {
-    label: "session database",
+/// Threads: messages, turns, settings and keys ([`crate::db::Database`]).
+pub const THREADS_DB: DbSpec = DbSpec {
+    label: "thread database",
     filename: "koda.db",
     max_connections: 5,
 };
@@ -38,7 +38,7 @@ pub const LOGS_DB: DbSpec = DbSpec {
 };
 
 /// Generated memory ([`crate::memories`]): what was extracted from past
-/// sessions, and the jobs that extract. Codex's `memories_v2_1.sqlite`.
+/// threads, and the jobs that extract. Codex's `memories_v2_1.sqlite`.
 pub const MEMORIES_DB: DbSpec = DbSpec {
     label: "memory database",
     filename: "memories_1.db",
@@ -52,7 +52,7 @@ impl DbSpec {
     }
 
     /// Open it under `config_dir`, creating it and its directory if needed.
-    /// Owner-only on Unix: sessions hold keys and conversations, and logs
+    /// Owner-only on Unix: threads hold keys and conversations, and logs
     /// can quote them.
     pub async fn open_in(self, config_dir: &Path) -> Result<SqlitePool> {
         let path = self.path(config_dir);
@@ -168,7 +168,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_connection_is_wal_with_synchronous_normal() {
         let dir = tempfile::tempdir().unwrap();
-        let pool = SESSIONS_DB.open(&dir.path().join("koda.db")).await.unwrap();
+        let pool = THREADS_DB.open(&dir.path().join("koda.db")).await.unwrap();
         for _ in 0..3 {
             let mut conn = pool.acquire().await.unwrap();
             let (mode,): (String,) = sqlx::query_as("PRAGMA journal_mode")
@@ -197,7 +197,7 @@ mod tests {
     async fn opening_takes_no_write_lock() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("koda.db");
-        let first = SESSIONS_DB.open(&path).await.unwrap();
+        let first = THREADS_DB.open(&path).await.unwrap();
         sqlx::query("CREATE TABLE t (v INTEGER)")
             .execute(&first)
             .await
@@ -209,7 +209,7 @@ mod tests {
             .unwrap();
 
         let started = std::time::Instant::now();
-        let second = SESSIONS_DB.open(&path).await.unwrap();
+        let second = THREADS_DB.open(&path).await.unwrap();
         let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM t")
             .fetch_one(&second)
             .await

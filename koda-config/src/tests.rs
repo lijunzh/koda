@@ -618,9 +618,9 @@ fn memories_are_off_by_default_and_their_limits_are_clamped() {
     assert!(!unset.generate_memories && !unset.use_memories);
     assert_eq!(
         (
-            unset.max_sessions_per_startup,
-            unset.min_session_idle_hours,
-            unset.max_session_age_days,
+            unset.max_threads_per_startup,
+            unset.min_thread_idle_hours,
+            unset.max_thread_age_days,
             unset.max_unused_days,
             unset.max_raw_memories_for_consolidation,
             unset.local_idle,
@@ -641,9 +641,9 @@ fn memories_are_off_by_default_and_their_limits_are_clamped() {
 
     // (key, a value under its range, the low end, one over, the high end)
     for (key, under, low, over, high) in [
-        ("max_sessions_per_startup", 0, 1, 129, 128),
-        ("min_session_idle_hours", 0, 1, 49, 48),
-        ("max_session_age_days", -1, 0, 91, 90),
+        ("max_threads_per_startup", 0, 1, 129, 128),
+        ("min_thread_idle_hours", 0, 1, 49, 48),
+        ("max_thread_age_days", -1, 0, 91, 90),
         ("max_unused_days", -1, 0, 366, 365),
         ("max_raw_memories_for_consolidation", 0, 1, 4097, 4096),
         ("local_idle_minutes", 0, 1, 1441, 1440),
@@ -653,9 +653,9 @@ fn memories_are_off_by_default_and_their_limits_are_clamped() {
                 .with_overrides(vec![Override::new(format!("memories.{key}"), value)]);
             let config = MemoriesConfig::from(file.load().unwrap().config.memories);
             match key {
-                "max_sessions_per_startup" => config.max_sessions_per_startup as i64,
-                "min_session_idle_hours" => config.min_session_idle_hours,
-                "max_session_age_days" => config.max_session_age_days,
+                "max_threads_per_startup" => config.max_threads_per_startup as i64,
+                "min_thread_idle_hours" => config.min_thread_idle_hours,
+                "max_thread_age_days" => config.max_thread_age_days,
                 "max_unused_days" => config.max_unused_days,
                 "max_raw_memories_for_consolidation" => {
                     config.max_raw_memories_for_consolidation as i64
@@ -667,7 +667,7 @@ fn memories_are_off_by_default_and_their_limits_are_clamped() {
         assert_eq!(read(over), high, "{key} = {over}");
         assert_eq!(read(low), low, "{key} = {low}");
     }
-    // Codex's name for a key is Koda's with "session" for "rollout".
+    // Codex's name for a key is Koda's with "thread" for "rollout".
     let (_dir, file) = file_with("[memories]\nmax_rollouts_per_startup = 4\n");
     assert_eq!(
         file.load().unwrap().unknown_keys,

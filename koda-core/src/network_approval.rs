@@ -1,15 +1,15 @@
 //! Asking about a host that isn't on the egress proxy's allow-list, as
 //! Codex's managed proxy does (`core/src/tools/network_approval.rs`).
 //!
-//! A sandboxed command reaches the network only through the session's
+//! A sandboxed command reaches the network only through the thread's
 //! proxies. A host on the allow-list goes through; for any other, the proxy
-//! asks here, and this asks the person through the session's
+//! asks here, and this asks the person through the thread's
 //! [`Approver`](crate::approval_flow::Approver), with the host (Codex's `networkApprovalContext`). As in
 //! Codex:
 //!
 //! - **"Yes"** lets this connection through. The next one asks again.
 //!   Connections waiting on the same question share its answer.
-//! - **"Yes, for this session"** lets every later connection to the host,
+//! - **"Yes, for this thread"** lets every later connection to the host,
 //!   on that protocol and port, through (`ApprovedForSession`).
 //! - **"No"** refuses the connection and stops the command that opened it;
 //!   the model is told the user denied the network access, and the reason
@@ -27,8 +27,8 @@
 //! command goes on without it.
 //!
 //! - **"Don't ask again"** (Codex's network policy amendment): the host
-//!   saves to `[sandbox.network.domains]`, read by sessions that start
-//!   later, and [`remember_hosts`](crate::network_approval::remember_hosts) gives it to every session running in this
+//!   saves to `[sandbox.network.domains]`, read by threads that start
+//!   later, and [`remember_hosts`](crate::network_approval::remember_hosts) gives it to every thread running in this
 //!   process at once, as Codex adds it to the running proxy
 //!   (`apply_network_rule_and_persist`). Allowed for every port; refused
 //!   without asking.
@@ -51,7 +51,7 @@ fn remembered() -> &'static RwLock<HashMap<String, bool>> {
     HOSTS.get_or_init(Default::default)
 }
 
-/// Replace what every session in the process knows of the hosts allowed or
+/// Replace what every thread in the process knows of the hosts allowed or
 /// refused for good, after `[sandbox.network.domains]` was written. Hosts
 /// are lowercased.
 pub fn remember_hosts(hosts: impl IntoIterator<Item = (String, bool)>) {
@@ -136,13 +136,13 @@ impl Drop for Asking<'_> {
     }
 }
 
-/// The session's answers about hosts off the allow-list, and the commands
-/// running now. Shared by the session's proxies (as their [`HostAsker`])
+/// The thread's answers about hosts off the allow-list, and the commands
+/// running now. Shared by the thread's proxies (as their [`HostAsker`])
 /// and its tool registry, which registers each sandboxed command.
 #[derive(Default)]
 pub struct NetworkApprovals {
-    /// Hosts allowed for the session, by [`host_key`].
-    session_hosts: Mutex<HashSet<String>>,
+    /// Hosts allowed for the thread, by [`host_key`].
+    thread_hosts: Mutex<HashSet<String>>,
     calls: Mutex<HashMap<u64, Arc<ActiveCall>>>,
     /// Questions being asked, by command and [`host_key`]: a connection
     /// to the same host meanwhile waits for the same answer.
@@ -221,7 +221,7 @@ impl Drop for CallRegistration {
 }
 
 impl NetworkApprovals {
-    /// Where questions go: the session's client.
+    /// Where questions go: the thread's client.
     pub fn set_approver(&self, approver: Arc<dyn Approver>) {
         if let Ok(mut slot) = self.approver.write() {
             *slot = Some(approver);
@@ -250,8 +250,8 @@ impl NetworkApprovals {
         }
     }
 
-    fn allowed_for_session(&self, key: &str) -> bool {
-        self.session_hosts
+    fn allowed_for_thread(&self, key: &str) -> bool {
+        self.thread_hosts
             .lock()
             .is_ok_and(|hosts| hosts.contains(key))
     }
@@ -293,7 +293,7 @@ impl NetworkApprovals {
         let question = approver.approve_network(request);
         // A command that ends (finished, or its turn stopped) takes its
         // question with it; an answer already given is kept, so "for the
-        // session" is remembered even if the command ended with it.
+        // thread" is remembered even if the command ended with it.
         let decision = match owner {
             Some(call) => crate::inference_helpers::finish_unless_cancelled(question, &call.ended)
                 .await
@@ -302,7 +302,7 @@ impl NetworkApprovals {
         };
         match decision {
             Some(ApprovalDecision::ApproveForSession | ApprovalDecision::ApproveForRepository) => {
-                if let Ok(mut hosts) = self.session_hosts.lock() {
+                if let Ok(mut hosts) = self.thread_hosts.lock() {
                     hosts.insert(key.to_string());
                 }
                 true
@@ -342,7 +342,7 @@ impl HostAsker for NetworkApprovals {
             return allowed;
         }
         let key = host_key(host, port, protocol);
-        if self.allowed_for_session(&key) {
+        if self.allowed_for_thread(&key) {
             return true;
         }
         let Ok(owner) = self.owner() else {
@@ -373,8 +373,8 @@ impl HostAsker for NetworkApprovals {
                 Err(_) => false,
             };
         }
-        // Allowed for the session while this connection came in.
-        let allowed = self.allowed_for_session(&key)
+        // Allowed for the thread while this connection came in.
+        let allowed = self.allowed_for_thread(&key)
             || self.ask(owner.as_ref(), &key, host, port, protocol).await;
         if let Ok(mut pending) = self.pending.lock() {
             pending.remove(&pending_key);
@@ -425,7 +425,7 @@ mod tests {
     const HTTPS: NetworkProtocol = NetworkProtocol::Https;
 
     /// A host allowed or refused for good is answered without asking, on any
-    /// port, in every session of the process (`remember_hosts`), as Codex's
+    /// port, in every thread of the process (`remember_hosts`), as Codex's
     /// network rules apply to its running proxy.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_host_decided_for_good_is_answered_without_asking() {
@@ -434,15 +434,15 @@ mod tests {
             ("never.example".to_string(), false),
         ]);
         let (other, _) = approvals(ApprovalDecision::Reject);
-        let (session, answers) = approvals(ApprovalDecision::Reject);
-        assert!(session.allow("always.example", 443, HTTPS).await);
+        let (thread, answers) = approvals(ApprovalDecision::Reject);
+        assert!(thread.allow("always.example", 443, HTTPS).await);
         assert!(
-            session
+            thread
                 .allow("always.example", 22, NetworkProtocol::Socks5Tcp)
                 .await
         );
         assert!(other.allow("always.example", 443, HTTPS).await);
-        assert!(!session.allow("never.example", 443, HTTPS).await);
+        assert!(!thread.allow("never.example", 443, HTTPS).await);
         assert!(answers.asked.lock().unwrap().is_empty(), "nobody is asked");
         remember_hosts([]);
     }
@@ -481,7 +481,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_yes_for_the_session_covers_that_host_protocol_and_port() {
+    async fn a_yes_for_the_thread_covers_that_host_protocol_and_port() {
         let (approvals, answers) = approvals(ApprovalDecision::ApproveForSession);
         {
             let _call = approvals.register("call_1", "curl https://example.com");

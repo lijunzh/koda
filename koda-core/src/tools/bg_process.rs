@@ -1,7 +1,7 @@
 //! Background process registry.
 //!
 //! Tracks processes spawned by `Bash { background: true }` so they can be
-//! listed, waited on, killed, and cleaned up (SIGTERM) when the session ends
+//! listed, waited on, killed, and cleaned up (SIGTERM) when the thread ends
 //! or the spawning sub-agent exits (Model E, see #996).
 //!
 //! An entry is a process group, as an exec session is in Codex: the command
@@ -18,7 +18,7 @@
 //!   → Process spawned, PID + spawner recorded in BgRegistry
 //!   → Tool returns immediately: "Started PID 12345"
 //!   → Model continues with other work
-//!   → On session end: all tracked PIDs receive SIGTERM
+//!   → On thread end: all tracked PIDs receive SIGTERM
 //!   → On spawning sub-agent exit: kill_for_spawner reaps that
 //!     sub-agent's processes (Model E cleanup-on-exit)
 //! ```
@@ -38,7 +38,7 @@
 //! ## Design
 //!
 //! Each `ToolRegistry` owns one `BgRegistry`. All background processes for
-//! the session are keyed by PID. The registry is `Mutex`-protected since
+//! the thread are keyed by PID. The registry is `Mutex`-protected since
 //! the spawning thread, the reaper, and the cleanup path all touch it.
 
 use crate::child_agent::CancelOutcome;
@@ -144,7 +144,7 @@ struct BgEntry {
     exited_at: Option<Instant>,
     /// Its exit has been handed out by [`BgRegistry::take_exits`].
     reported: bool,
-    /// How long it may run, in a session with a time limit for background
+    /// How long it may run, in a thread with a time limit for background
     /// commands ([`BgRegistry::set_time_limit`]).
     limit: Option<Duration>,
     /// Its watch, when `Monitor` started it: its stdout reaches the model as
@@ -202,7 +202,7 @@ pub fn exit_notice(exits: &[BgExit]) -> String {
         }
         if exit.left_running {
             text.push_str(&format!(
-                "It left processes running (process group {0}), which stop when the session \
+                "It left processes running (process group {0}), which stop when the thread \
                  ends. To stop them now: Bash{{command: \"kill {0}\"}}\n",
                 exit.pid
             ));
@@ -222,7 +222,7 @@ fn ran(ran: Duration) -> String {
     }
 }
 
-/// A background command that exited by itself, for the session to tell the
+/// A background command that exited by itself, for the thread to tell the
 /// model, as Claude Code tells Claude when a background task finishes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BgExit {
@@ -243,16 +243,16 @@ pub struct BgExit {
     pub left_running: bool,
 }
 
-/// The longest a background command may run in a session with a time limit,
+/// The longest a background command may run in a thread with a time limit,
 /// whatever `timeout` the model asks for: Claude Code's two hours.
 pub const MAX_BACKGROUND_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// Registry of running background processes, scoped to one session.
+/// Registry of running background processes, scoped to one thread.
 ///
 /// Drop kills all remaining processes (SIGTERM).
 pub struct BgRegistry {
     inner: Mutex<HashMap<u32, BgEntry>>,
-    /// The time limit for background commands, in a session nobody
+    /// The time limit for background commands, in a thread nobody
     /// attends ([`Self::set_time_limit`]).
     time_limit: Mutex<Option<Duration>>,
     /// The model's background sub-agents.
@@ -350,7 +350,7 @@ impl BgRegistry {
     /// nothing open: [`Self::any_running`] and [`Self::has_exits`] leave it
     /// out, so `koda exec` and a goal don't wait for it, as Codex's exec
     /// doesn't and `claude -p` waits only for its background tasks. It stops
-    /// when the session ends.
+    /// when the thread ends.
     pub fn adopt(&self, group: u32, command: String, spawner: Option<u32>) -> u32 {
         let entry = BgEntry {
             adopted: true,
@@ -540,9 +540,9 @@ impl BgRegistry {
     }
 
     /// Kill every process still running, and whatever each started; how
-    /// many there were. For a session that is closing, as Codex terminates
+    /// many there were. For a thread that is closing, as Codex terminates
     /// a thread's background terminals when it shuts down: the registry's
-    /// drop does the same, but something still holding the session's agent
+    /// drop does the same, but something still holding the thread's agent
     /// would keep it, and them, going.
     pub fn kill_all(&self) -> usize {
         let mut guard = self
@@ -778,7 +778,7 @@ impl BgRegistry {
         exits.sort_by_key(|exit| exit.pid);
         drop(guard);
         if !exits.is_empty() {
-            // The session no longer waits on them.
+            // The thread no longer waits on them.
             self.agents.changes().notify();
         }
         exits
@@ -880,7 +880,7 @@ impl BgRegistry {
         notices
     }
 
-    /// Whether a monitor notice is due: what an idle session starts a turn
+    /// Whether a monitor notice is due: what an idle thread starts a turn
     /// for, as it does for an exit.
     pub fn has_monitor_notices(&self) -> bool {
         self.poll_monitors();
@@ -892,14 +892,14 @@ impl BgRegistry {
     }
 
     /// Give background commands started from now on a time limit, as Claude
-    /// Code does in a session nobody attends: `limit` unless the command's
+    /// Code does in a thread nobody attends: `limit` unless the command's
     /// own `timeout` asks for another, up to [`MAX_BACKGROUND_LIMIT`].
     /// `None`, the default, lets them run until they exit or are stopped.
     pub fn set_time_limit(&self, limit: Option<Duration>) {
         *self.time_limit.lock().unwrap() = limit;
     }
 
-    /// The time limit for background commands, if the session has one.
+    /// The time limit for background commands, if the thread has one.
     pub fn time_limit(&self) -> Option<Duration> {
         *self.time_limit.lock().unwrap()
     }
@@ -917,17 +917,17 @@ impl BgRegistry {
         self.any_running() || self.agents.running() > 0
     }
 
-    /// Whether the session's background work isn't done with: some is still
+    /// Whether the thread's background work isn't done with: some is still
     /// going, or its end is still to be told to the model, which starts a
-    /// turn. Until then a goal isn't judged, an idle session looks in on
-    /// it, and the session stays open.
+    /// turn. Until then a goal isn't judged, an idle thread looks in on
+    /// it, and the thread stays open.
     pub fn is_awaited(&self) -> bool {
         self.any_working() || self.has_notices()
     }
 
     /// Whether something is due to be told to the model: a command's exit,
     /// a monitor's events, or a background agent's finish. What an idle
-    /// session starts a turn for.
+    /// thread starts a turn for.
     pub fn has_notices(&self) -> bool {
         self.has_exits() || self.has_monitor_notices() || self.agents.has_notices()
     }
@@ -936,7 +936,7 @@ impl BgRegistry {
     /// sub-agent's, nor one a foreground call left running) is still
     /// running, or has exited with its output still arriving: its exit is
     /// told once that has settled (a second at most), and until
-    /// then nothing else says the session has something to wait for.
+    /// then nothing else says the thread has something to wait for.
     pub fn any_running(&self) -> bool {
         self.reap();
         self.inner.lock().unwrap().values().any(|entry| {
@@ -1147,7 +1147,7 @@ impl Default for BgRegistry {
 
 impl Drop for BgRegistry {
     /// Best-effort kill of every still-running tracked process when
-    /// the session ends.
+    /// the thread ends.
     fn drop(&mut self) {
         self.kill_all();
     }
@@ -1255,7 +1255,7 @@ mod tests {
 
     /// A process that left the group can hold the output open after the
     /// group is gone: until the exit can be told, the command still counts
-    /// as running, or an idle session would stop looking in on it and never
+    /// as running, or an idle thread would stop looking in on it and never
     /// start the turn that tells it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_exit_whose_output_is_still_open_counts_as_running_until_told() {
@@ -1333,7 +1333,7 @@ mod tests {
         assert_eq!(
             reg.time_limit(),
             None,
-            "no limit unless the session sets one"
+            "no limit unless the thread sets one"
         );
         let (pid, child) = spawn_script("sleep 30");
         reg.insert(pid, "serve".into(), child, None);

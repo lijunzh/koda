@@ -255,21 +255,21 @@ struct Interrupted {
 }
 
 impl Interrupted {
-    /// The run's session's one message with this method: a sub-agent's
-    /// turn comes in its own session.
+    /// The run's thread's one message with this method: a sub-agent's
+    /// turn comes in its own thread.
     fn one(&self, method: &str) -> &Value {
         let own = self
             .events
             .iter()
             .rev()
             .find(|e| e["method"] == "exec/summary")
-            .and_then(|e| e["params"]["sessionId"].as_str());
+            .and_then(|e| e["params"]["threadId"].as_str());
         let found: Vec<_> = self
             .events
             .iter()
             .filter(|e| e["method"] == method)
             .filter(|e| {
-                e["params"]["sessionId"]
+                e["params"]["threadId"]
                     .as_str()
                     .is_none_or(|s| Some(s) == own)
             })
@@ -466,7 +466,7 @@ fn wait_until_gone(pattern: &str) {
 /// command it waits for, the jobs that command started and those an earlier
 /// one left, and the command in the background. The exit code is the signal's, so
 /// a script doesn't take the run for a finished one. Koda's commands have a
-/// session of their own, so nothing else ends them: they ran on.
+/// thread of their own, so nothing else ends them: they ran on.
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_and_sighup_stop_the_runs_commands() {
     // The sleeps are this test's own, for `pgrep`.

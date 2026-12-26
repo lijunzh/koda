@@ -1,6 +1,6 @@
 # Quickstart
 
-A first session, start to finish. It assumes Koda is [installed](./installation.md). Any
+A first thread, start to finish. It assumes Koda is [installed](./installation.md). Any
 project works; a git repository makes reviewing the change easier.
 
 ## 1. Open Koda in your project
@@ -62,10 +62,10 @@ also read the diff in your own tools.
 
 ## 7. Come back later
 
-Quit with `/exit`, or `Ctrl+C` twice. The [session](./sessions.md) is saved:
+Quit with `/exit`, or `Ctrl+C` twice. The [thread](./threads.md) is saved:
 
 ```bash
-koda resume --last        # the latest session in this project
+koda resume --last        # the latest thread in this project
 koda resume               # pick one from the list
 ```
 

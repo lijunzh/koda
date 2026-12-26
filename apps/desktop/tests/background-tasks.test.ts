@@ -38,23 +38,23 @@ const task = (id: string, startedAt = 0): Task => ({ id, title: id, kind: 'comma
 
 describe('background tasks', () => {
   it("lists blocking sub-agents with the server's list, each finishing when its call does", () => {
-    const s = 'session-blocking';
-    const agent = (id: string, sessionId: string | null): Task => ({
+    const s = 'thread-blocking';
+    const agent = (id: string, threadId: string | null): Task => ({
       id,
       title: `explore: ${id}`,
       kind: 'agent',
       detail: id,
       agentName: 'explore',
       startedAt: 1000,
-      sessionId,
+      threadId,
       blocking: true,
     });
     update(s, [task('cmd', 500)], new Map(), 1000);
     updateBlocking(s, [agent('call-1', null)], 2000);
     expect(tasksOf(s).running.map((t) => t.id)).toEqual(['call-1', 'cmd']);
-    // Its session, once its turn there has started; the same list otherwise.
+    // Its thread, once its turn there has started; the same list otherwise.
     updateBlocking(s, [agent('call-1', 'child')], 3000);
-    expect(tasksOf(s).running[0].sessionId).toBe('child');
+    expect(tasksOf(s).running[0].threadId).toBe('child');
     const before = tasksOf(s);
     updateBlocking(s, [agent('call-1', 'child')], 3500);
     expect(tasksOf(s)).toBe(before);
@@ -66,12 +66,12 @@ describe('background tasks', () => {
     expect(tasksOf(s).finished.map((t) => [t.id, endLabel(t)])).toEqual([['call-1', '10s']]);
   });
 
-  it("names a background agent's session and the mode its next call runs in", () => {
+  it("names a background agent's thread and the mode its next call runs in", () => {
     const [agent] = runningTasks({
       data: [],
-      agents: [{ agentId: 'a1', agentName: 'task', prompt: 'Do it', startedAt: 5, sessionId: 'child', mode: 'plan' }],
+      agents: [{ agentId: 'a1', agentName: 'task', prompt: 'Do it', startedAt: 5, threadId: 'child', mode: 'plan' }],
     });
-    expect(agent).toMatchObject({ kind: 'agent', sessionId: 'child', mode: 'plan' });
+    expect(agent).toMatchObject({ kind: 'agent', threadId: 'child', mode: 'plan' });
     expect(modeLabel(agent.mode!)).toBe('Plan');
     expect(modeLabel('auto')).toBe('Auto');
   });
@@ -83,12 +83,12 @@ describe('background tasks', () => {
     expect(unnamed.title).toBe('cargo fmt');
   });
 
-  it('opens the row of a task picked in the Activity panel, in its session alone', () => {
+  it('opens the row of a task picked in the Activity panel, in its thread alone', () => {
     const picked = task('7', 5);
-    showTask('session-picked', picked);
-    showTask('session-picked', null);
-    expect([...openRowsOf('session-picked')]).toEqual([rowKey(picked)]);
-    expect([...openRowsOf('session-other')]).toEqual([]);
+    showTask('thread-picked', picked);
+    showTask('thread-picked', null);
+    expect([...openRowsOf('thread-picked')]).toEqual([rowKey(picked)]);
+    expect([...openRowsOf('thread-other')]).toEqual([]);
   });
 
   it('keeps a task apart from a later one with the same process id', () => {
@@ -110,12 +110,12 @@ describe('background tasks', () => {
   });
 
   it('takes no ending of an earlier task for a later one with its process id', () => {
-    const s = 'session-reused';
+    const s = 'thread-reused';
     const command = (startedAt: number) => ({ processId: '7', command: 'x', cwd: '/p', osPid: 7, startedAt });
     const changed = (data: object[]) => ({
       jsonrpc: '2.0' as const,
-      method: 'session/backgroundTerminals/changed',
-      params: { sessionId: s, data, waiting: false },
+      method: 'thread/backgroundTerminals/changed',
+      params: { threadId: s, data, waiting: false },
     });
     applyMessages(s, [changed([command(5)])], 10);
     stopTask(s, tasksOf(s).running[0]);
@@ -128,7 +128,7 @@ describe('background tasks', () => {
   });
 
   it('keeps an agent that goes on with a new prompt as one running task', () => {
-    const s = 'session-resumed';
+    const s = 'thread-resumed';
     const agent = (startedAt: number): Task => ({ ...task('a1', startedAt), kind: 'agent' });
     update(s, [agent(5)], new Map(), 10);
     update(s, [agent(900)], new Map(), 1000);
@@ -147,7 +147,7 @@ describe('background tasks', () => {
   });
 
   it('moves what left the list to Finished, with how it ended', () => {
-    const s = 'session-a';
+    const s = 'thread-a';
     update(s, [task('a', 1000), task('b', 2000), task('c', 3000)], new Map(), 4000);
     expect(tasksOf(s).running.map((t) => t.id)).toEqual(['a', 'b', 'c']);
     const endings = new Map<string, FinishedTask['ending']>([
@@ -162,7 +162,7 @@ describe('background tasks', () => {
     // Gone without an exit the server reported: it ran its time.
     update(s, [], endings, 21_000);
     expect(tasksOf(s).finished.map((t) => [t.id, endLabel(t)])[0]).toEqual(['a', '20s']);
-    // Another session's trash leaves these; this one's clears them.
+    // Another thread's trash leaves these; this one's clears them.
     clearFinished('other');
     expect(tasksOf(s).finished).toHaveLength(3);
     clearFinished(s);
@@ -180,24 +180,24 @@ describe('background tasks', () => {
   });
 
   it("follows the server's notifications, asking nothing", () => {
-    const s = 'session-notified';
+    const s = 'thread-notified';
     calls.length = 0;
     const changed = (agents: object[], data: object[] = []) => ({
       jsonrpc: '2.0' as const,
-      method: 'session/backgroundTerminals/changed',
-      params: { sessionId: s, data, waiting: agents.length > 0, agents },
+      method: 'thread/backgroundTerminals/changed',
+      params: { threadId: s, data, waiting: agents.length > 0, agents },
     });
     const agent = (id: string) => ({ agentId: id, agentName: 'task', prompt: id, startedAt: 1000, mode: 'auto' });
     const command = { processId: '7', command: 'npm test', cwd: '/p', osPid: 7, startedAt: 1000 };
     applyMessages(s, [changed([agent('a-ok'), agent('a-bad'), agent('a-stop')], [command])], 2000);
     expect(tasksOf(s).running.map((t) => t.id)).toEqual(['7', 'a-ok', 'a-bad', 'a-stop']);
-    // Another session's say nothing of this one's.
-    applyMessages(s, [{ ...changed([]), params: { sessionId: 'other', data: [], waiting: false } }], 3000);
+    // Another thread's say nothing of this one's.
+    applyMessages(s, [{ ...changed([]), params: { threadId: 'other', data: [], waiting: false } }], 3000);
     expect(tasksOf(s).running).toHaveLength(4);
     const ended = (agentId: string, status: string) => ({
       jsonrpc: '2.0' as const,
-      method: 'session/backgroundTerminals/agentEnded',
-      params: { sessionId: s, agentId, agentName: 'task', status },
+      method: 'thread/backgroundTerminals/agentEnded',
+      params: { threadId: s, agentId, agentName: 'task', status },
     });
     applyMessages(
       s,
@@ -205,7 +205,7 @@ describe('background tasks', () => {
         ended('a-ok', 'completed'),
         ended('a-bad', 'failed'),
         ended('a-stop', 'stopped'),
-        { jsonrpc: '2.0', method: 'session/backgroundTerminals/exited', params: { sessionId: s, turnId: 't', data: [{ processId: '7', command: 'npm test', exitCode: 1 }] } },
+        { jsonrpc: '2.0', method: 'thread/backgroundTerminals/exited', params: { threadId: s, turnId: 't', data: [{ processId: '7', command: 'npm test', exitCode: 1 }] } },
         changed([]),
       ],
       11_000,
@@ -223,16 +223,16 @@ describe('background tasks', () => {
   it("takes a command's exit that comes after the list dropped it", () => {
     // The exit is sent with the turn that tells the model, which can trail
     // the server's look at its list.
-    const s = 'session-late-exit';
+    const s = 'thread-late-exit';
     const changed = (data: object[]) => ({
       jsonrpc: '2.0' as const,
-      method: 'session/backgroundTerminals/changed',
-      params: { sessionId: s, data, waiting: false, agents: [] },
+      method: 'thread/backgroundTerminals/changed',
+      params: { threadId: s, data, waiting: false, agents: [] },
     });
     const exited = (processId: string, exitCode?: number) => ({
       jsonrpc: '2.0' as const,
-      method: 'session/backgroundTerminals/exited',
-      params: { sessionId: s, turnId: 't', data: [{ processId, command: processId, ...(exitCode === undefined ? {} : { exitCode }) }] },
+      method: 'thread/backgroundTerminals/exited',
+      params: { threadId: s, turnId: 't', data: [{ processId, command: processId, ...(exitCode === undefined ? {} : { exitCode }) }] },
     });
     const command = (processId: string) => ({ processId, command: processId, cwd: '/p', osPid: 1, startedAt: 1000 });
     applyMessages(s, [changed([command('fails'), command('signal'), command('passes'), command('stopped')])], 1000);

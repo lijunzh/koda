@@ -1,9 +1,9 @@
-// The open session's controls: settings, the context meter and the plan.
+// The open thread's controls: settings, the context meter and the plan.
 import { describe, expect, it } from 'vitest';
 import { refusal } from '../src/main/relay';
 import { contextLeft, controlsFor, withControls } from '../src/renderer/controls';
 
-const note = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { sessionId: 's1', ...params } });
+const note = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { threadId: 's1', ...params } });
 
 describe('controls', () => {
   it('reads the context meter as the TUI and Codex do, leaving out the baseline', () => {
@@ -17,8 +17,8 @@ describe('controls', () => {
     let state = controlsFor('s1', null);
     const settings = { model: 'm', modelProvider: 'p', baseUrl: 'u', contextWindow: 100_000, mode: 'plan' };
     state = withControls(state, [
-      note('session/settings/updated', { sessionSettings: settings }),
-      note('session/tokenUsage/updated', {
+      note('thread/settings/updated', { threadSettings: settings }),
+      note('thread/tokenUsage/updated', {
         turnId: 't',
         tokenUsage: { last: { totalTokens: 56_000 }, total: {}, modelContextWindow: 100_000 },
       }),
@@ -29,30 +29,30 @@ describe('controls', () => {
     expect(state.plan.map((s) => s.step)).toEqual(['Read', 'Fix']);
     state = withControls(state, [note('turn/completed', { turn: {} })]);
     expect(state.plan).toEqual([]);
-    const other = { jsonrpc: '2.0' as const, method: 'turn/plan/updated', params: { sessionId: 'x', plan: [] } };
+    const other = { jsonrpc: '2.0' as const, method: 'turn/plan/updated', params: { threadId: 'x', plan: [] } };
     expect(withControls(state, [other])).toBe(state);
   });
 
   it('follows the goal as it is set, changed and cleared', () => {
     let state = controlsFor('s1', null);
-    const goal = { sessionId: 's1', objective: 'Ship it', status: 'active', tokensUsed: 10, timeUsedSeconds: 3, createdAt: 1, updatedAt: 2 };
-    state = withControls(state, [note('session/goal/updated', { goal })]);
+    const goal = { threadId: 's1', objective: 'Ship it', status: 'active', tokensUsed: 10, timeUsedSeconds: 3, createdAt: 1, updatedAt: 2 };
+    state = withControls(state, [note('thread/goal/updated', { goal })]);
     expect(state.goal).toEqual(goal);
-    state = withControls(state, [note('session/goal/cleared', {})]);
+    state = withControls(state, [note('thread/goal/cleared', {})]);
     expect(state.goal).toBeNull();
   });
 
-  it('forks a session by its id alone: the copy keeps its folder and settings', () => {
-    expect(refusal('session/fork', { sessionId: 's' })).toBeNull();
-    expect(refusal('session/fork', { sessionId: 's', cwd: '/' })).toMatch(/cwd/);
-    expect(refusal('session/fork', { sessionId: 's', config: {} })).toMatch(/config/);
+  it('forks a thread by its id alone: the copy keeps its folder and settings', () => {
+    expect(refusal('thread/fork', { threadId: 's' })).toBeNull();
+    expect(refusal('thread/fork', { threadId: 's', cwd: '/' })).toMatch(/cwd/);
+    expect(refusal('thread/fork', { threadId: 's', config: {} })).toMatch(/config/);
   });
 
   it("lets the page change model and effort, and lower the mode, but not raise it", () => {
-    expect(refusal('session/settings/update', { sessionId: 's', model: 'claude-opus', effort: 'high' })).toBeNull();
-    expect(refusal('session/settings/update', { sessionId: 's', mode: 'plan' })).toBeNull();
-    expect(refusal('session/settings/update', { sessionId: 's', mode: 'auto' })).toMatch(/Auto is confirmed/);
-    expect(refusal('session/settings/update', { sessionId: 's', baseUrl: 'https://x' })).toMatch(/baseUrl/);
-    expect(refusal('session/settings/update', {})).toMatch(/sessionId/);
+    expect(refusal('thread/settings/update', { threadId: 's', model: 'claude-opus', effort: 'high' })).toBeNull();
+    expect(refusal('thread/settings/update', { threadId: 's', mode: 'plan' })).toBeNull();
+    expect(refusal('thread/settings/update', { threadId: 's', mode: 'auto' })).toMatch(/Auto is confirmed/);
+    expect(refusal('thread/settings/update', { threadId: 's', baseUrl: 'https://x' })).toMatch(/baseUrl/);
+    expect(refusal('thread/settings/update', {})).toMatch(/threadId/);
   });
 });

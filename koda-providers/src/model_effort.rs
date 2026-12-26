@@ -224,7 +224,7 @@ pub fn takes_tool_search(model: &str) -> bool {
     }
 }
 
-/// The level to send to `model`, given the one chosen for the session, if
+/// The level to send to `model`, given the one chosen for the thread, if
 /// any. `None` sends nothing: for a model that isn't in the table when no
 /// level was chosen, and for one with no levels ([`levels`]).
 ///

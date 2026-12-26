@@ -23,8 +23,8 @@
 //! `src/request_processors/search.rs`; the tests from
 //! `codex-rs/file-search/src/lib_tests.rs`.
 //!
-//! Changed: Codex runs its one-shot search on the streaming session it
-//! built for `fuzzyFileSearch/sessionStart`, feeding a `Nucleo` worker and
+//! Changed: Codex runs its one-shot search on the streaming thread it
+//! built for `fuzzyFileSearch/threadStart`, feeding a `Nucleo` worker and
 //! ranking its snapshots in time slices. Koda has no streaming variant, so
 //! each walker thread scores the paths it finds with its own `nucleo`
 //! matcher and the ranking runs once the walk is done, in the order a
@@ -56,7 +56,7 @@ use koda_protocol::search::{
 use nucleo::pattern::{Atom, AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo::{Config, Matcher, Utf32Str};
 
-use crate::session::{internal, invalid};
+use crate::thread::{internal, invalid};
 
 /// The most matches an answer holds.
 const MATCH_LIMIT: usize = 50;

@@ -119,10 +119,10 @@ impl TuiContext {
         }
     }
 
-    /// `/model`: the session's provider's models, from `model/list`, as
+    /// `/model`: the thread's provider's models, from `model/list`, as
     /// Codex's `/model` lists its thread's provider's. Another provider's
-    /// model is a new session (`/provider`). Enter makes the pick the
-    /// default too; `s` changes only this session, as in Codex.
+    /// model is a new thread (`/provider`). Enter makes the pick the
+    /// default too; `s` changes only this thread, as in Codex.
     pub(crate) async fn open_model_picker(&mut self) {
         let provider = self.settings.model_provider.clone();
         let models = self
@@ -141,7 +141,7 @@ impl TuiContext {
             items,
             "Select a model (/provider for another provider)",
         )
-        .with_select_hint("enter default \u{00b7} s session");
+        .with_select_hint("enter default \u{00b7} s thread");
         if let Some(idx) = in_use(&dd.filtered, self.settings.alias.as_deref()) {
             dd.selected = idx;
             let max_vis = crate::widgets::dropdown::MAX_VISIBLE;
@@ -191,7 +191,7 @@ impl TuiContext {
     fn open_feedback_consent(&mut self, classification: &'static str) {
         let dd = crate::widgets::dropdown::DropdownState::new(
             crate::widgets::feedback_menu::consent(),
-            "Include logs and session history? They may hold prompts, commands and tool output",
+            "Include logs and thread history? They may hold prompts, commands and tool output",
         );
         self.menu = MenuContent::Feedback {
             dropdown: dd,
@@ -272,7 +272,7 @@ impl TuiContext {
             .request::<methods::FeedbackSave>(FeedbackSaveParams {
                 classification: classification.to_string(),
                 reason: (!note.is_empty()).then(|| note.to_string()),
-                session_id: Some(self.session.id.clone()),
+                thread_id: Some(self.thread.id.clone()),
                 include_logs,
                 save_path: path.display().to_string(),
             })
@@ -342,8 +342,8 @@ impl TuiContext {
         }
     }
 
-    /// Where to reach `provider`: the address the session runs with when
-    /// it's the session's provider (`--base-url`, or one saved earlier),
+    /// Where to reach `provider`: the address the thread runs with when
+    /// it's the thread's provider (`--base-url`, or one saved earlier),
     /// else the one the config gives it, else the provider's default.
     /// Always taking the default listed and switched to the default port's
     /// server, not the one the user pointed Koda at, and removed the saved
@@ -381,59 +381,56 @@ impl TuiContext {
         self.menu = MenuContent::ProviderModels(dd, provider);
     }
 
-    /// A picker row for `session`; `snippet` when it was found by what was
+    /// A picker row for `thread`; `snippet` when it was found by what was
     /// said in it.
-    fn session_item(
+    fn thread_item(
         &self,
-        session: &koda_client::protocol::session::Session,
+        thread: &koda_client::protocol::thread::Thread,
         snippet: Option<String>,
-    ) -> crate::widgets::session_menu::SessionItem {
-        crate::widgets::session_menu::SessionItem {
-            id: session.id.clone(),
-            short_id: session.id.chars().take(8).collect(),
-            updated: crate::util::unix_minutes(session.updated_at),
-            is_current: session.id == self.session.id,
-            title: session.name.clone(),
-            preview: session.preview.clone(),
+    ) -> crate::widgets::thread_menu::ThreadItem {
+        crate::widgets::thread_menu::ThreadItem {
+            id: thread.id.clone(),
+            short_id: thread.id.chars().take(8).collect(),
+            updated: crate::util::unix_minutes(thread.updated_at),
+            is_current: thread.id == self.thread.id,
+            title: thread.name.clone(),
+            preview: thread.preview.clone(),
             snippet,
         }
     }
 
-    /// The `/resume` picker: the project's latest sessions. Typing in it
-    /// searches, as in Claude Code's picker: those sessions by name, id or
-    /// date at once, and every session of the project by what was said in
+    /// The `/resume` picker: the project's latest threads. Typing in it
+    /// searches, as in Claude Code's picker: those threads by name, id or
+    /// date at once, and every thread of the project by what was said in
     /// it, which the host answers a moment later
-    /// ([`Self::show_found_sessions`]).
-    pub(crate) async fn open_session_picker(&mut self) {
+    /// ([`Self::show_found_threads`]).
+    pub(crate) async fn open_thread_picker(&mut self) {
         // Back from the archived list, the mode that one had; else the
         // launch flags'.
         let open_in = self
             .mode_on_pick
             .take()
             .or(match &self.menu {
-                MenuContent::Session(picker) => picker.open_in,
+                MenuContent::Thread(picker) => picker.open_in,
                 _ => None,
             })
             .or(self.launch_mode);
-        match crate::tui_commands::list_sessions(&self.client, 10).await {
-            Ok(sessions) if !sessions.is_empty() => {
-                let items = sessions
-                    .iter()
-                    .map(|s| self.session_item(s, None))
-                    .collect();
+        match crate::tui_commands::list_threads(&self.client, 10).await {
+            Ok(threads) if !threads.is_empty() => {
+                let items = threads.iter().map(|s| self.thread_item(s, None)).collect();
                 let title = if self.fork_on_pick {
-                    "Fork which session?"
+                    "Fork which thread?"
                 } else {
-                    "Sessions"
+                    "Threads"
                 };
-                self.session_search.clear();
-                self.menu = MenuContent::Session(crate::widgets::session_menu::SessionPicker::new(
+                self.thread_search.clear();
+                self.menu = MenuContent::Thread(crate::widgets::thread_menu::ThreadPicker::new(
                     items, title, open_in,
                 ));
             }
             Ok(_) => {
                 self.scroll_buffer.push(Line::styled(
-                    "  No other sessions found.",
+                    "  No other threads found.",
                     Style::default().fg(Color::DarkGray),
                 ));
             }
@@ -446,40 +443,37 @@ impl TuiContext {
         }
     }
 
-    /// Tab in the `/resume` picker: the archived sessions, or back to those
+    /// Tab in the `/resume` picker: the archived threads, or back to those
     /// in use.
-    async fn switch_session_list(&mut self) {
-        let MenuContent::Session(picker) = &self.menu else {
+    async fn switch_thread_list(&mut self) {
+        let MenuContent::Thread(picker) = &self.menu else {
             return;
         };
         if picker.is_archived() {
-            self.open_session_picker().await;
+            self.open_thread_picker().await;
             return;
         }
         let open_in = picker.open_in;
-        match crate::tui_commands::list_project_sessions(&self.client, 50, true).await {
-            Ok(sessions) => {
-                let items = sessions
-                    .iter()
-                    .map(|s| self.session_item(s, None))
-                    .collect();
-                self.session_search.clear();
-                self.menu = MenuContent::Session(
-                    crate::widgets::session_menu::SessionPicker::archived(items, open_in),
+        match crate::tui_commands::list_project_threads(&self.client, 50, true).await {
+            Ok(threads) => {
+                let items = threads.iter().map(|s| self.thread_item(s, None)).collect();
+                self.thread_search.clear();
+                self.menu = MenuContent::Thread(
+                    crate::widgets::thread_menu::ThreadPicker::archived(items, open_in),
                 );
             }
             Err(e) => crate::tui_output::err_msg(
                 &mut self.scroll_buffer,
-                format!("Couldn't list the archived sessions: {e}"),
+                format!("Couldn't list the archived threads: {e}"),
             ),
         }
     }
 
-    /// Ctrl+A in the `/resume` picker: archive the session selected, as
+    /// Ctrl+A in the `/resume` picker: archive the thread selected, as
     /// Codex's picker does; the one the TUI is in takes `/archive`.
-    async fn archive_picked_session(&mut self) {
-        use koda_client::protocol::session::SessionArchiveParams;
-        let MenuContent::Session(picker) = &self.menu else {
+    async fn archive_picked_thread(&mut self) {
+        use koda_client::protocol::thread::ThreadArchiveParams;
+        let MenuContent::Thread(picker) = &self.menu else {
             return;
         };
         if picker.is_archived() {
@@ -491,40 +485,40 @@ impl TuiContext {
         if item.is_current {
             crate::tui_output::dim_msg(
                 &mut self.scroll_buffer,
-                "Use /archive to archive the current session and quit.".into(),
+                "Use /archive to archive the current thread and quit.".into(),
             );
             return;
         }
         let (id, short) = (item.id.clone(), item.short_id.clone());
         let archived = self
             .client
-            .request::<koda_client::protocol::methods::SessionArchive>(SessionArchiveParams {
-                session_id: id.clone(),
+            .request::<koda_client::protocol::methods::ThreadArchive>(ThreadArchiveParams {
+                thread_id: id.clone(),
                 discard_worktree_changes: None,
             })
             .await;
         match archived {
             Ok(_) => {
-                if let MenuContent::Session(picker) = &mut self.menu {
+                if let MenuContent::Thread(picker) = &mut self.menu {
                     picker.remove(&id);
                 }
                 crate::tui_output::ok_msg(
                     &mut self.scroll_buffer,
-                    format!("Archived session {short}"),
+                    format!("Archived thread {short}"),
                 );
             }
             Err(e) => crate::tui_output::err_msg(
                 &mut self.scroll_buffer,
-                format!("Failed to archive session: {e}"),
+                format!("Failed to archive thread: {e}"),
             ),
         }
     }
 
     /// A key typed in the `/resume` picker changes what it searches for:
-    /// its own sessions are narrowed now, and the host is asked which
-    /// sessions mention the text. Whether the key was the search's.
-    fn type_in_session_picker(&mut self, key: crossterm::event::KeyEvent) -> bool {
-        let MenuContent::Session(picker) = &mut self.menu else {
+    /// its own threads are narrowed now, and the host is asked which
+    /// threads mention the text. Whether the key was the search's.
+    fn type_in_thread_picker(&mut self, key: crossterm::event::KeyEvent) -> bool {
+        let MenuContent::Thread(picker) = &mut self.menu else {
             return false;
         };
         let mut query = picker.query().to_string();
@@ -540,30 +534,30 @@ impl TuiContext {
             _ => return false,
         }
         match picker.set_query(query) {
-            Some(term) => self.session_search.ask(&term),
-            None => self.session_search.clear(),
+            Some(term) => self.thread_search.ask(&term),
+            None => self.thread_search.clear(),
         }
         true
     }
 
-    /// The host's answer to the picker's search for `term`: the sessions
+    /// The host's answer to the picker's search for `term`: the threads
     /// that mention it go under the ones matched by name, each with the
     /// words around the match. Dropped when the picker has closed or holds
     /// another query by now.
-    pub(crate) fn show_found_sessions(&mut self, term: &str, found: crate::session_search::Found) {
-        if !matches!(self.menu, MenuContent::Session(_)) {
+    pub(crate) fn show_found_threads(&mut self, term: &str, found: crate::thread_search::Found) {
+        if !matches!(self.menu, MenuContent::Thread(_)) {
             return;
         }
-        let found = found.map(|sessions| {
-            sessions
+        let found = found.map(|threads| {
+            threads
                 .iter()
                 .map(|result| {
-                    let snippet = crate::widgets::session_menu::row_snippet(&result.snippet, term);
-                    self.session_item(&result.session, Some(snippet))
+                    let snippet = crate::widgets::thread_menu::row_snippet(&result.snippet, term);
+                    self.thread_item(&result.thread, Some(snippet))
                 })
                 .collect()
         });
-        if let MenuContent::Session(picker) = &mut self.menu {
+        if let MenuContent::Thread(picker) = &mut self.menu {
             picker.answered(term, found);
         }
     }
@@ -678,15 +672,15 @@ impl TuiContext {
             || key.code == KeyCode::Tab
             || (key.code == KeyCode::Char('j') && key.modifiers.contains(KeyModifiers::CONTROL));
 
-        // The `/resume` picker: Tab shows the archived sessions or those in
+        // The `/resume` picker: Tab shows the archived threads or those in
         // use, and Ctrl+A archives the one selected, as in Codex's picker.
-        if matches!(self.menu, MenuContent::Session(_)) && !self.fork_on_pick {
+        if matches!(self.menu, MenuContent::Thread(_)) && !self.fork_on_pick {
             if key.code == KeyCode::Tab && key.modifiers.is_empty() {
-                self.switch_session_list().await;
+                self.switch_thread_list().await;
                 return Some(true);
             }
             if key.code == KeyCode::Char('a') && key.modifiers == KeyModifiers::CONTROL {
-                self.archive_picked_session().await;
+                self.archive_picked_thread().await;
                 return Some(true);
             }
         }
@@ -733,7 +727,7 @@ impl TuiContext {
             return Some(true);
         }
 
-        // `s` in `/model`: this session only, as Codex's `s`. The picker
+        // `s` in `/model`: this thread only, as Codex's `s`. The picker
         // doesn't filter, so a typed `s` has nothing else to do there.
         if matches!(self.menu, MenuContent::Model(_))
             && key.code == KeyCode::Char('s')
@@ -744,12 +738,12 @@ impl TuiContext {
             {
                 let choice = item.label.clone();
                 self.menu = MenuContent::None;
-                self.change_model(&choice, ModelScope::Session).await;
+                self.change_model(&choice, ModelScope::Thread).await;
             }
             return Some(true);
         }
 
-        if self.type_in_session_picker(key) {
+        if self.type_in_thread_picker(key) {
             return Some(true);
         }
 
@@ -796,7 +790,7 @@ impl TuiContext {
             MenuContent::PlanImplement(dd) => nav!(dd),
             MenuContent::ArchiveConfirm(dd) => nav!(dd),
             MenuContent::Rewind(dd) => nav!(dd),
-            MenuContent::Session(picker) => nav!(picker.dropdown),
+            MenuContent::Thread(picker) => nav!(picker.dropdown),
             MenuContent::File { dropdown: dd, .. } => nav!(dd),
             MenuContent::Approval { .. }
             | MenuContent::Question(_)
@@ -880,7 +874,7 @@ impl TuiContext {
                 }
                 return;
             }
-            MenuContent::Session(picker) if self.fork_on_pick => {
+            MenuContent::Thread(picker) if self.fork_on_pick => {
                 let picked = picker.dropdown.selected_item().map(|item| item.id.clone());
                 let mode = picker.open_in;
                 self.menu = MenuContent::None;
@@ -893,8 +887,8 @@ impl TuiContext {
                 }
                 return;
             }
-            MenuContent::Session(_) => {
-                self.select_session_item().await;
+            MenuContent::Thread(_) => {
+                self.select_thread_item().await;
             }
             MenuContent::ProviderModels(dd, provider) => {
                 if let Some(item) = dd.selected_item() {
@@ -983,29 +977,29 @@ impl TuiContext {
         }
     }
 
-    /// Enter in the `/resume` picker: restore an archived session if need be, then switch to it.
-    async fn select_session_item(&mut self) {
-        let MenuContent::Session(picker) = &self.menu else {
+    /// Enter in the `/resume` picker: restore an archived thread if need be, then switch to it.
+    async fn select_thread_item(&mut self) {
+        let MenuContent::Thread(picker) = &self.menu else {
             return;
         };
         let archived = picker.is_archived();
         if let Some(item) = picker.dropdown.selected_item() {
-            // An archived session comes back first, as Enter on one
+            // An archived thread comes back first, as Enter on one
             // in Codex's picker restores it and opens it.
             if archived {
-                use koda_client::protocol::session::SessionUnarchiveParams;
+                use koda_client::protocol::thread::ThreadUnarchiveParams;
                 let restored = self
                     .client
-                    .request::<koda_client::protocol::methods::SessionUnarchive>(
-                        SessionUnarchiveParams {
-                            session_id: item.id.clone(),
+                    .request::<koda_client::protocol::methods::ThreadUnarchive>(
+                        ThreadUnarchiveParams {
+                            thread_id: item.id.clone(),
                         },
                     )
                     .await;
                 if let Err(e) = restored {
                     crate::tui_output::err_msg(
                         &mut self.scroll_buffer,
-                        format!("Failed to restore archived session: {e}"),
+                        format!("Failed to restore archived thread: {e}"),
                     );
                     self.mode_on_pick = self.kept_for_next_pick(picker.open_in);
                     self.menu = MenuContent::None;
@@ -1013,19 +1007,19 @@ impl TuiContext {
                 }
             }
             if item.is_current {
-                self.reopen_archived = self.host_session.is_empty();
+                self.reopen_archived = self.host_thread.is_empty();
                 self.scroll_buffer.push(Line::styled(
-                    "  Already in this session.",
+                    "  Already in this thread.",
                     Style::default().fg(Color::DarkGray),
                 ));
             } else {
                 let target_id = item.id.clone();
                 let short = item.short_id.clone();
-                self.session.id = target_id.clone();
+                self.thread.id = target_id.clone();
                 self.resume_in = picker.open_in;
                 self.scroll_buffer.push(Line::from(vec![
                     Span::styled("  \u{2714} ", Style::default().fg(Color::Green)),
-                    Span::raw("Resumed session "),
+                    Span::raw("Resumed thread "),
                     Span::styled(short, Style::default().fg(Color::Cyan)),
                 ]));
                 super::show_earlier_turns(
@@ -1207,7 +1201,7 @@ mod tests {
         model_items,
     };
 
-    /// A session on an alias that has moved to a newer model starts the
+    /// A thread on an alias that has moved to a newer model starts the
     /// picker on that alias, not on the first model listed.
     #[test]
     fn the_model_picker_starts_on_the_line_in_use() {

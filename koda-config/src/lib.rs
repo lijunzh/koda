@@ -26,7 +26,7 @@
 //!   `version_for_toml`: reformatting or a comment doesn't change one.
 //!
 //! This crate knows nothing of the rest of Koda: the host maps
-//! [`ConfigToml`] to the client protocol and to what sessions run with.
+//! [`ConfigToml`] to the client protocol and to what threads run with.
 //!
 //! **Versioning:** published so that `cargo install koda-cli` builds. It
 //! follows koda-cli's version, and its Rust API makes no semver promise of
@@ -111,14 +111,14 @@ pub const FILE_NAME: &str = "config.toml";
 /// The settings the file holds, in Codex's key names.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigToml {
-    /// The model a new session starts with: an alias such as
+    /// The model a new thread starts with: an alias such as
     /// `claude-opus`, which follows its line, or a model id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The provider a new session starts with, such as `anthropic`.
+    /// The provider a new thread starts with, such as `anthropic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The reasoning effort a new session asks for, as `--reasoning-effort`
+    /// The reasoning effort a new thread asks for, as `--reasoning-effort`
     /// gives it (Claude: `low` to `max`; other servers take it as sent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_reasoning_effort: Option<String>,
@@ -137,7 +137,7 @@ pub struct ConfigToml {
     /// effort instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_thinking_budget: Option<u32>,
-    /// The agent new sessions run, as `--agent` gives it: a built-in, or a
+    /// The agent new threads run, as `--agent` gives it: a built-in, or a
     /// JSON file in the project's `.koda/agents/` or Koda's `agents/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -175,12 +175,12 @@ pub struct ConfigToml {
     /// Suggest the user's next prompt after each of their turns, as Claude
     /// Code's prompt suggestions: one short request on the turn's
     /// conversation, which the desktop app shows as gray text in the empty
-    /// prompt box. On when unset. Read as a session starts or resumes.
+    /// prompt box. On when unset. Read as a thread starts or resumes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions: Option<bool>,
     /// Who answers when a command asks to leave the sandbox, or could lose
     /// work: a second model (`auto_review`, when unset) or you (`user`).
-    /// Codex's key and values. Only a session on a Claude model has the
+    /// Codex's key and values. Only a thread on a Claude model has the
     /// second model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approvals_reviewer: Option<ApprovalsReviewer>,
@@ -199,19 +199,19 @@ pub struct ConfigToml {
     /// without one, as Codex's `max_goal_token_budget`. Unset: no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_goal_token_budget: Option<u64>,
-    /// Minutes a background command may run in a session nobody attends
+    /// Minutes a background command may run in a thread nobody attends
     /// (`koda exec`), as Claude Code's time limit for background commands
     /// in `claude -p`: the model's `timeout` asks for another, up to two
     /// hours. `0` turns the limit off. 10 when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_time_limit_minutes: Option<u64>,
     /// The model `/review` runs on, as Codex's `review_model`: an id or an
-    /// alias, on the session's provider. The session's own model when unset.
+    /// alias, on the thread's provider. The thread's own model when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_model: Option<String>,
     /// Instructions added to the end of the system prompt, as Codex's
-    /// `developer_instructions` adds a developer message. For a session's
-    /// own rules, set per session with `session/start`'s `config` (a side
+    /// `developer_instructions` adds a developer message. For a thread's
+    /// own rules, set per thread with `thread/start`'s `config` (a side
     /// conversation's are).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub developer_instructions: Option<String>,
@@ -227,15 +227,15 @@ pub struct ConfigToml {
         deserialize_with = "turn_token_budget"
     )]
     pub turn_token_budget: Option<u64>,
-    /// `WebSearch` calls a session may make, shared by every agent in it,
+    /// `WebSearch` calls a thread may make, shared by every agent in it,
     /// as Claude Code's `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION`: past
     /// it the tool answers without searching and tells the model to go on
     /// with what it has. 200 when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_web_searches_per_session: Option<u32>,
-    /// `WebSearch` calls the session's budget gets back per hour, as
+    pub max_web_searches_per_thread: Option<u32>,
+    /// `WebSearch` calls the thread's budget gets back per hour, as
     /// Claude Code's `CLAUDE_CODE_WEB_SEARCH_REFILLS_PER_HOUR`. 100 when
-    /// unset in a session a person attends; 0 (no refill) in one nobody
+    /// unset in a thread a person attends; 0 (no refill) in one nobody
     /// does (`koda exec`), as in `claude -p`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_search_refills_per_hour: Option<u32>,
@@ -245,15 +245,15 @@ pub struct ConfigToml {
     /// unset. `koda serve --stdio` and the TUI answer their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_wait_timeout_secs: Option<u64>,
-    /// How long a session on the shared server (`koda serve`) stays open
+    /// How long a thread on the shared server (`koda serve`) stays open
     /// with no client and nothing running (no turn, no request waiting, no
     /// background agent or command), as Codex's `thread_unload_delay_secs`:
     /// closing it stops its goal. 60 when unset, as in Codex; an always-on
     /// machine whose goal runs unwatched sets it far higher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_unload_delay_secs: Option<u64>,
+    pub thread_unload_delay_secs: Option<u64>,
     /// How long the shared server (`koda serve`), making way for a newer
-    /// Koda with `afterTurns`, waits for its sessions' background agents
+    /// Koda with `afterTurns`, waits for its threads' background agents
     /// and commands, as Codex's daemon's `shutdownGraceSeconds`: 60 when
     /// unset, 0 to 300, and `koda serve` doesn't start with another value.
     /// Running turns are waited for as long as they take whatever it says;
@@ -265,7 +265,7 @@ pub struct ConfigToml {
     /// same on each model as `input_modalities`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_input_modalities: Option<Vec<InputModality>>,
-    /// The mode a new session starts in, as `--mode` gives it.
+    /// The mode a new thread starts in, as `--mode` gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<TrustMode>,
     /// The local provider `--oss` uses, as Codex's `oss_provider`:
@@ -286,7 +286,7 @@ pub struct ConfigToml {
     /// Settings per provider, by provider id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_providers: BTreeMap<String, ModelProviderToml>,
-    /// The MCP servers every new session starts, by name.
+    /// The MCP servers every new thread starts, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp_servers: BTreeMap<String, McpServerToml>,
     /// The TUI's own settings, read by the TUI from its machine's file.
@@ -302,21 +302,21 @@ pub struct ConfigToml {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_dir: Option<String>,
     /// The user's notes vault: a folder of notes (an Obsidian vault, say)
-    /// that sessions in any project are told about, to search before asking
+    /// that threads in any project are told about, to search before asking
     /// about something the user may have written down. An absolute path, or
     /// one starting with `~/` for the home folder ([`resolve_notes_vault`]).
-    /// Writing there asks first, and a "this session" answer covers the
-    /// whole vault for the rest of the session. Unset by default.
+    /// Writing there asks first, and a "this thread" answer covers the
+    /// whole vault for the rest of the thread. Unset by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_vault: Option<String>,
-    /// Memories Koda generates from past sessions, as Codex's `[memories]`.
+    /// Memories Koda generates from past threads, as Codex's `[memories]`.
     #[serde(default, skip_serializing_if = "MemoriesToml::is_empty")]
     pub memories: MemoriesToml,
 }
 
-/// `[memories]`: the background pipeline that turns past sessions into
+/// `[memories]`: the background pipeline that turns past threads into
 /// memory, after Codex's `MemoriesToml` (`codex-rs/config/src/types.rs`),
-/// with Koda's "session" where Codex says "rollout".
+/// with Koda's "thread" where Codex says "rollout".
 ///
 /// Codex turns the pipeline on with `[features] memories` and then
 /// generates and uses memories unless these say otherwise. Koda has no
@@ -324,41 +324,41 @@ pub struct ConfigToml {
 /// switches, and both are off when unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoriesToml {
-    /// Whether past sessions are extracted from in the background. Off
+    /// Whether past threads are extracted from in the background. Off
     /// when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generate_memories: Option<bool>,
-    /// Whether generated memory is given to new sessions. Off when unset.
+    /// Whether generated memory is given to new threads. Off when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_memories: Option<bool>,
-    /// The most session summaries a consolidation takes (1 to 4096).
+    /// The most thread summaries a consolidation takes (1 to 4096).
     /// 256 when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_raw_memories_for_consolidation: Option<usize>,
-    /// Days since a summary was last used, or since its session changed
+    /// Days since a summary was last used, or since its thread changed
     /// when it never was, past which it is dropped (0 to 365). 30 when
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_unused_days: Option<i64>,
-    /// How many days back a session may have last changed and still be
+    /// How many days back a thread may have last changed and still be
     /// extracted from (0 to 90), Codex's `max_rollout_age_days`. 10 when
     /// unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_session_age_days: Option<i64>,
-    /// The most sessions one pass extracts from (1 to 128), Codex's
+    pub max_thread_age_days: Option<i64>,
+    /// The most threads one pass extracts from (1 to 128), Codex's
     /// `max_rollouts_per_startup`. 2 when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_sessions_per_startup: Option<usize>,
-    /// Hours a session must have been left alone before it is extracted
+    pub max_threads_per_startup: Option<usize>,
+    /// Hours a thread must have been left alone before it is extracted
     /// from (1 to 48), Codex's `min_rollout_idle_hours`. 6 when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_session_idle_hours: Option<i64>,
+    pub min_thread_idle_hours: Option<i64>,
     /// The model extraction runs on: an id or an alias, on the provider of
-    /// the session whose turn starts the pass. That session's own model
+    /// the thread whose turn starts the pass. That thread's own model
     /// when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract_model: Option<String>,
-    /// The model consolidation runs on, named the same way. The session's
+    /// The model consolidation runs on, named the same way. The thread's
     /// own model when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consolidation_model: Option<String>,
@@ -381,20 +381,20 @@ impl MemoriesToml {
 /// end of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoriesConfig {
-    /// Whether past sessions are extracted from.
+    /// Whether past threads are extracted from.
     pub generate_memories: bool,
-    /// Whether generated memory is given to new sessions.
+    /// Whether generated memory is given to new threads.
     pub use_memories: bool,
-    /// The most session summaries a consolidation takes.
+    /// The most thread summaries a consolidation takes.
     pub max_raw_memories_for_consolidation: usize,
     /// Days unused before a summary is dropped.
     pub max_unused_days: i64,
-    /// How many days back a session may have last changed.
-    pub max_session_age_days: i64,
-    /// The most sessions one pass extracts from.
-    pub max_sessions_per_startup: usize,
-    /// Hours a session must have been left alone.
-    pub min_session_idle_hours: i64,
+    /// How many days back a thread may have last changed.
+    pub max_thread_age_days: i64,
+    /// The most threads one pass extracts from.
+    pub max_threads_per_startup: usize,
+    /// Hours a thread must have been left alone.
+    pub min_thread_idle_hours: i64,
     /// The extraction model, if one is named.
     pub extract_model: Option<String>,
     /// The consolidation model, if one is named.
@@ -405,12 +405,12 @@ pub struct MemoriesConfig {
 }
 
 impl MemoriesConfig {
-    /// `max_sessions_per_startup` when unset, Codex's default.
-    pub const DEFAULT_MAX_SESSIONS_PER_STARTUP: usize = 2;
-    /// `max_session_age_days` when unset, Codex's default.
-    pub const DEFAULT_MAX_SESSION_AGE_DAYS: i64 = 10;
-    /// `min_session_idle_hours` when unset, Codex's default.
-    pub const DEFAULT_MIN_SESSION_IDLE_HOURS: i64 = 6;
+    /// `max_threads_per_startup` when unset, Codex's default.
+    pub const DEFAULT_MAX_THREADS_PER_STARTUP: usize = 2;
+    /// `max_thread_age_days` when unset, Codex's default.
+    pub const DEFAULT_MAX_THREAD_AGE_DAYS: i64 = 10;
+    /// `min_thread_idle_hours` when unset, Codex's default.
+    pub const DEFAULT_MIN_THREAD_IDLE_HOURS: i64 = 6;
     /// `max_raw_memories_for_consolidation` when unset, Codex's default.
     pub const DEFAULT_MAX_RAW_MEMORIES_FOR_CONSOLIDATION: usize = 256;
     /// `max_unused_days` when unset, Codex's default.
@@ -426,9 +426,9 @@ impl Default for MemoriesConfig {
             use_memories: false,
             max_raw_memories_for_consolidation: Self::DEFAULT_MAX_RAW_MEMORIES_FOR_CONSOLIDATION,
             max_unused_days: Self::DEFAULT_MAX_UNUSED_DAYS,
-            max_session_age_days: Self::DEFAULT_MAX_SESSION_AGE_DAYS,
-            max_sessions_per_startup: Self::DEFAULT_MAX_SESSIONS_PER_STARTUP,
-            min_session_idle_hours: Self::DEFAULT_MIN_SESSION_IDLE_HOURS,
+            max_thread_age_days: Self::DEFAULT_MAX_THREAD_AGE_DAYS,
+            max_threads_per_startup: Self::DEFAULT_MAX_THREADS_PER_STARTUP,
+            min_thread_idle_hours: Self::DEFAULT_MIN_THREAD_IDLE_HOURS,
             extract_model: None,
             consolidation_model: None,
             local_idle: std::time::Duration::from_secs(Self::DEFAULT_LOCAL_IDLE_MINUTES * 60),
@@ -455,17 +455,17 @@ impl From<MemoriesToml> for MemoriesConfig {
                 .max_unused_days
                 .unwrap_or(defaults.max_unused_days)
                 .clamp(0, 365),
-            max_session_age_days: toml
-                .max_session_age_days
-                .unwrap_or(defaults.max_session_age_days)
+            max_thread_age_days: toml
+                .max_thread_age_days
+                .unwrap_or(defaults.max_thread_age_days)
                 .clamp(0, 90),
-            max_sessions_per_startup: toml
-                .max_sessions_per_startup
-                .unwrap_or(defaults.max_sessions_per_startup)
+            max_threads_per_startup: toml
+                .max_threads_per_startup
+                .unwrap_or(defaults.max_threads_per_startup)
                 .clamp(1, 128),
-            min_session_idle_hours: toml
-                .min_session_idle_hours
-                .unwrap_or(defaults.min_session_idle_hours)
+            min_thread_idle_hours: toml
+                .min_thread_idle_hours
+                .unwrap_or(defaults.min_thread_idle_hours)
                 .clamp(1, 48),
             extract_model: named(toml.extract_model),
             consolidation_model: named(toml.consolidation_model),
@@ -519,14 +519,14 @@ pub enum InputModality {
     Pdf,
 }
 
-/// The mode a session runs in: the protocol's [`TrustMode`], Koda's one
+/// The mode a thread runs in: the protocol's [`TrustMode`], Koda's one
 /// trust-mode type.
 pub use koda_protocol::state::TrustMode;
 
 /// One provider's settings: `[model_providers.<id>]`, in Codex's names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelProviderToml {
-    /// The provider's endpoint, used whenever a session runs on it.
+    /// The provider's endpoint, used whenever a thread runs on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// Retries a failed request gets after the first try.
@@ -560,14 +560,14 @@ pub struct TuiToml {
     /// When to notify: `unfocused` (unset) or `always`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notification_condition: Option<NotificationCondition>,
-    /// The view a session starts in, as Claude Code's `viewMode`: `default`
+    /// The view a thread starts in, as Claude Code's `viewMode`: `default`
     /// (unset), `verbose` (every step in full, as Ctrl+O) or `focus` (a
     /// finished turn as its prompt, one line and its answer). `/focus`
     /// saves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_mode: Option<ViewMode>,
     /// Start the input box with vim editing on, in Insert mode, as Codex's
-    /// `tui.vim_mode_default`; off when unset. Each session's input box
+    /// `tui.vim_mode_default`; off when unset. Each thread's input box
     /// starts so, as Codex's composers do; `/vim` switches it in that box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vim_mode_default: Option<bool>,
@@ -707,7 +707,7 @@ pub struct Override {
 
 impl Override {
     /// `key_path` set to a JSON value, as a client sends one in
-    /// `session/start`'s `config`, as Codex's `thread/start` takes them.
+    /// `thread/start`'s `config`, as Codex's `thread/start` takes them.
     /// `null` has no TOML value and is refused.
     pub fn from_json(key_path: &str, value: &JsonValue) -> Result<Self, String> {
         if key_path.is_empty() || key_path.split('.').any(str::is_empty) {
@@ -788,7 +788,7 @@ pub struct McpServerToml {
     /// Seconds a tool call has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_timeout_sec: Option<u64>,
-    /// A session doesn't start without it.
+    /// A thread doesn't start without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
     /// Only these tools are offered.
@@ -813,7 +813,7 @@ pub struct McpServerToml {
 pub struct Loaded {
     /// The settings in force: the file's, with `-c` values over them.
     pub config: ConfigToml,
-    /// The `-c` values, as a table: the session-flags layer.
+    /// The `-c` values, as a table: the thread-flags layer.
     pub flags: toml::Table,
     /// Every value in the file, Koda's keys or not.
     pub values: toml::Table,
@@ -951,7 +951,7 @@ impl ConfigFile {
     }
 
     /// These overrides with `more` after them, so `more` wins a clash: a
-    /// session's own values over the run's.
+    /// thread's own values over the run's.
     pub fn with_more_overrides(mut self, more: Vec<Override>) -> Self {
         self.overrides.extend(more);
         self

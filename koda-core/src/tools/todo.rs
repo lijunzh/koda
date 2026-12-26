@@ -1,7 +1,7 @@
-//! TodoWrite tool — session-scoped task list.
+//! TodoWrite tool — thread-scoped task list.
 //!
 //! The model maintains the full todo list by rewriting it on every call.
-//! Items are persisted to session metadata (survives compaction). They aren't
+//! Items are persisted to thread metadata (survives compaction). They aren't
 //! repeated in the prompt: the model has its last call in the conversation.
 //!
 //! ## Schema (matches Claude Code's TodoWrite)
@@ -14,7 +14,7 @@
 use crate::providers::ToolDefinition;
 use anyhow::Result;
 use koda_state::db::Database;
-use koda_state::session_store::SessionStore as _;
+use koda_state::thread_store::ThreadStore as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -83,7 +83,7 @@ impl TodoPriority {
     }
 }
 
-/// A single task in the session todo list.
+/// A single task in the thread todo list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TodoItem {
     /// Human-readable task description.
@@ -120,7 +120,7 @@ pub struct TodoChange {
 /// different task to the user even if the underlying intent is the
 /// same.
 ///
-/// On the very first `TodoWrite` of a session, every item lands in
+/// On the very first `TodoWrite` of a thread, every item lands in
 /// `added`. On a clear (`todos: []`), every previously persisted
 /// item lands in `removed`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -207,7 +207,7 @@ pub struct TodoWriteOutcome {
     pub items: Vec<TodoItem>,
     /// Server-computed diff against the previously persisted list.
     /// `is_empty()` on the unchanged path; `added` is non-empty on
-    /// the first write of a session.
+    /// the first write of a thread.
     pub diff: TodoDiff,
 }
 
@@ -217,7 +217,7 @@ pub struct TodoWriteOutcome {
 pub fn definitions() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
         name: "TodoWrite".to_string(),
-        description: "Create and manage a structured task list for the current session. \
+        description: "Create and manage a structured task list for the current thread. \
             Rewrite the full list on every call — include all tasks, not just changed ones. \
             Use proactively for: multi-step tasks (3+ steps), complex refactors, or when \
             the user provides a list of things to do. Mark tasks `in_progress` BEFORE \
@@ -259,7 +259,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
 
 // ── Handler ───────────────────────────────────────────────
 
-/// Write the full todo list for this session.
+/// Write the full todo list for this thread.
 ///
 /// Returns a [`TodoWriteOutcome`] with both the model-facing message
 /// and structured `items + diff` for the dispatch layer to surface
@@ -282,7 +282,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
 /// the model from burning tool calls (and triggering loop detection)
 /// by re-emitting the same plan, while also not spamming clients
 /// with no-op transitions.
-pub async fn todo_write(db: &Database, session_id: &str, args: &Value) -> Result<TodoWriteOutcome> {
+pub async fn todo_write(db: &Database, thread_id: &str, args: &Value) -> Result<TodoWriteOutcome> {
     let raw = args
         .get("todos")
         .and_then(|v| v.as_array())
@@ -338,7 +338,7 @@ pub async fn todo_write(db: &Database, session_id: &str, args: &Value) -> Result
     }
 
     // ── Load the previous list once (for both dedup and diff) ─────
-    let old: Vec<TodoItem> = match db.get_todo(session_id).await {
+    let old: Vec<TodoItem> = match db.get_todo(thread_id).await {
         Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -362,7 +362,7 @@ pub async fn todo_write(db: &Database, session_id: &str, args: &Value) -> Result
     let diff = TodoDiff::compute(&old, &todos);
 
     let json = serde_json::to_string(&todos)?;
-    db.set_todo(session_id, &json).await?;
+    db.set_todo(thread_id, &json).await?;
 
     Ok(TodoWriteOutcome {
         message: format_todo_list(&todos),
@@ -399,7 +399,7 @@ fn format_todo_list(todos: &[TodoItem]) -> String {
 // Tool trait implementation (#1265 item 5, PR-7/N).
 //
 // `TodoWrite` is `ReadOnly` from a user-impact perspective: it
-// only mutates Koda's own session-state todo list, not the user's
+// only mutates Koda's own thread-state todo list, not the user's
 // files or shell. Gating it behind approval breaks Plan-mode
 // planning entirely (#1212). Same classification as pre-#1265.
 //
@@ -418,7 +418,7 @@ fn format_todo_list(todos: &[TodoItem]) -> String {
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use async_trait::async_trait;
 
-/// `TodoWrite` — update the session-state todo list.
+/// `TodoWrite` — update the thread-state todo list.
 pub struct TodoWriteTool;
 
 #[async_trait]
@@ -437,12 +437,12 @@ impl Tool for TodoWriteTool {
         ToolEffect::ReadOnly
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &serde_json::Value) -> ToolResult {
-        let Some((db, sid)) = ctx.session else {
-            // Pre-#1265 dispatch returned `Ok("requires an active session.")`
+        let Some((db, sid)) = ctx.thread else {
+            // Pre-#1265 dispatch returned `Ok("requires an active thread.")`
             // — a successful tool result with a self-explanatory message.
             // Behavior preserved exactly.
             return ToolResult {
-                output: "TodoWrite requires an active session.".to_string(),
+                output: "TodoWrite requires an active thread.".to_string(),
                 success: true,
                 full_output: None,
                 images: Vec::new(),
@@ -499,10 +499,10 @@ mod tests {
         assert_eq!(t.classify(&json!({})), crate::tools::ToolEffect::ReadOnly,);
     }
 
-    /// No-session path returns a graceful Ok message (preserves
+    /// No-thread path returns a graceful Ok message (preserves
     /// pre-#1265 behavior exactly).
     #[tokio::test]
-    async fn todo_no_session_returns_graceful_message() {
+    async fn todo_no_thread_returns_graceful_message() {
         let t = TodoWriteTool;
         let tmp = TempDir::new().unwrap();
         let cache = crate::tools::FileReadCache::default();
@@ -524,14 +524,14 @@ mod tests {
         );
         let r = t.execute(&ctx, &json!({"todos": []})).await;
         assert!(r.success);
-        assert_eq!(r.output, "TodoWrite requires an active session.");
+        assert_eq!(r.output, "TodoWrite requires an active thread.");
     }
 
     async fn test_db() -> (Database, TempDir, String) {
         let dir = TempDir::new().unwrap();
         let db = Database::open(&dir.path().join("test.db")).await.unwrap();
-        use koda_state::session_store::SessionStore;
-        let sid = db.create_session("koda", dir.path()).await.unwrap();
+        use koda_state::thread_store::ThreadStore;
+        let sid = db.create_thread("koda", dir.path()).await.unwrap();
         (db, dir, sid)
     }
 
@@ -549,12 +549,12 @@ mod tests {
         assert!(out.message.contains("[ ] Add tests"));
         assert!(out.message.contains("[→] Write docs"));
 
-        // (#1077 Phase B) SessionStore verified through the public DB
+        // (#1077 Phase B) ThreadStore verified through the public DB
         // accessor instead of the deleted `get_todo_section` helper.
         // Clients now mirror state from `EngineEvent::TodoUpdate`;
         // the DB row stays as the source-of-truth but is no
         // longer read into the system prompt.
-        use koda_state::session_store::SessionStore;
+        use koda_state::thread_store::ThreadStore;
         let raw = db.get_todo(&sid).await.unwrap().expect("row persisted");
         assert!(raw.contains("Add tests"));
         assert!(raw.contains("Write docs"));
@@ -574,7 +574,7 @@ mod tests {
         assert!(out.message.contains("cleared"));
         // Persisted row is the empty list (not deleted) — same
         // observable behaviour as before, just verified directly.
-        use koda_state::session_store::SessionStore;
+        use koda_state::thread_store::ThreadStore;
         let raw = db.get_todo(&sid).await.unwrap().expect("row persisted");
         assert_eq!(raw, "[]");
     }
@@ -736,7 +736,7 @@ mod tests {
         assert!(msg.contains("Only one task"), "got: {msg}");
         assert!(msg.contains("in_progress"), "got: {msg}");
         // Must reject BEFORE writing — the DB should still be empty.
-        use koda_state::session_store::SessionStore;
+        use koda_state::thread_store::ThreadStore;
         assert!(
             db.get_todo(&sid).await.unwrap().is_none(),
             "failed validation must not touch the DB"
@@ -786,10 +786,10 @@ mod tests {
 
     #[test]
     fn diff_first_write_lands_everything_in_added() {
-        // First write of a session: previous list is empty so every
+        // First write of a thread: previous list is empty so every
         // item must show up in `added` — nothing in `changed` or
         // `removed`. This is what enables clients to do a one-shot
-        // "populate from empty" render on session start.
+        // "populate from empty" render on thread start.
         let new = vec![
             item("A", TodoStatus::Pending, TodoPriority::High),
             item("B", TodoStatus::InProgress, TodoPriority::Medium),

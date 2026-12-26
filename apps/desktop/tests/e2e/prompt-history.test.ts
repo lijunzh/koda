@@ -28,14 +28,14 @@ describe.skipIf(!koda)('the prompt history', () => {
     model = await scriptedModel([{ text: 'Done.' }]);
     useModel(home, model);
     const file = path.join(home, 'koda', 'history.jsonl');
-    writeFileSync(file, '{"session_id":"tui","ts":1,"text":"typed in the TUI"}\n');
+    writeFileSync(file, '{"thread_id":"tui","ts":1,"text":"typed in the TUI"}\n');
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const first = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await first.fill('count the files');
     await first.press('Enter');

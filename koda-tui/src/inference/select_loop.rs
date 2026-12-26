@@ -3,7 +3,7 @@
 //!
 //! Koda's host runs the turn (PR 5c); the TUI is its client:
 //!
-//!   - `turn/start` starts it, or `session/compact/start` for `/compact`,
+//!   - `turn/start` starts it, or `thread/compact/start` for `/compact`,
 //!     and `turn/completed` ends this loop.
 //!   - The renderer reads the turn's notifications: its items, their
 //!     deltas and notices ([`crate::tui_render::TuiRenderer`]). The host's
@@ -39,7 +39,7 @@ use koda_client::protocol::ServerNotification;
 use koda_client::protocol::item::{Item, ToolCallStatus};
 use koda_client::protocol::methods;
 use koda_client::protocol::review::ReviewStartParams;
-use koda_client::protocol::session::SessionCompactStartParams;
+use koda_client::protocol::thread::ThreadCompactStartParams;
 use koda_client::protocol::turn::{TurnStartParams, TurnSteerParams, UserInput};
 use tokio::sync::mpsc;
 
@@ -121,7 +121,7 @@ fn turn_of(notification: &ServerNotification) -> Option<&str> {
         ServerNotification::ToolCallProgress(n) => &n.turn_id,
         ServerNotification::TurnLoopGuard(n) => &n.turn_id,
         ServerNotification::TurnPlanUpdated(n) => &n.turn_id,
-        ServerNotification::SessionTokenUsageUpdated(n) => &n.turn_id,
+        ServerNotification::ThreadTokenUsageUpdated(n) => &n.turn_id,
         ServerNotification::Error(n) => n.turn_id.as_deref()?,
         _ => return None,
     })
@@ -172,86 +172,86 @@ fn notify_turn_complete(tracker: &TurnTracker) {
 }
 
 impl TuiContext {
-    /// Open the session `/resume` chose as soon as it is chosen, as Codex's
+    /// Open the thread `/resume` chose as soon as it is chosen, as Codex's
     /// TUI does: `/rewind`, `/goal`, `/model` and the rest ask the host
-    /// about an open session. A turn running there is followed next. One that
+    /// about an open thread. A turn running there is followed next. One that
     /// can't be opened leaves the TUI where it was, as in Codex.
-    pub(crate) async fn open_resumed_session(&mut self) {
-        // A sub-agent's session is looked at with the main one open, and one
+    pub(crate) async fn open_resumed_thread(&mut self) {
+        // A sub-agent's thread is looked at with the main one open, and one
         // archived while the TUI was in it waits for the next prompt.
         let archived = self.closed_by_archive() && !self.reopen_archived;
         if self.side.is_some() || self.offline || archived {
             return;
         }
-        match self.sync_host_session().await {
+        match self.sync_host_thread().await {
             Ok(Some(running)) => self.follow_first = Some(running),
             Ok(None) => {}
             Err(e) => {
-                if !self.host_session.is_empty() {
-                    self.session.id = self.host_session.clone();
+                if !self.host_thread.is_empty() {
+                    self.thread.id = self.host_thread.clone();
                 } else if self.archived_in.is_empty() {
-                    self.archived_in = self.session.id.clone();
+                    self.archived_in = self.thread.id.clone();
                 } else {
-                    self.session.id = self.archived_in.clone();
+                    self.thread.id = self.archived_in.clone();
                 }
                 self.reopen_archived = false;
-                // The flag's mode, for the session opened instead.
+                // The flag's mode, for the thread opened instead.
                 let asked = self.resume_in.take();
                 self.mode_on_pick = self.kept_for_next_pick(asked).or(self.mode_on_pick);
                 self.redraw_main().await;
                 crate::tui_output::err_msg(
                     &mut self.scroll_buffer,
-                    format!("Couldn't resume the session, so you're still in this one: {e:#}"),
+                    format!("Couldn't resume the thread, so you're still in this one: {e:#}"),
                 );
             }
         }
     }
 
-    /// Open the session `/resume` chose on the host, and say which of its
+    /// Open the thread `/resume` chose on the host, and say which of its
     /// turns is running there (on the shared server, another window's),
     /// so the prompt joins it rather than waiting for a start that came
     /// before this client was there.
-    async fn sync_host_session(&mut self) -> anyhow::Result<Option<String>> {
-        if self.session.id == self.host_session {
+    async fn sync_host_thread(&mut self) -> anyhow::Result<Option<String>> {
+        if self.thread.id == self.host_thread {
             return Ok(None);
         }
-        // A session archived while the TUI was in it and unarchived since
+        // A thread archived while the TUI was in it and unarchived since
         // opens again in a mode chosen here meanwhile.
         let mode = self
             .resume_in
             .or(self.mode_on_pick)
             .or(self.mode_chosen_while_archived());
         // Its earlier turns were drawn when `/resume` chose it.
-        let (opened, turns, settings) = crate::tui_context::open_host_session(
+        let (opened, turns, settings) = crate::tui_context::open_host_thread(
             &self.client,
-            Some(self.session.id.clone()),
+            Some(self.thread.id.clone()),
             &crate::tui_context::settings::Named {
                 mode,
                 ..Default::default()
             },
         )
         .await?;
-        // Left only now: a session the TUI stays in if this one can't be
+        // Left only now: a thread the TUI stays in if this one can't be
         // opened keeps its background work.
-        let left = std::mem::replace(&mut self.host_session, opened.id.clone());
+        let left = std::mem::replace(&mut self.host_thread, opened.id.clone());
         if !left.is_empty() {
             let _ = self
                 .client
-                .request::<methods::SessionUnsubscribe>(
-                    koda_client::protocol::session::SessionUnsubscribeParams { session_id: left },
+                .request::<methods::ThreadUnsubscribe>(
+                    koda_client::protocol::thread::ThreadUnsubscribeParams { thread_id: left },
                 )
                 .await;
         }
         self.input_box_for(&opened.id);
-        self.session = opened;
+        self.thread = opened;
         self.mcp_stale = true;
         self.archived_in.clear();
         self.reopen_archived = false;
         self.resume_in = None;
         self.mode_on_pick = None;
-        // The resumed session's own model and mode, as in Codex: another
+        // The resumed thread's own model and mode, as in Codex: another
         // window may have it open, or it may be at work. A mode asked for
-        // holds: a session another window opened first is joined in its own,
+        // holds: a thread another window opened first is joined in its own,
         // and sent this one.
         if let Some(mode) = mode.or(settings.as_ref().map(|settings| settings.mode)) {
             self.mode = mode;
@@ -272,7 +272,7 @@ impl TuiContext {
         cmd_tx: &mpsc::Sender<TurnCommand>,
         cmd_rx: &mut mpsc::Receiver<TurnCommand>,
     ) -> anyhow::Result<()> {
-        // The prompts listed to rewind to were the session's before this
+        // The prompts listed to rewind to were the thread's before this
         // turn: picked after it, one would take more out than it said.
         if matches!(self.menu, crate::tui_types::MenuContent::Rewind(_)) {
             self.menu = crate::tui_types::MenuContent::None;
@@ -314,9 +314,9 @@ impl TuiContext {
             }
         };
 
-        // The session a command switched to. What it runs with, the model and
+        // The thread a command switched to. What it runs with, the model and
         // the mode, is the host's: `/model`, `/provider` and Shift+Tab change
-        // it with `session/settings/update` (`tui_context::settings`).
+        // it with `thread/settings/update` (`tui_context::settings`).
         let watched = watch.as_ref().map(|(turn_id, _)| turn_id.clone());
         let started = self.start_turn_request(watched, prompt, review).await;
         let Started {
@@ -334,7 +334,7 @@ impl TuiContext {
 
         let stop = super::TurnStop {
             requests: self.client.request_handle(),
-            session_id: self.session.id.clone(),
+            thread_id: self.thread.id.clone(),
             turn_id: turn_id.clone(),
         };
         let mut tracker = TurnTracker::new(turn_id);
@@ -381,8 +381,8 @@ impl TuiContext {
 
                 match self.next_select_arm(prefer_input, cmd_rx).await {
                     SelectArm::Draw => self.draw_inference_frame(),
-                    // In a sub-agent's session opened mid-turn, Ctrl+C on an
-                    // empty prompt goes back to the main session, as it does
+                    // In a sub-agent's thread opened mid-turn, Ctrl+C on an
+                    // empty prompt goes back to the main thread, as it does
                     // once the agent has finished; the agent and the turn
                     // that called it go on. Esc still stops the agent.
                     SelectArm::Crossterm(crossterm::event::Event::Key(key))
@@ -443,7 +443,7 @@ impl TuiContext {
             self.backfill_agents().await;
             return Ok(Started::new(turn_id));
         }
-        let already_running = self.sync_host_session().await?;
+        let already_running = self.sync_host_thread().await?;
         let running = self.take_idle_messages_before_turn(already_running);
         let Some((message, images, mentions)) = prompt else {
             let turn_id = self.start_without_prompt(running, review).await?;
@@ -455,15 +455,15 @@ impl TuiContext {
 
     /// Messages from before this turn are the idle loop's: they are handled
     /// as it would (a background agent's request, a notice, a main
-    /// session's while in a side conversation). A turn Koda has just started
-    /// on the session's goal is kept, its `turn/started` first, with what it
+    /// thread's while in a side conversation). A turn Koda has just started
+    /// on the thread's goal is kept, its `turn/started` first, with what it
     /// sent: the prompt joins it.
     fn take_idle_messages_before_turn(
         &mut self,
         already_running: Option<String>,
     ) -> Option<(String, Vec<ServerEvent>)> {
         // `sent` holds the turn's `turn/started` first when this client
-        // saw it; a turn running when the session was opened has none.
+        // saw it; a turn running when the thread was opened has none.
         let mut running: Option<(String, Vec<ServerEvent>)> =
             already_running.map(|turn_id| (turn_id, Vec::new()));
         while let Some(message) = self.try_next_host_event() {
@@ -478,13 +478,13 @@ impl TuiContext {
                     // It ended unseen: what it sent is the idle
                     // loop's too.
                     let (turn_id, sent) = running.take().unwrap_or_default();
-                    for message in without_start(sent, &turn_id, &self.session.id) {
+                    for message in without_start(sent, &turn_id, &self.thread.id) {
                         self.absorb_idle_message(message);
                     }
                 }
                 continue;
             }
-            if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.session.id) {
+            if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.thread.id) {
                 running = Some((turn_id.to_string(), vec![message]));
                 continue;
             }
@@ -514,7 +514,7 @@ impl TuiContext {
             let response = self
                 .client
                 .request::<methods::ReviewStart>(ReviewStartParams {
-                    session_id: self.session.id.clone(),
+                    thread_id: self.thread.id.clone(),
                     target,
                     delivery: None,
                 })
@@ -523,8 +523,8 @@ impl TuiContext {
             return anyhow::Ok(response.turn.id);
         }
         self.client
-            .request::<methods::SessionCompactStart>(SessionCompactStartParams {
-                session_id: self.session.id.clone(),
+            .request::<methods::ThreadCompactStart>(ThreadCompactStartParams {
+                thread_id: self.thread.id.clone(),
             })
             .await
             .map_err(host_error)?;
@@ -537,7 +537,7 @@ impl TuiContext {
             let Some(message) = message else {
                 anyhow::bail!("Koda's host stopped");
             };
-            if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.session.id) {
+            if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.thread.id) {
                 return anyhow::Ok(turn_id.to_string());
             }
             self.absorb_idle_message(message);
@@ -560,7 +560,7 @@ impl TuiContext {
         let response = self
             .client
             .request::<methods::TurnStart>(TurnStartParams {
-                session_id: self.session.id.clone(),
+                thread_id: self.thread.id.clone(),
                 input: input.clone(),
                 client_user_message_id: None,
                 mode: None,
@@ -647,7 +647,7 @@ impl TuiContext {
         // #1210: the overlay above the status bar shows what
         // the sub-agents and background processes do now:
         // the host says when the processes and agents change
-        // (`session/backgroundTerminals/changed`).
+        // (`thread/backgroundTerminals/changed`).
         let (child_activity_rows, child_activity_total) = self.child_activity.build_rows();
         let child_activity_hint = self.child_activity.hint();
         // The working area: what Koda does now, and the
@@ -728,7 +728,7 @@ impl TuiContext {
             (&mut self.history, &mut self.history_pastes),
             &mut self.history_idx,
             &mut self.pastes,
-            (&self.input_history, &self.session.id),
+            (&self.input_history, &self.thread.id),
             &mut self.child_activity,
             &mut self.plan_shown,
         )
@@ -868,7 +868,7 @@ impl TuiContext {
 
     /// Take note of one of the host's messages, then show it: a request as
     /// its dialog, a notification of this turn's through the renderer.
-    /// Send `input` to the turn Koda started on the session's goal, as a
+    /// Send `input` to the turn Koda started on the thread's goal, as a
     /// message typed during it is sent. `sent` starts with its
     /// `turn/started`: a steer refused (the turn ended, or it's a compaction)
     /// puts it all back for the idle loop, which follows that turn and any
@@ -883,7 +883,7 @@ impl TuiContext {
         let steered = self
             .client
             .request::<methods::TurnSteer>(TurnSteerParams {
-                session_id: self.session.id.clone(),
+                thread_id: self.thread.id.clone(),
                 expected_turn_id: turn_id.clone(),
                 input,
                 client_user_message_id: Some(id.clone()),
@@ -894,13 +894,13 @@ impl TuiContext {
             anyhow::bail!("{e}");
         }
         Ok(Started {
-            sent: without_start(sent, &turn_id, &self.session.id),
+            sent: without_start(sent, &turn_id, &self.thread.id),
             turn_id,
             joined_as: Some(id),
         })
     }
 
-    /// The session's next `turn/started`, with what came after it, waiting
+    /// The thread's next `turn/started`, with what came after it, waiting
     /// a few seconds at most. What comes before it is the idle loop's.
     pub(crate) async fn next_turn_started(&mut self) -> anyhow::Result<(String, Vec<ServerEvent>)> {
         let wait = async {
@@ -910,8 +910,7 @@ impl TuiContext {
                 let Some(message) = message else {
                     anyhow::bail!("Koda's host stopped");
                 };
-                if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.session.id)
-                {
+                if let Some(turn_id) = crate::tui_context::turn_started(&message, &self.thread.id) {
                     return Ok((turn_id.to_string(), message));
                 }
                 self.absorb_idle_message(message);
@@ -930,18 +929,18 @@ impl TuiContext {
     }
 
     fn absorb_host_message(&mut self, message: ServerEvent, tracker: &mut TurnTracker) {
-        if self.note_main_session(&message) {
+        if self.note_main_thread(&message) {
             return;
         }
-        // A sub-agent's turn, in its own session: a blocking one's has its
+        // A sub-agent's turn, in its own thread: a blocking one's has its
         // `InvokeAgent` call's id, and goes under that call.
         if let ServerEvent::Notification(notification) = &message
-            && crate::tui_context::side::session_of(&message)
-                .is_some_and(|session| session != self.session.id)
+            && crate::tui_context::side::thread_of(&message)
+                .is_some_and(|thread| thread != self.thread.id)
         {
             if let Some(call) = turn_of(notification) {
-                if let Some(session) = crate::tui_context::side::session_of(&message) {
-                    self.child_activity.agent_session(call, &session);
+                if let Some(thread) = crate::tui_context::side::thread_of(&message) {
+                    self.child_activity.agent_thread(call, &thread);
                 }
                 self.observe_sub_agent(call, notification);
                 self.renderer
@@ -952,10 +951,10 @@ impl TuiContext {
         if self.mirror_settings(&message) {
             return;
         }
-        if self.mcp.observe(&self.session.id, &message) {
+        if self.mcp.observe(&self.thread.id, &message) {
             self.mcp_stale = true;
         }
-        self.note_session(&message);
+        self.note_thread(&message);
         tracker.observe_message(&message);
         if self.take_request(&message) {
             return;
@@ -968,9 +967,9 @@ impl TuiContext {
             _ => return,
         };
         match notification {
-            // A warning names only its session.
+            // A warning names only its thread.
             ServerNotification::Warning(w)
-                if w.session_id.as_deref().is_none_or(|s| s == self.session.id) => {}
+                if w.thread_id.as_deref().is_none_or(|s| s == self.thread.id) => {}
             n if turn_of(n) == Some(tracker.turn_id()) => {}
             _ => return,
         }
@@ -979,10 +978,10 @@ impl TuiContext {
         self.renderer.render(notification, &mut self.scroll_buffer);
     }
 
-    /// The status bar's context meter, from `session/tokenUsage/updated`:
+    /// The status bar's context meter, from `thread/tokenUsage/updated`:
     /// the last call's tokens against the window, as Codex reads it.
     fn observe_tokens(&mut self, notification: &ServerNotification) {
-        let ServerNotification::SessionTokenUsageUpdated(updated) = notification else {
+        let ServerNotification::ThreadTokenUsageUpdated(updated) = notification else {
             return;
         };
         let usage = &updated.token_usage;
@@ -1030,7 +1029,7 @@ impl TuiContext {
     }
 
     /// The overlay's row for the blocking sub-agent of call `call`, from
-    /// its own session's turn: what its latest call does, and a failure
+    /// its own thread's turn: what its latest call does, and a failure
     /// without waiting for the end.
     fn observe_sub_agent(&mut self, call: &str, notification: &ServerNotification) {
         match notification {
@@ -1098,7 +1097,7 @@ impl TuiContext {
         let typed = super::crossterm_handler::truncate_preview(&message.text, 80);
         // Kept until the model receives it. If the turn has just ended the
         // host refuses it, and it comes back to the input box with the rest.
-        // A sub-agent's session takes the text for its run, which reads it
+        // A sub-agent's thread takes the text for its run, which reads it
         // at its next step and shows it without the client's id: nothing
         // to hand back if the turn ends first, only if it is refused.
         let mut refusable = None;
@@ -1112,7 +1111,7 @@ impl TuiContext {
         let steered = self
             .client
             .request::<methods::TurnSteer>(TurnSteerParams {
-                session_id: self.session.id.clone(),
+                thread_id: self.thread.id.clone(),
                 expected_turn_id: turn,
                 input,
                 client_user_message_id,
@@ -1143,10 +1142,10 @@ impl TuiContext {
 
 /// `sent` without the `turn/started` of `turn_id` at its head, when it's
 /// there: once the turn is joined, the rest is the turn's to follow.
-fn without_start(mut sent: Vec<ServerEvent>, turn_id: &str, session_id: &str) -> Vec<ServerEvent> {
+fn without_start(mut sent: Vec<ServerEvent>, turn_id: &str, thread_id: &str) -> Vec<ServerEvent> {
     if sent
         .first()
-        .and_then(|first| crate::tui_context::turn_started(first, session_id))
+        .and_then(|first| crate::tui_context::turn_started(first, thread_id))
         .is_some_and(|started| started == turn_id)
     {
         sent.remove(0);
@@ -1164,7 +1163,7 @@ mod turn_tests {
     #[test]
     fn a_plan_update_belongs_to_its_turn() {
         let updated = ServerNotification::TurnPlanUpdated(TurnPlanUpdatedNotification {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             turn_id: "t1".into(),
             plan: Vec::new(),
         });

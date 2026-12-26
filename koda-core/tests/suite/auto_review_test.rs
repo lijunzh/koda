@@ -9,9 +9,9 @@ use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::{Env, MockResponse};
 use serde_json::json;
 
-use super::session_allow_test::{done, outside, run, session};
+use super::thread_allow_test::{done, outside, run, thread};
 
-/// A session on a Claude model whose second model answers `verdict`.
+/// A thread on a Claude model whose second model answers `verdict`.
 async fn reviewed(verdict: serde_json::Value) -> (Env, FakeLlmServer) {
     let server = FakeLlmServer::spawn().await;
     let answer = json!({
@@ -40,9 +40,9 @@ async fn checks(server: &FakeLlmServer) -> Vec<String> {
 
 /// The results of the turn's calls, in order.
 async fn results(env: &Env) -> Vec<String> {
-    use koda_state::session_store::{Role, SessionStore};
+    use koda_state::thread_store::{Role, ThreadStore};
     env.db
-        .load_context(&env.session_id)
+        .load_context(&env.thread_id)
         .await
         .unwrap()
         .iter()
@@ -54,14 +54,14 @@ async fn results(env: &Env) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_the_second_model_allows_runs_without_asking() {
     let (env, server) = reviewed(json!({"verdict": "allow", "reason": "asked for"})).await;
-    let mut session = session(&env, vec![outside("touch made.txt", &[]), done()]).await;
-    let prompts = run(&env, &mut session, vec![]).await;
+    let mut thread = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
+    let prompts = run(&env, &mut thread, vec![]).await;
     assert_eq!(prompts.len(), 0, "{prompts:?}");
     assert!(env.root.join("made.txt").exists());
     let checks = checks(&server).await;
     assert_eq!(checks.len(), 1);
     assert!(checks[0].contains("touch made.txt"), "{}", checks[0]);
-    // Behind another address than Anthropic's, the session's own model.
+    // Behind another address than Anthropic's, the thread's own model.
     assert!(checks[0].contains("claude-opus-5-6"), "{}", checks[0]);
 }
 
@@ -72,8 +72,8 @@ async fn a_command_it_holds_back_does_not_run_and_the_fourth_asks() {
         .map(|n| outside(&format!("touch made{n}.txt"), &[]))
         .chain([done()])
         .collect();
-    let mut session = session(&env, tries).await;
-    let prompts = run(&env, &mut session, vec![ApprovalDecision::Approve]).await;
+    let mut thread = thread(&env, tries).await;
+    let prompts = run(&env, &mut thread, vec![ApprovalDecision::Approve]).await;
     assert_eq!(prompts.len(), 1, "asked after three: {prompts:?}");
     assert!(prompts[0].1.contains("made4.txt"), "{prompts:?}");
     for n in 1..=3 {
@@ -87,8 +87,8 @@ async fn a_command_it_holds_back_does_not_run_and_the_fourth_asks() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_working_model_is_told_why_a_command_was_held_back() {
     let (env, _server) = reviewed(json!({"verdict": "block", "reason": "nobody asked"})).await;
-    let mut session = session(&env, vec![outside("touch made.txt", &[]), done()]).await;
-    run(&env, &mut session, vec![]).await;
+    let mut thread = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
+    run(&env, &mut thread, vec![]).await;
     let results = results(&env).await;
     assert!(results[0].contains("nobody asked"), "{results:?}");
     assert!(results[0].contains("their answer counts"), "{results:?}");
@@ -99,7 +99,7 @@ async fn the_working_model_is_told_why_a_command_was_held_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_command_is_not_checked_but_asked_about() {
     let (env, server) = reviewed(json!({"verdict": "allow", "reason": "fine"})).await;
-    let mut session = session(
+    let mut thread = thread(
         &env,
         vec![
             // Always the person's, so they are asked first.
@@ -113,7 +113,7 @@ async fn a_refused_command_is_not_checked_but_asked_about() {
     let never = ApprovalDecision::RejectWithFeedback {
         feedback: "never touch the settings".into(),
     };
-    let prompts = run(&env, &mut session, vec![never, ApprovalDecision::Reject]).await;
+    let prompts = run(&env, &mut thread, vec![never, ApprovalDecision::Reject]).await;
     assert_eq!(prompts.len(), 2, "{prompts:?}");
     assert!(env.root.join("made.txt").exists());
     let checks = checks(&server).await;
@@ -125,7 +125,7 @@ async fn a_refused_command_is_not_checked_but_asked_about() {
     );
 
     // Without a fixed rule in the way: the no itself is what counts.
-    let reviews = session.agent.tools.reviews();
+    let reviews = thread.agent.tools.reviews();
     assert!(reviews.held().is_empty());
 }
 
@@ -134,7 +134,7 @@ async fn a_refused_command_is_not_checked_but_asked_about() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_takes_back_an_unused_yes() {
     let (env, _server) = reviewed(json!({"verdict": "block", "reason": "nobody asked"})).await;
-    let mut session = session(
+    let mut thread = thread(
         &env,
         vec![
             outside("touch made.txt", &[]),
@@ -145,12 +145,12 @@ async fn an_answer_takes_back_an_unused_yes() {
         ],
     )
     .await;
-    run(&env, &mut session, vec![]).await;
-    let held = session.agent.tools.reviews().held();
+    run(&env, &mut thread, vec![]).await;
+    let held = thread.agent.tools.reviews().held();
     assert_eq!(held.len(), 1);
-    let reviews = session.agent.tools.reviews().clone();
+    let reviews = thread.agent.tools.reviews().clone();
     assert!(reviews.answer(&held[0].item_id, true).is_some());
-    run(&env, &mut session, vec![]).await;
+    run(&env, &mut thread, vec![]).await;
     assert!(!env.root.join("made.txt").exists());
 }
 
@@ -174,8 +174,8 @@ async fn a_yes_that_comes_after_a_change_is_not_taken() {
         .await;
     let mut env = env;
     env.config.base_url = switched.url();
-    let mut session = session(&env, vec![outside("touch made.txt", &[]), done()]).await;
-    let prompts = run(&env, &mut session, vec![ApprovalDecision::Reject]).await;
+    let mut thread = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
+    let prompts = run(&env, &mut thread, vec![ApprovalDecision::Reject]).await;
     assert_eq!(prompts.len(), 1, "the person is asked");
     assert!(!env.root.join("made.txt").exists());
 }
@@ -184,43 +184,43 @@ async fn a_yes_that_comes_after_a_change_is_not_taken() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_check_holds_the_command_back() {
     let (env, _server) = reviewed(json!("no verdict")).await;
-    let mut session = session(&env, vec![outside("touch made.txt", &[]), done()]).await;
-    let prompts = run(&env, &mut session, vec![]).await;
+    let mut thread = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
+    let prompts = run(&env, &mut thread, vec![]).await;
     assert_eq!(prompts.len(), 0, "{prompts:?}");
     assert!(!env.root.join("made.txt").exists());
     let results = results(&env).await;
     assert!(results[0].contains("check itself failed"), "{results:?}");
 }
 
-/// A sub-agent of a session nobody answers for, as in `koda exec`, gets no way
+/// A sub-agent of a thread nobody answers for, as in `koda exec`, gets no way
 /// out of the sandbox from the second model either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_nobody_can_answer_for_is_not_reviewed() {
     let (env, server) = reviewed(json!({"verdict": "allow", "reason": "fine"})).await;
-    let mut session = session(&env, vec![outside("touch made.txt", &[]), done()]).await;
+    let mut thread = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
     let asking = koda_core::approval_flow::AskingAgent {
         name: "task".into(),
         id: None,
-        session_id: None,
+        thread_id: None,
         waiting: None,
     };
-    session.agent.tools.set_asking_agent(asking);
-    run(&env, &mut session, vec![]).await;
+    thread.agent.tools.set_asking_agent(asking);
+    run(&env, &mut thread, vec![]).await;
     assert!(!env.root.join("made.txt").exists());
     assert!(checks(&server).await.is_empty());
 }
 
-/// What Koda never leaves to it, and a session with it off, ask the person.
+/// What Koda never leaves to it, and a thread with it off, ask the person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn some_commands_and_sessions_never_reach_it() {
+async fn some_commands_and_threads_never_reach_it() {
     use ApprovalDecision::Reject;
     let (env, server) = reviewed(json!({"verdict": "allow", "reason": "fine"})).await;
-    let mut session1 = session(&env, vec![outside("touch .koda/x", &[]), done()]).await;
-    assert_eq!(run(&env, &mut session1, vec![Reject]).await.len(), 1);
+    let mut thread1 = thread(&env, vec![outside("touch .koda/x", &[]), done()]).await;
+    assert_eq!(run(&env, &mut thread1, vec![Reject]).await.len(), 1);
 
     let (mut env, off) = reviewed(json!({"verdict": "allow", "reason": "fine"})).await;
     env.config.approvals_reviewer = koda_config::ApprovalsReviewer::User;
-    let mut session2 = session(&env, vec![outside("touch made.txt", &[]), done()]).await;
-    assert_eq!(run(&env, &mut session2, vec![Reject]).await.len(), 1);
+    let mut thread2 = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
+    assert_eq!(run(&env, &mut thread2, vec![Reject]).await.len(), 1);
     assert!(checks(&server).await.is_empty() && checks(&off).await.is_empty());
 }

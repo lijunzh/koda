@@ -1,7 +1,7 @@
 // The side panel as Claude Code's desktop app has it: a "+" listing every
 // pane in Claude's groups, Background tasks with Running and Finished
 // groups (a failed one says so in red) and a trash that clears the
-// finished, Expand that gives the panel the session's width, and Hide.
+// finished, Expand that gives the panel the thread's width, and Hide.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -35,11 +35,11 @@ describe.skipIf(!koda)('the side panel', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Run it in the background');
     await prompt.press('Enter');
@@ -75,7 +75,7 @@ describe.skipIf(!koda)('the side panel', () => {
     await pane.waitFor({ state: 'detached' });
     await side.getByText('Nothing is running in the background.').waitFor();
 
-    // Expand gives the panel the session's width; Collapse gives it back.
+    // Expand gives the panel the thread's width; Collapse gives it back.
     const conversation = page.locator('.conversation-column');
     await side.getByRole('button', { name: 'Expand side panel' }).click();
     await expect.poll(() => conversation.isVisible()).toBe(false);

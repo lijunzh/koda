@@ -1,14 +1,14 @@
-// What a session's side panes keep while the session isn't on screen: its
+// What a thread's side panes keep while the thread isn't on screen: its
 // side chat (the fork, its transcript as events come, what its box holds),
-// gone with its session; and the Files pane's open file, whose auto save
+// gone with its thread; and the Files pane's open file, whose auto save
 // marks it saved only if it still shows what was written.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RpcMessage } from '../src/renderer/bridge';
 import { draftOf, editDraft } from '../src/renderer/drafts';
 
 const koda = {
-  startSideChat: vi.fn(async ({ sessionId }: { sessionId: string }) => ({
-    session: { id: `fork-of-${sessionId}`, turns: [{ id: 'inherited', status: 'completed', items: [] }] },
+  startSideChat: vi.fn(async ({ threadId }: { threadId: string }) => ({
+    thread: { id: `fork-of-${threadId}`, turns: [{ id: 'inherited', status: 'completed', items: [] }] },
   })),
   closeSideChat: vi.fn(async () => {}),
   request: vi.fn(async () => ({})),
@@ -38,25 +38,25 @@ describe('a kept side chat', () => {
     expect(draftOf('fork-of-parent').text).toBe('typed while it opened');
     expect(draftOf(openingDraftKey('parent')).text).toBe('');
     // A turn in the fork, with no pane showing it.
-    hearForSideChats([event('turn/started', { sessionId: 'fork-of-parent', turn: { id: 't2', status: 'inProgress', items: [] } })]);
+    hearForSideChats([event('turn/started', { threadId: 'fork-of-parent', turn: { id: 't2', status: 'inProgress', items: [] } })]);
     expect(sideChatOf('parent').transcript!.turns.map((t) => t.id)).toEqual(['inherited', 't2']);
-    // Another session's events leave it as it was.
+    // Another thread's events leave it as it was.
     const before = sideChatOf('parent');
-    hearForSideChats([event('turn/started', { sessionId: 'elsewhere', turn: { id: 'x', status: 'inProgress', items: [] } })]);
+    hearForSideChats([event('turn/started', { threadId: 'elsewhere', turn: { id: 'x', status: 'inProgress', items: [] } })]);
     expect(sideChatOf('parent')).toBe(before);
   });
 
-  it('goes with its session, leaving the deleting to the main process, and is deleted when closed', async () => {
+  it('goes with its thread, leaving the deleting to the main process, and is deleted when closed', async () => {
     startSideChat('archived');
     startSideChat('closed');
     await settled();
     editDraft('fork-of-archived', (d) => ({ ...d, text: 'half a question' }));
-    hearForSideChats([event('session/archived', { sessionId: 'archived' })]);
+    hearForSideChats([event('thread/archived', { threadId: 'archived' })]);
     expect(sideChatOf('archived').id).toBeNull();
     expect(draftOf('fork-of-archived').text).toBe('');
     expect(koda.closeSideChat).not.toHaveBeenCalled();
     closeSideChat('closed');
-    expect(koda.closeSideChat).toHaveBeenCalledWith({ sessionId: 'fork-of-closed' });
+    expect(koda.closeSideChat).toHaveBeenCalledWith({ threadId: 'fork-of-closed' });
     expect(sideChatOf('closed').id).toBeNull();
   });
 
@@ -64,7 +64,7 @@ describe('a kept side chat', () => {
     startSideChat('quick');
     closeSideChat('quick');
     await settled();
-    expect(koda.closeSideChat).toHaveBeenCalledWith({ sessionId: 'fork-of-quick' });
+    expect(koda.closeSideChat).toHaveBeenCalledWith({ threadId: 'fork-of-quick' });
     expect(sideChatOf('quick').id).toBeNull();
   });
 });
@@ -109,7 +109,7 @@ describe('a kept Files pane', () => {
   it('saves only over the text the edits were made against, and says when the disk changed under them', async () => {
     open('edited');
     await saveFile('s', 'a.txt', 'edited');
-    expect(koda.fileWrite).toHaveBeenCalledWith({ sessionId: 's', path: 'a.txt', text: 'edited', base: 'on disk' });
+    expect(koda.fileWrite).toHaveBeenCalledWith({ threadId: 's', path: 'a.txt', text: 'edited', base: 'on disk' });
     // The model wrote the file first: not written over, and the pane asks.
     open('edited');
     koda.fileWrite.mockResolvedValueOnce(false);
@@ -122,7 +122,7 @@ describe('a kept Files pane', () => {
     expect(koda.fileWrite).not.toHaveBeenCalled();
     // Its Save writes over what is there.
     expect(await saveFile('s', 'a.txt', 'edited more', { over: true })).toBe(true);
-    expect(koda.fileWrite).toHaveBeenCalledWith({ sessionId: 's', path: 'a.txt', text: 'edited more' });
+    expect(koda.fileWrite).toHaveBeenCalledWith({ threadId: 's', path: 'a.txt', text: 'edited more' });
     expect(keptFiles.get('s')).toMatchObject({ stale: false, saved: 'saved', base: 'edited more' });
   });
 

@@ -1,6 +1,6 @@
-// Sessions side by side, as Claude Code's split view: right-click a session
+// Threads side by side, as Claude Code's split view: right-click a thread
 // in the list and open it beside the one open; each pane runs its own
-// session, and closing a pane leaves the other.
+// thread, and closing a pane leaves the other.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 describe.skipIf(!koda)('split view', () => {
-  it('opens a session beside another, each pane running its own; the list searches and renames', async () => {
+  it('opens a thread beside another, each pane running its own; the list searches and renames', async () => {
     const home = scratch();
     homes.push(home);
     model = await scriptedModel([{ text: 'First answer.' }, { text: 'Second answer.' }, { text: 'Third answer.' }]);
@@ -29,14 +29,14 @@ describe.skipIf(!koda)('split view', () => {
     mkdirSync(project);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
 
     const ask = async (prompt: string, reply: string) => {
-      await page.getByRole('button', { name: 'New session' }).click();
-      // The new, empty session has taken the pane.
+      await page.getByRole('button', { name: 'New thread' }).click();
+      // The new, empty thread has taken the pane.
       await expect.poll(() => page.getByTestId('agent-message').count()).toBe(0);
       const box = page.getByRole('textbox', { name: 'Prompt' });
       await box.fill(prompt);
@@ -56,11 +56,11 @@ describe.skipIf(!koda)('split view', () => {
     expect(await panes.nth(0).textContent()).toContain('Second answer.');
     expect(await panes.nth(0).textContent()).not.toContain('First answer.');
 
-    // Clicking a session already open goes to its pane rather than opening it twice.
+    // Clicking a thread already open goes to its pane rather than opening it twice.
     await list.getByRole('button', { name: /Beta question/ }).click();
     expect(await panes.count()).toBe(2);
 
-    // A prompt in the second pane runs in its session only.
+    // A prompt in the second pane runs in its thread only.
     const second = panes.nth(1).getByRole('textbox', { name: 'Prompt' });
     await second.fill('Alpha again');
     await second.press('Enter');
@@ -77,7 +77,7 @@ describe.skipIf(!koda)('split view', () => {
       await page.keyboard.press('Meta+,');
       await settings.waitFor({ timeout: 30_000 });
       if (key) await page.keyboard.press(key);
-      if (key) await panes.nth(1).getByTestId('new-session').waitFor({ timeout: 30_000 });
+      if (key) await panes.nth(1).getByTestId('new-thread').waitFor({ timeout: 30_000 });
       await page.keyboard.press('Escape');
       await settings.waitFor({ state: 'detached', timeout: 30_000 });
       await expect.poll(() => cursorIn(1), { timeout: 30_000 }).toBe(true);
@@ -88,7 +88,7 @@ describe.skipIf(!koda)('split view', () => {
     expect(await panes.nth(0).textContent()).toContain('Second answer.');
     expect(await page.getByRole('button', { name: 'Close pane' }).count()).toBe(0);
 
-    // Option-click opens a session beside the open one; Cmd+Ctrl+W takes the focused one out again.
+    // Option-click opens a thread beside the open one; Cmd+Ctrl+W takes the focused one out again.
     await list.getByRole('button', { name: /Alpha question/ }).click({ modifiers: ['Alt'] });
     await expect.poll(() => panes.count()).toBe(2);
     await page.keyboard.press('Meta+Control+w');
@@ -96,19 +96,19 @@ describe.skipIf(!koda)('split view', () => {
 
     // Search narrows the list by name; Esc brings it back.
     await list.getByRole('button', { name: 'Search' }).click();
-    const search = list.getByRole('textbox', { name: 'Search sessions' });
+    const search = list.getByRole('textbox', { name: 'Search threads' });
     await search.fill('alpha');
     await expect.poll(() => list.getByRole('button', { name: /Beta question/ }).count()).toBe(0);
     expect(await list.getByRole('button', { name: /Alpha question/ }).count()).toBe(1);
     await search.press('Escape');
     await expect.poll(() => list.getByRole('button', { name: /Beta question/ }).count()).toBe(1);
 
-    // A row's menu renames the session where it is.
+    // A row's menu renames the thread where it is.
     const row = list.getByRole('listitem').filter({ hasText: 'Alpha question' });
     await row.hover();
-    await row.getByRole('button', { name: 'Session actions' }).click();
+    await row.getByRole('button', { name: 'Thread actions' }).click();
     await page.getByRole('menuitem', { name: 'Rename' }).click();
-    const name = list.getByRole('textbox', { name: 'Session name' });
+    const name = list.getByRole('textbox', { name: 'Thread name' });
     await name.fill('Alpha renamed');
     await name.press('Enter');
     await list.getByRole('button', { name: /Alpha renamed/ }).waitFor();

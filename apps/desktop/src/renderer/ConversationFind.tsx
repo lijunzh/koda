@@ -102,7 +102,7 @@ export function ConversationFind({ scroller, version, onJump }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current, count, query]);
 
-  // Closed with the session: no marks left behind.
+  // Closed with the thread: no marks left behind.
   useEffect(
     () => () => {
       const highlights = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;

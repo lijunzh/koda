@@ -3,7 +3,7 @@
 //! (`codex-rs/cli/src/mcp_cmd.rs`): the same subcommands, flags and output.
 //! These go through the host's `config/read` and `config/batchWrite`, which
 //! keep the file's comments; the file can also be edited by hand. Open
-//! sessions take a change on `/mcp reconnect`.
+//! threads take a change on `/mcp reconnect`.
 //!
 //! `login` and `logout` sign in to a streamable HTTP server with OAuth, as
 //! `codex mcp login` does, through the host's `mcpServer/oauth/login`.
@@ -21,7 +21,7 @@ use koda_client::protocol::methods;
 use koda_client::{InProcessClient, StartArgs};
 use serde_json::Value;
 
-/// Manage the MCP servers every session starts.
+/// Manage the MCP servers every thread starts.
 #[derive(Debug, clap::Args)]
 pub(crate) struct McpCli {
     #[command(subcommand)]

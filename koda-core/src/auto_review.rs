@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use koda_command::reading::Reading;
 use koda_protocol::turn::HeldBackCommand;
 use koda_state::db::Database;
-use koda_state::session_store::{Message, Role, SessionStore};
+use koda_state::thread_store::{Message, Role, ThreadStore};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{KodaConfig, ProviderType};
@@ -33,7 +33,7 @@ use crate::providers::ChatMessage;
 
 /// The reviewer on Anthropic's own API: Haiku held back more than half of what
 /// a user had asked for, and Sonnet one in nineteen (measured 2026-12-25).
-/// Behind another address the session's own model reviews, the one that is
+/// Behind another address the thread's own model reviews, the one that is
 /// known to be there.
 pub const CLAUDE_REVIEWER: &str = "claude-sonnet-5-6";
 
@@ -43,7 +43,7 @@ const POLICY: &str = include_str!("auto_review.md");
 /// How long a review may take.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Held back this often without a yes between, or in all in a session, and the
+/// Held back this often without a yes between, or in all in a thread, and the
 /// user is asked instead: Claude Code's numbers.
 const MAX_IN_A_ROW: u32 = 3;
 const MAX_IN_ALL: u32 = 20;
@@ -63,7 +63,7 @@ const PASTE_LEFT_OUT: &str = "[left out for length]";
 /// The most of it that one check is sent, in characters, the newest first.
 const MAX_SENT_CHARS: usize = 40_000;
 
-/// Where a session keeps the user's words, for a later run of it.
+/// Where a thread keeps the user's words, for a later run of it.
 const WORDS_KEY: &str = "user_words";
 
 /// Stands in the user's words for something they pasted.
@@ -83,21 +83,21 @@ pub struct Said {
     pub pasted: Vec<String>,
     /// What the agent wrote before it.
     pub before: String,
-    /// How many messages the session held then, for a rewind to know which of
+    /// How many messages the thread held then, for a rewind to know which of
     /// their words it takes back.
     #[serde(default)]
     pub at: i64,
 }
 
-/// What a session's reviews go by, shared with its sub-agents.
+/// What a thread's reviews go by, shared with its sub-agents.
 #[derive(Debug, Default, Clone)]
 pub struct Reviews(Arc<Mutex<State>>);
 
 #[derive(Debug, Default)]
 struct State {
-    /// The session the user talks to, when it was opened by a server. A
+    /// The thread the user talks to, when it was opened by a server. A
     /// sub-agent shares its reviews.
-    session_id: String,
+    thread_id: String,
     words: VecDeque<Said>,
     in_a_row: u32,
     in_all: u32,
@@ -136,11 +136,11 @@ impl Reviews {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The session whose user is heard, for one that works in `session_id`.
-    pub(crate) fn session_of(&self, session_id: &str) -> String {
-        let own = self.state().session_id.clone();
+    /// The thread whose user is heard, for one that works in `thread_id`.
+    pub(crate) fn thread_of(&self, thread_id: &str) -> String {
+        let own = self.state().thread_id.clone();
         if own.is_empty() {
-            session_id.to_string()
+            thread_id.to_string()
         } else {
             own
         }
@@ -235,9 +235,9 @@ impl Reviews {
         at.map(|at| state.allowed.remove(at)).is_some()
     }
 
-    /// Keep what the user said, in the session's store too: a session picked
+    /// Keep what the user said, in the thread's store too: a thread picked
     /// up again knows what was asked for.
-    pub async fn hear(&self, db: &Database, session_id: &str, said: Said) {
+    pub async fn hear(&self, db: &Database, thread_id: &str, said: Said) {
         let words = {
             let mut state = self.state();
             state.heard += 1;
@@ -253,35 +253,35 @@ impl Reviews {
                 before: cut_start(&said.before, MAX_BEFORE_CHARS),
                 at: said.at,
             });
-            // The newest pastes only, as in a check, so that a long session's
+            // The newest pastes only, as in a check, so that a long thread's
             // store stays small. After a rewind an older one can be missing,
             // which permits nothing.
             fit_pastes(state.words.iter_mut(), MAX_SENT_CHARS);
             serde_json::to_string(&state.words).unwrap_or_default()
         };
-        if let Err(e) = db.set_metadata(session_id, WORDS_KEY, &words).await {
+        if let Err(e) = db.set_metadata(thread_id, WORDS_KEY, &words).await {
             tracing::warn!("couldn't keep what the user said for the reviewer: {e:#}");
         }
     }
 
-    /// Forget what the user said from the message on that the session held
+    /// Forget what the user said from the message on that the thread held
     /// `messages` before: a rewind to there takes their permission back.
-    pub async fn forget_since(&self, db: &Database, session_id: &str, messages: i64) {
+    pub async fn forget_since(&self, db: &Database, thread_id: &str, messages: i64) {
         self.prompted();
         let words = {
             let mut state = self.state();
             state.words.retain(|said| said.at < messages);
             serde_json::to_string(&state.words).unwrap_or_default()
         };
-        if let Err(e) = db.set_metadata(session_id, WORDS_KEY, &words).await {
+        if let Err(e) = db.set_metadata(thread_id, WORDS_KEY, &words).await {
             tracing::warn!("couldn't keep what the user said for the reviewer: {e:#}");
         }
     }
 
-    /// Take up what an earlier run of the session kept.
-    pub async fn restore(&self, db: &Database, session_id: &str) {
-        self.state().session_id = session_id.to_string();
-        let kept = db.get_metadata(session_id, WORDS_KEY).await;
+    /// Take up what an earlier run of the thread kept.
+    pub async fn restore(&self, db: &Database, thread_id: &str) {
+        self.state().thread_id = thread_id.to_string();
+        let kept = db.get_metadata(thread_id, WORDS_KEY).await;
         if let Ok(Some(kept)) = kept
             && let Ok(words) = serde_json::from_str(&kept)
         {
@@ -511,12 +511,12 @@ fn prompt(words: &VecDeque<Said>, request: &Request<'_>, reading: &Reading) -> S
 }
 
 /// `approvals_reviewer` as it was last switched in this process, and how
-/// often it was: the sessions that are open take it, and one opened later goes
+/// often it was: the threads that are open take it, and one opened later goes
 /// by its own config.
 static SWITCHED: std::sync::RwLock<(u64, koda_config::ApprovalsReviewer)> =
     std::sync::RwLock::new((0, koda_config::ApprovalsReviewer::AutoReview));
 
-/// Take `reviewer` in every session that is open.
+/// Take `reviewer` in every thread that is open.
 pub fn switch(reviewer: koda_config::ApprovalsReviewer) {
     if let Ok(mut switched) = SWITCHED.write() {
         *switched = (switched.0 + 1, reviewer);
@@ -530,7 +530,7 @@ pub fn switches() -> u64 {
 }
 
 /// Whether `config` has commands reviewed: `approvals_reviewer` says so, and
-/// the session runs on a Claude model over Anthropic's API. Another provider's
+/// the thread runs on a Claude model over Anthropic's API. Another provider's
 /// model, a local one above all, hasn't been tried as a reviewer.
 pub fn is_on(config: &KodaConfig) -> bool {
     let reviewer = match SWITCHED.read() {
@@ -639,7 +639,7 @@ async fn review_once(
     outcome
 }
 
-/// One call to the reviewer, on the session's provider.
+/// One call to the reviewer, on the thread's provider.
 async fn ask(config: &KodaConfig, content: &str, sink: &dyn EngineSink) -> anyhow::Result<Answer> {
     let provider = crate::providers::create_provider(&config.provider_settings());
     let settings = crate::config::ModelSettings {
@@ -741,7 +741,7 @@ mod tests {
     async fn the_user_is_asked_after_several_were_held_back() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("koda.db")).await.unwrap();
-        let session = db.create_session("default", dir.path()).await.unwrap();
+        let thread = db.create_thread("default", dir.path()).await.unwrap();
         let reviews = Reviews::default();
         let say = |text: &str| Said {
             typed: true,
@@ -753,7 +753,7 @@ mod tests {
         reviews.held_back();
         reviews.held_back();
         assert!(!reviews.users_turn());
-        reviews.hear(&db, &session, say("go on")).await;
+        reviews.hear(&db, &thread, say("go on")).await;
         reviews.held_back();
         reviews.held_back();
         assert!(!reviews.users_turn(), "the user spoke in between");
@@ -761,9 +761,9 @@ mod tests {
         assert!(reviews.users_turn());
         assert!(!reviews.users_turn(), "asked once");
 
-        // Another run of the session knows what was said.
+        // Another run of the thread knows what was said.
         let again = Reviews::default();
-        again.restore(&db, &session).await;
+        again.restore(&db, &thread).await;
         assert_eq!(again.state().words, [say("go on")]);
     }
 
@@ -771,7 +771,7 @@ mod tests {
     async fn a_question_in_the_next_step_box_counts_as_said_before() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("koda.db")).await.unwrap();
-        let session = db.create_session("default", dir.path()).await.unwrap();
+        let thread = db.create_thread("default", dir.path()).await.unwrap();
         let asked = r#"[{"id": "w", "function_name": "WrapUp", "arguments": "{\"question\": \"Delete it?\"}"}]"#;
         for (role, content, calls, answers) in [
             (Role::Assistant, "Long ago.", None, None),
@@ -781,12 +781,12 @@ mod tests {
             (Role::Assistant, "8 GB can go.", None, None),
         ] {
             let id = db
-                .insert_message(&session, &role, Some(content), calls, answers, None)
+                .insert_message(&thread, &role, Some(content), calls, answers, None)
                 .await
                 .unwrap();
             db.mark_message_complete(id).await.unwrap();
         }
-        let said = said_before(&db.load_context(&session).await.unwrap());
+        let said = said_before(&db.load_context(&thread).await.unwrap());
         assert!(
             said.contains("Delete it?") && said.contains("8 GB can go."),
             "{said}"
@@ -944,14 +944,14 @@ mod tests {
         assert!(long.starts_with("start") && long.ends_with("end"), "{long}");
     }
 
-    /// A session rewound to before the user said something doesn't have their
+    /// A thread rewound to before the user said something doesn't have their
     /// permission any more, now or when it is opened again; what they said
     /// before stays, whatever its words.
     #[tokio::test]
     async fn what_a_rewind_took_back_permits_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("koda.db")).await.unwrap();
-        let session = db.create_session("default", dir.path()).await.unwrap();
+        let thread = db.create_thread("default", dir.path()).await.unwrap();
         let reviews = Reviews::default();
         for (text, at) in [("never push [pasted text]", 0), ("ok", 2), ("ok", 4)] {
             let said = Said {
@@ -961,11 +961,11 @@ mod tests {
                 pasted: Vec::new(),
                 at,
             };
-            reviews.hear(&db, &session, said).await;
+            reviews.hear(&db, &thread, said).await;
         }
-        reviews.forget_since(&db, &session, 2).await;
+        reviews.forget_since(&db, &thread, 2).await;
         let again = Reviews::default();
-        again.restore(&db, &session).await;
+        again.restore(&db, &thread).await;
         for reviews in [reviews, again] {
             let state = reviews.state();
             let texts: Vec<&str> = state.words.iter().map(|said| said.text.as_str()).collect();
@@ -1049,10 +1049,10 @@ mod tests {
         );
     }
 
-    /// What is switched reaches the sessions that are open; one opened later
+    /// What is switched reaches the threads that are open; one opened later
     /// goes by its own config, and so does one a `-c` value decides for.
     #[test]
-    fn a_switch_reaches_open_sessions_only() {
+    fn a_switch_reaches_open_threads_only() {
         use koda_config::ApprovalsReviewer::{AutoReview, User};
         let mut open = KodaConfig::default_for_testing(ProviderType::Anthropic);
         open.model_settings.model = "claude-opus-5-6".into();

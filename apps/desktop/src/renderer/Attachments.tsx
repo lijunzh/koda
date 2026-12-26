@@ -1,6 +1,6 @@
 // Attaching to a prompt, as Claude Code's desktop app does: the "+" button
 // beside the prompt box ("Add files or photos"), a file dropped on the box,
-// an image pasted into it, and `@` with a file of the session's folder. What
+// an image pasted into it, and `@` with a file of the thread's folder. What
 // is attached shows as chips above the text, each with a button to take it
 // off. The main process hands the page every path it attaches
 // (`main/attachments.ts`), so the page never names a file of its own.
@@ -9,9 +9,9 @@ import { type Attachment, atQuery, type FoundFile, inputFor, type Mentioned, PAS
 import { CloseIcon, FileIcon, FolderIcon, ImageIcon, PlusIcon } from './Icons';
 import { MenuButton } from './Menu';
 
-/** Where `@` looks: an open session's folder, or the folder a new session will start in. */
+/** Where `@` looks: an open thread's folder, or the folder a new thread will start in. */
 export interface SearchScope {
-  sessionId?: string;
+  threadId?: string;
   folder?: string | null;
 }
 
@@ -23,7 +23,7 @@ interface Search {
   selected: number;
 }
 
-/** Attachments kept outside the prompt box, as a session's are while it is off screen (`drafts.ts`). */
+/** Attachments kept outside the prompt box, as a thread's are while it is off screen (`drafts.ts`). */
 export interface KeptAttachments {
   attachments: Attachment[];
   mentions: Mentioned[];
@@ -92,7 +92,7 @@ export function useAttachments(scope: SearchScope, box: RefObject<HTMLTextAreaEl
   /** Call when the text or the cursor moved: opens, updates or closes the `@` list. */
   const typed = (text: string, cursor: number) => {
     const at = atQuery(text, cursor);
-    if (!at || (!scope.sessionId && !scope.folder)) {
+    if (!at || (!scope.threadId && !scope.folder)) {
       setSearch(null);
       return;
     }
@@ -100,7 +100,7 @@ export function useAttachments(scope: SearchScope, box: RefObject<HTMLTextAreaEl
     setSearch((now) => ({ start: at.start, query: at.query, found: now?.query === at.query ? now.found : [], selected: 0 }));
     void window.koda
       .searchFiles({
-        ...(scope.sessionId ? { sessionId: scope.sessionId } : { folder: scope.folder ?? undefined }),
+        ...(scope.threadId ? { threadId: scope.threadId } : { folder: scope.folder ?? undefined }),
         query: at.query,
         box: boxId.current,
       })

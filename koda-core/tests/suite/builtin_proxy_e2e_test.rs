@@ -2,13 +2,13 @@
 //! (Phase 3b of #934, slice 6).
 //!
 //! These tests exercise the full vertical slice from
-//! [`KodaSession::new`] all the way down to a real Bash-spawned child
+//! [`KodaThread::new`] all the way down to a real Bash-spawned child
 //! process observing the canonical proxy env-var bouquet attached by
 //! [`koda_core::sandbox::build_with_loopback`]. They are the integration-level proof
 //! that slices 1–5 wired together correctly:
 //!
 //! ```text
-//!   KodaSession::new()
+//!   KodaThread::new()
 //!     └─> BuiltInProxy::spawn()      ── slice 4
 //!     └─> agent.tools.set_proxy_port ── slice 5
 //!     ⇣
@@ -24,7 +24,7 @@
 //! Add `--ignored` to also run the live curl-through-proxy test.
 
 use koda_core::{
-    agent::KodaAgent, config::ProviderType, providers, session::KodaSession, tools::ToolRegistry,
+    agent::KodaAgent, config::ProviderType, providers, thread::KodaThread, tools::ToolRegistry,
     trust::TrustMode,
 };
 use koda_test_utils::Env;
@@ -50,17 +50,17 @@ fn build_agent(root: std::path::PathBuf, max_context_tokens: usize) -> Arc<KodaA
     })
 }
 
-/// Construct a real `KodaSession` via `KodaSession::new` so the proxy
-/// auto-spawn path actually runs. Returns the session + the upstream
+/// Construct a real `KodaThread` via `KodaThread::new` so the proxy
+/// auto-spawn path actually runs. Returns the thread + the upstream
 /// agent for inspection.
-async fn make_real_session(env: &Env) -> KodaSession {
+async fn make_real_thread(env: &Env) -> KodaThread {
     let agent = build_agent(env.root.clone(), env.config.max_context_tokens);
     // Use the regular constructor — this is what we're testing.
     // The provider is built from env.config (Mock by default in our env).
-    // No network is touched at session-construction time.
+    // No network is touched at thread-construction time.
     let _ = providers::create_provider(&env.config.provider_settings()); // smoke-check provider builds
-    KodaSession::new(
-        env.session_id.clone(),
+    KodaThread::new(
+        env.thread_id.clone(),
         agent,
         env.db.clone(),
         &env.config,
@@ -71,50 +71,50 @@ async fn make_real_session(env: &Env) -> KodaSession {
 
 // ── Hermetic E2E (always runs) ────────────────────────────────────────
 
-/// `KodaSession::new` must spawn the built-in proxy unconditionally.
+/// `KodaThread::new` must spawn the built-in proxy unconditionally.
 /// Matches the post-pivot "always-on, no opt-in" contract: the user never
 /// has to enable anything.
 #[tokio::test]
-async fn session_new_auto_spawns_proxy() {
+async fn thread_new_auto_spawns_proxy() {
     let env = Env::builder()
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
+    let thread = make_real_thread(&env).await;
 
     assert!(
-        session.proxy.is_some(),
-        "KodaSession::new must auto-spawn the built-in proxy"
+        thread.proxy.is_some(),
+        "KodaThread::new must auto-spawn the built-in proxy"
     );
-    let port = session.proxy.as_ref().unwrap().port;
+    let port = thread.proxy.as_ref().unwrap().port;
     assert!(port > 0, "proxy must report a real ephemeral port");
     assert_eq!(
-        session.agent.tools.proxy_port(),
+        thread.agent.tools.proxy_port(),
         Some(port),
-        "agent's ToolRegistry must hold the same port the session spawned"
+        "agent's ToolRegistry must hold the same port the thread spawned"
     );
 }
 
 /// The real proof: a Bash invocation routed through the full
 /// dispatch pipeline must observe the proxy env-var bouquet, with
 /// the URL pointing at the *actual* listening port of the
-/// session-spawned proxy.
+/// thread-spawned proxy.
 ///
 /// This is the slice 5+6 integration assertion in one test \u2014 if the
-/// port leakslong the chain (session\u2192tools\u2192shell\u2192sandbox),
+/// port leakslong the chain (thread\u2192tools\u2192shell\u2192sandbox),
 /// the assertion below fires.
 #[tokio::test]
-async fn bash_sees_proxy_env_pointing_at_session_proxy() {
+async fn bash_sees_proxy_env_pointing_at_thread_proxy() {
     let env = Env::builder()
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
-    let port = session.proxy.as_ref().expect("proxy auto-spawned").port;
+    let thread = make_real_thread(&env).await;
+    let port = thread.proxy.as_ref().expect("proxy auto-spawned").port;
 
     // Run the full Bash dispatch path. `tools.execute` is what the
     // engine loop calls in production for every model-emitted tool call.
-    let result = session
+    let result = thread
         .agent
         .tools
         .execute("Bash", r#"{"command":"echo \"$HTTPS_PROXY\""}"#, None, None)
@@ -152,7 +152,7 @@ async fn bash_sees_proxy_env_pointing_at_session_proxy() {
     );
 }
 
-/// The proxy listener spawned by `KodaSession::new` must actually be
+/// The proxy listener spawned by `KodaThread::new` must actually be
 /// alive and accepting TCP connections. Bash sees the URL but if the
 /// proxy isn't really there (e.g. the spawn task crashed silently),
 /// every outbound HTTP call would hang or fail with ECONNREFUSED.
@@ -160,13 +160,13 @@ async fn bash_sees_proxy_env_pointing_at_session_proxy() {
 /// This catches: "we wired the env var but the proxy task died on
 /// startup" \u2014 a class of bug that the dispatch test above can't see.
 #[tokio::test]
-async fn session_proxy_accepts_tcp_connections() {
+async fn thread_proxy_accepts_tcp_connections() {
     let env = Env::builder()
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
-    let port = session.proxy.as_ref().expect("proxy spawned").port;
+    let thread = make_real_thread(&env).await;
+    let port = thread.proxy.as_ref().expect("proxy spawned").port;
 
     let conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
     assert!(
@@ -175,12 +175,12 @@ async fn session_proxy_accepts_tcp_connections() {
     );
 }
 
-/// Two sessions in the same process must each get their own proxy on
+/// Two threads in the same process must each get their own proxy on
 /// distinct ports. Regression guard: if we ever accidentally cache /
-/// share a single proxy across sessions, sub-agent isolation would
+/// share a single proxy across threads, sub-agent isolation would
 /// break (Phase 5 territory but cheap to guard now).
 #[tokio::test]
-async fn distinct_sessions_get_distinct_proxies() {
+async fn distinct_threads_get_distinct_proxies() {
     let env_a = Env::builder()
         .provider_type(ProviderType::LMStudio)
         .build()
@@ -189,30 +189,30 @@ async fn distinct_sessions_get_distinct_proxies() {
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let sess_a = make_real_session(&env_a).await;
-    let sess_b = make_real_session(&env_b).await;
+    let sess_a = make_real_thread(&env_a).await;
+    let sess_b = make_real_thread(&env_b).await;
 
     let port_a = sess_a.proxy.as_ref().expect("a spawned").port;
     let port_b = sess_b.proxy.as_ref().expect("b spawned").port;
     assert_ne!(
         port_a, port_b,
-        "each session must get its own ephemeral proxy port"
+        "each thread must get its own ephemeral proxy port"
     );
 }
 
-/// Dropping a session must abort its proxy. Verified by re-binding the
+/// Dropping a thread must abort its proxy. Verified by re-binding the
 /// same port \u2014 if the listener is gone, the rebind succeeds; if the
 /// proxy task leaked, the rebind fails with EADDRINUSE.
 #[tokio::test]
-async fn dropping_session_releases_proxy_port() {
+async fn dropping_thread_releases_proxy_port() {
     let env = Env::builder()
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
     let port = {
-        let session = make_real_session(&env).await;
-        session.proxy.as_ref().expect("spawned").port
-        // session drops here \u2014 ProxyHandle::Drop should abort the task.
+        let thread = make_real_thread(&env).await;
+        thread.proxy.as_ref().expect("spawned").port
+        // thread drops here \u2014 ProxyHandle::Drop should abort the task.
     };
 
     // Give the runtime a tick to actually run the abort + close the listener.
@@ -230,7 +230,7 @@ async fn dropping_session_releases_proxy_port() {
     }
     assert!(
         bound.is_some(),
-        "after session drop, port {port} must be re-bindable (proxy task did not abort)"
+        "after thread drop, port {port} must be re-bindable (proxy task did not abort)"
     );
 }
 
@@ -272,8 +272,8 @@ async fn macos_kernel_blocks_direct_tcp_to_non_proxy_port() {
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
-    let proxy_port = session.proxy.as_ref().expect("proxy spawned").port;
+    let thread = make_real_thread(&env).await;
+    let proxy_port = thread.proxy.as_ref().expect("proxy spawned").port;
 
     // A port where something listens, so an unsandboxed probe would
     // connect: "blocked" then means the sandbox refused it. A port with
@@ -286,7 +286,7 @@ async fn macos_kernel_blocks_direct_tcp_to_non_proxy_port() {
     let cmd = format!(
         r#"{{"command":"if exec 3<>/dev/tcp/127.0.0.1/{target_port} 2>/dev/null; then echo connected; exec 3<&-; else echo blocked; fi"}}"#,
     );
-    let result = session.agent.tools.execute("Bash", &cmd, None, None).await;
+    let result = thread.agent.tools.execute("Bash", &cmd, None, None).await;
     let combined = format!(
         "{}\n{}",
         result.output,
@@ -311,8 +311,8 @@ async fn macos_kernel_allows_tcp_to_proxy_port() {
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
-    let proxy_port = session.proxy.as_ref().expect("proxy spawned").port;
+    let thread = make_real_thread(&env).await;
+    let proxy_port = thread.proxy.as_ref().expect("proxy spawned").port;
 
     // Connect to the proxy port from inside the sandbox via /dev/tcp.
     // The proxy is up, so connect(2) should succeed; the sandbox must
@@ -320,7 +320,7 @@ async fn macos_kernel_allows_tcp_to_proxy_port() {
     let cmd = format!(
         r#"{{"command":"if exec 3<>/dev/tcp/127.0.0.1/{proxy_port} 2>/dev/null; then echo connected; exec 3<&-; else echo blocked; fi"}}"#,
     );
-    let result = session.agent.tools.execute("Bash", &cmd, None, None).await;
+    let result = thread.agent.tools.execute("Bash", &cmd, None, None).await;
     let combined = format!(
         "{}\n{}",
         result.output,
@@ -363,11 +363,11 @@ async fn linux_kernel_blocks_direct_tcp_to_non_proxy_port() {
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
-    let proxy_port = session.proxy.as_ref().expect("proxy spawned").port;
+    let thread = make_real_thread(&env).await;
+    let proxy_port = thread.proxy.as_ref().expect("proxy spawned").port;
 
     // Sanity-check that the kernel-enforced path is actually wired
-    // up for this session. If the UDS bridge didn't spawn (e.g.
+    // up for this thread. If the UDS bridge didn't spawn (e.g.
     // /tmp not writable in the test sandbox), the assertions below
     // would still pass for the wrong reason — the env-var path also
     // doesn't enable connections to non-allowlisted hosts. So we
@@ -393,7 +393,7 @@ async fn linux_kernel_blocks_direct_tcp_to_non_proxy_port() {
     let cmd = format!(
         r#"{{"command":"bash -c 'if exec 3<>/dev/tcp/127.0.0.1/{target_port} 2>/dev/null; then echo connected; exec 3<&-; else echo blocked; fi'"}}"#,
     );
-    let result = session.agent.tools.execute("Bash", &cmd, None, None).await;
+    let result = thread.agent.tools.execute("Bash", &cmd, None, None).await;
     let combined = format!(
         "{}\n{}",
         result.output,
@@ -429,8 +429,8 @@ async fn linux_kernel_allows_tcp_to_proxy_port() {
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
-    let proxy_port = session.proxy.as_ref().expect("proxy spawned").port;
+    let thread = make_real_thread(&env).await;
+    let proxy_port = thread.proxy.as_ref().expect("proxy spawned").port;
 
     let uds = koda_sandbox::bwrap_proxy::proxy_uds_path(std::process::id(), proxy_port);
     if !uds.exists() {
@@ -447,7 +447,7 @@ async fn linux_kernel_allows_tcp_to_proxy_port() {
     // verify /dev/tcp can reach it. Bash explicitly because
     // Ubuntu's /bin/sh is dash (no /dev/tcp, no `${var##*:}`).
     let cmd = r#"{"command":"bash -c 'port=\"${HTTPS_PROXY##*:}\"; if exec 3<>/dev/tcp/127.0.0.1/$port 2>/dev/null; then echo connected; exec 3<&-; else echo blocked; fi'"}"#;
-    let result = session.agent.tools.execute("Bash", cmd, None, None).await;
+    let result = thread.agent.tools.execute("Bash", cmd, None, None).await;
     let combined = format!(
         "{}\n{}",
         result.output,
@@ -460,14 +460,14 @@ async fn linux_kernel_allows_tcp_to_proxy_port() {
     );
 }
 
-/// With the real session proxy, kernel-enforced on Linux with each command
+/// With the real thread proxy, kernel-enforced on Linux with each command
 /// in its own network namespace, a server Koda starts in the background is
 /// reachable from later commands through the loopback bridge, and a
 /// localhost server Koda didn't start isn't.
 ///
 /// Linux only. macOS has its own test of the same promise
 /// (`tools::shell::tests::a_sandboxed_command_reaches_only_koda_s_own_background_server`).
-/// On GitHub's macOS runners this session-level version found the
+/// On GitHub's macOS runners this thread-level version found the
 /// background `python3` running but silent and not listening after 20
 /// seconds, while it passes on a Mac; the cause is still unknown.
 #[cfg(target_os = "linux")]
@@ -487,8 +487,8 @@ async fn a_later_command_reaches_only_koda_s_own_background_server() {
         .provider_type(ProviderType::LMStudio)
         .build()
         .await;
-    let session = make_real_session(&env).await;
-    let tools = &session.agent.tools;
+    let thread = make_real_thread(&env).await;
+    let tools = &thread.agent.tools;
     let free_port = || {
         std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()

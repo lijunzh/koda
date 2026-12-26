@@ -19,7 +19,7 @@ use koda_core::{
         McpManager,
         config::{McpServerConfig, McpTransport},
     },
-    session::{KodaSession, SessionCancel},
+    thread::{KodaThread, ThreadCancel},
     tools::ToolRegistry,
     trust::TrustMode,
 };
@@ -72,14 +72,14 @@ type Recorded = (
     Arc<Mutex<Vec<Vec<ToolDefinition>>>>,
 );
 
-/// Build a `KodaSession` with `mcp_manager` attached, and handles to what
+/// Build a `KodaThread` with `mcp_manager` attached, and handles to what
 /// the provider is sent.
-async fn make_session_with_mcp(
+async fn make_thread_with_mcp(
     env: &Env,
     responses: Vec<MockResponse>,
     mcp_manager: McpManager,
-) -> (KodaSession, SessionCancel, Recorded) {
-    let cancel = SessionCancel::new();
+) -> (KodaThread, ThreadCancel, Recorded) {
+    let cancel = ThreadCancel::new();
     let tools = ToolRegistry::new(env.root.clone(), env.config.max_context_tokens);
     tools.set_mcp_manager(Arc::new(RwLock::new(mcp_manager)));
 
@@ -94,15 +94,15 @@ async fn make_session_with_mcp(
     });
     agent
         .tools
-        .set_session(Arc::new(env.db.clone()), env.session_id.clone());
+        .set_thread(Arc::new(env.db.clone()), env.thread_id.clone());
 
     let provider = MockProvider::new(responses);
     let recorded = (
         provider.recorded_calls_handle(),
         provider.recorded_tools_handle(),
     );
-    let session = KodaSession {
-        id: env.session_id.clone(),
+    let thread = KodaThread {
+        id: env.thread_id.clone(),
         agent,
         db: env.db.clone(),
         provider: Box::new(provider),
@@ -114,7 +114,7 @@ async fn make_session_with_mcp(
         bg_agents: koda_core::child_agent::new_shared(),
         git_snapshot: Default::default(),
         sub_agent_cache: koda_core::sub_agent_cache::SubAgentCache::new(),
-        session_allows: Default::default(),
+        thread_allows: Default::default(),
         event_forwarder: None,
         queued_steers: Vec::new(),
         suggestion: Default::default(),
@@ -122,13 +122,13 @@ async fn make_session_with_mcp(
         output_schema: None,
         sent_folder_instructions: Default::default(),
     };
-    (session, cancel, recorded)
+    (thread, cancel, recorded)
 }
 
-async fn run_one_turn(env: &Env, session: &mut KodaSession) {
+async fn run_one_turn(env: &Env, thread: &mut KodaThread) {
     let sink = TestSink::new();
     let (_, mut cmd_rx) = mpsc::channel::<EngineCommand>(1);
-    session
+    thread
         .run_turn(&env.config, None, &sink, &mut cmd_rx, None)
         .await
         .expect("turn should succeed");
@@ -168,10 +168,10 @@ async fn instructions_are_in_the_system_prompt_once() {
         )
         .await
         .expect("the server connects");
-    let (mut session, _cancel, recorded) =
-        make_session_with_mcp(&env, vec![MockResponse::Text("ok".into())], manager).await;
+    let (mut thread, _cancel, recorded) =
+        make_thread_with_mcp(&env, vec![MockResponse::Text("ok".into())], manager).await;
 
-    run_one_turn(&env, &mut session).await;
+    run_one_turn(&env, &mut thread).await;
 
     let description =
         last_description(&recorded, "playwright__lookup").expect("the MCP tool is offered");
@@ -205,10 +205,10 @@ async fn a_server_without_instructions_adds_no_section() {
         .add_server("silent".into(), stdio_server(None))
         .await
         .expect("the server connects");
-    let (mut session, _cancel, recorded) =
-        make_session_with_mcp(&env, vec![MockResponse::Text("ok".into())], manager).await;
+    let (mut thread, _cancel, recorded) =
+        make_thread_with_mcp(&env, vec![MockResponse::Text("ok".into())], manager).await;
 
-    run_one_turn(&env, &mut session).await;
+    run_one_turn(&env, &mut thread).await;
 
     let description = last_description(&recorded, "silent__lookup").expect("offered");
     assert!(
@@ -223,14 +223,14 @@ async fn a_server_without_instructions_adds_no_section() {
 async fn no_servers_means_no_mcp_tools() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
-    let (mut session, _cancel, recorded) = make_session_with_mcp(
+    let (mut thread, _cancel, recorded) = make_thread_with_mcp(
         &env,
         vec![MockResponse::Text("ok".into())],
         McpManager::new(),
     )
     .await;
 
-    run_one_turn(&env, &mut session).await;
+    run_one_turn(&env, &mut thread).await;
 
     let tools = recorded.1.lock().unwrap().clone();
     assert!(
@@ -243,10 +243,10 @@ async fn no_servers_means_no_mcp_tools() {
 /// reaches the next turn (#922).
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_server_connected_mid_session_reaches_the_next_turn() {
+async fn a_server_connected_mid_thread_reaches_the_next_turn() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
-    let (mut session, _cancel, recorded) = make_session_with_mcp(
+    let (mut thread, _cancel, recorded) = make_thread_with_mcp(
         &env,
         vec![
             MockResponse::Text("first".into()),
@@ -255,12 +255,12 @@ async fn a_server_connected_mid_session_reaches_the_next_turn() {
         McpManager::new(),
     )
     .await;
-    run_one_turn(&env, &mut session).await;
+    run_one_turn(&env, &mut thread).await;
     assert_eq!(last_description(&recorded, "late__lookup"), None);
     assert!(!last_system_prompt(&recorded).contains("Late-connecting"));
 
     {
-        let mgr = session.agent.tools.mcp_manager().expect("manager attached");
+        let mgr = thread.agent.tools.mcp_manager().expect("manager attached");
         let mut guard = mgr.write().await;
         guard
             .add_server(
@@ -271,7 +271,7 @@ async fn a_server_connected_mid_session_reaches_the_next_turn() {
             .expect("the server connects");
     }
     env.insert_user_message("anything new?").await;
-    run_one_turn(&env, &mut session).await;
+    run_one_turn(&env, &mut thread).await;
 
     assert!(
         last_description(&recorded, "late__lookup").is_some(),
@@ -298,16 +298,16 @@ async fn a_busy_manager_is_waited_for_not_skipped() {
         .add_server("mail".into(), stdio_server(Some("Be polite.")))
         .await
         .expect("the server connects");
-    let (mut session, _cancel, recorded) =
-        make_session_with_mcp(&env, vec![MockResponse::Text("ok".into())], manager).await;
-    let mgr = session.agent.tools.mcp_manager().expect("manager attached");
+    let (mut thread, _cancel, recorded) =
+        make_thread_with_mcp(&env, vec![MockResponse::Text("ok".into())], manager).await;
+    let mgr = thread.agent.tools.mcp_manager().expect("manager attached");
     let busy = mgr.clone().write_owned().await;
     let release = tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         drop(busy);
     });
 
-    run_one_turn(&env, &mut session).await;
+    run_one_turn(&env, &mut thread).await;
     release.await.unwrap();
 
     assert!(

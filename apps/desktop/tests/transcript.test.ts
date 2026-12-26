@@ -1,11 +1,11 @@
 // The transcript: turns from the server's events, and the rows the window
 // shows, by the TUI's folding rules and in its words.
 import { describe, expect, it } from 'vitest';
-import type { Session } from '../src/protocol/types.gen';
+import type { Thread } from '../src/protocol/types.gen';
 import {
   commandOutput,
   commandStartedAt,
-  fromSession,
+  fromThread,
   goalHeldText,
   goalVerdictText,
   lastGoalCheck,
@@ -32,7 +32,7 @@ import {
 import { INIT_PROMPT } from '../src/protocol/commands.gen';
 
 const S = 's1';
-const ev = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { sessionId: S, ...params } });
+const ev = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { threadId: S, ...params } });
 
 let n = 0;
 const id = () => `i${++n}`;
@@ -228,7 +228,7 @@ describe('rows', () => {
 });
 
 describe('events', () => {
-  const session = { id: S, turns: [] } as unknown as Session;
+  const thread = { id: S, turns: [] } as unknown as Thread;
 
   it('names the command a turn is on, in the words the model gave it, with its start', () => {
     const run = (args: object) => call('Bash', { status: 'inProgress', startedAtMs: 20, arguments: args });
@@ -268,7 +268,7 @@ describe('events', () => {
   });
 
   it('streams a turn from its start to its end', () => {
-    let state = fromSession(session);
+    let state = fromThread(thread);
     const t = { id: 't1', status: 'inProgress', items: [] };
     state = withEvents(state, [
       ev('turn/started', { turn: t }),
@@ -295,10 +295,10 @@ describe('events', () => {
 
   it("lays what came during a running sub-agent's read over it, its text so far said once", () => {
     // The read: its turn so far, a reply still being written.
-    const read = fromSession({
+    const read = fromThread({
       id: S,
       turns: [{ id: 't1', status: 'inProgress', items: [{ type: 'agentMessage', id: 'm1', text: 'Hello' }] }],
-    } as unknown as Session);
+    } as unknown as Thread);
     const state = overRead(read, [
       // Came while the read was on its way: possibly in its text already.
       ev('item/agentMessage/delta', { turnId: 't1', itemId: 'm1', delta: 'lo' }),
@@ -311,18 +311,18 @@ describe('events', () => {
     expect(done.turns[0].items[0]).toMatchObject({ text: 'Hello there' });
   });
 
-  it("ignores other sessions' events, and keeps a turn joined in the middle", () => {
-    const state = fromSession(session);
-    expect(withEvents(state, [{ jsonrpc: '2.0', method: 'turn/started', params: { sessionId: 'other', turn: {} } }])).toBe(state);
+  it("ignores other threads' events, and keeps a turn joined in the middle", () => {
+    const state = fromThread(thread);
+    expect(withEvents(state, [{ jsonrpc: '2.0', method: 'turn/started', params: { threadId: 'other', turn: {} } }])).toBe(state);
     const joined = withEvents(state, [ev('item/agentMessage/delta', { turnId: 't9', itemId: 'm', delta: 'x' })]);
     expect(joined.turns[0]).toMatchObject({ id: 't9', status: 'inProgress' });
   });
-  it("shows a blocking sub-agent's calls, from its own session's turn, under the call that started it", () => {
-    let state = fromSession(session);
+  it("shows a blocking sub-agent's calls, from its own thread's turn, under the call that started it", () => {
+    let state = fromThread(thread);
     const t = { id: 't1', status: 'inProgress', items: [] };
     const agent = call('InvokeAgent', { id: 'call-1', status: 'inProgress', arguments: { agent_name: 'explore', prompt: 'look' } });
-    // The sub-agent's session, whose turn has the call's id.
-    const child = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { sessionId: 'child', ...params } });
+    // The sub-agent's thread, whose turn has the call's id.
+    const child = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params: { threadId: 'child', ...params } });
     state = withEvents(state, [
       ev('turn/started', { turn: t }),
       ev('item/started', { turnId: 't1', item: agent, startedAtMs: 10 }),
@@ -330,16 +330,16 @@ describe('events', () => {
       child('item/started', { turnId: 'call-1', item: call('Read', { id: 'r1', status: 'inProgress' }), startedAtMs: 20 }),
       child('item/completed', { turnId: 'call-1', item: call('Read', { id: 'r1' }), completedAtMs: 30 }),
       child('item/started', { turnId: 'call-1', item: say('found it'), startedAtMs: 31 }),
-      // Another session's turn that is no call here is left alone.
+      // Another thread's turn that is no call here is left alone.
       child('item/started', { turnId: 'elsewhere', item: call('Read', { id: 'r9' }), startedAtMs: 40 }),
     ]);
     expect(state.turns).toHaveLength(1);
     const items = state.turns[0].items;
     expect(items.map((i) => i.id)).toEqual(['call-1', 'r1', expect.any(String)]);
     expect(items[1]).toMatchObject({ parentItemId: 'call-1', startedAtMs: 20, completedAtMs: 30 });
-    // The call's sub-agent's session, for Background tasks and its pane.
-    expect(state.agentSessions).toEqual({ 'call-1': 'child' });
-    expect(runningAgents(state)).toEqual([{ call: expect.objectContaining({ id: 'call-1' }), sessionId: 'child' }]);
+    // The call's sub-agent's thread, for Background tasks and its pane.
+    expect(state.agentThreads).toEqual({ 'call-1': 'child' });
+    expect(runningAgents(state)).toEqual([{ call: expect.objectContaining({ id: 'call-1' }), threadId: 'child' }]);
     const rows = turnRows(state.turns[0], 'verbose');
     expect(kinds(rows)).toEqual(['tool']);
     expect((rows[0] as Extract<Row, { kind: 'tool' }>).children.map((c) => c.id)).toEqual(['r1']);
@@ -410,12 +410,12 @@ describe('the next-step box', () => {
   });
 });
 
-describe('what the server says about the session', () => {
+describe('what the server says about the thread', () => {
   const started = (turnId: string) =>
     ev('turn/started', { turn: { id: turnId, status: 'inProgress', items: [] } });
   const completed = (turnId: string, status = 'completed', error?: string) =>
     ev('turn/completed', { turn: { id: turnId, status, items: [], ...(error ? { error: { message: error } } : {}) } });
-  const empty = () => ({ sessionId: S, turns: [] });
+  const empty = () => ({ threadId: S, turns: [] });
 
   it("shows a retry, the loop guard and the goal's check where they came, in the TUI's words", () => {
     const read = call('Read');
@@ -426,7 +426,7 @@ describe('what the server says about the session', () => {
       ev('error', { turnId: 't1', error: { message: 'Rate limited; retrying in 2s' }, willRetry: true }),
       ev('item/started', { turnId: 't1', item: grep, startedAtMs: 2 }),
       ev('turn/loopGuard', { turnId: 't1', action: 'feedback', detail: 'Grep called 3 times' }),
-      ev('session/goal/judged', { turnId: 't1', verdict: 'notYet', reason: 'tests fail' }),
+      ev('thread/goal/judged', { turnId: 't1', verdict: 'notYet', reason: 'tests fail' }),
     ]);
     state = withEvents(state, [completed('t1')]);
     const rows = turnRows(state.turns[0], 'normal');
@@ -457,7 +457,7 @@ describe('what the server says about the session', () => {
   it('keeps notices when the turn is sent again, and a held goal says how it goes on', () => {
     const state = withEvents(empty(), [
       started('t1'),
-      ev('session/goal/held', { turnId: 't1', turns: 3 }),
+      ev('thread/goal/held', { turnId: 't1', turns: 3 }),
       completed('t1'),
     ]);
     expect(state.turns[0].notices?.map((n) => n.text)).toEqual([goalHeldText(3)]);
@@ -473,10 +473,10 @@ describe('what the server says about the session', () => {
     expect(state.turns[1].notices?.map((n) => n.text)).toEqual(['Slow reply']);
   });
 
-  it("follows the session's MCP servers' startup, and leaves another session's alone", () => {
+  it("follows the thread's MCP servers' startup, and leaves another thread's alone", () => {
     const state = withEvents(empty(), [
       ev('mcpServer/startupStatus/updated', { name: 'docs', status: 'failed', error: 'spawn ENOENT' }),
-      { jsonrpc: '2.0' as const, method: 'warning', params: { sessionId: 'other', message: 'not this one' } },
+      { jsonrpc: '2.0' as const, method: 'warning', params: { threadId: 'other', message: 'not this one' } },
     ]);
     expect(state.mcp).toEqual({ docs: { status: 'failed', error: 'spawn ENOENT' } });
     expect(state.notices).toBeUndefined();
@@ -490,7 +490,7 @@ describe('rewind', () => {
   it('takes the last turn, or the last N, as the TUI does', () => {
     expect(rewindTarget(turns, '')).toMatchObject({ id: 'c' });
     expect(rewindTarget(turns, '2')).toMatchObject({ id: 'b' });
-    expect(rewindTarget(turns, '4')).toBe('This session has 3 turns; nothing to rewind that far.');
+    expect(rewindTarget(turns, '4')).toBe('This thread has 3 turns; nothing to rewind that far.');
     expect(rewindTarget(turns, 'x')).toMatch(/^Usage: \/rewind \[N\]/);
     expect(rewindTarget(turns, '101')).toMatch(/^Usage/);
   });

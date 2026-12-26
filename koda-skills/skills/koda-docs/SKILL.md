@@ -1,6 +1,6 @@
 ---
 name: koda-docs
-description: The Koda user manual: commands, the TUI, the desktop app, configuration, providers, sessions, trust modes, the sandbox, skills, sub-agents, MCP and troubleshooting.
+description: The Koda user manual: commands, the TUI, the desktop app, configuration, providers, threads, trust modes, the sandbox, skills, sub-agents, MCP and troubleshooting.
 when_to_use: Use when the user asks how to use Koda or how one of its features behaves, how to configure or troubleshoot it, or where to find a setting. Skip requests to do the work itself.
 ---
 
@@ -17,7 +17,7 @@ Getting started:
 
 - https://lijunzh.github.io/koda/introduction.html — what Koda is
 - https://lijunzh.github.io/koda/installation.html — installing and updating
-- https://lijunzh.github.io/koda/quickstart.html — a first session
+- https://lijunzh.github.io/koda/quickstart.html — a first thread
 - https://lijunzh.github.io/koda/how-koda-works.html — what happens when you send a message
 - https://lijunzh.github.io/koda/cli-reference.html — every command-line flag
 - https://lijunzh.github.io/koda/headless.html — `koda exec`, headless and CI runs
@@ -33,15 +33,15 @@ Using Koda:
 
 The desktop app:
 
-- https://lijunzh.github.io/koda/desktop-app.html — installing, sessions, settings, shortcuts, updates
+- https://lijunzh.github.io/koda/desktop-app.html — installing, threads, settings, shortcuts, updates
 - https://lijunzh.github.io/koda/desktop-conversation.html — the conversation, prompt box, approvals, reviewing changes, the panes
 
-Managing sessions:
+Managing threads:
 
-- https://lijunzh.github.io/koda/sessions.html — resuming, forking and deleting sessions
+- https://lijunzh.github.io/koda/threads.html — resuming, forking and deleting threads
 - https://lijunzh.github.io/koda/background-server.html — the background server
 - https://lijunzh.github.io/koda/context.html — the context window and compaction
-- https://lijunzh.github.io/koda/memory.html — instruction files (`AGENTS.md`) and memory from past sessions
+- https://lijunzh.github.io/koda/memory.html — instruction files (`AGENTS.md`) and memory from past threads
 
 Configuration:
 
@@ -51,7 +51,7 @@ Configuration:
 - https://lijunzh.github.io/koda/config-sample.html — a sample `config.toml`
 - https://lijunzh.github.io/koda/environment.html — environment variables and API keys
 - https://lijunzh.github.io/koda/agents.html — custom sub-agents
-- https://lijunzh.github.io/koda/mixing-models.html — local and remote models in one session
+- https://lijunzh.github.io/koda/mixing-models.html — local and remote models in one thread
 - https://lijunzh.github.io/koda/skills.html — skills
 - https://lijunzh.github.io/koda/mcp.html — MCP servers
 

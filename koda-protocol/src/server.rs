@@ -119,42 +119,42 @@ macro_rules! server_requests {
 }
 
 server_notifications! {
-    /// A session is ready.
-    SessionStarted => "session/started" (crate::session::SessionStartedNotification),
-    /// A session was deleted.
-    SessionDeleted => "session/deleted" (crate::session::SessionDeletedNotification),
-    /// A session was archived.
-    SessionArchived => "session/archived" (crate::session::SessionArchivedNotification),
-    /// An archived session was brought back.
-    SessionUnarchived => "session/unarchived" (crate::session::SessionUnarchivedNotification),
-    /// A session was named.
-    SessionNameUpdated => "session/name/updated" (crate::session::SessionNameUpdatedNotification),
-    /// Turns were taken out of a session's history.
-    SessionReverted => "session/reverted" (crate::session::SessionRevertedNotification),
-    /// What a session is doing changed.
-    SessionStatusChanged => "session/status/changed" (crate::session::SessionStatusChangedNotification),
-    SessionSettingsUpdated => "session/settings/updated" (crate::session::SessionSettingsUpdatedNotification),
-    /// A session's goal was set or changed.
-    SessionGoalUpdated => "session/goal/updated" (crate::goal::SessionGoalUpdatedNotification),
-    /// A session's goal was removed.
-    SessionGoalCleared => "session/goal/cleared" (crate::goal::SessionGoalClearedNotification),
-    SessionGoalJudged => "session/goal/judged" (crate::goal::SessionGoalJudgedNotification),
-    SessionGoalHeld => "session/goal/held" (crate::goal::SessionGoalHeldNotification),
+    /// A thread is ready.
+    ThreadStarted => "thread/started" (crate::thread::ThreadStartedNotification),
+    /// A thread was deleted.
+    ThreadDeleted => "thread/deleted" (crate::thread::ThreadDeletedNotification),
+    /// A thread was archived.
+    ThreadArchived => "thread/archived" (crate::thread::ThreadArchivedNotification),
+    /// An archived thread was brought back.
+    ThreadUnarchived => "thread/unarchived" (crate::thread::ThreadUnarchivedNotification),
+    /// A thread was named.
+    ThreadNameUpdated => "thread/name/updated" (crate::thread::ThreadNameUpdatedNotification),
+    /// Turns were taken out of a thread's history.
+    ThreadReverted => "thread/reverted" (crate::thread::ThreadRevertedNotification),
+    /// What a thread is doing changed.
+    ThreadStatusChanged => "thread/status/changed" (crate::thread::ThreadStatusChangedNotification),
+    ThreadSettingsUpdated => "thread/settings/updated" (crate::thread::ThreadSettingsUpdatedNotification),
+    /// A thread's goal was set or changed.
+    ThreadGoalUpdated => "thread/goal/updated" (crate::goal::ThreadGoalUpdatedNotification),
+    /// A thread's goal was removed.
+    ThreadGoalCleared => "thread/goal/cleared" (crate::goal::ThreadGoalClearedNotification),
+    ThreadGoalJudged => "thread/goal/judged" (crate::goal::ThreadGoalJudgedNotification),
+    ThreadGoalHeld => "thread/goal/held" (crate::goal::ThreadGoalHeldNotification),
     /// What the user may type next, after a turn of theirs, as Claude
     /// Code's prompt suggestions.
-    SessionPromptSuggestion => "session/promptSuggestion" (crate::turn::SessionPromptSuggestionNotification),
+    ThreadPromptSuggestion => "thread/promptSuggestion" (crate::turn::ThreadPromptSuggestionNotification),
     /// The commands the second model held back that the user can still allow.
-    SessionHeldBack => "session/heldBack" (crate::turn::SessionHeldBackNotification),
-    SessionBackgroundTerminalsExited => "session/backgroundTerminals/exited" (crate::background::BackgroundTerminalsExitedNotification),
-    /// The session's background processes and agents, whole, after they
+    ThreadHeldBack => "thread/heldBack" (crate::turn::ThreadHeldBackNotification),
+    ThreadBackgroundTerminalsExited => "thread/backgroundTerminals/exited" (crate::background::BackgroundTerminalsExitedNotification),
+    /// The thread's background processes and agents, whole, after they
     /// changed, or for a client that has just joined.
-    SessionBackgroundTerminalsChanged => "session/backgroundTerminals/changed" (crate::background::BackgroundTerminalsChangedNotification),
+    ThreadBackgroundTerminalsChanged => "thread/backgroundTerminals/changed" (crate::background::BackgroundTerminalsChangedNotification),
     /// A background agent ended: completed, failed or stopped.
-    SessionBackgroundTerminalsAgentEnded => "session/backgroundTerminals/agentEnded" (crate::background::BackgroundAgentEndedNotification),
+    ThreadBackgroundTerminalsAgentEnded => "thread/backgroundTerminals/agentEnded" (crate::background::BackgroundAgentEndedNotification),
     CommandExecOutputDelta => "command/exec/outputDelta" (crate::command_exec::CommandExecOutputDeltaNotification),
     /// What changed under an `fs/watch`. Codex's `fs/changed`.
     FsChanged => "fs/changed" (crate::fs::FsChangedNotification),
-    /// A session's MCP server started, failed or was stopped while starting.
+    /// A thread's MCP server started, failed or was stopped while starting.
     McpServerStatusUpdated => "mcpServer/startupStatus/updated" (crate::mcp::McpServerStatusUpdatedNotification),
     /// A sign-in started with `mcpServer/oauth/login` finished.
     McpServerOauthLoginCompleted => "mcpServer/oauthLogin/completed" (crate::mcp::McpServerOauthLoginCompletedNotification),
@@ -180,8 +180,8 @@ server_notifications! {
     ToolCallOutputDelta => "item/toolCall/outputDelta" (crate::item::ToolCallOutputDeltaNotification),
     /// A notice about a running tool call.
     ToolCallProgress => "item/toolCall/progress" (crate::item::ToolCallProgressNotification),
-    /// What the session's model calls have used, sent after each one.
-    SessionTokenUsageUpdated => "session/tokenUsage/updated" (crate::session::SessionTokenUsageUpdatedNotification),
+    /// What the thread's model calls have used, sent after each one.
+    ThreadTokenUsageUpdated => "thread/tokenUsage/updated" (crate::thread::ThreadTokenUsageUpdatedNotification),
     /// A request was answered, by this client or another, or by Koda.
     ServerRequestResolved => "serverRequest/resolved" (ServerRequestResolvedNotification),
     /// Something failed. With `willRetry`, Koda tries again and the turn
@@ -271,8 +271,8 @@ impl TryFrom<rpc::Request> for ServerRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerRequestResolvedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The request.
     pub request_id: RequestId,
 }
@@ -281,8 +281,8 @@ pub struct ServerRequestResolvedNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn, when it happened in one.
     pub turn_id: Option<String>,
     /// What went wrong.
@@ -330,8 +330,8 @@ pub enum RetryReason {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WarningNotification {
-    /// The session, when it concerns one.
-    pub session_id: Option<String>,
+    /// The thread, when it concerns one.
+    pub thread_id: Option<String>,
     /// One sentence for a person.
     pub message: String,
 }
@@ -340,8 +340,8 @@ pub struct WarningNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecSummary {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// Whether the run succeeded. An interrupted turn is not a failure.
     pub success: bool,
     /// Why it failed.
@@ -356,10 +356,10 @@ pub struct ExecSummary {
     pub turn_status: Option<crate::turn::TurnStatus>,
     /// Wall-clock time of the run.
     pub duration_ms: u64,
-    /// Everything stored for the session, sub-agents and the earlier turns
-    /// of a resumed session included.
+    /// Everything stored for the thread, sub-agents and the earlier turns
+    /// of a resumed thread included.
     pub usage: Usage,
-    /// `usage` by agent. The session's own calls are under `main`.
+    /// `usage` by agent. The thread's own calls are under `main`.
     pub usage_by_agent: std::collections::BTreeMap<String, Usage>,
     /// The agent's own tool calls, by tool.
     pub tool_calls: std::collections::BTreeMap<String, u64>,
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn a_notification_goes_on_the_wire_as_method_and_params() {
         let n = ServerNotification::ItemStarted(ItemStartedNotification {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             turn_id: "t".into(),
             item: Item::ToolCall {
                 id: "c".into(),
@@ -393,7 +393,7 @@ mod tests {
                 progress: Vec::new(),
                 exit_code: None,
                 duration_ms: None,
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             },
             started_at_ms: 1_700_000_000_000,
         });
@@ -404,7 +404,7 @@ mod tests {
                 "jsonrpc": "2.0",
                 "method": "item/started",
                 "params": {
-                    "sessionId": "s",
+                    "threadId": "s",
                     "turnId": "t",
                     "item": {
                         "type": "toolCall", "id": "c", "title": "Read(a)",
@@ -425,7 +425,7 @@ mod tests {
         let r = ServerRequest::UserInput {
             id: RequestId::Integer(3),
             params: crate::item::UserInputParams {
-                session_id: "s".into(),
+                thread_id: "s".into(),
                 turn_id: "t".into(),
                 item_id: "c".into(),
                 question: "Which?".into(),

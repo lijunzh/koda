@@ -1,20 +1,20 @@
-// What the user has seen of each session: the dot in the list and the "New"
+// What the user has seen of each thread: the dot in the list and the "New"
 // line in the conversation (`seen.ts`).
 import { describe, expect, it } from 'vitest';
 import { firstNewRow, lastSeen, repliedSince, SeenStore } from '../src/renderer/seen';
-import type { ListedSession } from '../src/renderer/sessions';
+import type { ListedThread } from '../src/renderer/threads';
 import type { TurnView } from '../src/renderer/transcript';
 
 function storage() {
   const kept = new Map<string, string>();
   return { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) };
 }
-const status = (sessionId: string, type: 'active' | 'idle' | 'notLoaded') => ({
+const status = (threadId: string, type: 'active' | 'idle' | 'notLoaded') => ({
   jsonrpc: '2.0' as const,
-  method: 'session/status/changed',
-  params: { sessionId, status: type === 'active' ? { type, activeFlags: [] } : { type } },
+  method: 'thread/status/changed',
+  params: { threadId, status: type === 'active' ? { type, activeFlags: [] } : { type } },
 });
-const row = (id: string, updatedAt: number, active = false): ListedSession => ({
+const row = (id: string, updatedAt: number, active = false): ListedThread => ({
   id,
   name: id,
   preview: '',
@@ -23,8 +23,8 @@ const row = (id: string, updatedAt: number, active = false): ListedSession => ({
   status: active ? { type: 'active', activeFlags: [] } : null,
 });
 
-describe('the dot on a session', () => {
-  it('comes when a turn ends out of sight, and goes when the session is looked at', () => {
+describe('the dot on a thread', () => {
+  it('comes when a turn ends out of sight, and goes when the thread is looked at', () => {
     const store = new SeenStore(storage());
     store.setViewing(['a']);
     store.hear([status('a', 'active'), status('b', 'active')]);
@@ -32,13 +32,13 @@ describe('the dot on a session', () => {
     expect([...store.unreadNow()]).toEqual(['b']);
     store.setViewing(['b']);
     expect([...store.unreadNow()]).toEqual([]);
-    // Left, the server puts the session away: nothing new in that.
+    // Left, the server puts the thread away: nothing new in that.
     store.setViewing([]);
     store.hear([status('b', 'notLoaded')]);
     expect([...store.unreadNow()]).toEqual([]);
   });
 
-  it('comes for a session on screen while another app has the keyboard, until the window has it again', () => {
+  it('comes for a thread on screen while another app has the keyboard, until the window has it again', () => {
     const store = new SeenStore(storage());
     store.setViewing(['a']);
     store.setLooking(false);
@@ -48,7 +48,7 @@ describe('the dot on a session', () => {
     expect([...store.unreadNow()]).toEqual([]);
   });
 
-  it('holds over a restart, for a session written since it was last seen', () => {
+  it('holds over a restart, for a thread written since it was last seen', () => {
     const kept = storage();
     let now = 100;
     const before = new SeenStore(kept, () => now);
@@ -61,11 +61,11 @@ describe('the dot on a session', () => {
     expect([...after.unreadNow()]).toEqual(['a']);
     after.hear([status('c', 'idle')]);
     expect([...after.unreadNow()].sort()).toEqual(['a', 'c']);
-    after.hear([{ jsonrpc: '2.0', method: 'session/deleted', params: { sessionId: 'a' } }]);
+    after.hear([{ jsonrpc: '2.0', method: 'thread/deleted', params: { threadId: 'a' } }]);
     expect([...after.unreadNow()]).toEqual(['c']);
   });
 
-  it('forgets that a session ran when the list says it no longer does', () => {
+  it('forgets that a thread ran when the list says it no longer does', () => {
     let now = 100;
     const store = new SeenStore(storage(), () => now);
     store.hear([status('a', 'active')]);

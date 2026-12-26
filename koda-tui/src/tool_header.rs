@@ -445,7 +445,7 @@ mod tests {
     //   1. The dispatch's response body (what the LLM sees)
     //   2. The TUI header (what the human sees live)
     //   3. The transcript export (what the human saves to clipboard)
-    //   4. The history replay (what the human sees on session resume)
+    //   4. The history replay (what the human sees on thread resume)
     //
     // Each was written independently and **none share code**. When the
     // `List` tool's directory parameter standardized on `file_path`,

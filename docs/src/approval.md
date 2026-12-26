@@ -10,7 +10,7 @@ that is running keeps the mode it started in; `Esc` stops it.
 | **Auto** (the default) | Edits files and runs commands without asking, in a sandbox that can write the project |
 | **Plan** | Only looks. Commands run in a sandbox that can't write the project and has no network; edits are refused |
 
-`--mode` or `mode` in `config.toml` picks the mode a session starts in.
+`--mode` or `mode` in `config.toml` picks the mode a thread starts in.
 
 ## What asks in Auto
 
@@ -67,7 +67,7 @@ lose work, before it runs. It decides whether the command does what you asked fo
   offer away. What a sub-agent was held back from isn't offered: it goes on without, or
   reports it.
 - **If the check fails** or takes longer than 15 seconds, the command is held back too.
-- **After 3 commands held back in a row,** or 20 in a session, you are asked about the next
+- **After 3 commands held back in a row,** or 20 in a thread, you are asked about the next
   one yourself.
 
 It goes by what you wrote in the prompt box, the command, and what Koda reads in it. A
@@ -88,8 +88,8 @@ model decides.
 yours.
 
 **It costs money:** one short request to Claude Sonnet for each check, about a cent, or up to
-three in a very long session, on the same key as the session. With a `base_url` of your own
-the session's model does the check.
+three in a very long thread, on the same key as the thread. With a `base_url` of your own
+the thread's model does the check.
 
 **To turn it off** and be asked yourself, click **Approve for me** in the desktop app's Mode
 menu, or set this in `config.toml`:
@@ -122,7 +122,7 @@ command** in the desktop app.
 | Key | What it does |
 |-------|-------------------------------------------------------------------|
 | `y` | Yes, this once |
-| `s` | Yes, and don't ask again this session for the same kind of thing |
+| `s` | Yes, and don't ask again this thread for the same kind of thing |
 | `a` | Yes, and never ask again: for these commands in this repository, or for a [host](./sandbox.md#reaching-a-host) |
 | `c` | Print the command in the conversation |
 | `n` | No. The model goes on and tries something else |
@@ -171,7 +171,7 @@ can run programs.
 ```
 
 The desktop app lists them under **Settings > Permissions**, where you can remove one; Koda
-then asks again at once, in open sessions too. A command kept there always leaves the
+then asks again at once, in open threads too. A command kept there always leaves the
 sandbox in that repository, with your full access. A kept `git commit`, `push`, `pull` or
 `fetch` also runs the repository's hooks there, and a kept `cargo test` its code.
 
@@ -190,24 +190,24 @@ out, and proposes a plan. Koda then asks **Implement this plan?**
 - **Yes, implement it** switches to Auto and starts.
 - **No, keep planning** stays in Plan. Typing a reply does the same.
 
-A session keeps its mode when you resume it.
+A thread keeps its mode when you resume it.
 
 ## The notes vault
 
 `notes_vault` in `config.toml`, or **Settings > Notes** in the desktop app, names the
-folder you keep notes in, such as an Obsidian vault. Every session is told where it
+folder you keep notes in, such as an Obsidian vault. Every thread is told where it
 is: to search it before asking you about something you may have written down, and to
 read its `AGENTS.md` before writing there.
 
 Reading it needs nothing. The first edit there asks:
 
 - **`y`** writes that one file.
-- **`s`** allows the whole vault for the session, for edits and for commands. Its `.git`
+- **`s`** allows the whole vault for the thread, for edits and for commands. Its `.git`
   still asks every time.
 
-A session started inside the vault works on it as its project.
+A thread started inside the vault works on it as its project.
 
 ## Without anyone to ask
 
 [`koda exec`](./headless.md#what-runs-without-asking) refuses what would ask. A
-[sub-agent](./agents.md#what-a-sub-agent-may-do) asks in the session that started it.
+[sub-agent](./agents.md#what-a-sub-agent-may-do) asks in the thread that started it.

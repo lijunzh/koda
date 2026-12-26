@@ -1,5 +1,5 @@
 // The Environment card: its rows and what each menu offers, and the main
-// process's folder actions, which take a session and a kind, never a path.
+// process's folder actions, which take a thread and a kind, never a path.
 import { describe, expect, it } from 'vitest';
 import { expandHome, type FolderDeps, folderFor, openTerminalIn, revealFolder, workingTreeDiff } from '../src/main/folders';
 import { environmentRows, isVault } from '../src/renderer/environment';
@@ -40,7 +40,7 @@ describe('the Environment card', () => {
     expect(rows.map((row) => row.actions)).toEqual([['reveal', 'copy'], ['copy']]);
   });
 
-  it('leaves the vault out when the session works in it', () => {
+  it('leaves the vault out when the thread works in it', () => {
     for (const [folder, vault, same] of [
       ['/Users/me/notes', '~/notes', true],
       ['/Users/me/notes/', '~/notes/', true],
@@ -61,7 +61,7 @@ function deps(cwd: unknown, vault: string | null, folders: string[]) {
   const done: string[] = [];
   const all: FolderDeps = {
     request: async (method) => {
-      if (method === 'session/read') return { session: { id: 's1', cwd } };
+      if (method === 'thread/read') return { thread: { id: 's1', cwd } };
       if (method === 'config/read') return { config: vault === null ? {} : { notes_vault: vault } };
       throw new Error(`unexpected ${method}`);
     },
@@ -75,8 +75,8 @@ function deps(cwd: unknown, vault: string | null, folders: string[]) {
 describe('the folder actions', () => {
   it('act on the folder the server or config.toml names', async () => {
     const { all, done } = deps('/w/koda', '~/notes', ['/w/koda', '/home/me/notes']);
-    await revealFolder(all, { sessionId: 's1', folder: 'project' });
-    await openTerminalIn(all, { sessionId: 's1', folder: 'project' });
+    await revealFolder(all, { threadId: 's1', folder: 'project' });
+    await openTerminalIn(all, { threadId: 's1', folder: 'project' });
     expect(done).toEqual(['reveal /w/koda', 'terminal /w/koda']);
     expect(expandHome('~/notes', '/home/me')).toBe('/home/me/notes');
     expect(expandHome('~', '/home/me')).toBe('/home/me');
@@ -86,35 +86,35 @@ describe('the folder actions', () => {
   it('refuse what the page could make up, and a folder that isn’t here', async () => {
     const { all, done } = deps('/w/koda', null, ['/w/koda']);
     for (const [sent, why] of [
-      [{ sessionId: 's1', folder: '/etc' }, 'project or vault'],
-      [{ sessionId: 's1', folder: 'project', path: '/etc' }, null],
-      [{ folder: 'project' }, 'no session'],
-      [null, 'no session'],
-      [{ sessionId: 's1', folder: 'vault' }, 'no vault folder'],
+      [{ threadId: 's1', folder: '/etc' }, 'project or vault'],
+      [{ threadId: 's1', folder: 'project', path: '/etc' }, null],
+      [{ folder: 'project' }, 'no thread'],
+      [null, 'no thread'],
+      [{ threadId: 's1', folder: 'vault' }, 'no vault folder'],
     ] as const) {
       const found = folderFor(all, sent);
       if (why === null) {
-        // An extra `path` is ignored: the folder is still the session's.
+        // An extra `path` is ignored: the folder is still the thread's.
         expect(await found).toBe('/w/koda');
       } else {
         await expect(found, JSON.stringify(sent)).rejects.toThrow(why);
       }
     }
     const gone = deps('/w/deleted', null, []);
-    await expect(revealFolder(gone.all, { sessionId: 's1', folder: 'project' })).rejects.toThrow("isn't a folder here");
+    await expect(revealFolder(gone.all, { threadId: 's1', folder: 'project' })).rejects.toThrow("isn't a folder here");
     const relative = deps('relative/dir', null, ['relative/dir']);
-    await expect(folderFor(relative.all, { sessionId: 's1', folder: 'project' })).rejects.toThrow('no project folder');
+    await expect(folderFor(relative.all, { threadId: 's1', folder: 'project' })).rejects.toThrow('no project folder');
     expect(done).toEqual([]);
   });
 });
 
 describe("the working tree's changes", () => {
-  it("ask the server about the session's own folder, never one the page names", async () => {
+  it("ask the server about the thread's own folder, never one the page names", async () => {
     const asked: Array<[string, unknown]> = [];
     const all: FolderDeps = {
       request: async (method, params) => {
         asked.push([method, params]);
-        if (method === 'session/read') return { session: { id: 's1', cwd: '/w/koda' } };
+        if (method === 'thread/read') return { thread: { id: 's1', cwd: '/w/koda' } };
         if (method === 'gitDiffToRemote') return { sha: 'abc', diff: '' };
         throw new Error(`unexpected ${method}`);
       },
@@ -122,8 +122,8 @@ describe("the working tree's changes", () => {
       reveal: () => {},
       openTerminal: async () => {},
     };
-    expect(await workingTreeDiff(all, { sessionId: 's1', cwd: '/etc' })).toEqual({ sha: 'abc', diff: '' });
+    expect(await workingTreeDiff(all, { threadId: 's1', cwd: '/etc' })).toEqual({ sha: 'abc', diff: '' });
     expect(asked.at(-1)).toEqual(['gitDiffToRemote', { cwd: '/w/koda' }]);
-    await expect(workingTreeDiff(all, {})).rejects.toThrow('no session');
+    await expect(workingTreeDiff(all, {})).rejects.toThrow('no thread');
   });
 });

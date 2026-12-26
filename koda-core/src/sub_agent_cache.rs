@@ -1,7 +1,7 @@
 //! Sub-agent result caching.
 //!
 //! Caches sub-agent results keyed by `(agent_name, prompt_hash)` within a
-//! session. On cache hit, returns the previous response immediately —
+//! thread. On cache hit, returns the previous response immediately —
 //! zero-cost retries for compaction-triggered re-planning.
 //!
 //! ## Why this exists

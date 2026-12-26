@@ -1,5 +1,5 @@
 //! `gitDiffToRemote`: what a folder's working tree changes against the
-//! closest commit a remote has, for a client's view of everything a session
+//! closest commit a remote has, for a client's view of everything a thread
 //! changed, its commands' and sub-agents' edits included, where
 //! `turn/diff/updated` has only Koda's own edits.
 //!

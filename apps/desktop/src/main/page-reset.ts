@@ -4,7 +4,7 @@
 // new page. A page that loads again (a reload, from a menu or DevTools) or
 // whose process ends (a crash, the system killing it) can't close what the
 // old one opened: views would stay drawn over the new page, shells would run
-// on, and a new Browser pane's `browser-1` would find another session's view.
+// on, and a new Browser pane's `browser-1` would find another thread's view.
 // So each is let go here, before the new page asks for anything.
 //
 // Only once a new page has replaced the old one: `did-navigate`, a main-frame

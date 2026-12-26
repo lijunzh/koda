@@ -2,7 +2,7 @@
 
 use koda_core::{compact, engine::EngineEvent};
 use koda_state::db::Role;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::{Env, LlmProvider, MockProvider, MockResponse};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -147,13 +147,13 @@ async fn test_activate_skill_missing_parameter() {
 // ── Compaction ────────────────────────────────────────────────
 
 #[tokio::test]
-async fn test_compact_session_summarizes_and_reduces_messages() {
+async fn test_compact_thread_summarizes_and_reduces_messages() {
     let env = Env::new().await;
 
     for i in 0..10 {
         env.db
             .insert_message(
-                &env.session_id,
+                &env.thread_id,
                 &Role::User,
                 Some(&format!("User message {i} about implementing feature X")),
                 None,
@@ -165,7 +165,7 @@ async fn test_compact_session_summarizes_and_reduces_messages() {
         let mid = env
             .db
             .insert_message(
-                &env.session_id,
+                &env.thread_id,
                 &Role::Assistant,
                 Some(&format!(
                     "Assistant response {i}: I've made the changes to file_{i}.rs"
@@ -179,7 +179,7 @@ async fn test_compact_session_summarizes_and_reduces_messages() {
         env.db.mark_message_complete(mid).await.unwrap();
     }
 
-    let before = env.db.load_context(&env.session_id).await.unwrap();
+    let before = env.db.load_context(&env.thread_id).await.unwrap();
     assert_eq!(before.len(), 20);
 
     let provider: Arc<RwLock<Box<dyn LlmProvider>>> =
@@ -187,9 +187,9 @@ async fn test_compact_session_summarizes_and_reduces_messages() {
             MockResponse::Text("Summary: User implemented feature X across 10 files.".into()),
         ]))));
 
-    let result = compact::compact_session(
+    let result = compact::compact_thread(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         100_000,
         &env.config.model_settings,
         &provider,
@@ -201,7 +201,7 @@ async fn test_compact_session_summarizes_and_reduces_messages() {
     assert!(compact_result.deleted > 0);
     assert!(compact_result.summary_tokens > 0);
 
-    let after = env.db.load_context(&env.session_id).await.unwrap();
+    let after = env.db.load_context(&env.thread_id).await.unwrap();
     assert!(after.len() < before.len());
 
     let has_summary = after.iter().any(|m| {
@@ -222,7 +222,7 @@ async fn test_compact_skips_short_conversation() {
     let mid = env
         .db
         .insert_message(
-            &env.session_id,
+            &env.thread_id,
             &Role::Assistant,
             Some("hi"),
             None,
@@ -236,9 +236,9 @@ async fn test_compact_skips_short_conversation() {
     let provider: Arc<RwLock<Box<dyn LlmProvider>>> =
         Arc::new(RwLock::new(Box::new(MockProvider::new(vec![]))));
 
-    let result = compact::compact_session(
+    let result = compact::compact_thread(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         100_000,
         &env.config.model_settings,
         &provider,

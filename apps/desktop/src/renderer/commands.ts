@@ -207,7 +207,7 @@ export function parseTokens(text: string): number | null {
   return tokens >= 1 && Number.isSafeInteger(tokens) ? tokens : null;
 }
 
-/** The event that opens a session's goal details, as `/goal` alone shows them. */
+/** The event that opens a thread's goal details, as `/goal` alone shows them. */
 export const SHOW_GOAL = 'koda:show-goal';
 
 /** Why a command doesn't run here, in Claude's words for its own. */
@@ -233,15 +233,15 @@ export function waitsForTurn({ command, args }: { command: Command; args: string
   return ['compact', 'init', 'review'].includes(command.name);
 }
 
-/** The commands that work before a session has started, on the New session page. */
-const WITHOUT_SESSION: readonly string[] = ['help', 'key', 'model', 'new', 'plan', 'provider', 'resume', 'skills'];
-export const START_COMMANDS: readonly Command[] = COMMANDS.filter((c) => WITHOUT_SESSION.includes(c.name));
+/** The commands that work before a thread has started, on the New thread page. */
+const WITHOUT_THREAD: readonly string[] = ['help', 'key', 'model', 'new', 'plan', 'provider', 'resume', 'skills'];
+export const START_COMMANDS: readonly Command[] = COMMANDS.filter((c) => WITHOUT_THREAD.includes(c.name));
 
-/** Why a command doesn't run before the session has started. */
+/** Why a command doesn't run before the thread has started. */
 export function notYet(command: Command): string | null {
   const never = notHere(command);
   if (never || START_COMMANDS.includes(command)) return never;
-  return `/${command.name} works once the session has started. Send a first message to start it.`;
+  return `/${command.name} works once the thread has started. Send a first message to start it.`;
 }
 
 /** `text` with the word from `start` to `cursor` replaced by `inserted` and a space. */

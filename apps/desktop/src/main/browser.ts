@@ -1,5 +1,5 @@
 // The Browser pane, as Claude Code's desktop app has one beside the
-// session (as of 2026-11-29): a page the person browses,
+// thread (as of 2026-11-29): a page the person browses,
 // with Back, Forward and Reload, an address bar, and a "⋯" of Open in your
 // browser, Copy link, Save screenshot, Open HTML file, Viewport, Keep
 // cookies, Import cookies (`browser-import.ts`) and Clear browsing data. Claude's can be driven by Claude; Koda's model has no
@@ -7,7 +7,7 @@
 //
 // The main process owns each page, an Electron view laid over the pane's
 // place in the window, which the app's page reports. The pages have
-// sessions of their own, apart from the app's (in memory, or saved as
+// threads of their own, apart from the app's (in memory, or saved as
 // Claude's "Keep cookies" says: `browser-storage.ts`): no preload, no Node,
 // sandboxed, every permission refused, and only http and https pages, or a
 // file the person picked.

@@ -23,7 +23,7 @@ use crate::engine::{EngineEvent, EngineSink};
 use crate::inference_helpers::{WholeReply, rate_limit_backoff, read_whole_reply};
 use crate::providers::{ChatMessage, LlmProvider, ToolDefinition};
 use koda_state::db::Role;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 
 /// The most the reformatting call may write.
 const MAX_ANSWER_TOKENS: u32 = 16_384;
@@ -90,7 +90,7 @@ pub(crate) struct TurnRequest<'a> {
 /// reply. Returns the reply that stands.
 pub(crate) async fn conform(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     schema: &serde_json::Value,
     reply: &str,
     request: TurnRequest<'_>,
@@ -104,7 +104,7 @@ pub(crate) async fn conform(
         "Your last reply doesn't match the required JSON Schema: {why}. Reply again with \
          only your final answer, as a single JSON value matching the schema."
     );
-    db.insert_message(session_id, &Role::User, Some(&nudge), None, None, None)
+    db.insert_message(thread_id, &Role::User, Some(&nudge), None, None, None)
         .await?;
     let TurnRequest {
         provider,
@@ -143,12 +143,12 @@ pub(crate) async fn conform(
         return Ok(());
     };
     if let Some(message) = crate::inference_helpers::refusal_message(&settings.model, &usage) {
-        crate::inference::store_usage_alone(db, session_id, &usage).await?;
+        crate::inference::store_usage_alone(db, thread_id, &usage).await?;
         anyhow::bail!("{message}");
     }
     let msg_id = db
         .insert_message(
-            session_id,
+            thread_id,
             &Role::Assistant,
             Some(&text),
             None,

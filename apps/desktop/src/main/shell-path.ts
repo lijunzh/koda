@@ -49,7 +49,7 @@ function probe(shell: string, flags: string[], timeoutMs: number): Promise<strin
     };
     let child: ReturnType<typeof spawn>;
     try {
-      // Detached, in a session of its own, so an interactive shell's job
+      // Detached, in a thread of its own, so an interactive shell's job
       // control can't take the terminal from the app; no stdin, so a profile
       // that reads it can't hang.
       child = spawn(shell, [...flags, PROBE], { stdio: ['ignore', 'pipe', 'ignore'], detached: true });

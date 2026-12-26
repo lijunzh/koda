@@ -14,7 +14,7 @@ koda mcp list
 koda mcp remove playwright
 ```
 
-Every new session starts them. An open one takes a change after `/mcp reconnect`. `/mcp`
+Every new thread starts them. An open one takes a change after `/mcp reconnect`. `/mcp`
 shows each server's state and tools, and `/mcp verbose` its settings too.
 
 A tool shows up as `<server>__<tool>`, such as `playwright__navigate`. A server's name is
@@ -33,7 +33,7 @@ can edit:
 | `bearer_token_env_var` | The name of the variable that holds an HTTP server's token |
 | `scopes` | What `koda mcp login` asks for |
 | `enabled_tools`, `disabled_tools` | Only these tools, and never these. A tool in both isn't offered |
-| `required` | `true`: a session doesn't start without this server |
+| `required` | `true`: a thread doesn't start without this server |
 | `startup_timeout_sec`, `tool_timeout_sec` | How long it may take to start (30) and to answer a call (120) |
 | `tool_input_schema_max_bytes`, `omit_tools_from` | For servers with many or large tools ([below](#many-tools)) |
 
@@ -88,7 +88,7 @@ tool decides:
 ## Security note
 
 **Koda's sandbox doesn't cover MCP servers.** A stdio server is a program Koda starts on
-your machine as each session opens, and it runs with your access. What Koda asks about is
+your machine as each thread opens, and it runs with your access. What Koda asks about is
 a tool call, not what the server does by itself. Add only servers you would install and
 run yourself.
 
@@ -149,7 +149,7 @@ stops the start; a field it doesn't know is ignored. Koda doesn't read a project
 | Problem | What to do |
 |---------|-----|
 | A server shows **failed** in `/mcp` | It gives the reason. Check it with `koda mcp get <name>`, then `/mcp reconnect` |
-| A new server isn't there | An open session takes it after `/mcp reconnect` |
+| A new server isn't there | An open thread takes it after `/mcp reconnect` |
 | It starts too slowly | Raise `startup_timeout_sec` |
 | It misses a token from your shell | Name the variable in [`env_vars`](#a-servers-environment) |
 | It answers 401 | Run `koda mcp login <name>`, or check its bearer token |

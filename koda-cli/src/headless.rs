@@ -1,9 +1,9 @@
 //! One-shot runs: one prompt, one turn, then exit: `koda exec`. While the
 //! model's background commands run, the run stays open for the turns the
-//! session starts when they end, as `claude -p` does.
+//! thread starts when they end, as `claude -p` does.
 //!
 //! The run goes through the client API, as every Koda front end will: it
-//! starts Koda's host in process, opens a session whose requests Koda
+//! starts Koda's host in process, opens a thread whose requests Koda
 //! answers itself (`approvalPolicy: never`), starts one turn and reads what
 //! comes back. Koda approves what the mode allows, refuses destructive
 //! actions and anything outside the sandbox, answers a question with nothing
@@ -19,7 +19,7 @@
 //!   `--output-schema`, stdout is the last reply alone.
 //! - [`Output::Events`] (`koda exec --json`): stdout carries only JSON-RPC
 //!   notifications from the client protocol (`koda-protocol`), one per
-//!   line, as the host sends them: `session/started`, the turn and its
+//!   line, as the host sends them: `thread/started`, the turn and its
 //!   items, each server request followed by `serverRequest/resolved` with
 //!   the answer Koda took, and `exec/summary` last. Deltas only with
 //!   `--json-deltas`.
@@ -33,8 +33,8 @@ use koda_client::protocol::item::{
 };
 use koda_client::protocol::mcp::{McpServerStartupState, McpServerStatusUpdatedNotification};
 use koda_client::protocol::server::ExecSummary;
-use koda_client::protocol::session::{
-    ApprovalPolicy, Session, SessionForkParams, SessionResumeParams, SessionStartParams, TokenUsage,
+use koda_client::protocol::thread::{
+    ApprovalPolicy, Thread, ThreadForkParams, ThreadResumeParams, ThreadStartParams, TokenUsage,
 };
 use koda_client::protocol::turn::{
     PlanStep, Turn, TurnInterruptParams, TurnStartParams, TurnStatus, Usage, UserInput,
@@ -84,7 +84,7 @@ pub struct Run {
     pub output_schema: Option<serde_json::Value>,
     /// What `--provider`, `--base-url` and `--model` named (a provider by
     /// its id or a name for it, a model by alias or id). The host fills in the rest: a new
-    /// session from the saved choice, a resumed one from its own, as
+    /// thread from the saved choice, a resumed one from its own, as
     /// `codex exec` does.
     pub named: Named,
 }
@@ -95,29 +95,29 @@ pub struct Named {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
-    /// The mode `--mode` or `-c mode=` gave, which a resumed session goes
+    /// The mode `--mode` or `-c mode=` gave, which a resumed thread goes
     /// on in instead of its own.
     pub mode: Option<TrustMode>,
 }
 
-/// Run a single prompt and exit. `resume` is an earlier session's id, or
-/// the start of one; without one a new session starts. `fork_cwd` is the
+/// Run a single prompt and exit. `resume` is an earlier thread's id, or
+/// the start of one; without one a new thread starts. `fork_cwd` is the
 /// folder a fork opens in when the run names one; without it the server opens
 /// the copy in the source's. Returns the process exit code (0 = success).
 pub async fn run_headless(
     project_root: PathBuf,
-    resume: Option<koda_tui::session_id::Resume>,
+    resume: Option<koda_tui::thread_id::Resume>,
     fork: bool,
     fork_cwd: Option<PathBuf>,
     run: Run,
-    on_session: Option<koda_tui::tui_app::SessionHook>,
+    on_thread: Option<koda_tui::tui_app::ThreadHook>,
 ) -> Result<i32> {
-    // `/goal <objective>` sets the session's goal instead of sending a
+    // `/goal <objective>` sets the thread's goal instead of sending a
     // message, and the run follows the goal's turns until it's no longer
     // active, as `claude -p "/goal …"` runs the loop to completion.
     let goal = goal_objective(&run.prompt);
     // In Plan Koda starts no turn on a goal, so the run would wait forever:
-    // refused here, or once the session says it is in Plan.
+    // refused here, or once the thread says it is in Plan.
     let refuse_goal = |mode: Option<TrustMode>| {
         let refused = goal.is_some() && mode == Some(TrustMode::Plan);
         anyhow::ensure!(
@@ -127,7 +127,7 @@ pub async fn run_headless(
         Ok(())
     };
     refuse_goal(run.named.mode)?;
-    // Before the session is opened: setting a goal clears the one it has, and
+    // Before the thread is opened: setting a goal clears the one it has, and
     // piped input is easily longer than a goal may be.
     if let Some(objective) = goal {
         koda_state::db::goals::validate_objective(&with_piped(objective, &run))
@@ -150,7 +150,7 @@ pub async fn run_headless(
     view.last_reply_only = run.output_schema.is_some();
     // A mistyped id (once, a llama-server pid) stops here, before the turn.
     let target = match &resume {
-        Some(resume) => match koda_tui::session_id::resolve_target(&client, resume).await {
+        Some(resume) => match koda_tui::thread_id::resolve_target(&client, resume).await {
             Ok(target) => Some(target),
             Err(e) => {
                 client.shutdown().await;
@@ -159,7 +159,7 @@ pub async fn run_headless(
         },
         None => None,
     };
-    // Refused before anything is opened, so no session or copy is left.
+    // Refused before anything is opened, so no thread or copy is left.
     if goal.is_some() && run.named.mode.is_none() {
         let mode = mode_ahead(&client, target.as_deref()).await;
         if let Err(refused) = refuse_goal(mode) {
@@ -167,7 +167,7 @@ pub async fn run_headless(
             return Err(refused);
         }
     }
-    // From here a signal stops the session, and the commands it runs, instead
+    // From here a signal stops the thread, and the commands it runs, instead
     // of killing Koda: one resumed on a goal or on background work may start
     // some as it opens.
     let mut signals = Signals::listen().context("couldn't listen for signals")?;
@@ -184,12 +184,12 @@ pub async fn run_headless(
             client.shutdown().await;
             return Ok(stop.exit_code());
         }
-        opened = open_session(&client, &run, target, fork, fork_cwd) => opened?,
+        opened = open_thread(&client, &run, target, fork, fork_cwd) => opened?,
     };
-    let session_id = opened.id;
-    view.session = session_id.clone();
-    if let Some(on_session) = on_session {
-        on_session(&session_id);
+    let thread_id = opened.id;
+    view.thread = thread_id.clone();
+    if let Some(on_thread) = on_thread {
+        on_thread(&thread_id);
     }
     // `koda exec fork` without a prompt: the fork is all there is to do.
     if fork && run.prompt.is_empty() {
@@ -197,15 +197,15 @@ pub async fn run_headless(
             view.before_turn(&message);
         }
         if let Output::Text = run.output {
-            println!("{session_id}");
+            println!("{thread_id}");
         }
         client.shutdown().await;
         return Ok(0);
     }
-    // An open session always says what it runs.
+    // An open thread always says what it runs.
     let model = opened.model.unwrap_or_default();
     let provider = opened.model_provider.unwrap_or_default();
-    // What starting the session said: `session/started`, and the context
+    // What starting the thread said: `thread/started`, and the context
     // window Koda assumed when the server didn't report one.
     while let Some(message) = client.try_next_event() {
         view.before_turn(&message);
@@ -216,38 +216,38 @@ pub async fn run_headless(
         client.shutdown().await;
         return Err(refused);
     }
-    // A resumed session's active goal is followed after the prompt, as
+    // A resumed thread's active goal is followed after the prompt, as
     // `codex exec` follows one: Koda goes on with it outside Plan, with goals
     // on. Not with an output schema, which the goal's turns don't take.
     let ignores_goal =
         goal.is_none() && (opened.mode == Some(TrustMode::Plan) || run.output_schema.is_some());
     let follow_goal = goal.is_some()
-        || (!ignores_goal && goals_on(&client).await && goal_is_active(&client, &session_id).await);
+        || (!ignores_goal && goals_on(&client).await && goal_is_active(&client, &thread_id).await);
     let first_turn = match goal {
         Some(objective) => {
-            set_goal(&client, &session_id, &with_piped(objective, &run)).await?;
+            set_goal(&client, &thread_id, &with_piped(objective, &run)).await?;
             None
         }
-        None => Some(start_turn(&client, &session_id, &run, input).await?),
+        None => Some(start_turn(&client, &thread_id, &run, input).await?),
     };
     let mut stopped_by = None;
     let completed = TurnLoop {
         requests: client.request_handle(),
         client: &mut client,
         view: &mut view,
-        session_id: &session_id,
+        thread_id: &thread_id,
         output: run.output,
         signals,
         terminal,
         interrupted: false,
         stopped_by: &mut stopped_by,
         prompt_turn: first_turn.as_ref().map(|turn| turn.id.clone()),
-        // The turn a Ctrl+C stops: this run's, then each one the session
+        // The turn a Ctrl+C stops: this run's, then each one the thread
         // starts for its goal or its background commands. `None` while
         // waiting.
         running: first_turn.map(|turn| turn.id),
         last: None,
-        // Whether the goal set above, or the one the session had, is
+        // Whether the goal set above, or the one the thread had, is
         // still being worked on.
         goal_active: follow_goal,
         next_goal_turn: None,
@@ -265,8 +265,8 @@ pub async fn run_headless(
         }
         (Err(e), None) => return Err(e),
     };
-    let label = SessionLabel {
-        id: &session_id,
+    let label = ThreadLabel {
+        id: &thread_id,
         provider: &provider,
         model: &model,
     };
@@ -313,14 +313,14 @@ fn stdin_block(run: &Run) -> Option<String> {
     Some(format!("<stdin>\n{piped}{end}</stdin>"))
 }
 
-/// The session the run works in: a fork, a resumed one, or a new one.
-async fn open_session(
+/// The thread the run works in: a fork, a resumed one, or a new one.
+async fn open_thread(
     client: &InProcessClient,
     run: &Run,
     resume: Option<String>,
     fork: bool,
     fork_cwd: Option<PathBuf>,
-) -> Result<Session> {
+) -> Result<Thread> {
     // A provider goes by its id; `--provider` takes its name too.
     let provider = match run.named.provider.as_deref() {
         Some(typed) => Some(
@@ -331,12 +331,12 @@ async fn open_session(
         None => None,
     };
     let opened = match (fork, resume) {
-        // `koda exec fork`: a copy of the session, opened, as `codex exec
+        // `koda exec fork`: a copy of the thread, opened, as `codex exec
         // fork` asks for `thread/fork`; flags override the copy's model.
         (true, Some(source)) => {
             client
-                .request::<methods::SessionFork>(SessionForkParams {
-                    session_id: source,
+                .request::<methods::ThreadFork>(ThreadForkParams {
+                    thread_id: source,
                     approval_policy: Some(ApprovalPolicy::Never),
                     model_provider: provider,
                     base_url: run.named.base_url.clone(),
@@ -348,16 +348,16 @@ async fn open_session(
                     ..Default::default()
                 })
                 .await?
-                .session
+                .thread
         }
         // `koda exec resume`, Codex's `thread/resume`: given flags win;
-        // without them the session keeps its own model, and always its
+        // without them the thread keeps its own model, and always its
         // provider. The mode goes with the request, so it holds before a
-        // goal or a background agent of the session goes on.
-        (_, Some(session_id)) => {
+        // goal or a background agent of the thread goes on.
+        (_, Some(thread_id)) => {
             client
-                .request::<methods::SessionResume>(SessionResumeParams {
-                    session_id,
+                .request::<methods::ThreadResume>(ThreadResumeParams {
+                    thread_id,
                     base_url: run.named.base_url.clone(),
                     model: run.named.model.clone(),
                     approval_policy: Some(ApprovalPolicy::Never),
@@ -365,12 +365,12 @@ async fn open_session(
                     ..Default::default()
                 })
                 .await?
-                .session
+                .thread
         }
-        // A new session starts from the config, flags over it.
+        // A new thread starts from the config, flags over it.
         (_, None) => {
             client
-                .request::<methods::SessionStart>(SessionStartParams {
+                .request::<methods::ThreadStart>(ThreadStartParams {
                     model_provider: provider,
                     base_url: run.named.base_url.clone(),
                     model: run.named.model.clone(),
@@ -378,30 +378,30 @@ async fn open_session(
                     ..Default::default()
                 })
                 .await?
-                .session
+                .thread
         }
     };
     Ok(opened)
 }
 
-/// The mode the session this run opens goes on in, when no flag names one:
-/// a resumed session's or a fork's source's own, else the one a new session
+/// The mode the thread this run opens goes on in, when no flag names one:
+/// a resumed thread's or a fork's source's own, else the one a new thread
 /// starts in (`mode` in config.toml). `None` when the host doesn't say, and
-/// the open session's answer decides.
+/// the open thread's answer decides.
 async fn mode_ahead(client: &InProcessClient, target: Option<&str>) -> Option<TrustMode> {
     use koda_client::protocol::config::ConfigReadParams;
-    use koda_client::protocol::session::SessionReadParams;
+    use koda_client::protocol::thread::ThreadReadParams;
     if let Some(id) = target {
         let read = client
-            .request::<methods::SessionRead>(SessionReadParams {
-                session_id: id.to_string(),
+            .request::<methods::ThreadRead>(ThreadReadParams {
+                thread_id: id.to_string(),
                 include_turns: false,
             })
             .await
             .ok()?;
-        // One stored before sessions kept a mode takes the new one's.
-        if read.session.mode.is_some() {
-            return read.session.mode;
+        // One stored before threads kept a mode takes the new one's.
+        if read.thread.mode.is_some() {
+            return read.thread.mode;
         }
     }
     client
@@ -412,18 +412,18 @@ async fn mode_ahead(client: &InProcessClient, target: Option<&str>) -> Option<Tr
         .mode
 }
 
-/// Send the run's prompt as the session's first turn. A turn Koda started on
-/// the session's goal as it was resumed takes it as steering text instead,
+/// Send the run's prompt as the thread's first turn. A turn Koda started on
+/// the thread's goal as it was resumed takes it as steering text instead,
 /// as Codex's `turn/start` joins a running turn and `codex exec` follows the
 /// goal from there.
 async fn start_turn(
     client: &InProcessClient,
-    session_id: &str,
+    thread_id: &str,
     run: &Run,
     input: Vec<UserInput>,
 ) -> Result<Turn> {
     let params = TurnStartParams {
-        session_id: session_id.to_string(),
+        thread_id: thread_id.to_string(),
         input,
         client_user_message_id: None,
         mode: None,
@@ -443,32 +443,32 @@ async fn start_turn(
             Err(e) => return Err(e.into()),
         }
     }
-    anyhow::bail!("a turn is already running in this session")
+    anyhow::bail!("a turn is already running in this thread")
 }
 
-/// Give the prompt to the turn running in the session (Koda's, on its goal)
+/// Give the prompt to the turn running in the thread (Koda's, on its goal)
 /// as steering text; `None` when that turn ended first.
 async fn join_goal_turn(
     client: &InProcessClient,
     params: &TurnStartParams,
 ) -> Result<Option<Turn>> {
-    use koda_client::protocol::session::SessionReadParams;
+    use koda_client::protocol::thread::ThreadReadParams;
     use koda_client::protocol::turn::TurnSteerParams;
     // Codex refuses a schema the running turn wasn't given.
     if params.output_schema.is_some() {
         anyhow::bail!(
-            "Koda is working on this session's goal, and a prompt with --output-schema \
+            "Koda is working on this thread's goal, and a prompt with --output-schema \
              can't join its turn; run again once the goal's turn has ended"
         );
     }
     let read = client
-        .request::<methods::SessionRead>(SessionReadParams {
-            session_id: params.session_id.clone(),
+        .request::<methods::ThreadRead>(ThreadReadParams {
+            thread_id: params.thread_id.clone(),
             include_turns: true,
         })
         .await?;
     let Some(turn) = read
-        .session
+        .thread
         .turns
         .into_iter()
         .last()
@@ -478,7 +478,7 @@ async fn join_goal_turn(
     };
     let steered = client
         .request::<methods::TurnSteer>(TurnSteerParams {
-            session_id: params.session_id.clone(),
+            thread_id: params.thread_id.clone(),
             expected_turn_id: turn.id.clone(),
             input: params.input.clone(),
             client_user_message_id: None,
@@ -496,7 +496,7 @@ async fn join_goal_turn(
 struct TurnLoop<'a> {
     client: &'a mut InProcessClient,
     view: &'a mut View,
-    session_id: &'a str,
+    thread_id: &'a str,
     output: Output,
     signals: Signals,
     terminal: Terminal,
@@ -506,7 +506,7 @@ struct TurnLoop<'a> {
     /// The signal that ends Koda once the turn has stopped, if one did.
     stopped_by: &'a mut Option<Stop>,
     /// The turn that has the run's prompt, until it completes. The goal of a
-    /// resumed session may have had one that ended before this one started.
+    /// resumed thread may have had one that ended before this one started.
     prompt_turn: Option<String>,
     running: Option<String>,
     last: Option<Turn>,
@@ -516,7 +516,7 @@ struct TurnLoop<'a> {
     /// turned off in config.toml) doesn't hold the run forever.
     next_goal_turn: Option<tokio::time::Instant>,
     /// Whether the run ends with its prompt's turn, whatever becomes of the
-    /// session's goal: in Plan, where Koda starts no turn on it, and with an
+    /// thread's goal: in Plan, where Koda starts no turn on it, and with an
     /// output schema.
     ignores_goal: bool,
 }
@@ -554,25 +554,25 @@ impl TurnLoop<'_> {
     /// Whether `message` ends the goal; tracks the turn a Ctrl+C would stop
     /// and whether the goal is still active.
     fn track(&mut self, message: &ServerEvent) -> bool {
-        // The session's own: a sub-agent's turn, in its own
-        // session, isn't the one a Ctrl+C stops.
+        // The thread's own: a sub-agent's turn, in its own
+        // thread, isn't the one a Ctrl+C stops.
         if let ServerEvent::Notification(ServerNotification::TurnStarted(started)) = message
-            && started.session_id == self.session_id
+            && started.thread_id == self.thread_id
         {
             self.running = Some(started.turn.id.clone());
             self.next_goal_turn = None;
         }
         match message {
-            ServerEvent::Notification(ServerNotification::SessionGoalUpdated(update))
-                if update.session_id == self.session_id && !self.ignores_goal =>
+            ServerEvent::Notification(ServerNotification::ThreadGoalUpdated(update))
+                if update.thread_id == self.thread_id && !self.ignores_goal =>
             {
                 self.goal_active = update.goal.status == GoalStatus::Active;
                 !self.goal_active
             }
             // Koda stopped starting the goal's turns: nobody is
             // here to send the next message, so the run ends.
-            ServerEvent::Notification(ServerNotification::SessionGoalHeld(held))
-                if held.session_id == self.session_id =>
+            ServerEvent::Notification(ServerNotification::ThreadGoalHeld(held))
+                if held.thread_id == self.thread_id =>
             {
                 self.goal_active = false;
                 true
@@ -589,7 +589,7 @@ impl TurnLoop<'_> {
             // used up) starts no turn: stop waiting for one,
             // unless background commands still will.
             if goal_ended && self.running.is_none() && self.last.is_some() {
-                let listed = background(self.client, self.session_id).await?;
+                let listed = background(self.client, self.thread_id).await?;
                 if !listed.waiting {
                     return Ok(Some(
                         self.last.take().context("no turn to end the run with")?,
@@ -631,7 +631,7 @@ impl TurnLoop<'_> {
             self.last = Some(done);
             // A goal waiting on background work starts its turn when
             // they end, however long they take.
-            let waiting = background(self.client, self.session_id).await?.waiting;
+            let waiting = background(self.client, self.thread_id).await?.waiting;
             self.next_goal_turn = (!waiting)
                 .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(30));
             return Ok(None);
@@ -639,7 +639,7 @@ impl TurnLoop<'_> {
         if done.status != TurnStatus::Completed {
             return Ok(Some(done));
         }
-        let listed = background(self.client, self.session_id).await?;
+        let listed = background(self.client, self.thread_id).await?;
         if !listed.waiting {
             return Ok(Some(done));
         }
@@ -667,7 +667,7 @@ impl TurnLoop<'_> {
 
     /// Ctrl+C, SIGTERM or SIGHUP: stop the running turn, or the wait between
     /// turns. The turn's commands stop with it, those in the background with
-    /// the session.
+    /// the thread.
     fn on_signal(&mut self, stop: Stop) -> Result<Option<Turn>> {
         if stop == Stop::Hangup {
             self.terminal.let_go();
@@ -681,7 +681,7 @@ impl TurnLoop<'_> {
         }
         eprintln!("\n\x1b[33m\u{26a0} Interrupted\x1b[0m");
         // Waiting between turns: stop waiting. The background
-        // commands stop with the session.
+        // commands stop with the thread.
         let Some(turn_id) = self.running.clone() else {
             return Ok(Some(
                 self.last.take().context("no turn to end the run with")?,
@@ -691,7 +691,7 @@ impl TurnLoop<'_> {
         // own wind-down, so this can't hang the run.
         let requests = self.requests.clone();
         let params = TurnInterruptParams {
-            session_id: self.session_id.to_string(),
+            thread_id: self.thread_id.to_string(),
             turn_id,
         };
         tokio::spawn(async move { requests.request::<methods::TurnInterrupt>(params).await });
@@ -700,8 +700,8 @@ impl TurnLoop<'_> {
     }
 }
 
-/// Which session the run used, for its summary.
-struct SessionLabel<'a> {
+/// Which thread the run used, for its summary.
+struct ThreadLabel<'a> {
     id: &'a str,
     provider: &'a str,
     model: &'a str,
@@ -715,7 +715,7 @@ async fn finish_run(
     run: &Run,
     completed: Turn,
     started: Instant,
-    label: SessionLabel<'_>,
+    label: ThreadLabel<'_>,
 ) -> Result<i32> {
     // What the host sent before it answered the last check, such as the
     // goal's final update, still belongs to the run.
@@ -768,7 +768,7 @@ async fn finish_run(
         // so it holds for failed and cancelled turns too.
         let outcome = RunOutcome {
             result: &result,
-            session_id: label.id,
+            thread_id: label.id,
             provider: label.provider,
             model: label.model,
             elapsed_ms,
@@ -805,11 +805,11 @@ struct RunStats {
     turn_end: Option<(TurnStatus, Option<String>)>,
     /// Why the last reply doesn't match `--output-schema`, if it doesn't.
     schema_mismatch: Option<String>,
-    /// The session's latest token counts (`session/tokenUsage/updated`),
-    /// by agent: everything since it was created, a resumed session's
+    /// The thread's latest token counts (`thread/tokenUsage/updated`),
+    /// by agent: everything since it was created, a resumed thread's
     /// earlier turns and sub-agents included.
     usage: TokenUsage,
-    /// The last reply of the session's own, as `codex exec` takes its
+    /// The last reply of the thread's own, as `codex exec` takes its
     /// final agent message: none unless the turn completed.
     last_reply: Option<String>,
 }
@@ -817,7 +817,7 @@ struct RunStats {
 /// Everything a summary needs once the turn is over.
 struct RunOutcome<'a> {
     result: &'a Result<()>,
-    session_id: &'a str,
+    thread_id: &'a str,
     provider: &'a str,
     model: &'a str,
     elapsed_ms: u64,
@@ -862,7 +862,7 @@ fn exec_summary(outcome: RunOutcome<'_>) -> ExecSummary {
         usage.web_search_requests += agent.web_search_requests;
     }
     ExecSummary {
-        session_id: outcome.session_id.to_string(),
+        thread_id: outcome.thread_id.to_string(),
         success: failure.is_none(),
         error: failure,
         model_provider: outcome.provider.to_string(),
@@ -899,12 +899,12 @@ async fn goals_on(client: &InProcessClient) -> bool {
         .map_or(true, |read| read.config.goals != Some(false))
 }
 
-/// Whether the session's goal is active.
-async fn goal_is_active(client: &InProcessClient, session_id: &str) -> bool {
-    use koda_client::protocol::goal::SessionGoalGetParams;
+/// Whether the thread's goal is active.
+async fn goal_is_active(client: &InProcessClient, thread_id: &str) -> bool {
+    use koda_client::protocol::goal::ThreadGoalGetParams;
     client
-        .request::<methods::SessionGoalGet>(SessionGoalGetParams {
-            session_id: session_id.to_string(),
+        .request::<methods::ThreadGoalGet>(ThreadGoalGetParams {
+            thread_id: thread_id.to_string(),
         })
         .await
         .ok()
@@ -920,18 +920,18 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
-/// Set the session's goal to `objective`, replacing any it has, as the
+/// Set the thread's goal to `objective`, replacing any it has, as the
 /// TUI's `/goal <objective>` does; the host then starts its turns.
-async fn set_goal(client: &InProcessClient, session_id: &str, objective: &str) -> Result<()> {
-    use koda_client::protocol::goal::{SessionGoalClearParams, SessionGoalSetParams};
+async fn set_goal(client: &InProcessClient, thread_id: &str, objective: &str) -> Result<()> {
+    use koda_client::protocol::goal::{ThreadGoalClearParams, ThreadGoalSetParams};
     client
-        .request::<methods::SessionGoalClear>(SessionGoalClearParams {
-            session_id: session_id.to_string(),
+        .request::<methods::ThreadGoalClear>(ThreadGoalClearParams {
+            thread_id: thread_id.to_string(),
         })
         .await?;
     client
-        .request::<methods::SessionGoalSet>(SessionGoalSetParams {
-            session_id: session_id.to_string(),
+        .request::<methods::ThreadGoalSet>(ThreadGoalSetParams {
+            thread_id: thread_id.to_string(),
             objective: Some(objective.to_string()),
             status: Some(GoalStatus::Active),
             token_budget: None,
@@ -940,14 +940,14 @@ async fn set_goal(client: &InProcessClient, session_id: &str, objective: &str) -
     Ok(())
 }
 
-/// The session's background commands, and whether a turn will start for them.
+/// The thread's background commands, and whether a turn will start for them.
 async fn background(
     client: &InProcessClient,
-    session_id: &str,
+    thread_id: &str,
 ) -> Result<koda_client::protocol::background::BackgroundTerminalsListResponse> {
     Ok(client
-        .request::<methods::SessionBackgroundTerminalsList>(BackgroundTerminalsListParams {
-            session_id: session_id.to_string(),
+        .request::<methods::ThreadBackgroundTerminalsList>(BackgroundTerminalsListParams {
+            thread_id: thread_id.to_string(),
         })
         .await?)
 }
@@ -978,9 +978,9 @@ struct View {
     /// didn't match the schema, would break the script reading the JSON.
     /// Those go to stderr.
     last_reply_only: bool,
-    /// The run's session. A sub-agent's turn comes in its own session, as
-    /// a Codex child thread's does; empty until the session is open.
-    session: String,
+    /// The run's thread. A sub-agent's turn comes in its own thread, as
+    /// a Codex child thread's does; empty until the thread is open.
+    thread: String,
 }
 
 impl View {
@@ -994,13 +994,13 @@ impl View {
             agents: std::collections::HashMap::new(),
             error_shown: false,
             last_reply_only: false,
-            session: String::new(),
+            thread: String::new(),
         }
     }
 
-    /// Whether `session` is the run's own, not a sub-agent's.
-    fn own(&self, session: &str) -> bool {
-        self.session.is_empty() || session == self.session
+    /// Whether `thread` is the run's own, not a sub-agent's.
+    fn own(&self, thread: &str) -> bool {
+        self.thread.is_empty() || thread == self.thread
     }
 
     /// Write one protocol message to stdout. `println!` goes through Rust's
@@ -1011,11 +1011,11 @@ impl View {
         {
             return;
         }
-        // For a client that lists sessions; a run has the one, and its
+        // For a client that lists threads; a run has the one, and its
         // turn's start and end say the same.
         if matches!(
             message,
-            ServerEvent::Notification(ServerNotification::SessionStatusChanged(_))
+            ServerEvent::Notification(ServerNotification::ThreadStatusChanged(_))
         ) {
             return;
         }
@@ -1025,10 +1025,10 @@ impl View {
         }
     }
 
-    /// What starting the session said. Text shows its warnings on stderr,
+    /// What starting the thread said. Text shows its warnings on stderr,
     /// like every other notice: stdout carries only the answer.
     fn before_turn(&mut self, message: &ServerEvent) {
-        // A resumed session's stored counts come as it opens.
+        // A resumed thread's stored counts come as it opens.
         self.record(message);
         match (self.output, message) {
             (Output::Events { .. }, _) => self.print(message),
@@ -1057,7 +1057,7 @@ impl View {
         }
         match message {
             ServerEvent::Notification(ServerNotification::TurnCompleted(done))
-                if self.own(&done.session_id) =>
+                if self.own(&done.thread_id) =>
             {
                 Some(done.turn)
             }
@@ -1069,7 +1069,7 @@ impl View {
         match message {
             ServerEvent::Notification(ServerNotification::ItemStarted(started)) => {
                 if let Item::ToolCall { tool, .. } = &started.item {
-                    let counts = if !self.own(&started.session_id) {
+                    let counts = if !self.own(&started.thread_id) {
                         &mut self.stats.sub_agent_tool_calls
                     } else {
                         &mut self.stats.tool_calls
@@ -1077,20 +1077,20 @@ impl View {
                     *counts.entry(tool.clone()).or_default() += 1;
                 }
             }
-            ServerEvent::Notification(ServerNotification::SessionTokenUsageUpdated(updated))
-                if self.own(&updated.session_id) =>
+            ServerEvent::Notification(ServerNotification::ThreadTokenUsageUpdated(updated))
+                if self.own(&updated.thread_id) =>
             {
                 self.stats.usage = updated.token_usage.clone();
             }
             ServerEvent::Notification(ServerNotification::ItemCompleted(done))
-                if self.own(&done.session_id) =>
+                if self.own(&done.thread_id) =>
             {
                 if let Item::AgentMessage { text, .. } = &done.item {
                     self.stats.last_reply = Some(text.clone());
                 }
             }
             ServerEvent::Notification(ServerNotification::TurnCompleted(done))
-                if self.own(&done.session_id) =>
+                if self.own(&done.thread_id) =>
             {
                 // Only a completed turn has a final reply, as in `codex
                 // exec`: a failed one's partial reply was discarded.
@@ -1129,7 +1129,7 @@ impl View {
             }
             ServerRequest::UserInput { params, .. } => {
                 eprintln!(
-                    "[koda] AskUser (no interactive session): {}",
+                    "[koda] AskUser (no interactive thread): {}",
                     params.question
                 );
             }
@@ -1137,7 +1137,7 @@ impl View {
             // The host declines these itself when nobody is there to ask.
             ServerRequest::McpServerElicitation { params, .. } => {
                 eprintln!(
-                    "[koda] {} asked for input (no interactive session): {}",
+                    "[koda] {} asked for input (no interactive thread): {}",
                     params.server_name, params.message
                 );
             }
@@ -1146,7 +1146,7 @@ impl View {
 
     fn render_notification(&mut self, notification: &ServerNotification) {
         match notification {
-            ServerNotification::AgentMessageDelta(delta) if self.own(&delta.session_id) => {
+            ServerNotification::AgentMessageDelta(delta) if self.own(&delta.thread_id) => {
                 self.reply_chars += delta.delta.chars().count();
                 if self.last_reply_only {
                     eprint!("{}", delta.delta);
@@ -1155,15 +1155,15 @@ impl View {
                     let _ = std::io::stdout().flush();
                 }
             }
-            // A sub-agent's turn, in its own session: its calls only, under
+            // A sub-agent's turn, in its own thread: its calls only, under
             // its call (whose id a blocking one's turn has).
-            ServerNotification::ItemStarted(started) if !self.own(&started.session_id) => {
+            ServerNotification::ItemStarted(started) if !self.own(&started.thread_id) => {
                 self.name_agent(&started.turn_id);
                 if let Item::ToolCall { tool, .. } = &started.item {
                     eprintln!("\x1b[36m    \u{26a1} {tool}\x1b[0m");
                 }
             }
-            ServerNotification::ItemCompleted(done) if !self.own(&done.session_id) => {}
+            ServerNotification::ItemCompleted(done) if !self.own(&done.thread_id) => {}
             ServerNotification::ItemStarted(started) => self.render_item_started(&started.item),
             ServerNotification::ItemCompleted(done) => self.render_item_completed(&done.item),
             ServerNotification::ToolCallOutputDelta(delta) => {
@@ -1194,9 +1194,9 @@ impl View {
             }
             ServerNotification::Warning(w) => notice((Tone::Warn, w.message.clone())),
             ServerNotification::McpServerStatusUpdated(update) => mcp_unavailable(update),
-            ServerNotification::SessionGoalUpdated(_)
-            | ServerNotification::SessionGoalHeld(_)
-            | ServerNotification::SessionGoalJudged(_) => render_goal(notification),
+            ServerNotification::ThreadGoalUpdated(_)
+            | ServerNotification::ThreadGoalHeld(_)
+            | ServerNotification::ThreadGoalJudged(_) => render_goal(notification),
             // A retry's notice says what happened and when Koda tries again.
             ServerNotification::Error(e) if e.will_retry => {
                 notice((Tone::Warn, e.error.message.clone()));
@@ -1319,7 +1319,7 @@ impl View {
 /// The goal's state and the evaluator's checks, as the TUI shows them.
 fn render_goal(notification: &ServerNotification) {
     match notification {
-        ServerNotification::SessionGoalUpdated(update) => {
+        ServerNotification::ThreadGoalUpdated(update) => {
             let status = match update.goal.status {
                 GoalStatus::Active => "active",
                 GoalStatus::Paused => "paused",
@@ -1329,14 +1329,14 @@ fn render_goal(notification: &ServerNotification) {
             };
             eprintln!("\x1b[2mGoal ({status}): {}\x1b[0m", update.goal.objective);
         }
-        ServerNotification::SessionGoalHeld(held) => notice((
+        ServerNotification::ThreadGoalHeld(held) => notice((
             Tone::Warn,
             format!(
                 "Goal on hold: {} turns in a row ran no tool, so Koda stopped.",
                 held.turns
             ),
         )),
-        ServerNotification::SessionGoalJudged(judged) => {
+        ServerNotification::ThreadGoalJudged(judged) => {
             use koda_client::protocol::goal::GoalVerdict;
             let verdict = match judged.verdict {
                 GoalVerdict::Met => "met",
@@ -1439,11 +1439,11 @@ mod tests {
     use koda_client::protocol::item::ItemStartedNotification;
     use koda_client::protocol::turn::{TurnCompletedNotification, TurnError};
 
-    /// A call starting: the run's own, or a sub-agent's in its own session
+    /// A call starting: the run's own, or a sub-agent's in its own thread
     /// (`s2`), whose turn has the sub-agent's call's id.
     fn tool_start(name: &str, sub_agent: bool) -> ServerEvent {
         ServerEvent::Notification(ServerNotification::ItemStarted(ItemStartedNotification {
-            session_id: if sub_agent { "s2" } else { "s1" }.into(),
+            thread_id: if sub_agent { "s2" } else { "s1" }.into(),
             turn_id: if sub_agent { "call-task" } else { "t1" }.into(),
             item: Item::ToolCall {
                 id: format!("call-{name}"),
@@ -1460,7 +1460,7 @@ mod tests {
                 progress: Vec::new(),
                 exit_code: None,
                 duration_ms: None,
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             },
             started_at_ms: 0,
         }))
@@ -1469,7 +1469,7 @@ mod tests {
     fn turn_completed(status: TurnStatus, error: Option<&str>) -> ServerEvent {
         ServerEvent::Notification(ServerNotification::TurnCompleted(
             TurnCompletedNotification {
-                session_id: "s1".into(),
+                thread_id: "s1".into(),
                 turn: Turn {
                     id: "t1".into(),
                     status,
@@ -1490,7 +1490,7 @@ mod tests {
     #[test]
     fn stats_split_top_level_and_sub_agent_tool_calls() {
         let mut view = View::new(Output::Events { deltas: false });
-        view.session = "s1".into();
+        view.thread = "s1".into();
         for message in [
             tool_start("Read", false),
             tool_start("Read", false),
@@ -1544,7 +1544,7 @@ mod tests {
         let result: Result<()> = Ok(());
         let summary = exec_summary(RunOutcome {
             result: &result,
-            session_id: "s1",
+            thread_id: "s1",
             provider: "mock",
             model: "mock-model",
             elapsed_ms: 42,
@@ -1554,11 +1554,11 @@ mod tests {
         assert!(summary.success);
         assert_eq!(summary.error, None);
         assert_eq!(summary.response, "done");
-        assert_eq!(summary.session_id, "s1");
+        assert_eq!(summary.thread_id, "s1");
         assert_eq!(summary.model, "mock-model");
         assert_eq!(summary.duration_ms, 42);
         assert_eq!(summary.turn_status, Some(TurnStatus::Completed));
-        // The whole session's, every agent's added up.
+        // The whole thread's, every agent's added up.
         assert_eq!(summary.usage.input_tokens, 200);
         assert_eq!(summary.usage.model_calls, 3);
         assert_eq!(summary.usage_by_agent["main"].output_tokens, 30);
@@ -1571,7 +1571,7 @@ mod tests {
         let result: Result<()> = Err(anyhow::anyhow!("provider exploded"));
         let summary = exec_summary(RunOutcome {
             result: &result,
-            session_id: "s1",
+            thread_id: "s1",
             provider: "mock",
             model: "mock-model",
             elapsed_ms: 0,
@@ -1599,7 +1599,7 @@ mod tests {
             let result: Result<()> = Ok(());
             let summary = exec_summary(RunOutcome {
                 result: &result,
-                session_id: "s1",
+                thread_id: "s1",
                 provider: "mock",
                 model: "mock-model",
                 elapsed_ms: 0,

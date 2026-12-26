@@ -60,8 +60,11 @@ async fn normalized_snake_case_names_are_routable() {
         ("list_agents", "ListAgents"),
         ("invoke_agent", "InvokeAgent"),
         ("recall_context", "RecallContext"),
-        ("search_sessions", "SearchSessions"),
-        ("read_session", "ReadSession"),
+        ("search_threads", "SearchThreads"),
+        ("read_thread", "ReadThread"),
+        // Their names before 0.10.0, as an older thread's history has them.
+        ("SearchSessions", "SearchThreads"),
+        ("ReadSession", "ReadThread"),
     ];
 
     for (raw, expected) in snake_names {

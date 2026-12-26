@@ -1,7 +1,7 @@
 //! Shared test environment for E2E tests.
 //!
 //! Provides [`Env`] — an isolated test environment with temp dir, DB,
-//! session, config, and tool registry.
+//! thread, config, and tool registry.
 
 use crate::{MockProvider, TestSink};
 use koda_core::{
@@ -14,7 +14,7 @@ use koda_core::{
     trust::TrustMode,
 };
 use koda_state::db::{Database, Role};
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 /// on the same env var is a data race.
 pub static ENV_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// An isolated test environment with temp dir, DB, session, config,
+/// An isolated test environment with temp dir, DB, thread, config,
 /// and tool registry.
 pub struct Env {
     /// The temporary directory backing this environment.
@@ -40,8 +40,8 @@ pub struct Env {
     pub root: PathBuf,
     /// SQLite database for this test.
     pub db: Database,
-    /// The test session ID.
-    pub session_id: String,
+    /// The test thread ID.
+    pub thread_id: String,
     /// Koda configuration for this test.
     pub config: KodaConfig,
     /// Tool registry scoped to the test root.
@@ -96,7 +96,7 @@ impl EnvBuilder {
         self
     }
 
-    /// Override the agent name stored in the session (default: `"test-agent"`).
+    /// Override the agent name stored in the thread (default: `"test-agent"`).
     pub fn agent_name(mut self, name: impl Into<String>) -> Self {
         self.agent_name = name.into();
         self
@@ -116,12 +116,12 @@ impl EnvBuilder {
         self
     }
 
-    /// Build the environment.  Creates a temp dir, DB, session, and tool registry.
+    /// Build the environment.  Creates a temp dir, DB, thread, and tool registry.
     pub async fn build(self) -> Env {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let db = Database::init(&root).await.unwrap();
-        let session_id = db.create_session(&self.agent_name, &root).await.unwrap();
+        let thread_id = db.create_thread(&self.agent_name, &root).await.unwrap();
         let home = tempfile::tempdir().unwrap();
         let koda_home = home.path().to_path_buf();
         let mut config = KodaConfig::default_for_testing(self.provider_type);
@@ -146,7 +146,7 @@ impl EnvBuilder {
             _home: home,
             root,
             db,
-            session_id,
+            thread_id,
             config,
             tools,
             trust: self.trust,
@@ -175,12 +175,12 @@ impl Env {
             .get_definitions(&self.config.allowed_tools, &self.config.disallowed_tools)
     }
 
-    /// Insert a user message into the test session.
+    /// Insert a user message into the test thread.
     pub async fn insert_user_message(&self, text: &str) {
         self.insert_message(&Role::User, text).await;
     }
 
-    /// Insert a message with any role into the test session.
+    /// Insert a message with any role into the test thread.
     /// Assistant messages are immediately marked complete — they represent
     /// finished turns, not in-progress streams. Tests that want to simulate
     /// an interrupted turn should call `db.insert_message` directly and
@@ -188,7 +188,7 @@ impl Env {
     pub async fn insert_message(&self, role: &Role, text: &str) {
         let mid = self
             .db
-            .insert_message(&self.session_id, role, Some(text), None, None, None)
+            .insert_message(&self.thread_id, role, Some(text), None, None, None)
             .await
             .unwrap();
         if *role == Role::Assistant {
@@ -279,13 +279,13 @@ impl Env {
     ) -> (anyhow::Result<()>, Vec<EngineEvent>) {
         let (_, mut cmd_rx) = mpsc::channel::<EngineCommand>(1);
         let tool_defs = self.tool_defs();
-        // #1022 B12: registry lives on the session in production.
+        // #1022 B12: registry lives on the thread in production.
         // Env now holds one shared registry per test so background
         // agents spawned during inference remain visible after
         // run_inference returns (enables QA-001 iteration-counter test).
         let bg_agents = Arc::clone(&self.bg_agents);
         let sub_agent_cache = koda_core::sub_agent_cache::SubAgentCache::new();
-        // The turn's meter and its token budget, as a session's turn has.
+        // The turn's meter and its token budget, as a thread's turn has.
         let meter =
             koda_core::engine::TurnMeter::with_budget(sink.as_ref(), self.config.turn_token_budget);
 
@@ -293,7 +293,7 @@ impl Env {
             project_root: &self.root,
             config: &self.config,
             db: &self.db,
-            session_id: &self.session_id,
+            thread_id: &self.thread_id,
             system_prompt: "You are a test assistant.",
             memory_context: None,
             context_notes: None,
@@ -316,7 +316,7 @@ impl Env {
             output_schema: self.output_schema.as_ref(),
             caller_spawner: None,
             suggestion: None,
-            session_allows: &koda_core::trust::SessionAllows::default(),
+            thread_allows: &koda_core::trust::ThreadAllows::default(),
             // #1325 Phase 4: test envs are always the user-facing
             // root agent. SpawnAgent-driven children get their own
             // path injected by the spawn machinery and don't reach

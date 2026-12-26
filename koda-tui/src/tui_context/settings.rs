@@ -1,34 +1,34 @@
 //! The TUI's settings through the client protocol (PR 6c-1b).
 //!
-//! The host owns what a session runs with. The TUI asks for a change with
-//! `session/settings/update` or, for another provider, a new session with
-//! `session/start`, as Codex's TUI does with `thread/settings/update` and
-//! `thread/start`, and mirrors what `session/settings/updated` reports into
+//! The host owns what a thread runs with. The TUI asks for a change with
+//! `thread/settings/update` or, for another provider, a new thread with
+//! `thread/start`, as Codex's TUI does with `thread/settings/update` and
+//! `thread/start`, and mirrors what `thread/settings/updated` reports into
 //! its own `config` for the status bar, the banner and the completer,
 //! wherever it arrives. Nothing waits for that report, as Codex's TUI
-//! doesn't: a session's start, resume or fork answer says what it runs
+//! doesn't: a thread's start, resume or fork answer says what it runs
 //! with, and a change made during a turn is applied, and reported, once the
-//! turn ends. A session's provider never changes; switching provider opens
+//! turn ends. A thread's provider never changes; switching provider opens
 //! a new one, and the one left stays in `/resume`.
 
 use koda_client::ServerEvent;
 use koda_client::protocol::model::ModelProviderSummary;
 use koda_client::protocol::model::{Model, ModelListParams};
-use koda_client::protocol::session::{
-    SessionSettings, SessionSettingsUpdateParams, SessionStartParams, SessionUnsubscribeParams,
+use koda_client::protocol::thread::{
+    ThreadSettings, ThreadSettingsUpdateParams, ThreadStartParams, ThreadUnsubscribeParams,
 };
 use koda_client::protocol::{ServerNotification, methods};
 
-use super::{TuiContext, TuiSession};
+use super::{TuiContext, TuiThread};
 
 /// Where a `/model` choice applies, as in Codex's picker: Enter sets the
-/// default (the session and `config.toml`), `s` the session only.
+/// default (the thread and `config.toml`), `s` the thread only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModelScope {
-    /// This session, and saved for the next start.
+    /// This thread, and saved for the next start.
     Default,
-    /// This session only; `config.toml` is left as it is.
-    Session,
+    /// This thread only; `config.toml` is left as it is.
+    Thread,
 }
 
 /// The host's own words, for an error the user reads.
@@ -40,9 +40,9 @@ fn host_error(error: koda_client::RequestError) -> anyhow::Error {
 }
 
 impl TuiContext {
-    /// Ask the host to change the session's model and/or mode. Its answer
+    /// Ask the host to change the thread's model and/or mode. Its answer
     /// says whether it took the change; the settings it then runs with
-    /// come in `session/settings/updated`, mirrored when they arrive, after
+    /// come in `thread/settings/updated`, mirrored when they arrive, after
     /// the running turn if there is one.
     async fn request_settings(
         &self,
@@ -50,8 +50,8 @@ impl TuiContext {
         mode: Option<koda_client::protocol::state::TrustMode>,
     ) -> anyhow::Result<()> {
         self.client
-            .request::<methods::SessionSettingsUpdate>(SessionSettingsUpdateParams {
-                session_id: self.session.id.clone(),
+            .request::<methods::ThreadSettingsUpdate>(ThreadSettingsUpdateParams {
+                thread_id: self.thread.id.clone(),
                 model,
                 effort: None,
                 mode,
@@ -62,7 +62,7 @@ impl TuiContext {
     }
 
     /// Mirror the host's settings into the TUI's own config.
-    pub(super) fn adopt(&mut self, settings: SessionSettings) {
+    pub(super) fn adopt(&mut self, settings: ThreadSettings) {
         // The host's word on the mode: it may have changed what was asked.
         self.mode = settings.mode;
         self.confirmed_mode = settings.mode;
@@ -71,31 +71,31 @@ impl TuiContext {
         self.model_names_stale = true;
     }
 
-    /// The session's `session/settings/updated`, wherever it arrives. True
+    /// The thread's `thread/settings/updated`, wherever it arrives. True
     /// when it was one, for the caller to drop.
     pub(crate) fn mirror_settings(&mut self, message: &ServerEvent) -> bool {
-        let ServerEvent::Notification(ServerNotification::SessionSettingsUpdated(n)) = message
+        let ServerEvent::Notification(ServerNotification::ThreadSettingsUpdated(n)) = message
         else {
             return false;
         };
-        if n.session_id != self.session.id {
+        if n.thread_id != self.thread.id {
             return false;
         }
-        self.adopt(n.session_settings.clone());
+        self.adopt(n.thread_settings.clone());
         true
     }
 
-    /// A session the TUI has just switched to: mirror what its start,
+    /// A thread the TUI has just switched to: mirror what its start,
     /// resume or fork answer says it runs with, and give it the TUI's mode
-    /// if it runs in another, as after `/new`. A resumed session's mode is
-    /// the TUI's by then (`sync_host_session`).
-    pub(crate) async fn opened(&mut self, settings: Option<Box<SessionSettings>>) {
+    /// if it runs in another, as after `/new`. A resumed thread's mode is
+    /// the TUI's by then (`sync_host_thread`).
+    pub(crate) async fn opened(&mut self, settings: Option<Box<ThreadSettings>>) {
         let mode = self.mode;
         match settings {
             Some(settings) => self.adopt(*settings),
             None => crate::tui_output::warn_msg(
                 &mut self.scroll_buffer,
-                "Koda's host didn't say what the session runs with".to_string(),
+                "Koda's host didn't say what the thread runs with".to_string(),
             ),
         }
         if self.mode != mode {
@@ -104,8 +104,8 @@ impl TuiContext {
         }
     }
 
-    /// A mode chosen here while the session was archived, which never
-    /// reached the host: the host closed it. Opening the session again, or
+    /// A mode chosen here while the thread was archived, which never
+    /// reached the host: the host closed it. Opening the thread again, or
     /// forking it (`/fork`, `/side`), takes it.
     pub(crate) fn mode_chosen_while_archived(
         &self,
@@ -113,10 +113,10 @@ impl TuiContext {
         (self.closed_by_archive() && self.mode != self.settings.mode).then_some(self.mode)
     }
 
-    /// The session the TUI is in was archived while it was there, and the
+    /// The thread the TUI is in was archived while it was there, and the
     /// host closed it: nothing is sent to it until it opens again.
     pub(crate) fn closed_by_archive(&self) -> bool {
-        self.host_session.is_empty() && self.archived_in == self.session.id
+        self.host_thread.is_empty() && self.archived_in == self.thread.id
     }
 
     /// The TUI's mode, from Shift+Tab or a command; the host applies it,
@@ -142,7 +142,7 @@ impl TuiContext {
             .inspect_err(|_| self.mode = was)
     }
 
-    /// `/model`: the session's model, within its provider, and with
+    /// `/model`: the thread's model, within its provider, and with
     /// [`ModelScope::Default`] the next start's choice too.
     pub(crate) async fn change_model(&mut self, model: &str, scope: ModelScope) {
         match self.request_settings(Some(model.to_string()), None).await {
@@ -157,7 +157,7 @@ impl TuiContext {
                 }
                 let scope = match scope {
                     ModelScope::Default => "default",
-                    ModelScope::Session => "this session",
+                    ModelScope::Thread => "this thread",
                 };
                 crate::tui_output::ok_msg(
                     &mut self.scroll_buffer,
@@ -166,7 +166,7 @@ impl TuiContext {
             }
             Err(e) => {
                 let mut why = format!("{e:#}");
-                if why.contains("start a new session") {
+                if why.contains("start a new thread") {
                     why.push_str(" (/provider)");
                 }
                 crate::tui_output::err_msg(&mut self.scroll_buffer, why);
@@ -186,8 +186,8 @@ impl TuiContext {
             .unwrap_or_default()
     }
 
-    /// `/provider`: a model of the session's provider is a model change; one
-    /// of another provider, or another endpoint, opens a new session on it,
+    /// `/provider`: a model of the thread's provider is a model change; one
+    /// of another provider, or another endpoint, opens a new thread on it,
     /// as switching provider means in Codex. Without a model, a local server
     /// gets the one it has loaded (its first listed) and a cloud provider
     /// its default.
@@ -215,7 +215,7 @@ impl TuiContext {
             }
             return;
         }
-        // `/model` can name another provider's, which starts a session too.
+        // `/model` can name another provider's, which starts a thread too.
         if self.in_side("Another provider") {
             return;
         }
@@ -231,7 +231,7 @@ impl TuiContext {
         };
         let started = self
             .client
-            .request::<methods::SessionStart>(SessionStartParams {
+            .request::<methods::ThreadStart>(ThreadStartParams {
                 model_provider: provider.map(|p| p.id.clone()),
                 base_url,
                 model,
@@ -246,34 +246,34 @@ impl TuiContext {
                 return;
             }
         };
-        let left = std::mem::replace(&mut self.host_session, started.session.id.clone());
+        let left = std::mem::replace(&mut self.host_thread, started.thread.id.clone());
         let _ = self
             .client
-            .request::<methods::SessionUnsubscribe>(SessionUnsubscribeParams { session_id: left })
+            .request::<methods::ThreadUnsubscribe>(ThreadUnsubscribeParams { thread_id: left })
             .await;
-        let instruction_sources = started.session.instruction_sources.unwrap_or_default();
-        self.input_box_for(&started.session.id);
-        self.session = TuiSession {
-            id: started.session.id,
+        let instruction_sources = started.thread.instruction_sources.unwrap_or_default();
+        self.input_box_for(&started.thread.id);
+        self.thread = TuiThread {
+            id: started.thread.id,
             instruction_sources,
         };
-        // A new session has no replies to `/copy` yet.
+        // A new thread has no replies to `/copy` yet.
         self.renderer.forget_replies();
-        self.opened(started.session.settings).await;
+        self.opened(started.thread.settings).await;
         // Saved by the alias the host says it follows, if any.
         save_choice(&self.client, &self.settings, &self.providers).await;
         let at = self.other_address();
         crate::tui_output::ok_msg(
             &mut self.scroll_buffer,
             format!(
-                "New session on {} ({}){at}. The one you left is in /resume.",
+                "New thread on {} ({}){at}. The one you left is in /resume.",
                 self.providers.name(&self.settings.model_provider),
                 self.settings.model
             ),
         );
     }
 
-    /// ` at <address>` when the session's isn't its provider's usual one: a
+    /// ` at <address>` when the thread's isn't its provider's usual one: a
     /// saved address is used without asking, and the provider's key goes there.
     fn other_address(&self) -> String {
         let usual = self.providers.find(&self.settings.model_provider);
@@ -299,7 +299,7 @@ fn without_login(address: &str) -> String {
     url.to_string()
 }
 
-/// What the command line named for a new session (`--provider`,
+/// What the command line named for a new thread (`--provider`,
 /// `--base-url`, `--model`): each optional, the rest left to the host's
 /// saved choice (`config/read`), as Codex's TUI passes only its overrides
 /// to `thread/start`. A provider by its id or a name for it, a model by
@@ -309,13 +309,13 @@ pub struct Named {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
-    /// For a resumed session or a fork, which otherwise goes on in its own
+    /// For a resumed thread or a fork, which otherwise goes on in its own
     /// mode; the host gives a new one the same from the flags.
     pub mode: Option<koda_client::protocol::state::TrustMode>,
 }
 
-/// The `config` of a request that resumes or forks a session, for the mode
-/// the flags gave: it wins over the session's own there.
+/// The `config` of a request that resumes or forks a thread, for the mode
+/// the flags gave: it wins over the thread's own there.
 pub fn mode_config(
     mode: Option<koda_client::protocol::state::TrustMode>,
 ) -> Option<std::collections::BTreeMap<String, serde_json::Value>> {
@@ -338,7 +338,7 @@ pub(crate) async fn saved_base_url(
     read.config.model_providers.get(id)?.base_url.clone()
 }
 
-/// Save the session's provider and model as the choice a new session
+/// Save the thread's provider and model as the choice a new thread
 /// starts from (`config/batchWrite` into config.toml); the model by the
 /// alias it follows, when the host says it follows one, so it follows its
 /// line. The endpoint is saved as the provider's
@@ -348,7 +348,7 @@ pub(crate) async fn saved_base_url(
 /// run only.
 pub(crate) async fn save_choice(
     client: &koda_client::InProcessClient,
-    settings: &SessionSettings,
+    settings: &ThreadSettings,
     providers: &crate::providers::Providers,
 ) {
     use koda_client::protocol::config::{ConfigBatchWriteParams, ConfigEdit, MergeStrategy};
@@ -387,7 +387,7 @@ pub(crate) async fn save_choice(
     }
 }
 
-/// Save the view new sessions start in, `[tui] view_mode`; `None` removes
+/// Save the view new threads start in, `[tui] view_mode`; `None` removes
 /// it, for the default view.
 pub(crate) async fn save_view_mode(
     client: &koda_client::InProcessClient,

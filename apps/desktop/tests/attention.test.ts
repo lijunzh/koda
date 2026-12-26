@@ -1,18 +1,18 @@
-// Notifications as Claude Code's: about a session of the list you aren't
+// Notifications as Claude Code's: about a thread of the list you aren't
 // viewing, named by it (`main/attention.ts`).
 import { describe, expect, it } from 'vitest';
 import { attention, NO_ATTENTION, notification } from '../src/main/attention';
 
 describe('notifications', () => {
   const now = attention({
-    sessions: [
+    threads: [
       { id: 'a', title: 'Fix the parser' },
       { id: 'b', title: '' },
     ],
     viewing: ['a'],
   });
 
-  it('are about a listed session not on screen, named by it', () => {
+  it('are about a listed thread not on screen, named by it', () => {
     // On screen in the window in front: nothing to tell.
     expect(notification(now, 'a', 'Finished.', true)).toBeNull();
     // In the window, but not in front: said.
@@ -21,7 +21,7 @@ describe('notifications', () => {
     expect(notification(now, 'b', 'Finished.', true)).toEqual({ title: 'Koda', body: 'Finished.' });
   });
 
-  it("aren't about a side chat or a sub-agent's session, which aren't listed, nor about nothing", () => {
+  it("aren't about a side chat or a sub-agent's thread, which aren't listed, nor about nothing", () => {
     expect(notification(now, 'side-chat', 'Finished.', false)).toBeNull();
     expect(notification(NO_ATTENTION, 'a', 'Finished.', false)).toBeNull();
     expect(notification(now, 'b', null, false)).toBeNull();
@@ -29,8 +29,8 @@ describe('notifications', () => {
   });
 
   it('take only ids and titles from the page', () => {
-    expect(() => attention({ sessions: [{ id: 1, title: 'x' }], viewing: [] })).toThrow(/refused/);
-    expect(() => attention({ sessions: [], viewing: [2] })).toThrow(/refused/);
+    expect(() => attention({ threads: [{ id: 1, title: 'x' }], viewing: [] })).toThrow(/refused/);
+    expect(() => attention({ threads: [], viewing: [2] })).toThrow(/refused/);
     expect(() => attention(null)).toThrow(/refused/);
   });
 });

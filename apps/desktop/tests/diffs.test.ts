@@ -42,15 +42,15 @@ describe('parseDiff', () => {
 });
 
 describe('withDiffs', () => {
-  it("keeps the open session's latest diff of each turn", () => {
-    const sent = (sessionId: string, turnId: string, diff: string) => ({
+  it("keeps the open thread's latest diff of each turn", () => {
+    const sent = (threadId: string, turnId: string, diff: string) => ({
       jsonrpc: '2.0' as const,
       method: 'turn/diff/updated',
-      params: { sessionId, turnId, diff },
+      params: { threadId, turnId, diff },
     });
     const diffs = withDiffs(new Map(), 's1', [sent('s1', 't1', 'one'), sent('s2', 't1', 'other'), sent('s1', 't1', 'two')]);
     expect([...diffs]).toEqual([['t1', 'two']]);
-    const same = withDiffs(diffs, 's1', [{ jsonrpc: '2.0', method: 'turn/started', params: { sessionId: 's1' } }]);
+    const same = withDiffs(diffs, 's1', [{ jsonrpc: '2.0', method: 'turn/started', params: { threadId: 's1' } }]);
     expect(same).toBe(diffs);
   });
 });

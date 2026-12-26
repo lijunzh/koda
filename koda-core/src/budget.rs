@@ -2,7 +2,7 @@
 //!
 //! - **What counts** is Codex's rule for a goal's budget: input not read
 //!   from the provider's cache, plus output, for every model call of the
-//!   turn, sub-agents and compaction included. A long session isn't charged
+//!   turn, sub-agents and compaction included. A long thread isn't charged
 //!   again for the history its cache serves.
 //! - **Pacing:** a Claude model that takes the API's task budget is sent
 //!   it, and sees it count down ([`crate::providers::TaskBudget`]). Any

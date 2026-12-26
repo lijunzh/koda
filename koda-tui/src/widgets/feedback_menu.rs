@@ -1,5 +1,5 @@
 //! The choices `/feedback` offers, as Codex's feedback view does: what kind
-//! of report, then whether to include the logs and session history.
+//! of report, then whether to include the logs and thread history.
 
 use super::dropdown::DropdownItem;
 
@@ -51,12 +51,12 @@ pub fn categories() -> Vec<FeedbackItem> {
     ]
 }
 
-/// Codex's question: include the logs and session history?
+/// Codex's question: include the logs and thread history?
 pub fn consent() -> Vec<FeedbackItem> {
     vec![
         FeedbackItem {
             label: "yes",
-            description: "Logs, this session's stored history and its sub-agents', diagnostics",
+            description: "Logs, this thread's stored history and its sub-agents', diagnostics",
             value: "yes",
         },
         FeedbackItem {

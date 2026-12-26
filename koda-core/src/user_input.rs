@@ -1,5 +1,5 @@
 //! A user's turn input, made into the message the model is sent, as Codex's
-//! core resolves a turn's `UserInput` (`core/src/session/turn.rs`,
+//! core resolves a turn's `UserInput` (`core/src/thread/turn.rs`,
 //! `core/src/plugins/mentions.rs`, the `codex-user-input` crate) while its
 //! app server only checks and forwards it. The text parts come first, in
 //! order; then each mentioned file's contents (or a folder's listing, or
@@ -14,7 +14,7 @@ use koda_protocol::turn::UserInput;
 use crate::engine::Steer;
 use crate::mcp::manager::SharedMcpManager;
 use crate::providers::ImageData;
-use crate::session::KodaSession;
+use crate::thread::KodaThread;
 
 /// What the model is sent for a user's turn.
 #[derive(Debug, Clone)]
@@ -47,12 +47,12 @@ impl std::fmt::Display for InputError {
 
 impl std::error::Error for InputError {}
 
-/// What making the message needs beyond the session.
+/// What making the message needs beyond the thread.
 pub struct InputContext<'a> {
     /// The config's `file_mentions`: whether a mentioned file is read and
     /// attached, or left for the model to read.
     pub file_mentions: bool,
-    /// The session's MCP servers, for an `@server:uri` resource mention.
+    /// The thread's MCP servers, for an `@server:uri` resource mention.
     pub mcp: Option<&'a SharedMcpManager>,
     /// The turn's output schema, whose instruction ends the message.
     pub output_schema: Option<&'a serde_json::Value>,
@@ -62,10 +62,10 @@ pub struct InputContext<'a> {
 /// mentioned path, each once.
 pub type SentFolderInstructions = std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>;
 
-impl KodaSession {
+impl KodaThread {
     /// `input` as the model is sent it. Mentioned files are read here, on
     /// the host's machine, under the Read tool's rules. A subfolder's
-    /// instruction file goes once per open session.
+    /// instruction file goes once per open thread.
     pub async fn user_message(
         &self,
         input: &[UserInput],
@@ -225,7 +225,7 @@ impl InputReader<'_> {
     }
 
     /// The instruction files of the subfolders holding the mentioned paths
-    /// that this session hasn't sent yet, as Claude Code adds the `CLAUDE.md`
+    /// that this thread hasn't sent yet, as Claude Code adds the `CLAUDE.md`
     /// of an `@` file's folder and the folders above it: root first, each
     /// once.
     fn folder_instructions_for(&self, mentions: &[String]) -> Vec<String> {
@@ -284,7 +284,7 @@ impl InputReader<'_> {
 }
 
 /// An `@server:uri` mention's server and URI, as Claude Code names an MCP
-/// resource: one of the session's connected servers, a colon, and a URI
+/// resource: one of the thread's connected servers, a colon, and a URI
 /// with a scheme. Anything else is a path.
 async fn resource_mention<'a>(
     mcp: Option<&SharedMcpManager>,

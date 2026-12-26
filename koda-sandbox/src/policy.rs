@@ -204,7 +204,7 @@ impl SandboxPolicy {
     /// | `net.allowed_domains`                  | parent values  | Child can't add allowed domains                      |
     /// | `net.allow_local_binding`              | logical AND    | Both must permit                                     |
     /// | `net.weaker_macos_isolation`           | logical AND    | Weakening requires *both* sides to opt in            |
-    /// | `net.mitm`                             | parent value   | MITM is a session-wide config; sub-agents don't change it |
+    /// | `net.mitm`                             | parent value   | MITM is a thread-wide config; sub-agents don't change it |
     /// | `limits.*`                             | minimum        | Tighter resource cap wins                            |
     /// | `trust`                                | strictest      | `Forbid` > `Require` > `Auto`                        |
     ///
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn compose_mitm_inherited_from_parent_only() {
-        // MITM is session-wide config, not a sub-agent-overridable knob.
+        // MITM is thread-wide config, not a sub-agent-overridable knob.
         let mitm = MitmConfig {
             ca_bundle: "/cert.pem".into(),
             socket_map: vec![],

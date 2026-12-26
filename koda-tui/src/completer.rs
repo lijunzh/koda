@@ -121,8 +121,8 @@ impl InputCompleter {
 
         if token_key != self.token {
             self.token = token_key;
-            // The session's provider's aliases and model ids, from
-            // `model/list`: another provider's model is a new session.
+            // The thread's provider's aliases and model ids, from
+            // `model/list`: another provider's model is a new thread.
             self.matches = self
                 .model_names
                 .iter()

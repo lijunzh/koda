@@ -1,17 +1,17 @@
-// A session's prompt box, kept while the session isn't on screen: what is
+// A thread's prompt box, kept while the thread isn't on screen: what is
 // typed and attached, the comments that go with it (`comments.ts`), the
 // prompts queued with ⌘↩, the messages added to a running turn, and why the
 // last send failed. Claude Code's desktop app
-// keeps a session's draft and queue when you switch to another session and
-// back. A pane makes its composer again for each session it shows, so this
-// state can't live in the component: it lives here, by session id, and goes
-// when the session is deleted or archived.
+// keeps a thread's draft and queue when you switch to another thread and
+// back. A pane makes its composer again for each thread it shows, so this
+// state can't live in the component: it lives here, by thread id, and goes
+// when the thread is deleted or archived.
 //
-// A queued prompt still goes when its session's turn ends while another
-// session is on screen. Each session in Claude Code's desktop app runs on
+// A queued prompt still goes when its thread's turn ends while another
+// thread is on screen. Each thread in Claude Code's desktop app runs on
 // its own whether or not you look at it, and what you queued in it is that
-// session's next message, not the window's; holding it until you came back
-// would leave a session you left working idle instead.
+// thread's next message, not the window's; holding it until you came back
+// would leave a thread you left working idle instead.
 import { useCallback, useSyncExternalStore } from 'react';
 import type { Turn, UserInput } from '../protocol/types.gen';
 import type { Attachment, Mentioned } from './attach';
@@ -25,7 +25,7 @@ export interface Queued {
   text: string;
   /** The prompt's parts, with what was attached to it when it was queued. */
   input: UserInput[];
-  /** A command, which the session's prompt box runs; its text isn't for the model. */
+  /** A command, which the thread's prompt box runs; its text isn't for the model. */
   command?: boolean;
   /** The comments that go ahead of it, on the lines they are on when it goes. */
   comments?: Comment[];
@@ -42,7 +42,7 @@ export function heldLabel(held: Held): string {
   return labelOf(held.comments ?? [], held.text || (held.attachments ?? []).map((a) => a.name).join(', '));
 }
 
-/** One session's prompt box. */
+/** One thread's prompt box. */
 export interface Draft extends Commented {
   text: string;
   attachments: Attachment[];
@@ -56,9 +56,9 @@ export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], que
 
 const drafts = new Map<string, Draft>();
 const watchers = new Map<string, Set<() => void>>();
-/** How many prompt boxes show each session now. */
+/** How many prompt boxes show each thread now. */
 const shown = new Map<string, number>();
-/** Sessions whose next queued prompt is being sent from here. */
+/** Threads whose next queued prompt is being sent from here. */
 const sending = new Set<string>();
 let nextQueued = 1;
 
@@ -67,7 +67,7 @@ export function queuedId(): number {
   return nextQueued++;
 }
 
-/** Session `key`'s prompt box: the same object until it changes. */
+/** Thread `key`'s prompt box: the same object until it changes. */
 export function draftOf(key: string): Draft {
   return drafts.get(key) ?? EMPTY_DRAFT;
 }
@@ -76,7 +76,7 @@ function emptied(draft: Draft): boolean {
   return !draft.text && !draft.attachments.length && !draft.mentions.length && !draft.queued.length && !draft.steers.length && !draft.comments.length && !draft.commenting && !draft.error;
 }
 
-/** Change session `key`'s prompt box; one left empty isn't kept. */
+/** Change thread `key`'s prompt box; one left empty isn't kept. */
 export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   const before = draftOf(key);
   const after = change(before);
@@ -86,7 +86,7 @@ export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   for (const watcher of watchers.get(key) ?? []) watcher();
 }
 
-/** Session `key`'s prompt box goes: the session was deleted or archived, or the box was never to be kept. */
+/** Thread `key`'s prompt box goes: the thread was deleted or archived, or the box was never to be kept. */
 export function dropDraft(key: string): void {
   if (drafts.has(key)) editDraft(key, () => EMPTY_DRAFT);
 }
@@ -102,7 +102,7 @@ function watchDraft(key: string, watcher: () => void): () => void {
 }
 
 /**
- * A prompt box shows session `key`: it sends the queue itself as it sees
+ * A prompt box shows thread `key`: it sends the queue itself as it sees
  * the turn end. Returns the way to say it no longer does.
  */
 export function showDraft(key: string): () => void {
@@ -114,7 +114,7 @@ export function showDraft(key: string): () => void {
   };
 }
 
-/** Session `key`'s prompt box in a component, and the way to change it. */
+/** Thread `key`'s prompt box in a component, and the way to change it. */
 export function useDraft(key: string): [Draft, (change: (draft: Draft) => Draft) => void] {
   const draft = useSyncExternalStore(
     useCallback((watcher: () => void) => watchDraft(key, watcher), [key]),
@@ -149,7 +149,7 @@ export function withQueuedBack(draft: Draft): Draft {
 }
 
 /**
- * Take session `key`'s comments to send them, the one being written with
+ * Take thread `key`'s comments to send them, the one being written with
  * them: as the box holds them now, since one may have come from Files.
  */
 export function takeComments(key: string): Comment[] {
@@ -158,10 +158,10 @@ export function takeComments(key: string): Comment[] {
   return comments;
 }
 
-/** How each prompt box on screen sends its comments, by session. */
+/** How each prompt box on screen sends its comments, by thread. */
 const senders = new Map<string, () => void>();
 
-/** Session `key`'s prompt box sends with `send`. Returns the way to say it no longer does. */
+/** Thread `key`'s prompt box sends with `send`. Returns the way to say it no longer does. */
 export function onSendComments(key: string, send: () => void): () => void {
   senders.set(key, send);
   return () => {
@@ -170,7 +170,7 @@ export function onSendComments(key: string, send: () => void): () => void {
 }
 
 /**
- * Send session `key`'s comments now, with what is typed. Without its prompt
+ * Send thread `key`'s comments now, with what is typed. Without its prompt
  * box on screen (Files in a window of its own), they wait in it.
  */
 export function sendComments(key: string): void {
@@ -178,14 +178,14 @@ export function sendComments(key: string): void {
   senders.get(key)?.();
 }
 
-/** What sending a session's queue off screen needs from the server. */
+/** What sending a thread's queue off screen needs from the server. */
 export interface QueueDeps {
-  /** Session `sessionId`'s turns, the running one's state laid over them. */
-  turns(sessionId: string): Promise<readonly Turn[]>;
-  /** Start a turn in session `sessionId` with `input`. */
-  start(sessionId: string, input: UserInput[]): Promise<unknown>;
-  /** The text of a file of session `sessionId`'s folder. */
-  read(sessionId: string, path: string): Promise<string>;
+  /** Thread `threadId`'s turns, the running one's state laid over them. */
+  turns(threadId: string): Promise<readonly Turn[]>;
+  /** Start a turn in thread `threadId` with `input`. */
+  start(threadId: string, input: UserInput[]): Promise<unknown>;
+  /** The text of a file of thread `threadId`'s folder. */
+  read(threadId: string, path: string): Promise<string>;
 }
 
 /** What queued prompt `next` sends, as its files are now; `read` gives a file's text. */
@@ -195,18 +195,18 @@ export async function queuedInput(next: Queued, read: (path: string) => Promise<
 
 /**
  * The server's events, for the prompt boxes kept here: a deleted or archived
- * session's goes, and a session no box shows sends its next queued prompt
+ * thread's goes, and a thread no box shows sends its next queued prompt
  * once its turn has ended, as the box would have.
  */
 export function hearForDrafts(batch: readonly RpcMessage[], deps: QueueDeps): void {
   for (const message of batch) {
-    const params = message.params as { sessionId?: string; status?: { type?: string } } | undefined;
-    const id = params?.sessionId;
+    const params = message.params as { threadId?: string; status?: { type?: string } } | undefined;
+    const id = params?.threadId;
     if (!id) continue;
-    if (message.method === 'session/deleted' || message.method === 'session/archived') dropDraft(id);
-    // A session that isn't this connection's any more is still told to
+    if (message.method === 'thread/deleted' || message.method === 'thread/archived') dropDraft(id);
+    // A thread that isn't this connection's any more is still told to
     // every client as it goes idle; its turns aren't.
-    else if (message.method === 'session/status/changed' && params?.status?.type === 'idle') void sendQueued(id, deps);
+    else if (message.method === 'thread/status/changed' && params?.status?.type === 'idle') void sendQueued(id, deps);
   }
 }
 
@@ -214,7 +214,7 @@ async function sendQueued(id: string, deps: QueueDeps): Promise<void> {
   if (shown.has(id) || sending.has(id) || !draftOf(id).queued.length) return;
   sending.add(id);
   try {
-    // Idle says the turn ended, not how: the session's last turn does.
+    // Idle says the turn ended, not how: the thread's last turn does.
     const last = (await deps.turns(id)).at(-1);
     // Back on screen meanwhile: its box sends what is queued.
     if (!last || last.status === 'inProgress' || !draftOf(id).queued.length || shown.has(id)) return;
@@ -224,17 +224,17 @@ async function sendQueued(id: string, deps: QueueDeps): Promise<void> {
       return;
     }
     const next = draftOf(id).queued[0];
-    // A command runs in the session's own box, once it is on screen again.
+    // A command runs in the thread's own box, once it is on screen again.
     if (next.command) return;
     editDraft(id, (d) => ({ ...d, queued: d.queued.filter((q) => q.id !== next.id), error: null }));
     try {
       await deps.start(id, await queuedInput(next, (path) => deps.read(id, path)));
     } catch (e) {
-      // Kept at the front, with why, for when the session is on screen again.
+      // Kept at the front, with why, for when the thread is on screen again.
       editDraft(id, (d) => ({ ...d, queued: [next, ...d.queued], error: (e as Error).message }));
     }
   } catch {
-    // The session couldn't be read: the queue stays, shown when it is back on screen.
+    // The thread couldn't be read: the queue stays, shown when it is back on screen.
   } finally {
     sending.delete(id);
   }

@@ -1,5 +1,5 @@
-// A session's transcript: its turns as the server sends them (stored turns
-// from `session/resume`, then live events), and the rows the window shows,
+// A thread's transcript: its turns as the server sends them (stored turns
+// from `thread/resume`, then live events), and the rows the window shows,
 // in Claude Code's desktop app's three views (its docs: "Tool calls
 // collapsed into summaries, with full text responses"):
 //
@@ -20,7 +20,7 @@ import type {
   Item,
   LoopGuardAction,
   McpServerStartupState,
-  Session,
+  Thread,
   Turn,
   HeldBackCommand,
 } from '../protocol/types.gen';
@@ -37,7 +37,7 @@ export type ItemView = Item & {
   completedAtMs?: number;
   /**
    * The `InvokeAgent` call whose sub-agent made it. A sub-agent's turn is its
-   * own session's, as a Codex child thread's is; a blocking one's has the
+   * own thread's, as a Codex child thread's is; a blocking one's has the
    * call's id, and its items are shown under the call.
    */
   parentItemId?: string | null;
@@ -46,7 +46,7 @@ export type ItemView = Item & {
 };
 
 /**
- * Something the server said about the session that isn't an item: a
+ * Something the server said about the thread that isn't an item: a
  * warning, a retry, an error, the loop guard, the goal's check. The TUI
  * shows these as lines where they came; so does the window.
  */
@@ -69,25 +69,25 @@ export interface TurnView {
   durationMs: number | null;
   error: string | null;
   items: ItemView[];
-  /** What the server said during it, live only: a resumed session has none. */
+  /** What the server said during it, live only: a resumed thread has none. */
   notices?: Notice[];
 }
 
-/** An MCP server's startup in this session, as `mcpServer/startupStatus/updated` last said. */
+/** An MCP server's startup in this thread, as `mcpServer/startupStatus/updated` last said. */
 export interface McpStartup {
   status: McpServerStartupState;
   error: string | null;
 }
 
 export interface TranscriptState {
-  sessionId: string;
+  threadId: string;
   turns: TurnView[];
   /** What the server said between turns, with how many turns there were then. */
   notices?: (Notice & { afterTurns: number })[];
-  /** The session's MCP servers' startup, by name. */
+  /** The thread's MCP servers' startup, by name. */
   mcp?: Record<string, McpStartup>;
-  /** The sessions of the blocking sub-agents its `InvokeAgent` calls ran, by call. */
-  agentSessions?: Record<string, string>;
+  /** The threads of the blocking sub-agents its `InvokeAgent` calls ran, by call. */
+  agentThreads?: Record<string, string>;
   /** The next prompt the server suggested, after the turn it follows. */
   suggestion?: { turnId: string; text: string };
   /** The commands the second model held back that can still be allowed. */
@@ -106,10 +106,10 @@ export function suggestedPrompt(state: TranscriptState | null): string | null {
 
 /**
  * The blocking sub-agents running in `state`'s turns: each `InvokeAgent`
- * call still running that isn't a background one, with its session once
+ * call still running that isn't a background one, with its thread once
  * its turn there has started.
  */
-export function runningAgents(state: TranscriptState): Array<{ call: ToolCall; sessionId: string | null }> {
+export function runningAgents(state: TranscriptState): Array<{ call: ToolCall; threadId: string | null }> {
   return state.turns.flatMap((turn) =>
     turn.items.flatMap((item) =>
       item.type === 'toolCall' &&
@@ -117,7 +117,7 @@ export function runningAgents(state: TranscriptState): Array<{ call: ToolCall; s
       item.status === 'inProgress' &&
       !item.parentItemId &&
       !(item.arguments as { run_in_background?: boolean } | null)?.run_in_background
-        ? [{ call: item, sessionId: state.agentSessions?.[item.id] ?? null }]
+        ? [{ call: item, threadId: state.agentThreads?.[item.id] ?? null }]
         : [],
     ),
   );
@@ -130,12 +130,12 @@ export function loopGuardText(action: LoopGuardAction, detail: string): string {
     : `Loop guard: ${detail}. Stopping; the model may not be able to do this task. Try a stronger model, or send a follow-up to continue.`;
 }
 
-/** What `session/goal/judged` says, in the TUI's words; its reason goes apart. */
+/** What `thread/goal/judged` says, in the TUI's words; its reason goes apart. */
 export function goalVerdictText(verdict: GoalVerdict): string {
   return verdict === 'met' ? 'Goal check: met.' : verdict === 'notYet' ? 'Goal check: not met yet.' : 'Goal check: impossible.';
 }
 
-/** What `session/goal/held` says, in the TUI's words. */
+/** What `thread/goal/held` says, in the TUI's words. */
 export function goalHeldText(turns: number): string {
   return `Goal on hold: ${turns} turns in a row ran no tool. It goes on after your next message, or /goal resume.`;
 }
@@ -172,9 +172,9 @@ function merge(item: Item, turn?: TurnView): ItemView {
 const DELTAS = new Set(['item/agentMessage/delta', 'item/reasoning/textDelta', 'item/toolCall/outputDelta']);
 
 /**
- * `read`, a session read while its turn runs (a running sub-agent's, whose
+ * `read`, a thread read while its turn runs (a running sub-agent's, whose
  * read has the items still open with their text so far), with `queued`,
- * the session's messages that came while the read was on its way, laid
+ * the thread's messages that came while the read was on its way, laid
  * over it. A delta for an item the read already has may be in its text
  * already, so it is left out: the item's completion brings it whole. Every
  * other message replaces what it names, so one the read had says it again.
@@ -187,12 +187,12 @@ export function overRead(read: TranscriptState, queued: readonly RpcMessage[]): 
   return withEvents(read, rest);
 }
 
-/** The transcript of a session the server just opened. */
-export function fromSession(session: Session): TranscriptState {
-  return { sessionId: session.id, turns: (session.turns ?? []).map((turn) => turnView(turn)) };
+/** The transcript of a thread the server just opened. */
+export function fromThread(thread: Thread): TranscriptState {
+  return { threadId: thread.id, turns: (thread.turns ?? []).map((turn) => turnView(turn)) };
 }
 
-/** What a blocking sub-agent's session sends that shows under its call. */
+/** What a blocking sub-agent's thread sends that shows under its call. */
 const SUB_AGENT_METHODS = new Set([
   'item/started',
   'item/completed',
@@ -202,7 +202,7 @@ const SUB_AGENT_METHODS = new Set([
   'item/toolCall/progress',
 ]);
 
-/** Apply this session's events from `batch`, and its blocking sub-agents'; the same state if none was. */
+/** Apply this thread's events from `batch`, and its blocking sub-agents'; the same state if none was. */
 export function withEvents(state: TranscriptState, batch: readonly RpcMessage[]): TranscriptState {
   let turns: TurnView[] | null = null;
   const edit = () => (turns ??= state.turns.slice());
@@ -228,7 +228,7 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
 
   let notices: TranscriptState['notices'] | null = null;
   let mcp: TranscriptState['mcp'] | null = null;
-  let agentSessions: Record<string, string> | null = null;
+  let agentThreads: Record<string, string> | null = null;
   let suggestion: TranscriptState['suggestion'] | null = null;
   let heldBack: TranscriptState['heldBack'] | null = null;
   /** A notice on turn `turnId`, after the items it has so far. */
@@ -241,31 +241,31 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
     all[at] = { ...turn, notices: [...had, notice] };
   };
   /** A notice for the running turn, or between turns when none runs. */
-  const sessionNotice = (tone: Notice['tone'], text: string) => {
+  const threadNotice = (tone: Notice['tone'], text: string) => {
     const all = turns ?? state.turns;
     const last = all.at(-1);
     if (last?.status === 'inProgress') return turnNotice(last.id, tone, text);
     notices ??= (state.notices ?? []).slice();
-    notices.push({ key: `session-notice-${notices.length}`, tone, text, afterItems: 0, afterTurns: all.length });
+    notices.push({ key: `thread-notice-${notices.length}`, tone, text, afterItems: 0, afterTurns: all.length });
   };
 
   for (const message of batch) {
     const p = message.params as Record<string, unknown> | undefined;
     if (!p) continue;
     let turnId = p.turnId as string;
-    // A blocking sub-agent's turn, in its own session: its turn has the
+    // A blocking sub-agent's turn, in its own thread: its turn has the
     // id of the `InvokeAgent` call that started it, and its items go
     // under that call, in the turn the call is in.
     let agentCall: string | null = null;
-    if (p.sessionId !== state.sessionId) {
+    if (p.threadId !== state.threadId) {
       if (!message.method || !SUB_AGENT_METHODS.has(message.method)) continue;
       const at = (turns ?? state.turns).findIndex((t) => t.items.some((i) => i.id === turnId && i.type === 'toolCall'));
       if (at < 0) continue;
       agentCall = turnId;
       turnId = (turns ?? state.turns)[at].id;
-      if (state.agentSessions?.[agentCall] !== p.sessionId && agentSessions?.[agentCall] !== p.sessionId) {
-        agentSessions ??= { ...(state.agentSessions ?? {}) };
-        agentSessions[agentCall] = p.sessionId as string;
+      if (state.agentThreads?.[agentCall] !== p.threadId && agentThreads?.[agentCall] !== p.threadId) {
+        agentThreads ??= { ...(state.agentThreads ?? {}) };
+        agentThreads[agentCall] = p.threadId as string;
       }
     }
     switch (message.method) {
@@ -275,30 +275,30 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
         const text = (p.error as { message: string }).message;
         if (p.willRetry) {
           if (turnId) turnNotice(turnId, 'warn', text);
-          else sessionNotice('warn', text);
+          else threadNotice('warn', text);
         } else if (turnId) turnNotice(turnId, 'error', text);
-        else sessionNotice('error', text);
+        else threadNotice('error', text);
         break;
       }
       case 'warning':
-        sessionNotice('warn', p.message as string);
+        threadNotice('warn', p.message as string);
         break;
       case 'turn/loopGuard':
         turnNotice(turnId, 'warn', loopGuardText(p.action as LoopGuardAction, p.detail as string));
         break;
-      case 'session/goal/judged': {
+      case 'thread/goal/judged': {
         const verdict = p.verdict as GoalVerdict;
         const reason = (p.reason as string | null | undefined) ?? undefined;
         turnNotice(turnId, verdict === 'notYet' ? 'info' : 'ok', goalVerdictText(verdict), { detail: reason, goalCheck: true });
         break;
       }
-      case 'session/goal/held':
+      case 'thread/goal/held':
         turnNotice(turnId, 'warn', goalHeldText(p.turns as number));
         break;
-      case 'session/promptSuggestion':
+      case 'thread/promptSuggestion':
         suggestion = { turnId, text: p.suggestion as string };
         break;
-      case 'session/heldBack':
+      case 'thread/heldBack':
         heldBack = p.commands as HeldBackCommand[];
         break;
       case 'mcpServer/startupStatus/updated':
@@ -349,13 +349,13 @@ export function withEvents(state: TranscriptState, batch: readonly RpcMessage[])
         break;
     }
   }
-  if (!turns && !notices && !mcp && !agentSessions && !suggestion && !heldBack) return state;
+  if (!turns && !notices && !mcp && !agentThreads && !suggestion && !heldBack) return state;
   return {
     ...state,
     turns: turns ?? state.turns,
     notices: notices ?? state.notices,
     mcp: mcp ?? state.mcp,
-    agentSessions: agentSessions ?? state.agentSessions,
+    agentThreads: agentThreads ?? state.agentThreads,
     suggestion: suggestion ?? state.suggestion,
     heldBack: heldBack ?? state.heldBack,
   };
@@ -417,7 +417,7 @@ export function rewindChoices(turns: readonly TurnView[]): RewindChoice[] {
 /**
  * The turn `/rewind N` takes out with every turn after it, as the TUI's:
  * the Nth from the end. An error in the TUI's words when N isn't 1 to 100
- * or the session has fewer turns.
+ * or the thread has fewer turns.
  */
 export function rewindTarget(turns: readonly TurnView[], given: string): TurnView | string {
   const n = given.trim() === '' ? 1 : Number(given.trim());
@@ -426,7 +426,7 @@ export function rewindTarget(turns: readonly TurnView[], given: string): TurnVie
   }
   const target = turns[turns.length - n];
   if (!target) {
-    return `This session has ${turns.length} turn${turns.length === 1 ? '' : 's'}; nothing to rewind that far.`;
+    return `This thread has ${turns.length} turn${turns.length === 1 ? '' : 's'}; nothing to rewind that far.`;
   }
   return target;
 }
@@ -583,7 +583,7 @@ export interface NextStep {
 const words = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 
 /**
- * The box under the session's last turn, as Claude Code's desktop app draws
+ * The box under the thread's last turn, as Claude Code's desktop app draws
  * it: from the turn's last `WrapUp` call, once the turn has completed, and
  * only when it asks something (a recap alone draws no box, as in Claude's).
  */

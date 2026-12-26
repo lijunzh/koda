@@ -30,7 +30,7 @@ describe.skipIf(!koda)('a running turn', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await page.getByTestId('new-thread').waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
@@ -67,7 +67,7 @@ describe.skipIf(!koda)('a running turn', () => {
       await expect.poll(focused, { timeout: 30_000 }).toBe(true);
     }
 
-    // The prompt box can have the cursor all the same, as when a session opens
+    // The prompt box can have the cursor all the same, as when a thread opens
     // under the window: Esc, held or not, is the window's.
     for (const held of [false, true]) {
       await prompt.press('Meta+,');
@@ -85,11 +85,11 @@ describe.skipIf(!koda)('a running turn', () => {
     await page.mouse.click(5, 5);
     await page.getByTestId('settings').waitFor({ state: 'detached', timeout: 30_000 });
     await expect.poll(focused, { timeout: 30_000 }).toBe(true);
-    // A session that opens under it doesn't take the keys.
+    // A thread that opens under it doesn't take the keys.
     await prompt.press('Meta+,');
     await page.getByTestId('settings').waitFor({ timeout: 30_000 });
     await page.keyboard.press('Meta+n');
-    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await page.getByTestId('new-thread').waitFor({ timeout: 30_000 });
     await page.keyboard.type('x');
     expect(await page.getByRole('textbox', { name: 'Prompt', exact: true }).inputValue()).toBe('');
     await page.keyboard.press('Escape');
@@ -99,12 +99,12 @@ describe.skipIf(!koda)('a running turn', () => {
     await page.getByTestId('working').waitFor({ timeout: 30_000 });
 
     const wait = page.getByText('A turn is running: compact when it ends.');
-    await page.getByRole('button', { name: 'Session menu' }).click();
+    await page.getByRole('button', { name: 'Thread menu' }).click();
     await page.getByRole('menuitem', { name: /^Compact/ }).click();
     await wait.waitFor({ timeout: 30_000 });
     await typed('/context')();
     const meter = page.getByRole('dialog', { name: 'Context' });
-    await meter.getByRole('button', { name: 'Compact session' }).click();
+    await meter.getByRole('button', { name: 'Compact thread' }).click();
     await meter.getByText('A turn is running: compact when it ends.').waitFor({ timeout: 30_000 });
 
     held.open();

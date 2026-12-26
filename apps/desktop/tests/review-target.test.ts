@@ -28,11 +28,11 @@ describe('/review', () => {
     expect(asked).toEqual([]);
   });
 
-  it("starts the review in the session's own folder, inline", async () => {
+  it("starts the review in the thread's own folder, inline", async () => {
     const sent: Array<[string, unknown]> = [];
     const deps = {
       request: async (method: string, params: unknown) => {
-        if (method === 'session/read') return { session: { cwd: '/repo' } };
+        if (method === 'thread/read') return { thread: { cwd: '/repo' } };
         sent.push([method, params]);
         return {};
       },
@@ -42,7 +42,7 @@ describe('/review', () => {
       git: async (cwd: string, args: string[]) => (cwd === '/repo' && args.at(-1) === 'refs/heads/main' ? 'aaa' : null),
     };
     await startReview(deps, 's1', 'main');
-    expect(sent).toEqual([['review/start', { sessionId: 's1', target: { type: 'baseBranch', branch: 'main' } }]]);
+    expect(sent).toEqual([['review/start', { threadId: 's1', target: { type: 'baseBranch', branch: 'main' } }]]);
     await expect(startReview(deps, '', 'x')).rejects.toThrow(/refused/);
     await expect(startReview(deps, 's1', 3)).rejects.toThrow(/refused/);
   });

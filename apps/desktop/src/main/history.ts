@@ -40,14 +40,14 @@ export async function readHistory(file: string): Promise<string[]> {
 }
 
 /**
- * Add what was typed in session `sessionId`. One line, appended whole, as
+ * Add what was typed in thread `threadId`. One line, appended whole, as
  * the TUI and Codex append theirs; the file is the owner's alone.
  */
 export async function appendHistory(file: string, sent: unknown, now: () => number = Date.now): Promise<void> {
-  const entry = sent as { sessionId?: unknown; text?: unknown } | null;
+  const entry = sent as { threadId?: unknown; text?: unknown } | null;
   if (!entry || typeof entry.text !== 'string' || !entry.text.trim()) return;
   const line = JSON.stringify({
-    session_id: typeof entry.sessionId === 'string' ? entry.sessionId : '',
+    session_id: typeof entry.threadId === 'string' ? entry.threadId : '',
     ts: Math.floor(now() / 1000),
     text: entry.text,
   });

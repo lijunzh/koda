@@ -87,7 +87,7 @@ pub const STAGE2_REWRITE_KEYS_ENV_KEY: &str = "KODA_SANDBOX_STAGE2_REWRITE_KEYS"
 ///
 /// Lives under `/tmp` (bind-mounted into the sandbox by
 /// `bwrap::build_command`'s `--bind /tmp /tmp`), so the
-/// per-session sandbox can `connect()` to it without an extra
+/// per-thread sandbox can `connect()` to it without an extra
 /// `--bind` rule. We also emit an explicit `--bind <uds> <uds>` for
 /// clarity and to survive future bwrap layout changes that might
 /// strip the broad `/tmp` mount.
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn proxy_uds_path_distinct_for_distinct_inputs() {
         // Sanity: two different ports produce different paths.
-        // Without this, concurrent koda sessions would collide.
+        // Without this, concurrent koda threads would collide.
         let a = proxy_uds_path(1, 100);
         let b = proxy_uds_path(1, 101);
         assert_ne!(a, b);

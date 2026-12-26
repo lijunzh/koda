@@ -418,7 +418,7 @@ pub(crate) fn build_profile_string(root: &str) -> String {
     build_profile_string_with_network(root, &network_open_rules())
 }
 
-/// Network rules for the unrestricted mode, used when the session's proxy
+/// Network rules for the unrestricted mode, used when the thread's proxy
 /// didn't start: every address, and no Unix socket but the system's that
 /// resolves names, as in the other modes ([`network_proxied_rules`] says why).
 /// Codex's full-network profile allows them all, for a user who asked for it.
@@ -580,7 +580,7 @@ pub fn loopback_port_rules(ports: &[u16]) -> String {
 /// Generate seatbelt deny-write rules for protected project subdirectories.
 ///
 /// Prevents sandboxed commands from modifying agent definitions or skills
-/// that could alter system prompts or tool access on next session.  Same
+/// that could alter system prompts or tool access on next thread.  Same
 /// pattern as Claude Code blocking writes to `.claude/settings.json` and
 /// `.claude/agents/`.
 pub(crate) fn protected_subdir_deny_rules(root: &str) -> String {
@@ -622,13 +622,13 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
         rules.push_str(&format!("(deny file-write* (literal \"{p}\"))\n"));
     }
 
-    // Koda's own settings, which decide what the next session runs.
+    // Koda's own settings, which decide what the next thread runs.
     for config in crate::defaults::config_folders(home) {
         let koda = home_path(
             &config.to_string_lossy(),
             crate::defaults::KODA_CONFIG_SUBDIR,
         );
-        // Its worktrees apart: a session there writes its own checkout.
+        // Its worktrees apart: a thread there writes its own checkout.
         let worktrees = home_path(&koda, crate::defaults::KODA_WORKTREES_SUBDIR);
         rules.push_str(&format!(
             "(deny file-write* (require-all (subpath \"{koda}\") \
@@ -641,7 +641,7 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
 }
 
 /// Close Koda's own secrets, reads included. Also last in a profile, since a
-/// session on Koda's own folder opens that: a command could move them out of
+/// thread on Koda's own folder opens that: a command could move them out of
 /// these rules' reach.
 fn secret_deny_rules(home: &str) -> String {
     let mut rules = String::from(
@@ -659,7 +659,7 @@ fn secret_deny_rules(home: &str) -> String {
 }
 
 /// Close the credentials and Koda's settings that the policy's writable folders
-/// hold, which those have just opened: a session on the home folder could
+/// hold, which those have just opened: a thread on the home folder could
 /// write `~/.ssh` and Koda's `config.toml`. One that is a link can't be
 /// replaced either, nor a folder above one moved away.
 fn home_rules(policy: &SandboxPolicy, project_root: &Path, home: &str) -> String {
@@ -688,7 +688,7 @@ fn home_rules(policy: &SandboxPolicy, project_root: &Path, home: &str) -> String
             }
         }
         for (koda, config) in crate::defaults::koda_folders_below(home, &root) {
-            // Its worktrees apart: a session there writes its own checkout.
+            // Its worktrees apart: a thread there writes its own checkout.
             let worktrees = crate::defaults::KODA_WORKTREES_SUBDIR;
             for path in [&koda.place, &koda.real] {
                 hold(path);

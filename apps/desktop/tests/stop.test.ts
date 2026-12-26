@@ -7,8 +7,8 @@ function server(goal: { status: string } | null, failGet = false) {
   const sent: Array<[string, unknown]> = [];
   const rpc = (async (method: string, params: unknown) => {
     sent.push([method, params]);
-    if (method === 'session/goal/get') {
-      if (failGet) throw new Error('no session');
+    if (method === 'thread/goal/get') {
+      if (failGet) throw new Error('no thread');
       return { goal };
     }
     return {};
@@ -21,29 +21,29 @@ describe('stopTurn', () => {
     const { rpc, sent } = server({ status: 'active' });
     await stopTurn(rpc, 's1', 't1');
     expect(sent).toEqual([
-      ['turn/interrupt', { sessionId: 's1', turnId: 't1' }],
-      ['session/goal/get', { sessionId: 's1' }],
-      ['session/goal/set', { sessionId: 's1', status: 'paused' }],
+      ['turn/interrupt', { threadId: 's1', turnId: 't1' }],
+      ['thread/goal/get', { threadId: 's1' }],
+      ['thread/goal/set', { threadId: 's1', status: 'paused' }],
     ]);
   });
 
-  it('leaves a goal that is not active, and a session without one', async () => {
+  it('leaves a goal that is not active, and a thread without one', async () => {
     for (const goal of [{ status: 'paused' }, { status: 'complete' }, null]) {
       const { rpc, sent } = server(goal);
       await stopTurn(rpc, 's1', 't1');
-      expect(sent.map(([method]) => method)).toEqual(['turn/interrupt', 'session/goal/get']);
+      expect(sent.map(([method]) => method)).toEqual(['turn/interrupt', 'thread/goal/get']);
     }
   });
 
   it('stops the turn when the goal cannot be read', async () => {
     const { rpc, sent } = server(null, true);
     await stopTurn(rpc, 's1', 't1');
-    expect(sent.map(([method]) => method)).toEqual(['turn/interrupt', 'session/goal/get']);
+    expect(sent.map(([method]) => method)).toEqual(['turn/interrupt', 'thread/goal/get']);
   });
 
   it('pauses alone, for an approval Esc declines', async () => {
     const { rpc, sent } = server({ status: 'active' });
     await pauseActiveGoal(rpc, 's1');
-    expect(sent.map(([method]) => method)).toEqual(['session/goal/get', 'session/goal/set']);
+    expect(sent.map(([method]) => method)).toEqual(['thread/goal/get', 'thread/goal/set']);
   });
 });

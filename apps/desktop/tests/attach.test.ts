@@ -158,11 +158,11 @@ describe('what the main process hands the page', () => {
     expect(vouched.has('/w/agent.png')).toBe(false);
   });
 
-  it("searches the session's folder for @, and vouches for what it found", async () => {
+  it("searches the thread's folder for @, and vouches for what it found", async () => {
     const { all, asked } = deps(
       {},
       {
-        'session/read': { session: { cwd: '/w/koda' } },
+        'thread/read': { thread: { cwd: '/w/koda' } },
         fuzzyFileSearch: {
           files: [
             { root: '/w/koda', path: 'src/main.rs', match_type: 'file', file_name: 'main.rs', score: 9, indices: [4, 5] },
@@ -172,7 +172,7 @@ describe('what the main process hands the page', () => {
       },
     );
     const vouched = new Vouched();
-    const found = await searchFiles(all, vouched, new Set(), { sessionId: 's1', query: 'main', box: 'b1' });
+    const found = await searchFiles(all, vouched, new Set(), { threadId: 's1', query: 'main', box: 'b1' });
     expect(found).toEqual([
       { path: '/w/koda/src/main.rs', name: 'main.rs', kind: 'file', relative: 'src/main.rs', indices: [4, 5] },
       { path: '/w/koda/src', name: 'src', kind: 'folder', relative: 'src', indices: [] },
@@ -181,8 +181,8 @@ describe('what the main process hands the page', () => {
     expect(asked[1]).toEqual(['fuzzyFileSearch', { query: 'main', roots: ['/w/koda'], cancellationToken: 'app-b1' }]);
   });
 
-  it("searches a new session's folder only when the user picked it or a session has it", async () => {
-    const empty = { 'session/list': { data: [] }, fuzzyFileSearch: { files: [] } };
+  it("searches a new thread's folder only when the user picked it or a thread has it", async () => {
+    const empty = { 'thread/list': { data: [] }, fuzzyFileSearch: { files: [] } };
     const { all } = deps({}, empty);
     const vouched = new Vouched();
     await expect(searchFiles(all, vouched, new Set(['/w/picked']), { folder: '/w/picked', query: 'a' })).resolves.toEqual([]);

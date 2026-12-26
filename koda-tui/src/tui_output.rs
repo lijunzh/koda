@@ -63,7 +63,7 @@ pub fn blank(buffer: &mut ScrollBuffer) {
     buffer.push(Line::default());
 }
 
-/// Build a banner for an interrupted turn on session resume: the last
+/// Build a banner for an interrupted turn on thread resume: the last
 /// stored turn ended interrupted. `unanswered` is its prompt when nothing
 /// came of it.
 ///

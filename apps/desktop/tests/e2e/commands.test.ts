@@ -28,8 +28,8 @@ user_invocable: true
 Write the notes in the voice of a lighthouse keeper. MARKER-PELICAN.
 `;
 
-/** A session in a project with a skill, its first turn done. */
-async function session(replies: Reply[]) {
+/** A thread in a project with a skill, its first turn done. */
+async function thread(replies: Reply[]) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel([{ text: 'Hello.' }, ...replies]);
@@ -39,21 +39,21 @@ async function session(replies: Reply[]) {
   writeFileSync(path.join(project, '.koda', 'skills', 'release-notes', 'SKILL.md'), SKILL);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   const box = page.getByRole('textbox', { name: 'Prompt' });
   await box.fill('Hi');
   await box.press('Enter');
   await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
-  return { page, box: page.getByTestId('session-view').getByRole('textbox', { name: 'Prompt' }) };
+  return { page, box: page.getByTestId('thread-view').getByRole('textbox', { name: 'Prompt' }) };
 }
 
 describe.skipIf(!koda)('commands', () => {
   it("shows Claude's menu, runs a command and sends a skill", async () => {
-    const { page, box } = await session([{ text: 'Drafted.' }]);
+    const { page, box } = await thread([{ text: 'Drafted.' }]);
     const menu = page.getByTestId('command-list');
 
     // `/` alone: the skills, then Model, Mode and Compact, then all commands.
@@ -92,7 +92,7 @@ describe.skipIf(!koda)('commands', () => {
   });
 
   it("runs the commands it had left to the TUI: /agents, /memory, /resume, /diff commit", async () => {
-    const { page, box } = await session([{ text: 'feat: a commit message.' }]);
+    const { page, box } = await thread([{ text: 'feat: a commit message.' }]);
     const run = async (command: string) => {
       await box.fill(command);
       await box.press('Escape');
@@ -112,14 +112,14 @@ describe.skipIf(!koda)('commands', () => {
     await instructions.getByText('Created when you save').waitFor({ timeout: 15_000 });
     await instructions.getByRole('button', { name: 'Close' }).click();
 
-    // `/resume <id>` of no session says so.
+    // `/resume <id>` of no thread says so.
     await run('/resume nope');
-    await expect.poll(() => page.locator('.problem').allTextContents(), { timeout: 15_000 }).toContainEqual('No session nope.');
+    await expect.poll(() => page.locator('.problem').allTextContents(), { timeout: 15_000 }).toContainEqual('No thread nope.');
 
-    // `/resume <id>` in a session's box opens that one with its conversation.
+    // `/resume <id>` in a thread's box opens that one with its conversation.
     const id = await page.evaluate(async () => {
       const koda = (window as unknown as { koda: { request(m: string, p: object): Promise<{ data: Array<{ id: string }> }> } }).koda;
-      return (await koda.request('session/list', { limit: 10 })).data[0].id;
+      return (await koda.request('thread/list', { limit: 10 })).data[0].id;
     });
     const hello = page.getByTestId('agent-message').filter({ hasText: 'Hello.' });
     await run('/fork');
@@ -137,7 +137,7 @@ describe.skipIf(!koda)('commands', () => {
   });
 
   it('refuses a terminal-only command, and /verbose changes the view', async () => {
-    const { page, box } = await session([]);
+    const { page, box } = await thread([]);
     await box.fill('/vim');
     await box.press('Escape');
     await box.press('Enter');
@@ -148,6 +148,6 @@ describe.skipIf(!koda)('commands', () => {
     await box.fill('/verbose');
     await box.press('Escape');
     await box.press('Enter');
-    await expect.poll(() => page.getByTestId('session-view').getAttribute('data-view'), { timeout: 30_000 }).toBe('verbose');
+    await expect.poll(() => page.getByTestId('thread-view').getAttribute('data-view'), { timeout: 30_000 }).toBe('verbose');
   });
 });

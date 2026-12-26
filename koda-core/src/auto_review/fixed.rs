@@ -1,6 +1,6 @@
 //! The commands no reviewer decides about: the loss of a folder everything is
 //! in, and a change to Koda's own settings, where one wrong yes would open
-//! every later session. As Claude Code's critical paths, they always go to the
+//! every later thread. As Claude Code's critical paths, they always go to the
 //! user, however the name is written.
 //!
 //! It goes by the names [`koda_command::reading`] finds, so what a script or a

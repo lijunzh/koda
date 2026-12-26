@@ -150,7 +150,7 @@ describe('during a turn', () => {
   });
 });
 
-describe('before a session', () => {
+describe('before a thread', () => {
   it('lists only the commands that work without one', () => {
     const slash = { sign: '/' as const, start: 0, query: '', atStart: true };
     expect(names(menuFor(slash, 'top', SKILLS, START_COMMANDS)[1].items)).toEqual(['/model', '/plan', '> All commands']);
@@ -161,13 +161,13 @@ describe('before a session', () => {
 
   it('says why another one waits', () => {
     const why = (typed: string) => notYet(commandOf(typed, COMMANDS)!.command);
-    expect(why('/compact')).toBe('/compact works once the session has started. Send a first message to start it.');
+    expect(why('/compact')).toBe('/compact works once the thread has started. Send a first message to start it.');
     expect(why('/vim')).toBe('/vim only works in Koda in a terminal.');
     expect(why('/clear')).toBeNull();
   });
 
   it('has each of them handled by the page', () => {
-    const page = readFileSync(join(__dirname, '../src/renderer/NewSession.tsx'), 'utf8');
+    const page = readFileSync(join(__dirname, '../src/renderer/NewThread.tsx'), 'utf8');
     for (const { name } of START_COMMANDS) expect(page, `/${name} is offered but nothing runs it`).toContain(`'${name}'`);
   });
 });
@@ -201,7 +201,7 @@ describe('the shared table', () => {
   // The TUI reads the same table (koda-protocol/src/slash_commands.json).
   it('has every command the app runs handled by the app', () => {
     const renderer = join(__dirname, '../src/renderer');
-    const code = ['SessionView.tsx', 'Composer.tsx'].map((f) => readFileSync(join(renderer, f), 'utf8')).join('\n');
+    const code = ['ThreadView.tsx', 'Composer.tsx'].map((f) => readFileSync(join(renderer, f), 'utf8')).join('\n');
     for (const command of COMMANDS.filter((c) => c.where === 'app')) {
       expect(code, `/${command.name} is marked for the app but nothing runs it`).toContain(`'${command.name}'`);
     }

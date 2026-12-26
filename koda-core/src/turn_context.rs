@@ -7,7 +7,7 @@
 //! Pre-PR-1-of-#1265-item-4, six functions in [`crate::tool_dispatch`]
 //! and one in `crate::sub_agent_dispatch` (private module) each took 11–13
 //! explicit parameters. Each one carried `#[allow(clippy::too_many_arguments)]`
-//! and called the same `(project_root, config, db, session_id, sink,
+//! and called the same `(project_root, config, db, thread_id, sink,
 //! cancel, sub_agent_cache, bg_agents, …)` quartet through every
 //! layer. Adding a new ambient field (e.g. a tracing span, a per-turn
 //! quota, a feature flag) meant editing every signature.
@@ -50,7 +50,7 @@ use crate::config::KodaConfig;
 use crate::engine::EngineSink;
 use crate::sub_agent_cache::SubAgentCache;
 use crate::tools::ToolRegistry;
-use crate::trust::{SessionAllows, TrustMode};
+use crate::trust::{ThreadAllows, TrustMode};
 use koda_state::db::Database;
 
 /// Per-turn ambient context shared across the inference loop, tool
@@ -65,14 +65,14 @@ pub struct TurnContext<'a> {
     /// Project root — used for path safety + workspace scoping.
     pub project_root: &'a Path,
 
-    /// Per-session config (model, caps, model_settings, …).
+    /// Per-thread config (model, caps, model_settings, …).
     pub config: &'a KodaConfig,
 
     /// SQLite-backed message + tool-result store.
     pub db: &'a Database,
 
-    /// Active session id for `db` writes.
-    pub session_id: &'a str,
+    /// Active thread id for `db` writes.
+    pub thread_id: &'a str,
 
     /// Engine event sink (TUI / headless).
     pub sink: &'a dyn EngineSink,
@@ -90,22 +90,22 @@ pub struct TurnContext<'a> {
     pub bg_agents: &'a Arc<ChildAgentRegistry>,
 
     /// The mode the turn's calls run in. A main turn's is read once at its
-    /// start: the session takes a new mode between turns. A background
+    /// start: the thread takes a new mode between turns. A background
     /// agent's is read again for each batch and each call that asks
     /// ([`Self::now`]), from [`Self::follows`].
     pub mode: TrustMode,
 
-    /// A background agent's mode as its session's changes; `None` for a
-    /// main turn and a blocking sub-agent, which can't see the session's
+    /// A background agent's mode as its thread's changes; `None` for a
+    /// main turn and a blocking sub-agent, which can't see the thread's
     /// mode change under them.
     pub follows: Option<&'a crate::trust::FollowedMode>,
 
-    /// Tool registry (built-in + MCP). Per-session; constant within
+    /// Tool registry (built-in + MCP). Per-thread; constant within
     /// a single turn.
     pub tools: &'a ToolRegistry,
 
-    /// What the user allowed for the rest of the session at a prompt.
-    pub session_allows: &'a SessionAllows,
+    /// What the user allowed for the rest of the thread at a prompt.
+    pub thread_allows: &'a ThreadAllows,
 }
 
 impl<'a> TurnContext<'a> {
@@ -118,20 +118,20 @@ impl<'a> TurnContext<'a> {
         project_root: &'a Path,
         config: &'a KodaConfig,
         db: &'a Database,
-        session_id: &'a str,
+        thread_id: &'a str,
         sink: &'a dyn EngineSink,
         cancel: CancellationToken,
         sub_agent_cache: &'a SubAgentCache,
         bg_agents: &'a Arc<ChildAgentRegistry>,
         mode: TrustMode,
         tools: &'a ToolRegistry,
-        session_allows: &'a SessionAllows,
+        thread_allows: &'a ThreadAllows,
     ) -> Self {
         Self {
             project_root,
             config,
             db,
-            session_id,
+            thread_id,
             sink,
             cancel,
             sub_agent_cache,
@@ -139,12 +139,12 @@ impl<'a> TurnContext<'a> {
             mode,
             follows: None,
             tools,
-            session_allows,
+            thread_allows,
         }
     }
 
     /// This context with the mode a call that starts now runs in: for a
-    /// background agent, the stricter of its own and its session's mode
+    /// background agent, the stricter of its own and its thread's mode
     /// now; otherwise the turn's.
     pub fn now(&self) -> Self {
         let mut now = self.clone();
@@ -179,7 +179,7 @@ pub struct ToolExecutionContext<'a> {
     pub caller_spawner: Option<u32>,
 
     /// Whether the call run with this context asked and was approved, by
-    /// the person or a "this session" answer that covers it
+    /// the person or a "this thread" answer that covers it
     /// ([`crate::tools::CallApproval::confirmed`]). False for a batch; the
     /// dispatcher sets it per call with [`Self::confirmed`].
     pub confirmed: bool,
@@ -208,7 +208,7 @@ impl<'a> ToolExecutionContext<'a> {
 /// `tools`, in `cwd`, sending `system_prompt` and `memory_context` (the
 /// instructions' block and the notes vault's as sent, an empty string when
 /// there is neither), as the store keeps one per turn
-/// ([`koda_state::session_store::TurnContextItem`]).
+/// ([`koda_state::thread_store::TurnContextItem`]).
 #[allow(clippy::too_many_arguments)]
 pub fn context_item(
     turn_id: &str,
@@ -218,11 +218,11 @@ pub fn context_item(
     tools: &[crate::providers::ToolDefinition],
     system_prompt: Option<&str>,
     memory_context: Option<&str>,
-) -> koda_state::session_store::TurnContextItem {
+) -> koda_state::thread_store::TurnContextItem {
     use sha2::{Digest, Sha256};
     let sha256 = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
     let settings = &config.model_settings;
-    koda_state::session_store::TurnContextItem {
+    koda_state::thread_store::TurnContextItem {
         turn_id: turn_id.to_string(),
         koda_version: env!("CARGO_PKG_VERSION").to_string(),
         cwd: cwd.display().to_string(),
@@ -297,14 +297,14 @@ mod tests {
         let bg_agents = Arc::new(ChildAgentRegistry::new());
         let tools = ToolRegistry::new(root.clone(), 8_000);
         let sink = NullSink;
-        let allows = SessionAllows::default();
+        let allows = ThreadAllows::default();
 
         // Act: build the context.
         let ctx = TurnContext::new(
             &root,
             &config,
             &db,
-            "session-smoke",
+            "thread-smoke",
             &sink,
             cancel.clone(),
             &cache,
@@ -316,7 +316,7 @@ mod tests {
 
         // Assert: every field is reachable + carries the value we passed.
         assert_eq!(ctx.project_root, root.as_path());
-        assert_eq!(ctx.session_id, "session-smoke");
+        assert_eq!(ctx.thread_id, "thread-smoke");
         assert!(matches!(ctx.mode, TrustMode::Auto));
         assert!(!ctx.cancel.is_cancelled());
         // sub_agent_cache + bg_agents + db + config + tools + sink are
@@ -334,12 +334,12 @@ mod tests {
         let bg_agents = Arc::new(ChildAgentRegistry::new());
         let tools = ToolRegistry::new(root.clone(), 8_000);
         let sink = NullSink;
-        let allows = SessionAllows::default();
+        let allows = ThreadAllows::default();
         let turn = TurnContext::new(
             &root,
             &config,
             &db,
-            "session-tx",
+            "thread-tx",
             &sink,
             CancellationToken::new(),
             &cache,
@@ -352,14 +352,14 @@ mod tests {
         // Top-level invocation: no parent spawner.
         let tx = ToolExecutionContext::new(&turn, None);
         assert!(tx.caller_spawner.is_none());
-        assert_eq!(tx.turn.session_id, "session-tx");
+        assert_eq!(tx.turn.thread_id, "thread-tx");
         assert!(matches!(tx.turn.mode, TrustMode::Auto));
 
         // Nested invocation (e.g. inside a sub-agent): explicit spawner.
         let nested = ToolExecutionContext::new(&turn, Some(42));
         assert_eq!(nested.caller_spawner, Some(42));
         // Same turn context underneath — sanity check the borrow.
-        assert_eq!(nested.turn.session_id, "session-tx");
+        assert_eq!(nested.turn.thread_id, "thread-tx");
     }
 
     #[test]

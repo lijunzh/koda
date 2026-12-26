@@ -42,7 +42,7 @@
 use std::time::{Duration, Instant};
 
 use koda_core::config::ProviderType;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::{ENV_MUTEX, EngineEvent, Env};
 
@@ -140,7 +140,7 @@ async fn read_timeout_triggers_auto_retry_not_hard_failure() {
     // the retry we'd have nothing to persist.
     let last = test_env
         .db
-        .last_assistant_message(&test_env.session_id)
+        .last_assistant_message(&test_env.thread_id)
         .await
         .expect("DB must have a persisted assistant message after retry");
     assert!(

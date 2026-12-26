@@ -1,5 +1,5 @@
 // Comments on words of a reply or lines of a file: written beside them, kept
-// with the session's prompt box (`drafts.ts`) until the next message, and
+// with the thread's prompt box (`drafts.ts`) until the next message, and
 // sent with it, as Claude's desktop app sends them. The model gets each as
 // the quoted words, then the comment:
 //
@@ -25,7 +25,7 @@ export interface Words {
   quote: string;
 }
 
-/** Lines of a file, by its path in the session's folder. */
+/** Lines of a file, by its path in the thread's folder. */
 export interface FileLines {
   path: string;
   /** The file's text as they were selected, and which they were, first and last. */
@@ -205,13 +205,13 @@ export function quotesIn(text: string): Array<{ quote: boolean; text: string }> 
 /**
  * The parts for text from the prompt box. A quote in it, such as one a
  * rewound message brought back, is told apart by the server, for every client
- * (`koda-server/src/session/passed_on.rs`).
+ * (`koda-server/src/thread/passed_on.rs`).
  */
 export function promptParts(text: string): UserInput[] {
   return text ? [{ type: 'text', text, typed: true }] : [];
 }
 
-/** The text of a message with these `parts`, as the model gets it and the server names a session by it. */
+/** The text of a message with these `parts`, as the model gets it and the server names a thread by it. */
 export function textIn(parts: ReadonlyArray<{ type: string; text?: string }>): string {
   return parts.flatMap((p) => (p.type === 'text' && p.text ? [p.text] : [])).join('\n\n');
 }

@@ -2,8 +2,8 @@
 //! runs one.
 //!
 //! The TUI names the target and the host runs the review as a turn of the
-//! session (`review/start`), as Codex's app server runs it: the rubric, the
-//! reviewer's model (`review_model`, else the session's) and the merge base
+//! thread (`review/start`), as Codex's app server runs it: the rubric, the
+//! reviewer's model (`review_model`, else the thread's) and the merge base
 //! are the host's. What `/review` reviews:
 //!
 //! - `/review`: the uncommitted changes (staged, unstaged, untracked);
@@ -15,7 +15,7 @@
 //! The turn opens with an `enteredReviewMode` item, drawn as the review's
 //! banner, with the reviewer's tool calls folded under it as a sub-agent's
 //! are; its `exitedReviewMode` item carries the findings, listed here. The
-//! session's history then holds them, so "fix the P1" works.
+//! thread's history then holds them, so "fix the P1" works.
 
 use std::path::Path;
 

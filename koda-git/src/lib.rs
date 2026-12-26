@@ -1,8 +1,8 @@
 //! # koda-git
 //!
 //! One way to run `git` for everything Koda runs itself, as Codex's
-//! `codex-git-utils` gives its crates one: the git context at session start,
-//! a session's `gitInfo` ([`info`]),
+//! `codex-git-utils` gives its crates one: the git context at thread start,
+//! a thread's `gitInfo` ([`info`]),
 //! sub-agent worktrees and `/diff`. The model's own `git` commands go through
 //! the Bash tool and the sandbox, not here.
 //!

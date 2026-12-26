@@ -28,7 +28,7 @@ desktop app (Apple Silicon Macs), or from a script.
   among them. `koda --oss` starts a [local
   model](https://lijunzh.github.io/koda/local-models.html) for you, with no
   API key.
-- **Your data:** sessions, settings and keys stay on your machine, in
+- **Your data:** threads, settings and keys stay on your machine, in
   `~/.config/koda`. What you send the model, including the files it reads,
   goes to the provider you choose. No telemetry. See [Privacy &
   data](https://lijunzh.github.io/koda/privacy.html).
@@ -56,7 +56,7 @@ koda                                   # the full-screen TUI
 koda "why do the auth tests fail?"     # the TUI, starting with a prompt
 koda exec "fix the failing test"       # one prompt without the TUI, for scripts and CI
 koda exec < task.md                    # the prompt from a file
-koda resume --last                     # pick up this project's latest session
+koda resume --last                     # pick up this project's latest thread
 koda --oss                             # a local model, no API key (needs llama.cpp)
 koda app                               # the desktop app (Apple Silicon Macs, with Homebrew)
 ```
@@ -81,7 +81,7 @@ their APIs aren't stable before 1.0.
 | [koda-tui](https://crates.io/crates/koda-tui) | The TUI that `koda` opens |
 | [koda-client](https://crates.io/crates/koda-client) | The client API. Start here to embed Koda |
 | [koda-protocol](https://crates.io/crates/koda-protocol) | The client protocol: JSON-RPC 2.0 messages and their types |
-| [koda-server](https://crates.io/crates/koda-server) | Koda's host: sessions, settings and MCP, behind the protocol |
+| [koda-server](https://crates.io/crates/koda-server) | Koda's host: threads, settings and MCP, behind the protocol |
 | [koda-core](https://crates.io/crates/koda-core) | The engine: the agent loop, tools, approval and compaction |
 | [koda-providers](https://crates.io/crates/koda-providers) | Model providers and the model tables |
 | [koda-oss](https://crates.io/crates/koda-oss) | `koda --oss`: a local model on llama.cpp |
@@ -93,7 +93,7 @@ their APIs aren't stable before 1.0.
 | [koda-skills](https://crates.io/crates/koda-skills) | Skills: finding and loading `SKILL.md` files |
 | [koda-memory](https://crates.io/crates/koda-memory) | Instruction files (`AGENTS.md`, `CLAUDE.md`) |
 | [koda-config](https://crates.io/crates/koda-config) | `config.toml`: reading, checking and editing it |
-| [koda-state](https://crates.io/crates/koda-state) | Stored sessions and the log database |
+| [koda-state](https://crates.io/crates/koda-state) | Stored threads and the log database |
 
 ## License
 

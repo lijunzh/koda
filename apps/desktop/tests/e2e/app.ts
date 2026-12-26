@@ -74,7 +74,7 @@ interface HoldGlobals {
 
 /**
  * Hold the app's `method` requests before they reach the server, until the
- * test lets them go: a session stays "opening" for as long as a test needs.
+ * test lets them go: a thread stays "opening" for as long as a test needs.
  */
 export async function holdRequests(app: ElectronApplication, method: string): Promise<Hold> {
   await app.evaluate((_electron, held) => {

@@ -46,7 +46,7 @@ libc = { workspace = true }
 
 [dev-dependencies]
 koda-test-utils = { path = "../koda-test-utils" }
-# The memory pipeline's tests age a session and read its job's row.
+# The memory pipeline's tests age a thread and read its job's row.
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 

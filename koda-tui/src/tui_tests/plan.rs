@@ -18,7 +18,7 @@ fn proposed_plan() -> ResponseTemplate {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn plan_then_implement_it() {
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     let tui = TestTui::start(vec![proposed_plan(), text("All done.")]).await;
     let driver = tui
         .run(async |driver: Driver| {
@@ -45,9 +45,7 @@ async fn plan_then_implement_it() {
             );
             // Plan's note stays where it was said, so the request still
             // starts as the last one did; that Plan ended comes after it.
-            let told = implementing
-                .rfind("Read-only session")
-                .expect("Plan's note");
+            let told = implementing.rfind("Read-only thread").expect("Plan's note");
             let ended = implementing
                 .rfind("## Plan mode ended")
                 .expect("that it ended");
@@ -57,13 +55,13 @@ async fn plan_then_implement_it() {
             driver
         })
         .await;
-    let session = driver.sessions().await.remove(0);
-    let mode = driver.db().await.get_session_mode(&session).await.unwrap();
+    let thread = driver.threads().await.remove(0);
+    let mode = driver.db().await.get_thread_mode(&thread).await.unwrap();
     assert_eq!(mode.as_deref(), Some("auto"));
 }
 
 /// Typing while "Implement this plan?" is up is a reply: the menu goes,
-/// the text is sent, and the session stays in Plan.
+/// the text is sent, and the thread stays in Plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn typing_a_reply_keeps_planning() {

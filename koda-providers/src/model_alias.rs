@@ -18,7 +18,7 @@
 //!
 //! - `/model` picker shows aliases (user-facing)
 //! - [`ensure_live_claude_ids`](crate::model_alias::ensure_live_claude_ids) before showing or resolving a Claude
-//!   alias (the host does this when a session starts or changes model)
+//!   alias (the host does this when a thread starts or changes model)
 //! - `resolve("claude-sonnet")` → `Some(ResolvedAlias { model_id, provider })`
 //! - `resolve("local")` → `Some(ResolvedAlias { model_id: "auto-detect", provider: LMStudio })`
 
@@ -182,7 +182,7 @@ static ALIASES: &[ModelAlias] = &[
 /// The live Claude line ids, as last heard.
 ///
 /// The first fetch runs at most once, and its outcome, success or failure,
-/// is kept, so a dead network costs a session start one capped request.
+/// is kept, so a dead network costs a thread start one capped request.
 ///
 /// A later answer ([`Self::learn`]) replaces it, so a server that stays up
 /// for weeks follows a model released meanwhile.
@@ -282,7 +282,7 @@ pub(crate) fn live_lines() -> Option<&'static ClaudeLines> {
 }
 
 /// Cap on that first `/v1/models` request. The provider's own connect
-/// timeout is 30 s, which is too long to stall a session's start.
+/// timeout is 30 s, which is too long to stall a thread's start.
 const LIVE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Resolve the Claude line aliases against the Models API, asking it if it
@@ -845,7 +845,7 @@ mod tests {
     }
 
     /// The manual's table of aliases has every one, with the model it stands
-    /// for when Koda can't ask, but `local`, which a session refuses: it names
+    /// for when Koda can't ask, but `local`, which a thread refuses: it names
     /// no model.
     #[test]
     fn the_manual_lists_every_alias() {

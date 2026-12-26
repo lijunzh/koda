@@ -58,7 +58,7 @@ pub(crate) enum TurnCommand {
     /// conversation, with this question.
     Side { question: String },
     /// Enter on a sub-agent's row in the panel: leave the turn running and
-    /// open the sub-agent's session.
+    /// open the sub-agent's thread.
     OpenAgent {
         target: crate::child_activity::PanelTarget,
     },
@@ -86,18 +86,18 @@ impl TurnCommand {
 /// resume doesn't go on with it by itself.
 pub(crate) struct TurnStop {
     requests: koda_client::RequestHandle,
-    session_id: String,
+    thread_id: String,
     turn_id: String,
 }
 
-/// Pause the session's goal if it is active: Codex's
+/// Pause the thread's goal if it is active: Codex's
 /// `pause_active_goal_for_interrupt`.
-async fn pause_active_goal(requests: &koda_client::RequestHandle, session_id: &str) {
-    use koda_client::protocol::goal::{GoalStatus, SessionGoalGetParams, SessionGoalSetParams};
-    use koda_client::protocol::methods::{SessionGoalGet, SessionGoalSet};
+async fn pause_active_goal(requests: &koda_client::RequestHandle, thread_id: &str) {
+    use koda_client::protocol::goal::{GoalStatus, ThreadGoalGetParams, ThreadGoalSetParams};
+    use koda_client::protocol::methods::{ThreadGoalGet, ThreadGoalSet};
     let active = requests
-        .request::<SessionGoalGet>(SessionGoalGetParams {
-            session_id: session_id.to_string(),
+        .request::<ThreadGoalGet>(ThreadGoalGetParams {
+            thread_id: thread_id.to_string(),
         })
         .await
         .ok()
@@ -107,8 +107,8 @@ async fn pause_active_goal(requests: &koda_client::RequestHandle, session_id: &s
         return;
     }
     let paused = requests
-        .request::<SessionGoalSet>(SessionGoalSetParams {
-            session_id: session_id.to_string(),
+        .request::<ThreadGoalSet>(ThreadGoalSetParams {
+            thread_id: thread_id.to_string(),
             objective: None,
             status: Some(GoalStatus::Paused),
             token_budget: None,
@@ -123,21 +123,21 @@ impl TurnStop {
     pub(crate) fn interrupt(&self) {
         let requests = self.requests.clone();
         let params = koda_client::protocol::turn::TurnInterruptParams {
-            session_id: self.session_id.clone(),
+            thread_id: self.thread_id.clone(),
             turn_id: self.turn_id.clone(),
         };
         // Both at once, Codex's interrupt and pause: whichever lands first,
         // no other turn starts on the goal, since the host holds it after an
         // interrupt and a pause is taken while the turn runs.
         let pausing = requests.clone();
-        let session_id = params.session_id.clone();
+        let thread_id = params.thread_id.clone();
         tokio::spawn(async move {
             use koda_client::protocol::methods::TurnInterrupt;
             if let Err(e) = requests.request::<TurnInterrupt>(params).await {
                 tracing::debug!("turn/interrupt: {e}");
             }
         });
-        tokio::spawn(async move { pause_active_goal(&pausing, &session_id).await });
+        tokio::spawn(async move { pause_active_goal(&pausing, &thread_id).await });
     }
 
     /// Ctrl+D during the turn: the goal is paused before the turn is
@@ -146,44 +146,44 @@ impl TurnStop {
     pub(crate) fn interrupt_to_quit(&self) {
         let requests = self.requests.clone();
         let params = koda_client::protocol::turn::TurnInterruptParams {
-            session_id: self.session_id.clone(),
+            thread_id: self.thread_id.clone(),
             turn_id: self.turn_id.clone(),
         };
         tokio::spawn(async move {
             use koda_client::protocol::methods::TurnInterrupt;
-            pause_active_goal(&requests, &params.session_id).await;
+            pause_active_goal(&requests, &params.thread_id).await;
             if let Err(e) = requests.request::<TurnInterrupt>(params).await {
                 tracing::debug!("turn/interrupt: {e}");
             }
         });
     }
 
-    /// `/stop` during the turn: stop the session's background processes,
+    /// `/stop` during the turn: stop the thread's background processes,
     /// which the turn's own interruption leaves running.
     pub(crate) async fn stop_background(&self, buffer: &mut crate::scroll_buffer::ScrollBuffer) {
-        crate::tui_context::background::stop_background(&self.requests, &self.session_id, buffer)
+        crate::tui_context::background::stop_background(&self.requests, &self.thread_id, buffer)
             .await;
     }
 
     /// `/goal` during the turn: how the goal is paused, changed or cleared
     /// while Koda goes on with the turn.
     pub(crate) async fn goal(&self, arg: &str, buffer: &mut crate::scroll_buffer::ScrollBuffer) {
-        crate::tui_context::goal::command(&self.requests, &self.session_id, arg, buffer).await;
+        crate::tui_context::goal::command(&self.requests, &self.thread_id, arg, buffer).await;
     }
 
     /// Send the mode Shift+Tab chose during the turn; the host applies it
     /// once the turn has ended. Not waited for.
     pub(crate) fn set_mode(&self, mode: koda_client::protocol::state::TrustMode) {
         let requests = self.requests.clone();
-        let params = koda_client::protocol::session::SessionSettingsUpdateParams {
-            session_id: self.session_id.clone(),
+        let params = koda_client::protocol::thread::ThreadSettingsUpdateParams {
+            thread_id: self.thread_id.clone(),
             mode: Some(mode),
             ..Default::default()
         };
         tokio::spawn(async move {
-            use koda_client::protocol::methods::SessionSettingsUpdate;
-            if let Err(e) = requests.request::<SessionSettingsUpdate>(params).await {
-                tracing::warn!("session/settings/update: {e}");
+            use koda_client::protocol::methods::ThreadSettingsUpdate;
+            if let Err(e) = requests.request::<ThreadSettingsUpdate>(params).await {
+                tracing::warn!("thread/settings/update: {e}");
             }
         });
     }

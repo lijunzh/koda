@@ -1,7 +1,7 @@
 import type { ServerStatus } from './bridge';
 
-function sessions(n: number) {
-  return n === 1 ? '1 session' : `${n} sessions`;
+function threads(n: number) {
+  return n === 1 ? '1 thread' : `${n} threads`;
 }
 
 /** What the server's state means while the app can't use it, and the user's choices, as the TUI asks them. */
@@ -25,7 +25,7 @@ export function ServerLine({ status }: { status: ServerStatus | null }) {
         <div className="banner" data-testid="busy">
           <p>
             Koda was updated to {status.appVersion}. Its server still runs {status.serverVersion}, with{' '}
-            {sessions(status.working)} working (a turn, or background agents or commands, running). Working sessions
+            {threads(status.working)} working (a turn, or background agents or commands, running). Working threads
             aren't interrupted unless you say so.
           </p>
           <div className="actions">
@@ -41,7 +41,7 @@ export function ServerLine({ status }: { status: ServerStatus | null }) {
     case 'waiting':
       return (
         <p data-testid="waiting">
-          Waiting for the work in {sessions(status.working)} to finish before Koda's server restarts (background work
+          Waiting for the work in {threads(status.working)} to finish before Koda's server restarts (background work
           gets a minute)…
         </p>
       );

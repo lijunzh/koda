@@ -1,6 +1,6 @@
-// A prompt entered while its session is still opening: Enter isn't lost, the
-// prompt goes once the session is open, and Esc or an edit takes it back. The
-// app's `session/resume` is held in the main process, so the session stays
+// A prompt entered while its thread is still opening: Enter isn't lost, the
+// prompt goes once the thread is open, and Esc or an edit takes it back. The
+// app's `thread/resume` is held in the main process, so the thread stays
 // opening for as long as each test needs.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -20,7 +20,7 @@ afterEach(async () => {
   model = undefined;
 });
 
-/** The app on a scratch home whose sessions run on `replies`, and a way to ask in a new session. */
+/** The app on a scratch home whose threads run on `replies`, and a way to ask in a new thread. */
 async function app(replies: Reply[]) {
   const home = scratch();
   homes.push(home);
@@ -30,14 +30,14 @@ async function app(replies: Reply[]) {
   mkdirSync(project);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
   const send = page.getByRole('button', { name: 'Send', exact: true });
-  /** A new session whose first prompt is `prompt`, once its turn has ended. */
+  /** A new thread whose first prompt is `prompt`, once its turn has ended. */
   const ask = async (prompt: string, reply: string) => {
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     await expect.poll(() => page.getByTestId('agent-message').count()).toBe(0);
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.fill(prompt);
@@ -49,8 +49,8 @@ async function app(replies: Reply[]) {
   return { app, page, ask, model, send };
 }
 
-describe.skipIf(!koda)('a prompt entered while the session opens', () => {
-  it('is sent once an unarchived session is open, once; an edit takes it back', async () => {
+describe.skipIf(!koda)('a prompt entered while the thread opens', () => {
+  it('is sent once an unarchived thread is open, once; an edit takes it back', async () => {
     const { app: electron, page, ask, model, send } = await app([
       { text: 'First answer.' },
       { text: 'Second answer.' },
@@ -61,16 +61,16 @@ describe.skipIf(!koda)('a prompt entered while the session opens', () => {
     const list = page.getByRole('navigation');
 
     // Archived, and opened to read.
-    await page.getByRole('button', { name: 'Session menu' }).click();
+    await page.getByRole('button', { name: 'Thread menu' }).click();
     await page.getByRole('menuitem', { name: 'Archive' }).click();
-    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await page.getByTestId('new-thread').waitFor({ timeout: 30_000 });
     await list.getByRole('button', { name: 'Archived', exact: true }).click();
     await list.getByTestId('archived-list').getByRole('button', { name: /Alpha question/ }).click();
     const bar = page.getByTestId('archived-bar');
     await bar.waitFor({ timeout: 30_000 });
 
-    // Unarchive, with the session held at opening: type and press Enter at once.
-    const hold = await holdRequests(electron, 'session/resume');
+    // Unarchive, with the thread held at opening: type and press Enter at once.
+    const hold = await holdRequests(electron, 'thread/resume');
     await bar.getByRole('button', { name: 'Unarchive' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.waitFor({ timeout: 30_000 });
@@ -84,7 +84,7 @@ describe.skipIf(!koda)('a prompt entered while the session opens', () => {
     await box.press('Enter');
     await pending.waitFor({ timeout: 30_000 });
     expect(await box.inputValue()).toBe('Alpha again');
-    // The session is still opening: its request is the one held.
+    // The thread is still opening: its request is the one held.
     await expect.poll(() => hold.waiting(), { timeout: 30_000 }).toBe(1);
 
     await hold.release();
@@ -114,7 +114,7 @@ describe.skipIf(!koda)('a prompt entered while the session opens', () => {
     const reply = (pane: typeof left, text: string) => pane.getByTestId('agent-message').filter({ hasText: text });
 
     // Alpha opens beside Beta, held at opening.
-    const hold = await holdRequests(electron, 'session/resume');
+    const hold = await holdRequests(electron, 'thread/resume');
     await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click({ modifiers: ['Alt'] });
     await expect.poll(() => panes.count(), { timeout: 30_000 }).toBe(2);
     const rightBox = right.getByRole('textbox', { name: 'Prompt' });
@@ -122,7 +122,7 @@ describe.skipIf(!koda)('a prompt entered while the session opens', () => {
     await rightBox.press('Enter');
     await right.getByTestId('send-pending').waitFor({ timeout: 30_000 });
 
-    // The other pane's session is open: its prompt goes at once, and nothing waits there.
+    // The other pane's thread is open: its prompt goes at once, and nothing waits there.
     expect(await left.getByTestId('send-pending').count()).toBe(0);
     const leftBox = left.getByRole('textbox', { name: 'Prompt' });
     await leftBox.fill('Beta again');
@@ -144,16 +144,16 @@ describe.skipIf(!koda)('a prompt entered while the session opens', () => {
     expect(model.calls()).toBe(4);
   });
 
-  it("keeps the text and says why when the session can't be opened", async () => {
+  it("keeps the text and says why when the thread can't be opened", async () => {
     const { app: electron, page, ask } = await app([{ text: 'First answer.' }]);
     await ask('Alpha question', 'First answer.');
-    // Back to a new session, so the list's row opens Alpha again.
-    await page.getByRole('button', { name: 'New session' }).click();
-    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    // Back to a new thread, so the list's row opens Alpha again.
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor({ timeout: 30_000 });
 
-    const hold = await holdRequests(electron, 'session/resume');
+    const hold = await holdRequests(electron, 'thread/resume');
     await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click();
-    const view = page.getByTestId('session-view');
+    const view = page.getByTestId('thread-view');
     await view.waitFor({ timeout: 30_000 });
     const box = view.getByRole('textbox', { name: 'Prompt' });
     await box.fill('Alpha again');
@@ -163,8 +163,8 @@ describe.skipIf(!koda)('a prompt entered while the session opens', () => {
 
     // Opening fails once its request is the one held.
     await expect.poll(() => hold.waiting(), { timeout: 30_000 }).toBe(1);
-    await hold.fail('the session is locked');
-    await view.getByText(/the session is locked/).waitFor({ timeout: 30_000 });
+    await hold.fail('the thread is locked');
+    await view.getByText(/the thread is locked/).waitFor({ timeout: 30_000 });
     await pending.waitFor({ state: 'detached', timeout: 30_000 });
     expect(await box.inputValue()).toBe('Alpha again');
   });

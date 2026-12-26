@@ -108,7 +108,7 @@ pub struct HostStopper {
 
 impl HostStopper {
     /// Stop the host as [`RequestHandle::shutdown`] does, and wait until its
-    /// sessions, and the commands they run, have stopped: at most five
+    /// threads, and the commands they run, have stopped: at most five
     /// seconds.
     pub fn stop(self) {
         let (done, stopped) = std::sync::mpsc::channel::<()>();
@@ -183,7 +183,7 @@ pub async fn launch(
     };
     let config_warnings = config_file::warnings(&args.config_file, &loaded);
     let config_file = config_file::with_agents_address(args.config_file, &loaded, &config);
-    // Stored API keys reach the sessions through the environment; one
+    // Stored API keys reach the threads through the environment; one
     // already set there wins.
     if let Err(e) = koda_core::keystore::inject_into_env(&db).await {
         tracing::warn!("couldn't load the stored API keys: {e:#}");
@@ -298,7 +298,7 @@ mod tests {
     /// say again what the message above it said.
     #[test]
     fn an_error_is_told_once() {
-        let method = "session/start";
+        let method = "thread/start";
         for error in [
             RequestError::Server {
                 method,

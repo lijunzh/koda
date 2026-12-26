@@ -1,7 +1,7 @@
 // The Instructions window's file, as Claude Code's desktop app edits the
 // folder's `CLAUDE.md` and, behind Personal instructions, the user's own:
 // the first of the instruction files Koda reads (`koda-memory`) in the
-// session's folder, or in Koda's config folder. The page names a session and
+// thread's folder, or in Koda's config folder. The page names a thread and
 // which of the two, never a path.
 import { realpath } from 'node:fs/promises';
 import os from 'node:os';

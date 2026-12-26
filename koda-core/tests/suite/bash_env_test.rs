@@ -82,7 +82,7 @@ fn env_of(program: &str, args: &serde_json::Value) -> String {
 }
 
 /// Each program gets its own variables, not another's, and nothing withheld;
-/// in the sandbox it gets the session's proxy too, and outside it the user's
+/// in the sandbox it gets the thread's proxy too, and outside it the user's
 /// own, whole, or it couldn't go through one that wants a login.
 #[track_caller]
 fn assert_env(args: &serde_json::Value) {
@@ -159,7 +159,7 @@ async fn case() {
     let project = PathBuf::from(var("CASE_PROJECT")).canonicalize().unwrap();
     let registry = koda_core::tools::ToolRegistry::new(project.clone(), 100_000);
     registry.set_shell_search(true);
-    // As in a session. On Linux it is what takes a command through stage 2.
+    // As in a thread. On Linux it is what takes a command through stage 2.
     let proxy = koda_sandbox::proxy::BuiltInProxy::new(Default::default())
         .spawn()
         .await
