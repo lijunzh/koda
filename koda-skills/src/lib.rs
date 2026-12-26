@@ -464,7 +464,7 @@ fn parse_skill_md(raw: &str, source: SkillSource) -> Result<Skill, String> {
         clippy::string_slice,
         reason = "close_pos is the start of an ASCII \"\\n---\" match from find, so it is a boundary"
     )]
-    let frontmatter = &after_open[..close_pos].trim();
+    let frontmatter = &after_open[..close_pos];
     #[expect(
         clippy::string_slice,
         reason = "close_pos + 4 is the end of the ASCII \"\\n---\" match from find, so it is a boundary"
@@ -518,7 +518,8 @@ struct Field<'a> {
 }
 
 /// The top-level fields of a frontmatter, each with the lines that belong to
-/// it: the indented ones after its first, and a list's `- ` ones.
+/// it: the ones indented further than the first field, and a list's `- ` ones
+/// and closing bracket.
 ///
 /// Each is read as YAML by itself, so a line YAML refuses, as skills in the
 /// wild have (`description: Build for AWS: ECS`), is taken as it stands and
@@ -526,8 +527,16 @@ struct Field<'a> {
 /// again (`repair_frontmatter_scalar_fields`).
 fn fields(frontmatter: &str) -> Vec<Field<'_>> {
     let mut fields: Vec<Field<'_>> = Vec::new();
+    let written = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+    let first = frontmatter.lines().find(written).unwrap_or_default();
+    let indent = first.strip_suffix(first.trim_start()).unwrap_or_default();
     for line in frontmatter.lines() {
-        let inside = line.is_empty() || line.starts_with([' ', '\t']) || line.starts_with("- ");
+        let line = line.strip_prefix(indent).unwrap_or(line.trim_start());
+        if line.starts_with('#') {
+            continue;
+        }
+        let inside =
+            line.is_empty() || line.starts_with([' ', '\t', ']']) || line.starts_with("- ");
         if inside {
             if let Some(field) = fields.last_mut() {
                 field.lines.push(line);
@@ -580,7 +589,8 @@ impl Field<'_> {
             let raw = self.raw();
             let inner = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']'));
             let items = inner.into_iter().flat_map(|inner| inner.split(','));
-            items.map(one_line).collect()
+            let items = items.map(one_line);
+            items.filter(|item| !item.is_empty()).collect()
         })
     }
 }
@@ -812,6 +822,29 @@ Do the review.
         }
     }
 
+    /// Front matter may be indented as a whole.
+    #[test]
+    fn indented_front_matter_has_the_same_fields() {
+        for indent in ["  ", "\t"] {
+            let raw = [
+                "---",
+                "",
+                "name: demo",
+                "description: >",
+                "  A skill",
+                "  for tests",
+                "user_invocable: false",
+            ]
+            .join(&format!("\n{indent}"));
+            let meta = parse_skill_md(&format!("{raw}\n---\ncontent"), SkillSource::User)
+                .unwrap()
+                .meta;
+            assert_eq!(meta.name, "demo", "{indent:?}");
+            assert_eq!(meta.description, "A skill for tests", "{indent:?}");
+            assert!(!meta.user_invocable, "{indent:?}");
+        }
+    }
+
     /// A list of tags is read in each of YAML's ways, and a field Koda doesn't
     /// know changes none that it does, whatever is in it.
     #[test]
@@ -819,7 +852,8 @@ Do the review.
         for (tags, read) in [
             ("[a, 'b c']", &["a", "b c"][..]),
             ("\n  - a\n  - b c", &["a", "b c"]),
-            ("\n- a\n- b c", &["a", "b c"]),
+            ("\n- a\n# note: x\n- b c", &["a", "b c"]),
+            ("[\n  a,\n  b c,\n]", &["a", "b c"]),
             ("[a, 2]", &["a", "2"]),
             ("[]", &[]),
             ("a, b", &[]),

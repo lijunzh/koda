@@ -49,7 +49,9 @@ When reviewing code, always check:
 | `user_invocable` | `false`: only the model can load it |
 | `argument_hint` | What to type after its name |
 
-The fields are YAML: a value may be in quotes, or go on over several indented lines, after `>`
-too. The model reads it as one line. `user-invocable` and `argument-hint`, with a hyphen, work too. Any other field is ignored, `allowed-tools` included, which a skill written
-for Claude Code may have: it neither blocks a tool nor lets one run without asking. What asks
-is up to the [trust mode](./approval.md), as without a skill.
+The fields are YAML: a value may be in quotes, or go on over several indented lines, after
+`>` too. The model reads it as one line. A `#` after a space starts a comment.
+`user-invocable` and `argument-hint`, with a hyphen, work too. Any other field is ignored,
+`allowed-tools` included, which a skill written for Claude Code may have: it neither blocks
+a tool nor lets one run without asking. What asks is up to the [trust
+mode](./approval.md), as without a skill.

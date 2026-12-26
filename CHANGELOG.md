@@ -16,9 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The model reads all of your answer to its question,** however long. A long one, such as a pasted log, was cut without telling you.
 - **The reason you type when you refuse a host reaches the model.** It learned only that the host was refused.
 - **Commands work on the desktop app's New session page:** `/key`, `/new`, `/resume`, `/help`, `/skills`, `/model`, `/provider` and `/plan`. Another one says that it needs a session. They started a session and went to the model.
+- **`/resume <id>` in the desktop app opens the session with its conversation.** It showed an empty one.
 - **A page that opens in the desktop app's Browser leaves the keyboard in the address bar** while you type there.
 - **A skill's front matter is read as YAML:** a description in quotes or over several lines, after `>` say, reaches the model as it was meant.
-- **A sub-agent stopped with the turn ends as cancelled,** not completed, in the desktop app, the terminal, `koda exec --json` and `koda serve`.
+- **A sub-agent stopped with the turn ends as cancelled,** not completed, for clients of `koda serve` and in `koda exec --json`. The desktop app and the terminal sum it up as Stopped, not Done.
 
 ## [0.9.12] - 2026-12-25
 

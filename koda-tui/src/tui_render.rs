@@ -1003,7 +1003,7 @@ impl TuiRenderer {
                         .zip(completed_ms)
                         .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
                     buffer.push_in(
-                        agent_summary(run.calls, ms, false),
+                        agent_summary(run.calls, ms, "Done"),
                         Fold::Always,
                         Some(run.item),
                     );
@@ -1062,9 +1062,12 @@ impl TuiRenderer {
                 if parent.is_some() {
                     return;
                 }
-                if !(failed || *status == ToolCallStatus::Completed) {
-                    return;
-                }
+                let ended = match status {
+                    ToolCallStatus::Failed => "Failed",
+                    ToolCallStatus::Completed => "Done",
+                    ToolCallStatus::Cancelled => "Stopped",
+                    _ => return,
+                };
                 if let Some(run) = self.agents.remove(id) {
                     let ms = run
                         .started_ms
@@ -1072,10 +1075,14 @@ impl TuiRenderer {
                         .map(|(started, done)| done.saturating_sub(started).max(0) as u64);
                     self.break_run(buffer);
                     buffer.push_in(
-                        agent_summary(run.calls, ms, failed),
+                        agent_summary(run.calls, ms, ended),
                         Fold::Always,
                         Some(run.item),
                     );
+                }
+                // The turn's own end says that it was stopped.
+                if *status == ToolCallStatus::Cancelled {
+                    return;
                 }
                 let output = output.as_deref().unwrap_or("");
                 self.result(tool, call, output, failed, changes_shown, buffer);
@@ -1333,15 +1340,15 @@ fn push_changes(changes: &[FileUpdateChange], buffer: &mut ScrollBuffer) {
 }
 
 /// What a finished sub-agent did, as Claude Code sums one up:
-/// `Done (3 tool uses · 12s)`. Without its call's times, as in a session
-/// stored before Koda recorded them, the time is left out.
-fn agent_summary(calls: Option<usize>, ms: Option<u64>, failed: bool) -> Line<'static> {
+/// `Done (3 tool uses · 12s)`, with `what` for how it ended. Without its
+/// call's times, as in a session stored before Koda recorded them, the time is
+/// left out.
+fn agent_summary(calls: Option<usize>, ms: Option<u64>, what: &str) -> Line<'static> {
     let uses = match calls {
         Some(1) => Some("1 tool use".to_string()),
         Some(calls) => Some(format!("{calls} tool uses")),
         None => None,
     };
-    let what = if failed { "Failed" } else { "Done" };
     let summary = match (uses, ms) {
         (Some(uses), Some(ms)) => format!("{what} ({uses} \u{00b7} {})", worked_for(ms)),
         (Some(uses), None) => format!("{what} ({uses})"),
@@ -2428,6 +2435,28 @@ mod tests {
             "{full:?}"
         );
         assert!(full.iter().any(|l| l.contains("\u{2502} line")), "{full:?}");
+    }
+
+    /// One stopped with the turn says so, and not that it is done. What the
+    /// model is told of it isn't shown, as for a command.
+    #[test]
+    fn a_stopped_sub_agent_is_summed_up_as_stopped() {
+        let mut renderer = TuiRenderer::new();
+        let mut buffer = ScrollBuffer::new(256);
+        let agent = call(
+            "a1",
+            "InvokeAgent",
+            json!({ "agent_name": "explore", "prompt": "look" }),
+        );
+        renderer.render(&started(agent.clone()), &mut buffer);
+        let stopped = finished(agent, ToolCallStatus::Cancelled, "[cancelled by parent]");
+        renderer.render(&completed(stopped), &mut buffer);
+        let lines = text(&buffer);
+        assert!(
+            lines.last().unwrap().contains("Stopped (0 tool uses"),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("cancelled")), "{lines:?}");
     }
 
     // ── folding ──────────────────────────────────────────────────────────────

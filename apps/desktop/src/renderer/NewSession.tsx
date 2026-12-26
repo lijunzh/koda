@@ -127,10 +127,10 @@ export function NewSession({ sessions, onStarted, onOpen, onClose }: Props) {
     setCursorAt(next.cursor);
   };
 
-  const pickModel = (model: string) => {
-    if (!choice) return;
-    setChoice({ ...choice, model, effort: null });
-    void window.koda.saveDefaultModel({ provider: choice.provider, model }).catch(() => {});
+  const pickModel = (provider: string, model: string) => {
+    // What else was picked while the models were listed stays.
+    setChoice((now) => now && { ...now, provider, model, effort: null });
+    void window.koda.saveDefaultModel({ provider, model }).catch(() => {});
   };
 
   /**
@@ -157,10 +157,14 @@ export function NewSession({ sessions, onStarted, onOpen, onClose }: Props) {
         return null;
       case 'model':
         if (args && choice) {
-          const listed = await modelsOf(choice.provider);
-          const found = listed.find((m) => m.alias === args || m.id === args);
+          // Checked against the list, where a session asks the server: it is
+          // saved as the default for new ones.
+          const { provider } = choice;
+          const listed = await modelsOf(provider);
+          if (!listed.length) return `Koda couldn't list the models of ${provider}, so it can't check ${args}.`;
+          const found = listed.find((m) => [m.alias, m.id].some((name) => name?.toLowerCase() === args.toLowerCase()));
           if (!found) return `No model ${args} here. /model lists them.`;
-          pickModel(found.alias ?? found.id);
+          pickModel(provider, found.alias ?? found.id);
           return null;
         }
       // falls through: alone, it opens the menu.
@@ -193,7 +197,10 @@ export function NewSession({ sessions, onStarted, onOpen, onClose }: Props) {
       menu.show(word, command.name === 'help' ? 'commands' : 'skills');
       return;
     }
-    const problem = await runCommand(command, args).catch((e: Error) => e.message);
+    setStarting(true);
+    const problem = await runCommand(command, args)
+      .catch((e: Error) => e.message)
+      .finally(() => setStarting(false));
     setError(problem);
     // What was typed while it ran stays.
     if (!problem) setText((now) => (now === text ? '' : now));
@@ -341,15 +348,12 @@ export function NewSession({ sessions, onStarted, onOpen, onClose }: Props) {
                     provider={choice.provider}
                     model={choice.model}
                     effort={choice.effort}
-                    onModel={pickModel}
+                    onModel={(model) => pickModel(choice.provider, model)}
                     onEffort={(effort) => {
                       setChoice({ ...choice, effort });
                       void window.koda.saveDefaultEffort(effort).catch(() => {});
                     }}
-                    onOther={(provider, model) => {
-                      setChoice({ ...choice, provider, model, effort: null });
-                      void window.koda.saveDefaultModel({ provider, model }).catch(() => {});
-                    }}
+                    onOther={pickModel}
                   />
                   <ModeMenu mode={choice.mode} onMode={(mode) => setChoice({ ...choice, mode })} />
                 </>

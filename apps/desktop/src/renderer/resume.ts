@@ -12,12 +12,16 @@ export async function resume(args: string, onOpen: (session: Session) => void): 
     await window.koda.deleteSession(target);
     return;
   }
-  const answer = await call('session/read', { sessionId: args }).catch(async () => {
-    // A shortened id: the listed session it starts.
-    const page = await call('session/list', { limit: 200, sortKey: 'updated_at' });
-    const found = page.data.filter((s) => s.id.startsWith(args));
-    if (found.length !== 1) throw new Error(found.length ? `More than one session starts ${args}.` : `No session ${args}.`);
-    return call('session/read', { sessionId: found[0].id });
-  });
-  onOpen(answer.session);
+  // A shortened id: the listed session it starts.
+  const whole = await call('session/read', { sessionId: args }).then(
+    (answer) => answer.session.id,
+    async () => {
+      const page = await call('session/list', { limit: 200, sortKey: 'updated_at' });
+      const found = page.data.filter((s) => s.id.startsWith(args));
+      if (found.length !== 1) throw new Error(found.length ? `More than one session starts ${args}.` : `No session ${args}.`);
+      return found[0].id;
+    },
+  );
+  // Opened on the server, with its turns: `onOpen` shows the session as it is given.
+  onOpen((await call('session/resume', { sessionId: whole })).session);
 }

@@ -165,14 +165,18 @@ describe.skipIf(!koda)('a new session', () => {
     await run('/model');
     await page.getByRole('menu', { name: 'Model' }).waitFor({ timeout: 30_000 });
     await page.keyboard.press('Escape');
+    // The scripted server lists no models: a name can't be checked, and isn't saved.
     await run('/model no-such-model');
-    await page.getByText('No model no-such-model here.').waitFor({ timeout: 30_000 });
+    await page.getByText(/couldn't list the models of .*, so it can't check no-such-model/).waitFor({ timeout: 30_000 });
+    expect(readFileSync(path.join(home, 'koda', 'config.toml'), 'utf8')).not.toContain('no-such-model');
 
     // `/` offers only what works here.
     await prompt.fill('');
     await prompt.pressSequentially('/');
     const commands = page.getByTestId('command-list').getByRole('group', { name: 'Commands' }).locator('.command-name');
     await expect.poll(() => commands.allTextContents(), { timeout: 30_000 }).toEqual(['/model', '/plan', 'All commands']);
+    await run('/help');
+    await expect.poll(() => commands.count(), { timeout: 30_000 }).toBe(8);
 
     // None of it started a session or reached the model.
     await page.getByText('No sessions yet.').waitFor();
@@ -185,5 +189,18 @@ describe.skipIf(!koda)('a new session', () => {
     const sent = model.bodies().join();
     expect(sent).toContain('sort the list');
     expect(sent).not.toContain('/plan sort');
+
+    // `/resume` with that session's id, shortened, opens it with its turns.
+    const id = await page.evaluate(async () => {
+      const koda = (window as unknown as { koda: { request(method: string, params: object): Promise<{ data: Array<{ id: string }> }> } }).koda;
+      return (await koda.request('session/list', { limit: 10 })).data[0].id;
+    });
+    await page.keyboard.press('Meta+n');
+    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await run('/resume nope');
+    await page.getByText('No session nope.').waitFor({ timeout: 30_000 });
+    await run(`/resume ${id.slice(0, 13)}`);
+    await page.getByTestId('agent-message').filter({ hasText: 'A plan.' }).waitFor({ timeout: 30_000 });
+    expect(model.calls()).toBe(1);
   });
 });
