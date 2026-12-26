@@ -16,21 +16,23 @@ whichever model you use.** It reads and edits your project and runs commands, on
 macOS and Linux: in the terminal, in a desktop app (Apple Silicon Macs) or from a
 script.
 
-- **Sandboxed from the first run.** A command can change your project and the
-  temporary folders, not your other files, and reaches no website until you allow
-  it. The operating system enforces that, and one that needs more has to be approved.
+- **Sandboxed from the first run.** Inside the sandbox a command can change your
+  project and the temporary folders, not your other files, and reaches no website you
+  haven't allowed. The operating system enforces that.
   See [what it protects against, and what it
   doesn't](https://lijunzh.github.io/koda/sandbox.html#what-it-protects-against).
 - **Your choice of model.** Claude, OpenAI, Gemini and [eight more hosted
   providers](https://lijunzh.github.io/koda/providers.html), or your own
   llama.cpp, LM Studio, Ollama or vLLM server.
 - **Fewer interruptions.** Edits and commands inside the sandbox run without asking.
-  One that needs more, or could lose work, goes to [a second
-  model](https://lijunzh.github.io/koda/approval.html#the-second-model) when you use
-  Claude, and to you otherwise.
+  A new website asks you. A command that has to leave the sandbox, or could lose
+  work, goes to [a second
+  model](https://lijunzh.github.io/koda/approval.html#the-second-model) if you use
+  Claude through Anthropic's API, and to you otherwise.
 - **No telemetry, no Koda account.** Threads, settings and keys stay on your
-  machine. What the model reads goes to the provider you choose, or [stays with you
-  on a local model](https://lijunzh.github.io/koda/privacy.html).
+  machine. The conversation, with the files the model reads, goes to the provider you
+  choose, or [stays with you on a local
+  model](https://lijunzh.github.io/koda/privacy.html).
 <!-- ANCHOR_END: intro -->
 
 <img src="https://raw.githubusercontent.com/lijunzh/koda/main/docs/src/assets/koda-terminal.png" alt="Koda in a terminal: it fixed a failing test, and asks before its download reaches a website" width="800">
@@ -72,12 +74,13 @@ binaries, PDF support and updating.
 
 If you have a Claude or ChatGPT plan and are happy with its models, use theirs:
 Koda needs an API key or a local model, and is younger and smaller. Koda is for you
-if you want these two together:
+if you want a sandbox that is on by default and a wide choice of models, Claude
+included.
 
 | | Koda | Claude Code | Codex |
 |---|---|---|---|
 | Commands sandboxed by default | Yes | No, [you turn it on](https://code.claude.com/docs/en/sandboxing) | Yes |
-| Models | 11 hosted providers and local servers | Claude | Those served over OpenAI's Responses API |
+| Models | 11 hosted providers and local servers | Claude | OpenAI's, local ones through Ollama or LM Studio, and others that support the Responses API |
 | Open source | MIT | No | Apache 2.0 |
 
 As of December 2026.
@@ -85,8 +88,8 @@ As of December 2026.
 ## Help build it
 
 Koda is looking for contributors. [Good first
-issues](https://github.com/lijunzh/koda/labels/good%20first%20issue) each name the
-file to start in and the test to add, and no test needs an API key.
+issues](https://github.com/lijunzh/koda/labels/good%20first%20issue) mostly name the
+file to start in and the test to add. No test needs an API key.
 [CONTRIBUTING.md](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md) has
 the rest.
 
