@@ -15,10 +15,12 @@ import { AttachButton, AttachmentChips, MentionList, useAttachments } from './At
 import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
+import { draftBox } from './dictation';
+import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { CommentChips } from './CommentLayer';
-import { type Comment, commentInput, placed } from './comments';
+import { type Comment, commentInput, placed, unseen } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts, takesNothing, waitsForTurn } from './commands';
 import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
@@ -181,13 +183,15 @@ export function Composer({
     setMentions: fieldSetter(edit, 'mentions'),
   });
   const menu = usePromptMenu(folder, commands, box);
+  const dictate = usePromptDictation(draftBox(key), box, true);
+  const dictating = dictate.listening !== null;
   // One line, as Claude Code's prompt box, growing with the text to a cap.
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
-  }, [text]);
+  }, [text, dictating]);
   // What was typed before, shared with the TUI: ↑/↓ and Ctrl+R, as Claude Code's prompt box.
   const recallHistory = usePromptHistory((typed: string) => {
     setText(typed);
@@ -217,10 +221,15 @@ export function Composer({
   const runningNow = useRef(running?.id);
   runningNow.current = running?.id;
 
-  /** Send or queue the prompt with its comments. Sending comments alone leaves the box as it is. */
-  const deliver = async (prompt: string, mode: 'send' | 'comments' | 'queue' = 'send') => {
+  /**
+   * Send or queue the prompt with its comments. Sending comments alone leaves
+   * the box as it is. `typed` is false for dictated words that nobody saw as
+   * they are, which don't count as the user's own (`unseen`).
+   */
+  const deliver = async (prompt: string, mode: 'send' | 'comments' | 'queue' = 'send', typed = true) => {
     const alone = mode === 'comments';
-    const own = alone ? [] : [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
+    const prompted = alone ? [] : [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
+    const own = typed ? prompted : unseen(prompted);
     const comments = takeComments(key);
     if (!comments.length && !own.length) return;
     if (!alone) setText('');
@@ -256,15 +265,15 @@ export function Composer({
   };
 
   /** ⌘↩: hold what is typed for after the running turn. */
-  const queue = (): void => {
-    const prompt = text.trim();
+  const queue = (whole = text, seen = true): void => {
+    const prompt = whole.trim();
     const typed = attach.any ? null : commandOf(prompt, commands);
     // It stops the turn, which ⌘↩ is there not to do, and takes the queue with it.
     if (typed?.command.name === 'archive' && !typed.args) return setError('/archive stops the turn and can\'t be queued. Press Enter to archive now.');
     // A command that runs at any time does so now, and one that can't run says why.
-    if (typed && (!waitsForTurn(typed) || (typed.args && takesNothing(typed.command)))) return send();
+    if (typed && (!waitsForTurn(typed) || (typed.args && takesNothing(typed.command)))) return send(whole, seen);
     if (prompt) recallHistory.remember(prompt, threadId);
-    if (!typed) return void deliver(prompt, 'queue');
+    if (!typed) return void deliver(prompt, 'queue', seen);
     // Comments go with a prompt, which only `/plan` has.
     const comments = typed.command.name === 'plan' ? takeComments(key) : [];
     setQueued((now) => [...now, { id: queuedId(), text: prompt, input: [], command: true, comments }]);
@@ -335,13 +344,13 @@ export function Composer({
     edit((d) => withBack(d, dropped));
   }, [steers, turns]);
 
-  const send = (): void => {
-    const prompt = text.trim();
+  const send = (whole = text, seen = true): void => {
+    const prompt = whole.trim();
     if (!prompt && !attach.any && !commented) return;
     const typed = attach.any ? null : commandOf(prompt, commands);
     // One that starts a turn of its own waits for this one's end, as in Codex
     // and Claude Code.
-    if (typed && running && waitsForTurn(typed) && !(typed.args && takesNothing(typed.command))) return queue();
+    if (typed && running && waitsForTurn(typed) && !(typed.args && takesNothing(typed.command))) return queue(whole, seen);
     if (prompt) recallHistory.remember(prompt, threadId);
     if (typed?.args && takesNothing(typed.command)) return setError(`/${typed.command.name} takes no arguments.`);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
@@ -366,7 +375,7 @@ export function Composer({
       if (!failed) setPending(true);
       return;
     }
-    void deliver(prompt);
+    void deliver(prompt, 'send', seen);
   };
 
   // ⌘↩ in a comment's box sends the comments with what is typed here; a
@@ -463,15 +472,31 @@ export function Composer({
         </ul>
       )}
       {error && <p className="problem">{error}</p>}
+      {dictate.problem}
+      {dictate.status}
       <MentionList attach={attach} onPick={pickMention} />
       <CommandList menu={menu} onPick={pickItem} />
       <AttachmentChips attach={attach} />
       {recallHistory.search}
       <div className={`composer-row${draft.comments.length ? ' commented' : ''}`}>
         <CommentChips box={key} onFile={onCommentedFile} />
-        <AttachButton attach={attach} />
+        {dictate.listening ? (
+          <ListeningRow
+            dictate={dictate}
+            shows={dictate.listening}
+            label={label ?? 'Prompt'}
+            add={<AttachButton attach={attach} />}
+            canSend={attach.any || commented}
+            onSend={(d) => send(d.text, d.shown)}
+            onQueue={running ? (d) => queue(d.text, d.shown) : undefined}
+            onPasteFiles={attach.onPaste}
+          />
+        ) : (
+          <AttachButton attach={attach} />
+        )}
         <textarea
           ref={box}
+          hidden={dictating}
           value={text}
           rows={1}
           placeholder={running ? 'Add to what Koda is doing… ⌘↩ to queue' : (offered ?? placeholder ?? 'Ask Koda…')}
@@ -565,19 +590,20 @@ export function Composer({
             }
           }}
         />
-        {running ? (
+        {dictate.button}
+        {dictating ? null : running ? (
           <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={stop}>
             <span className="stop-square" aria-hidden />
           </button>
         ) : (
-          <button className="send" aria-label="Send" title="Send (Enter)" onClick={send} disabled={!ready || (!text.trim() && !attach.any && !commented)}>
+          <button className="send" aria-label="Send" title="Send (Enter)" onClick={() => send()} disabled={!ready || (!text.trim() && !attach.any && !commented)}>
             <ReturnIcon />
           </button>
         )}
       </div>
       {foot && (
         <div className="composer-foot">
-          <div className="foot-left">{footLeft}</div>
+          <div className="foot-left">{dictating ? <DictationHint running={running !== undefined} /> : footLeft}</div>
           <div className="foot-right">{foot}</div>
         </div>
       )}

@@ -86,8 +86,16 @@ export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   for (const watcher of watchers.get(key) ?? []) watcher();
 }
 
+const droppedWatchers = new Set<(key: string) => void>();
+
+/** Call `watcher` for each prompt box that goes. */
+export function onDropped(watcher: (key: string) => void): void {
+  droppedWatchers.add(watcher);
+}
+
 /** Thread `key`'s prompt box goes: the thread was deleted or archived, or the box was never to be kept. */
 export function dropDraft(key: string): void {
+  for (const watcher of droppedWatchers) watcher(key);
   if (drafts.has(key)) editDraft(key, () => EMPTY_DRAFT);
 }
 

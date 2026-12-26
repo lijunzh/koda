@@ -18,6 +18,7 @@ import { SIDE_BOUNDARY } from '../protocol/side.gen';
 import type { UserInput } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
 import { promptParts } from './comments';
+import { renameDictation } from './dictation';
 import { draftOf, dropDraft, editDraft } from './drafts';
 import { fromThread, type TranscriptState, withEvents } from './transcript';
 
@@ -138,6 +139,7 @@ export function startSideChat(threadId: string, question?: string): void {
       h.early = [];
       // What was typed while it opened is the fork's now.
       const typed = draftOf(openingDraftKey(threadId));
+      renameDictation(openingDraftKey(threadId), id);
       dropDraft(openingDraftKey(threadId));
       editDraft(id, () => typed);
       setChat(threadId, () => ({ id, transcript, inherited, opening: false, error: null }));

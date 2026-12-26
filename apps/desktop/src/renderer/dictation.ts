@@ -1,0 +1,364 @@
+// Dictating a prompt: the words said show in the prompt box as they come and
+// stay there, unsent, when it ends. One box listens at a time; starting in
+// another ends the first, whose words go to its own box. The microphone is
+// this page's (`microphone.ts`), the recognizer the main process's
+// (`main/dictation.ts`).
+//
+// Like a thread's draft (`drafts.ts`) it is kept here and not in a component:
+// the words belong to the box they were said in, by its thread's id, also
+// when another thread is on screen by the time the last ones come.
+import { useSyncExternalStore } from 'react';
+import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
+import { draftOf, editDraft, onDropped } from './drafts';
+import { type Microphone, type MicrophoneHeard, type MicrophoneProblem, microphoneProblem, openMicrophone } from './microphone';
+
+/** A prompt box to dictate in: its text, read and changed as it is by then. */
+export interface DictationBox {
+  /** The thread's id, or another name of its own. */
+  key: string;
+  read(key: string): string;
+  write(key: string, text: string): void;
+}
+
+/** What a prompt box shows of its dictation. */
+export interface Listening {
+  /** The box's text from before, on each side of where the words go. */
+  before: string;
+  after: string;
+  /** The words so far: those that stay, and those that may still change. */
+  settled: string;
+  guess: string;
+  /** Everything was said; the final text is on its way. */
+  finishing: boolean;
+}
+
+/** A dictation that ended with its words in the box. */
+export interface Dictated {
+  /** The words alone. */
+  words: string;
+  /** The box's whole text. */
+  text: string;
+  /** Where the cursor goes: after the words. */
+  cursor: number;
+  /** Whether these are the words that showed when it was ended, but for capitals and punctuation. */
+  shown: boolean;
+}
+
+/** As Claude Code's: it ends by itself after a minute without a word, or ten in all. */
+const SILENCE_MS = 60_000;
+const LONGEST_MS = 10 * 60_000;
+/** How many bars the level line has. */
+export const LEVELS = 44;
+const QUIET: readonly number[] = Array.from({ length: LEVELS }, () => 0);
+
+/** What dictation needs of the page and the main process. */
+export interface DictationDeps {
+  open(heard: MicrophoneHeard): Promise<Microphone>;
+  start(id: number): Promise<MicrophoneAccess>;
+  audio(id: number, pcm: ArrayBuffer): void;
+  finish(id: number): Promise<void>;
+  cancel(id: number): Promise<void>;
+  now(): number;
+}
+
+/** One dictation, from the click to its words in the box. */
+interface Session {
+  id: number;
+  box: DictationBox;
+  key: string;
+  /** The box's text as it began, and what of it was selected. */
+  text: string;
+  at: [number, number];
+  shows: Listening;
+  microphone: Microphone | null;
+  startedAt: number;
+  /** When a word last came. */
+  wordAt: number;
+  /** The words shown when it was ended. */
+  shownAtEnd: string;
+  /** What was typed after it was ended, which goes behind the words. */
+  typed: string;
+  over: boolean;
+  result: Promise<Dictated | null>;
+  resolve(result: Dictated | null): void;
+}
+
+/** `left` and `right` with a space between, where words need one. */
+function joined(left: string, right: string): string {
+  const apart = left && right && !/[\s([{"'`]$/.test(left) && !/^[\s.,;:!?)\]}"'`]/.test(right);
+  return apart ? `${left} ${right}` : left + right;
+}
+
+const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+
+export class DictationStore {
+  /** The dictations not over yet, by box: the one that listens, and any whose last words are coming. */
+  private readonly sessions = new Map<string, Session>();
+  private readonly problems = new Map<string, MicrophoneProblem>();
+  private readonly watchers = new Set<() => void>();
+  private heard: readonly number[] = QUIET;
+  /** The one that was over last, and how. */
+  private last: { key: string; result: Dictated | null } | null = null;
+  private nextId = 1;
+  private timer: ReturnType<typeof setInterval> | undefined;
+
+  constructor(private readonly deps: DictationDeps) {}
+
+  subscribe = (watcher: () => void): (() => void) => {
+    this.watchers.add(watcher);
+    return () => this.watchers.delete(watcher);
+  };
+
+  /** What box `key` shows of a dictation in it: the same object until it changes. */
+  listening(key: string): Listening | null {
+    return this.sessions.get(key)?.shows ?? null;
+  }
+
+  /** Why dictation didn't start in box `key`. */
+  problem(key: string): MicrophoneProblem | null {
+    return this.problems.get(key) ?? null;
+  }
+
+  /** How the last dictation in box `key` ended, null for one cancelled; undefined once another began. */
+  ended(key: string): Dictated | null | undefined {
+    return this.last?.key === key ? this.last.result : undefined;
+  }
+
+  /** How loud the last moments were (0 to 1), the newest last. */
+  levels = (): readonly number[] => this.heard;
+
+  /** The box that listens now, or whose last words are coming. */
+  get active(): string | null {
+    const sessions = [...this.sessions.values()];
+    return (sessions.find((s) => !s.shows.finishing) ?? sessions[0])?.key ?? null;
+  }
+
+  /**
+   * Listen in `box`, for words that replace what is selected in it (`at`).
+   * Resolves as `finish` does, however it ends.
+   */
+  start(box: DictationBox, at?: [number, number]): Promise<Dictated | null> {
+    const { key } = box;
+    const going = this.sessions.get(key);
+    if (going) return going.result;
+    for (const other of this.sessions.keys()) void this.finish(other);
+    const text = box.read(key);
+    const [from, to] = at ?? [text.length, text.length];
+    const now = this.deps.now();
+    let resolve!: (result: Dictated | null) => void;
+    const result = new Promise<Dictated | null>((r) => (resolve = r));
+    const session: Session = {
+      id: this.nextId++,
+      box,
+      key,
+      text,
+      at: [from, to],
+      shows: { before: text.slice(0, from), after: text.slice(to), settled: '', guess: '', finishing: false },
+      microphone: null,
+      startedAt: now,
+      wordAt: now,
+      shownAtEnd: '',
+      typed: '',
+      over: false,
+      result,
+      resolve,
+    };
+    this.sessions.set(key, session);
+    // It may work now: said again if it doesn't.
+    this.problems.clear();
+    this.last = null;
+    this.heard = QUIET;
+    this.timer ??= setInterval(() => this.checkLimits(), 1000);
+    this.changed();
+    void this.listen(session);
+    return result;
+  }
+
+  private async listen(session: Session): Promise<void> {
+    let problem: MicrophoneProblem | null = null;
+    try {
+      if ((await this.deps.start(session.id)) === 'blocked') problem = 'blocked';
+      else if (!session.over) {
+        const microphone = await this.deps.open({
+          sound: (pcm, peak) => {
+            if (session.over) return;
+            this.deps.audio(session.id, pcm);
+            if (session.shows.finishing) return;
+            this.heard = [...this.heard.slice(1), peak];
+            this.changed();
+          },
+          lost: () => void this.finish(session.key),
+        });
+        // Ended while the microphone opened: nothing was said.
+        if (session.over) return void microphone.close();
+        session.microphone = microphone;
+        return;
+      }
+    } catch (e) {
+      problem = microphoneProblem(e);
+    }
+    if (session.over) return;
+    if (problem) this.problems.set(session.key, problem);
+    this.end(session, null);
+    void this.deps.cancel(session.id);
+  }
+
+  /**
+   * Everything was said in box `key`: resolves once the words are in the box,
+   * or with null when there was nothing to end or it was cancelled meanwhile.
+   */
+  finish(key: string): Promise<Dictated | null> {
+    const session = this.sessions.get(key);
+    if (!session) return Promise.resolve(null);
+    if (!session.shows.finishing) {
+      session.shownAtEnd = `${session.shows.settled} ${session.shows.guess}`;
+      this.show(session, { finishing: true });
+      if (session.microphone) {
+        void session.microphone.close().then(() => {
+          if (!session.over) void this.deps.finish(session.id);
+        });
+      } else {
+        // Not listening yet: nothing was said.
+        this.put(session, '');
+        void this.deps.cancel(session.id);
+      }
+    }
+    return session.result;
+  }
+
+  /** Drop what was said in box `key`: its text is as it was. */
+  cancel(key: string): void {
+    const session = this.sessions.get(key);
+    if (!session) return;
+    this.end(session, null);
+    void this.deps.cancel(session.id);
+  }
+
+  /** `typed` in the box while it listens: that ends it, and goes behind the words. */
+  type(key: string, typed: string): void {
+    const session = this.sessions.get(key);
+    if (!session) return;
+    session.typed += typed;
+    void this.finish(key);
+  }
+
+  /** Box `from` is `to` now, as a side chat's once its fork exists. */
+  rename(from: string, to: string): void {
+    const session = this.sessions.get(from);
+    if (!session) return;
+    this.sessions.delete(from);
+    session.key = to;
+    this.sessions.set(to, session);
+    this.changed();
+  }
+
+  /** What the recognizer said. */
+  hear(event: DictationEvent): void {
+    const session = [...this.sessions.values()].find((s) => s.id === event.id);
+    if (!session) return;
+    if (event.type === 'final') return this.put(session, event.text);
+    // It gave up: the words that showed stay.
+    if (event.type === 'error') return this.put(session, `${session.shows.settled} ${session.shows.guess}`);
+    const { settled, guess } = event;
+    if (wordsOf(settled + guess) !== wordsOf(session.shows.settled + session.shows.guess)) session.wordAt = this.deps.now();
+    this.show(session, { settled, guess });
+  }
+
+  /** The words are final: they go in the box, where they were said if its text is as it was, else at its end. */
+  private put(session: Session, said: string): void {
+    const { box, key, typed } = session;
+    const words = said.trim();
+    const now = box.read(key);
+    const [from, to] = now === session.text ? session.at : [now.length, now.length];
+    const shown = wordsOf(words) === wordsOf(session.shownAtEnd);
+    if (!words && !typed) return this.end(session, { words, text: now, cursor: from, shown });
+    let head = joined(now.slice(0, from), words);
+    if (typed) head = words ? joined(head, typed) : head + typed;
+    const text = typed ? head + now.slice(to) : joined(head, now.slice(to));
+    box.write(key, text);
+    this.end(session, { words, text, cursor: head.length, shown });
+  }
+
+  private end(session: Session, result: Dictated | null): void {
+    session.over = true;
+    this.sessions.delete(session.key);
+    this.last = { key: session.key, result };
+    if (!this.sessions.size) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+    // Closed by `finish` already, if that ended it.
+    if (!session.shows.finishing) void session.microphone?.close();
+    this.changed();
+    session.resolve(result);
+  }
+
+  private checkLimits(): void {
+    const now = this.deps.now();
+    for (const s of this.sessions.values()) if (now - s.wordAt >= SILENCE_MS || now - s.startedAt >= LONGEST_MS) void this.finish(s.key);
+  }
+
+  private show(session: Session, change: Partial<Listening>): void {
+    session.shows = { ...session.shows, ...change };
+    this.changed();
+  }
+
+  private changed(): void {
+    for (const watcher of this.watchers) watcher();
+  }
+}
+
+/** A thread's prompt box: its draft, whichever thread is on screen. */
+export const draftBox = (key: string): DictationBox => ({
+  key,
+  read: (now) => draftOf(now).text,
+  write: (now, text) => editDraft(now, (d) => ({ ...d, text })),
+});
+
+let store: DictationStore | undefined;
+
+/** The window's one store. */
+export function dictation(): DictationStore {
+  if (!store) {
+    const koda = window.koda;
+    const made = new DictationStore({
+      open: openMicrophone,
+      start: koda.dictationStart,
+      audio: koda.dictationAudio,
+      finish: koda.dictationFinish,
+      cancel: koda.dictationCancel,
+      now: Date.now,
+    });
+    koda.onDictation((event) => made.hear(event));
+    onDropped((key) => made.cancel(key));
+    store = made;
+  }
+  return store;
+}
+
+/** Prompt box `from` is `to` now: what is being said goes on in it. */
+export function renameDictation(from: string, to: string): void {
+  store?.rename(from, to);
+}
+
+let offered = false;
+let asked: Promise<void> | undefined;
+const waiting = new Set<() => void>();
+
+/** Whether the prompt boxes have a microphone: not before the main process said so. */
+export function useDictationOffered(): boolean {
+  return useSyncExternalStore(
+    (watcher) => {
+      waiting.add(watcher);
+      asked ??= window.koda.dictationAvailable().then(
+        (yes) => {
+          offered = yes;
+          for (const w of waiting) w();
+        },
+        () => {},
+      );
+      return () => waiting.delete(watcher);
+    },
+    () => offered,
+  );
+}
