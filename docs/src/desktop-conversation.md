@@ -28,7 +28,7 @@ Under the box are the session's folder (where the pane is wide enough), its **mo
 session. Switching to Auto asks once to confirm.
 
 The small meter beside them fills with the session's context. Click it to see what
-takes the space, to set where Koda compacts by itself, or to **Compact session** now.
+takes the space, to set where Koda compacts by itself, or to **Compact session** now, once no turn runs.
 
 ### Commands and skills
 
