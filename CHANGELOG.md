@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.9.14] - 2026-12-26
+
 ### Changed
 
 - **A question in the terminal is a list to pick from,** with `↑`/`↓` and Enter or by number, and what you type instead goes to its last row. You had to type the answer, and a number reached the model as the number alone, which didn't tell it the choice. Enter now takes the marked choice; with nothing typed it used to go on without an answer.
@@ -16,14 +18,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **A long paste as the answer to a question in the terminal reaches the model.** It got the `[Pasted text #1]` marker.
-- **`/compact`, `/review`, `/init`, `/diff commit` and `/plan` with a prompt wait for a running turn's end** when you press Enter, in the desktop app and the terminal, and then run in their place among the queued messages. The app said to wait, and the terminal cleared them.
+- **`/compact`, `/review`, `/init`, `/diff commit` and `/plan` with a prompt wait for a running turn's end** when you press Enter, in the desktop app and the terminal, and then run in their place among the queued messages. The app said to wait, and the terminal cleared them. While a goal is active, the app's queue waits until the goal pauses, as it did for messages.
 - **A command queued with ⌘↩ in the desktop app runs after the turn.** It went to the model as text. Any other command runs at once. One that is refused comes back to the box, and the rest of the queue goes on.
 - **Text after a command that takes none stays in the desktop app's prompt box,** with a message. `/new fix the test` opened a new session without it.
 - **What you paste after a command in the terminal is kept.** `/goal ` and a paste ran `/goal` alone, and so did other commands. A long paste is the goal or the review's instructions itself, not its `[Pasted text #1]` marker.
 - **A `/goal` that is too long leaves the session's goal alone.** It deleted it.
 - **`/diff` in the terminal lists staged changes too,** apart from the others. It left them out when there were others.
 - **An agent file that names a provider uses the address `config.toml` has for it.** Without a `base_url` of its own, the agent went to the provider's usual address, and so did its prompt.
-- **An agent file can name its model by an alias,** such as `claude-haiku`. The alias went to the provider as it was, which refused it. An alias of a provider the agent isn't on is refused with the reason.
+- **An agent file can name its model by an alias,** such as `claude-haiku`. The alias went to the provider as it was. An alias of a provider the agent isn't on is refused with the reason; with `koda --agent` and a `base_url` in the file, it took the prompt to the alias's own provider.
 - **The terminal's update notice names the command that fits your installation:** `brew upgrade koda` with Homebrew. It said `cargo install` to everyone.
 - **Esc ends the turn at once while Koda reads a file it is about to edit,** on a network drive that doesn't answer, say. It took five seconds and ended in an error. An edit of a pipe or a device is refused.
 
