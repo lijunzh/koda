@@ -203,6 +203,10 @@ export function Composer({
   const readFile = (path: string) => fileText(sessionId, path);
   const lastRead = useRef<Promise<unknown>>(Promise.resolve());
 
+  // The turn running as last drawn, for a message whose answer comes later.
+  const runningNow = useRef(running?.id);
+  runningNow.current = running?.id;
+
   /** Send or queue the prompt with its comments. Sending comments alone leaves the box as it is. */
   const deliver = async (prompt: string, mode: 'send' | 'comments' | 'queue' = 'send') => {
     const alone = mode === 'comments';
@@ -228,7 +232,8 @@ export function Composer({
           return;
         } catch (e) {
           // A compaction or a review: it goes after, as Codex's TUI holds one.
-          if (takesNone(e)) return enqueue();
+          // One that has ended by now sends no queue any more.
+          if (takesNone(e) && runningNow.current === running.id) return enqueue();
           // The turn ended meanwhile: this starts the next one.
         }
       }

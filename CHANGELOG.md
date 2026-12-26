@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **A message with a file, an image, an `@` mention or a skill joins the running turn** when you press Enter, in the desktop app and the terminal, as plain text did. The desktop app refused it; the terminal sent only its text. `koda exec` can add one to a goal's running turn too, and `turn/steer` takes every part `turn/start` does.
-- **What was attached comes back with a message Koda didn't get to:** after a stop, and in the desktop app also when ↑ takes a queued message back. Only the text did. A long paste comes back to the terminal's input box as its marker.
+- **A message with a file, an image, an `@` mention or a skill joins the running turn** when you press Enter, in the desktop app and the terminal, as plain text did. The desktop app refused it; the terminal sent only its text. One can join a goal's running turn too, from the terminal and `koda exec`, and `turn/steer` takes every part `turn/start` does. In a running turn a `$name` picks a skill only where you typed it, not in a paste, a quote or piped text.
+- **What was attached comes back with a message Koda didn't get to:** after a stop, and in the desktop app also when ↑ takes a queued message back. Only the text did. A prompt that joined a goal's turn in the terminal didn't come back at all. A long paste comes back to the terminal's input box as its marker.
 - **Enter during `/compact` or `/review` in the desktop app queues the message** for after it. It came back to the box with an error.
 - **`Ctrl+V` pastes an image while a turn runs** in the terminal, as it does between turns.
 - **A prompt you rewind to keeps apart what isn't your own words** when you send it again: long pastes from the terminal, lines quoted with `> `, and what was piped in beside a `koda exec` prompt. In the terminal too, a line that starts with `> ` is now a quote, which permits nothing.

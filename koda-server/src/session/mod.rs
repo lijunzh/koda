@@ -2454,6 +2454,22 @@ mod said_tests {
         assert!(!asks("https://a.example/x"));
         assert!(asks("https://b.example/x") && asks("https://c.example/x"));
     }
+
+    /// What picks a skill in a running turn: the user's own words, not what
+    /// they paste or quote, nor a part a client didn't mark as typed.
+    #[test]
+    fn a_steer_notes_only_what_was_typed() {
+        let paste = koda_protocol::pasted::mark("a log with $pasted");
+        let text = format!("use $first {paste} and $last\n> $quoted\n");
+        let input = vec![UserInput::typed(&text), UserInput::text("$untyped")];
+        let steer = steer_of(&Default::default(), input);
+        let picked: Vec<_> = koda_core::skills::mentioned_names(&steer.typed);
+        assert_eq!(picked, ["first", "last"]);
+        assert_eq!(
+            steer.input,
+            [UserInput::text(text), UserInput::text("$untyped")]
+        );
+    }
 }
 
 /// Let `WebFetch` open the addresses the user typed in `input`, not one in what
@@ -2474,8 +2490,8 @@ pub(crate) fn learn_addresses(
     }
 }
 
-/// `input` as the engine takes it for a running turn, what the user typed in it
-/// noted before that mark ends ([`learn_addresses`]).
+/// `input` as the engine takes it for a running turn, what the user typed in it,
+/// pastes and quotes apart, noted before that mark ends ([`learn_addresses`]).
 pub(crate) fn steer_of(
     known: &koda_core::tools::known_addresses::KnownAddresses,
     mut input: Vec<UserInput>,
@@ -2486,9 +2502,14 @@ pub(crate) fn steer_of(
             text, typed: true, ..
         } = part
         {
-            let pieces = passed_on::pieces(text);
-            let own = pieces.iter().filter(|piece| piece.own);
-            typed.extend(own.map(|piece| piece.text.to_string()));
+            for piece in passed_on::pieces(text).iter().filter(|piece| piece.own) {
+                let mut own = piece.text.to_string();
+                // From the last to the first, so that the places before stay right.
+                for paste in koda_protocol::pasted::find(piece.text).into_iter().rev() {
+                    own.replace_range(paste.at, " ");
+                }
+                typed.push(own);
+            }
         }
     }
     learn_addresses(known, &mut input);
