@@ -201,6 +201,7 @@ impl InProcessClient {
                 config_file,
                 project_root,
                 home,
+                jobs: None,
             },
             config,
             sandbox,

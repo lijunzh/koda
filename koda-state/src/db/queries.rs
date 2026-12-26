@@ -1390,6 +1390,13 @@ impl ThreadStore for Database {
             ] {
                 sqlx::query(delete).bind(id).execute(&mut *tx).await?;
             }
+            // A run outlives its thread, as history: with nothing to allow.
+            sqlx::query(
+                "UPDATE scheduled_runs SET thread_id = NULL, needs_user = 0 WHERE thread_id = ?",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
             let result = sqlx::query("DELETE FROM sessions WHERE id = ?")
                 .bind(id)
                 .execute(&mut *tx)

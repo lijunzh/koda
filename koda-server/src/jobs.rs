@@ -1,21 +1,31 @@
 //! Scheduled jobs, as clients see and change them (`job/*`): the store's
 //! rows put on the wire, and a client's change checked before it is written.
 
-mod schedule;
+pub(crate) mod schedule;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use koda_protocol::job::{
-    self as wire, JobDeleteResponse, JobListResponse, JobReadResponse, JobUpdateParams,
-    JobUpdateResponse,
+    self as wire, JobListResponse, JobReadResponse, JobUpdateParams, JobUpdateResponse,
 };
 use koda_protocol::rpc::ErrorObject;
 use koda_protocol::state::TrustMode;
 use koda_state::db::Database;
-use koda_state::db::jobs::{Job, JobSchedule, JobStatus, JobUpdate};
+use koda_state::db::jobs::{Job, JobRun, JobSchedule, JobStatus, JobUpdate, RunStatus};
 
 use crate::thread::{internal, invalid};
 use schedule::Schedule;
+
+/// The name the shared server's scheduler gives as a client of its host, which
+/// a thread it starts records.
+pub(crate) const SCHEDULER: &str = "koda-scheduler";
+
+/// How many runs `job/runs/list` gives without a `limit`, and at most.
+const DEFAULT_RUNS: u32 = 20;
+const MAX_RUNS: u32 = 100;
+/// How long what a run left out can still be allowed, in seconds: as long as
+/// the thread keeps the offer.
+const NEEDS_USER_FOR: i64 = 24 * 60 * 60;
 
 /// The longest name a job may have, in characters: a thread's.
 const MAX_NAME: usize = 100;
@@ -58,14 +68,69 @@ pub(crate) async fn update(
     })
 }
 
-/// `job/delete`.
-pub(crate) async fn delete(db: &Database, id: &str) -> Result<JobDeleteResponse, ErrorObject> {
+/// `job/delete`: the threads its runs were given, `None` when there was no such
+/// job.
+pub(crate) async fn delete(db: &Database, id: &str) -> Result<Option<Vec<String>>, ErrorObject> {
     let deleted = db.delete_job(id).await;
-    let deleted = deleted.map_err(|e| internal(format!("couldn't remove the job: {e:#}")))?;
-    Ok(JobDeleteResponse { deleted })
+    deleted.map_err(|e| internal(format!("couldn't remove the job: {e:#}")))
 }
 
-fn no_job(id: &str) -> ErrorObject {
+/// `job/runs/list`.
+pub(crate) async fn runs(
+    db: &Database,
+    params: wire::JobRunsListParams,
+) -> Result<wire::JobRunsListResponse, ErrorObject> {
+    let limit = params.limit.unwrap_or(DEFAULT_RUNS).clamp(1, MAX_RUNS);
+    let runs = db
+        .list_runs(&params.job_id, params.before.as_deref(), i64::from(limit))
+        .await
+        .map_err(unread)?;
+    let now = Timestamp::now().as_second();
+    Ok(wire::JobRunsListResponse {
+        data: runs.into_iter().map(|run| run_on_wire(run, now)).collect(),
+    })
+}
+
+/// Pause the jobs that come back to thread `thread_id`, for `because`, and
+/// return them.
+pub(crate) async fn pause_of(db: &Database, thread_id: &str, because: &str) -> Vec<wire::Job> {
+    let (now, tz) = (Timestamp::now(), TimeZone::system());
+    match db.pause_jobs_of(thread_id, because, now.as_second()).await {
+        Ok(jobs) => jobs.into_iter().map(|job| on_wire(job, now, &tz)).collect(),
+        Err(e) => {
+            tracing::warn!("couldn't pause the jobs of thread {thread_id}: {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// `run` as clients are told of it at `now`, in Unix seconds.
+pub(crate) fn run_on_wire(run: JobRun, now: i64) -> wire::JobRun {
+    let open = run
+        .ended_at
+        .is_none_or(|ended| now - ended < NEEDS_USER_FOR);
+    wire::JobRun {
+        id: run.id,
+        job_id: run.job_id,
+        due_at: run.due_at,
+        status: match run.status {
+            RunStatus::Running => wire::JobRunStatus::Running,
+            RunStatus::Completed => wire::JobRunStatus::Completed,
+            RunStatus::Failed => wire::JobRunStatus::Failed,
+            RunStatus::Stopped => wire::JobRunStatus::Stopped,
+            RunStatus::Skipped => wire::JobRunStatus::Skipped,
+        },
+        reason: run.reason,
+        thread_id: run.thread_id,
+        summary: run.summary,
+        needs_user: run.needs_user && open,
+        tokens: run.tokens,
+        started_at: run.started_at,
+        ended_at: run.ended_at,
+    }
+}
+
+pub(crate) fn no_job(id: &str) -> ErrorObject {
     invalid(format!("no job {id:?}"))
 }
 
@@ -166,13 +231,14 @@ fn stored(schedule: wire::JobSchedule) -> JobSchedule {
 }
 
 /// `job` as clients are told of it, its schedule in words as seen at `now`.
-fn on_wire(job: Job, now: Timestamp, tz: &TimeZone) -> wire::Job {
+pub(crate) fn on_wire(job: Job, now: Timestamp, tz: &TimeZone) -> wire::Job {
     let Job {
         id,
         job,
         status,
         created_at,
         updated_at,
+        paused_because,
     } = job;
     let schedule_text = match Schedule::read(&job.schedule) {
         Ok(schedule) => schedule.words(now, tz),
@@ -193,6 +259,7 @@ fn on_wire(job: Job, now: Timestamp, tz: &TimeZone) -> wire::Job {
             JobStatus::Paused => wire::JobStatus::Paused,
             JobStatus::Finished => wire::JobStatus::Finished,
         },
+        paused_because,
         next_run_at: job.next_run_at,
         thread_id: job.thread_id,
         created_by_thread_id: job.created_by,
@@ -234,6 +301,7 @@ mod tests {
             status,
             created_at: 0,
             updated_at: 0,
+            paused_because: None,
         }
     }
 

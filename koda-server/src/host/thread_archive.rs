@@ -14,7 +14,7 @@ use koda_core::tools::thread_archive::{
     ArchivedRow, ArchivedThread, ArchivedTurn, MatchTier, Speaker, ThreadArchive, ThreadHit,
     ThreadHits, ThreadRead, ThreadReading, ThreadSearch,
 };
-use koda_protocol::thread::ThreadSearchMatch;
+use koda_protocol::thread::{ThreadSearchMatch, ThreadSourceKind};
 use koda_state::thread_store::{ThreadInfo, ThreadListQuery, ThreadStore, source};
 
 use super::{
@@ -150,7 +150,13 @@ impl Host {
                     .listing_query(Listing {
                         method: "SearchThreads",
                         cwd: None,
-                        source_kinds: None,
+                        // What the user started, and what their jobs did.
+                        source_kinds: Some(&[
+                            ThreadSourceKind::Cli,
+                            ThreadSourceKind::AppServer,
+                            ThreadSourceKind::Unknown,
+                            ThreadSourceKind::Scheduled,
+                        ]),
                         archived: Some(archived),
                         sort_key: Some(ThreadSortKey::UpdatedAt),
                         sort_direction: None,
@@ -412,6 +418,7 @@ pub(super) mod tests {
                     config_warnings: Vec::new(),
                     project_root: root.clone(),
                     db: db.clone(),
+                    jobs: None,
                     sandbox: koda_protocol::state::SandboxState {
                         backend: "seatbelt".to_string(),
                         available: true,

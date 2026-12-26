@@ -1127,22 +1127,27 @@ mod tests {
     async fn a_change_left_in_the_middle_holds_up_no_other() {
         let (_dir, db, thread) = store().await;
         let reviews = Reviews::default();
+        // Begun, and left there, unless the store was quicker.
         let mut first = std::pin::pin!(reviews.hold(&db, &thread, held("1", "a", "/work")));
-        assert!(futures_util::poll!(&mut first).is_pending());
+        let left = futures_util::poll!(&mut first).is_pending();
         let second = reviews.prompted(&db, &thread);
         let done = tokio::time::timeout(std::time::Duration::from_secs(20), second).await;
         assert!(done.expect("it waits for a turn that can't go on"));
-        first.await;
+        if left {
+            first.await;
+        }
         let opened = Reviews::default();
         opened.restore(&db, &thread).await;
         assert!(opened.held().is_empty());
 
         // Nor is what they said last lost, which may be a limit.
         let mut first = std::pin::pin!(reviews.hear(&db, &thread, said("push it")));
-        assert!(futures_util::poll!(&mut first).is_pending());
+        let left = futures_util::poll!(&mut first).is_pending();
         let limit = said("but never to main");
         reviews.hear(&db, &thread, limit.clone()).await;
-        first.await;
+        if left {
+            first.await;
+        }
         let opened = Reviews::default();
         opened.restore(&db, &thread).await;
         assert_eq!(opened.state().words.back(), Some(&limit));

@@ -71,9 +71,13 @@ fn picks_in(input: &[UserInput]) -> String {
 
 /// What stands before the instructions of the scheduled job `name`, for the
 /// model to know that nobody just asked for this.
-fn scheduled_run(name: &str) -> String {
+fn scheduled_run(name: &str, timing: &str) -> String {
+    let timing = match timing {
+        "" => String::new(),
+        timing => format!(" {timing}"),
+    };
     format!(
-        "[Koda started this by itself: the scheduled job \"{}\" is due. Nobody typed this now, \
+        "[Koda started this by itself: the scheduled job \"{}\" is due.{timing} Nobody typed this now, \
          and the user may not be here to answer. Do what the job says, as far as you can without \
          them. End with what they need to know, or say in one line that there is nothing.]",
         name.replace(['\n', '\r'], " ")
@@ -189,8 +193,12 @@ impl InputReader<'_> {
                 UserInput::ScheduledJob {
                     name,
                     text: instructions,
+                    timing,
                     ..
-                } => text = format!("{}\n\n{instructions}", scheduled_run(name)),
+                } => {
+                    let timing = timing.as_deref().unwrap_or_default();
+                    text = format!("{}\n\n{instructions}", scheduled_run(name, timing));
+                }
                 UserInput::Text { .. } | UserInput::Image { .. } | UserInput::LocalImage { .. } => {
                 }
             }
@@ -435,6 +443,7 @@ mod tests {
                 name: "Nightly".into(),
                 text: instructions.into(),
                 request: Some(request.into()),
+                timing: None,
             }];
             let words = picks_in(&job);
             let made = reader.message(&job, &words, Vec::new(), &context);

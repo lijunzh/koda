@@ -203,6 +203,10 @@ pub struct Options {
     /// How long a request waits for an answer; the config file's when
     /// `None`.
     pub approval_wait: Option<Duration>,
+    /// The clock the scheduled jobs go by; the computer's when `None`.
+    pub clock: Option<Arc<dyn crate::scheduler::JobClock>>,
+    /// How often it is looked at; Koda's own pace when `None`.
+    pub job_tick: Option<Duration>,
 }
 
 /// How long a server runs.
@@ -332,6 +336,13 @@ async fn serve_on(
     .await?;
     let handle = launched.requests.clone();
     let pump = spawn_pump(Arc::clone(&router), launched.events);
+    if let Some(db) = launched.db {
+        let settings = crate::scheduler::Settings {
+            clock: options.clock.clone(),
+            tick: options.job_tick,
+        };
+        crate::scheduler::start(&router, db, settings).await;
+    }
 
     // Before any client, for a while: a client resuming one of these as it
     // opens would otherwise race the server's own resume. One whose model
@@ -408,7 +419,10 @@ async fn serve_on(
                     continue;
                 }
                 asked_background = false;
-                let idle = connections.is_empty() && router.busy_reason(None).is_none();
+                // A scheduled job waits for its time.
+                let idle = connections.is_empty()
+                    && router.busy_reason(None).is_none()
+                    && !router.jobs.active();
                 if idle_limit_passed(idle, &mut idle_since, options.idle_exit) {
                     break Ended::Stopped;
                 }
@@ -433,11 +447,13 @@ async fn start_router(
     update_grace: Duration,
 ) -> Result<(Arc<Router>, crate::in_process::Launched, Value), ServeError> {
     let config_file = args.config_file.clone();
+    let jobs = Arc::new(crate::scheduler::Jobs::default());
     let launched = launch(
         HostStart {
             config_file: args.config_file,
             project_root: args.project_root,
             home: args.home,
+            jobs: Some(Arc::clone(&jobs)),
         },
         config,
         None,
@@ -469,6 +485,7 @@ async fn start_router(
         stopping: tokio::sync::watch::Sender::new(false),
         stop_requested: tokio::sync::Notify::new(),
         plain_stop: AtomicBool::new(false),
+        jobs,
         #[cfg(test)]
         at_the_lock: std::sync::atomic::AtomicUsize::new(0),
     });
@@ -559,6 +576,7 @@ async fn shutdown(
 ) {
     tracing::info!("koda serve: stopping");
     router.stopping.send_replace(true);
+    router.jobs.stop().await;
     stop_host(&handle.commands, host).await;
     drop(handle);
     let _ = tokio::time::timeout(Duration::from_secs(5), pump).await;
@@ -695,9 +713,11 @@ fn with_live(mut stored: Value, live: Option<&Value>) -> Value {
 }
 
 /// Which connections get which messages.
-struct Router {
+pub(crate) struct Router {
     state: Mutex<RouterState>,
-    handle: RequestHandle,
+    pub(crate) handle: RequestHandle,
+    /// The way to the scheduler of the jobs.
+    pub(crate) jobs: Arc<crate::scheduler::Jobs>,
     /// The server's config file, which `command/exec` takes its sandbox
     /// settings from, as the host's threads do.
     config_file: koda_config::ConfigFile,
@@ -776,6 +796,52 @@ struct RouterState {
     /// ([`Router::unload_if_idle`]), and of every open one when a newer
     /// Koda asks it to make way ([`Router::ask_about_background`]).
     background: HashSet<String>,
+    /// Threads that a scheduled job's run goes on in, which the scheduler
+    /// hears.
+    job_threads: HashMap<String, JobThread>,
+    /// Scheduled runs that were claimed and whose turn hasn't been seen, by id,
+    /// with that turn once it is known.
+    runs_starting: HashMap<String, Option<String>>,
+}
+
+/// A thread that scheduled runs work in.
+#[derive(Default)]
+struct JobThread {
+    /// The runs: one, or a second that comes as the first is let go.
+    runs: HashSet<String>,
+    /// The last turn that began in it.
+    turn: Option<String>,
+}
+
+/// A claimed run, which counts as work until its turn is seen, or it is dropped
+/// without one.
+pub(crate) struct Claimed {
+    router: Arc<Router>,
+    run_id: String,
+}
+
+impl Claimed {
+    /// Its turn is `turn_id`. The answer that says so can come before the router
+    /// has seen the turn begin.
+    pub(crate) fn has_turn(&self, turn_id: &str) {
+        let mut state = self.router.lock();
+        let seen = |thread: &JobThread| thread.turn.as_deref() == Some(turn_id);
+        if !state.job_threads.values().any(seen)
+            && let Some(turn) = state.runs_starting.get_mut(&self.run_id)
+        {
+            *turn = Some(turn_id.to_string());
+        }
+    }
+}
+
+impl Drop for Claimed {
+    fn drop(&mut self) {
+        let mut state = self.router.lock();
+        if state.runs_starting.get(&self.run_id) == Some(&None) {
+            state.runs_starting.remove(&self.run_id);
+            self.router.stop_if_done(&state);
+        }
+    }
 }
 
 /// What changes the list of threads, which goes to every client, as Codex
@@ -816,18 +882,28 @@ impl RouterState {
             }
         }
         self.live.remove(thread);
+        self.job_threads.remove(thread);
         self.parents.retain(|_, parent| parent != thread);
         self.background.remove(thread);
     }
 
     /// Whether `thread` has nobody and nothing going on that the router
-    /// sees: no subscriber, no running turn and no request waiting for an
-    /// answer, as Codex counts a thread with a pending approval or question
-    /// as active. Its background work is the host's to say.
+    /// sees: no subscriber, no running turn, no job's run about to begin one,
+    /// and no request waiting for an answer, as Codex counts a thread with a
+    /// pending approval or question as active. Its background work is the
+    /// host's to say.
     fn idle(&self, thread: &str) -> bool {
         self.subscribers.get(thread).is_none_or(HashSet::is_empty)
             && !self.running.contains(thread)
-            && self.pending.get(thread).is_none_or(Vec::is_empty)
+            && !self.waits(thread)
+            && !self.job_threads.contains_key(thread)
+    }
+
+    /// Whether `thread` waits for an answer to a request.
+    fn waits(&self, thread: &str) -> bool {
+        self.pending
+            .get(thread)
+            .is_some_and(|pending| !pending.is_empty())
     }
 }
 
@@ -839,11 +915,12 @@ const TURN_ADMISSIONS: &[&str] = &[
     "review/start",
     "thread/compact/start",
     "thread/goal/set",
+    "job/run",
 ];
 
-/// Threads with a turn running, a request waiting, or (until the grace for
-/// it has run out) background agents or commands the host last said were
-/// running: the work that making way for a newer Koda would cut short, as
+/// Scheduled runs about to begin, and threads with a turn running, a request
+/// waiting, or (until the grace for it has run out) background agents or
+/// commands the host last said were running: the work that making way for a newer Koda would cut short, as
 /// Claude Code's supervisor leaves a working thread alone when it moves
 /// threads to an updated version.
 fn working(state: &RouterState) -> u32 {
@@ -858,7 +935,7 @@ fn working(state: &RouterState) -> u32 {
     if !state.grace_over {
         working.extend(state.background.iter());
     }
-    u32::try_from(working.len()).unwrap_or(u32::MAX)
+    u32::try_from(working.len() + state.runs_starting.len()).unwrap_or(u32::MAX)
 }
 
 /// Why a thread the server is opening by itself can't be resumed yet.
@@ -972,8 +1049,12 @@ impl Router {
         let thread = thread_of(&value).map(str::to_string);
         let mut state = self.lock();
         let Some(thread) = thread else {
-            if method == "configWarning" {
-                state.warnings.push(line.clone());
+            match method {
+                "configWarning" => state.warnings.push(line.clone()),
+                "job/updated" | "job/deleted" => {
+                    self.jobs.tell(crate::scheduler::Heard::Changed);
+                }
+                _ => {}
             }
             for outbox in state.connections.values() {
                 outbox.push(line.clone());
@@ -1008,15 +1089,16 @@ impl Router {
         if state.closed.contains(&thread) && !TOLD_TO_EVERYONE.contains(&method) {
             return;
         }
+        let waited = state.waits(&thread);
         self.track(&mut state, &thread, method, &value, &line);
+        Self::track_job_turn(&mut state, &thread, method, &value);
+        self.tell_scheduler(&state, &thread, method, &value, waited);
         // Making way for a newer Koda: the last turn has ended, or the last
         // request been answered. This message still goes out first. Within
         // the grace for background work the drain's watch decides
         // ([`Router::watch_drain`]): what the router last heard of that work
         // may be stale, as the turn just ended may have started an agent.
-        if state.update.is_some() && state.grace_over && working(&state) == 0 {
-            self.request_stop(Ended::ForUpdate);
-        }
+        self.stop_if_done(&state);
         if TOLD_TO_EVERYONE.contains(&method) {
             match method {
                 // Closed in the host: nobody is subscribed to it any more,
@@ -1024,6 +1106,9 @@ impl Router {
                 // one brought back is opened again by `thread/resume`,
                 // not joined.
                 "thread/deleted" | "thread/archived" => {
+                    if state.job_threads.contains_key(&thread) {
+                        self.jobs.tell(crate::scheduler::Heard::Changed);
+                    }
                     state.forget(&thread);
                     state.closed.insert(thread.clone());
                 }
@@ -1058,6 +1143,140 @@ impl Router {
             drop(state);
             self.unload_if_idle(&thread);
         }
+    }
+
+    /// Tell the scheduler what a message says of a job's run, and whether the
+    /// thread now waits for an answer, where it `waited` for one or not.
+    fn tell_scheduler(
+        &self,
+        state: &RouterState,
+        thread: &str,
+        method: &str,
+        value: &Value,
+        waited: bool,
+    ) {
+        let has_run = state.job_threads.contains_key(thread);
+        if let Some(heard) = crate::scheduler::overheard(has_run, thread, method, value) {
+            self.jobs.tell(heard);
+        }
+        let waits = state.waits(thread);
+        if waits != waited && has_run {
+            self.jobs.tell(crate::scheduler::Heard::Waits {
+                thread_id: thread.to_string(),
+                waits,
+            });
+        }
+    }
+
+    /// Whether the server stops.
+    pub(crate) fn is_stopping(&self) -> bool {
+        *self.stopping.borrow()
+    }
+
+    /// Whether the server makes way for a newer Koda.
+    pub(crate) fn making_way(&self) -> bool {
+        self.lock().update.is_some()
+    }
+
+    /// Whether the host has `thread` open.
+    pub(crate) fn is_open(&self, thread: &str) -> bool {
+        self.lock().open.contains(thread)
+    }
+
+    /// Whether `thread` has a turn running or a request waiting, or is being
+    /// opened by the server itself.
+    pub(crate) fn in_use(&self, thread: &str) -> bool {
+        let state = self.lock();
+        state.running.contains(thread) || state.waits(thread) || state.reopening.contains(thread)
+    }
+
+    /// Have the scheduler hear `thread`, which a job's run begins in, and
+    /// keep it open meanwhile as work does.
+    pub(crate) fn listen(&self, thread: &str, run_id: &str) {
+        let mut state = self.lock();
+        let job_thread = state.job_threads.entry(thread.to_string()).or_default();
+        job_thread.runs.insert(run_id.to_string());
+        *state.activity.entry(thread.to_string()).or_default() += 1;
+    }
+
+    /// Scheduled run `id` was claimed: work that nothing may cut short, though
+    /// it has no thread yet.
+    pub(crate) fn run_starts(self: &Arc<Self>, id: &str) -> Claimed {
+        self.lock().runs_starting.insert(id.to_string(), None);
+        Claimed {
+            router: Arc::clone(self),
+            run_id: id.to_string(),
+        }
+    }
+
+    /// Note the turn that began or ended in a run's thread.
+    fn track_job_turn(state: &mut RouterState, thread: &str, method: &str, value: &Value) {
+        if !matches!(method, "turn/started" | "turn/completed") {
+            return;
+        }
+        if let Some(job_thread) = state.job_threads.get_mut(thread)
+            && let Some(turn) = value["params"]["turn"]["id"].as_str()
+        {
+            job_thread.turn = Some(turn.to_string());
+            state
+                .runs_starting
+                .retain(|_, starting| starting.as_deref() != Some(turn));
+        }
+    }
+
+    /// Whether the router has seen turn `turn_id` begin in `thread`.
+    pub(crate) fn job_turn_seen(&self, thread: &str, turn_id: &str) -> bool {
+        let state = self.lock();
+        let job_thread = state.job_threads.get(thread);
+        job_thread.is_some_and(|thread| thread.turn.as_deref() == Some(turn_id))
+    }
+
+    /// Making way for a newer Koda with the grace for background work over:
+    /// stop once nothing works.
+    fn stop_if_done(&self, state: &RouterState) {
+        if state.update.is_some() && state.grace_over && working(state) == 0 {
+            self.request_stop(Ended::ForUpdate);
+        }
+    }
+
+    /// Run `run_id` in `thread` is over.
+    pub(crate) fn stop_listening(self: &Arc<Self>, thread: &str, run_id: &str) {
+        {
+            let mut state = self.lock();
+            state.runs_starting.remove(run_id);
+            if let Some(job_thread) = state.job_threads.get_mut(thread) {
+                job_thread.runs.remove(run_id);
+                if job_thread.runs.is_empty() {
+                    state.job_threads.remove(thread);
+                }
+            }
+            self.stop_if_done(&state);
+        }
+        self.unload_if_idle(thread);
+    }
+
+    /// Whether background agents or commands run in `thread`, or one's end is
+    /// still to be told to its model.
+    pub(crate) async fn works_in_background(&self, thread: &str) -> bool {
+        let (reply, busy) = oneshot::channel();
+        let asked = HostCommand::BackgroundWork {
+            thread_id: thread.to_string(),
+            reply,
+        };
+        self.handle.commands.send(asked).await.is_ok() && busy.await.unwrap_or(false)
+    }
+
+    /// The host opened `thread` with no client: nobody comes for what it said
+    /// as it opened, and it closes by the idle rule.
+    pub(crate) fn opened(self: &Arc<Self>, thread: &str) {
+        {
+            let mut state = self.lock();
+            state.open.insert(thread.to_string());
+            state.closed.remove(thread);
+            state.held.remove(thread);
+            *state.activity.entry(thread.to_string()).or_default() += 1;
+        }
+        self.unload_if_idle(thread);
     }
 
     /// Open the threads whose background agents the server before this one
@@ -1100,11 +1319,8 @@ impl Router {
                 tracing::info!(
                     "koda serve: opened thread {thread} for its interrupted background agents"
                 );
-                state.open.insert(thread.to_string());
-                state.closed.remove(thread);
-                *state.activity.entry(thread.to_string()).or_default() += 1;
                 drop(state);
-                self.unload_if_idle(thread);
+                self.opened(thread);
             }
             Err(e) => tracing::warn!(
                 "koda serve: couldn't open thread {thread} for its interrupted background \
@@ -1160,6 +1376,9 @@ impl Router {
             .find(|thread| !state.idle(thread) || state.background.contains(*thread));
         if let Some(thread) = working {
             return Some(format!("thread {thread} is in use"));
+        }
+        if !state.runs_starting.is_empty() {
+            return Some("a scheduled job is starting".into());
         }
         let others = state
             .connections
@@ -2267,6 +2486,7 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
         },
         host: task,
         events: received,
+        db: None,
     })
 }
 
@@ -2484,6 +2704,7 @@ mod tests {
             managed: false,
             stopping: tokio::sync::watch::Sender::new(false),
             stop_requested: tokio::sync::Notify::new(),
+            jobs: Default::default(),
             plain_stop: AtomicBool::new(false),
             at_the_lock: std::sync::atomic::AtomicUsize::new(0),
         });

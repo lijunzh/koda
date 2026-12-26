@@ -464,6 +464,8 @@ pub enum ThreadSourceKind {
     AppServer,
     /// Started by a thread, for one of its sub-agents.
     SubAgent,
+    /// Started by Koda itself, for a run of a scheduled job. Koda's own.
+    Scheduled,
     /// From before a thread's source was recorded.
     Unknown,
 }

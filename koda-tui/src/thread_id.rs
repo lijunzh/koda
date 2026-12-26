@@ -108,13 +108,14 @@ async fn threads(client: &InProcessClient, archived: bool) -> anyhow::Result<Vec
                 )),
                 limit: Some(PAGE),
                 cursor,
-                // Every kind: an id may name a `koda exec` run or a
-                // sub-agent's thread, which the list leaves out by default.
+                // Every kind: an id may name a `koda exec` run, a job's run or
+                // a sub-agent's thread, which the list leaves out by default.
                 source_kinds: Some(vec![
                     ThreadSourceKind::Cli,
                     ThreadSourceKind::Exec,
                     ThreadSourceKind::AppServer,
                     ThreadSourceKind::SubAgent,
+                    ThreadSourceKind::Scheduled,
                     ThreadSourceKind::Unknown,
                 ]),
                 archived: archived.then_some(true),

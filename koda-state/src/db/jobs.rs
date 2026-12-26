@@ -8,6 +8,10 @@
 //! This is only the store. When a job is next due is worked out by the
 //! server, which knows the clock and the time zone, and kept here in
 //! `next_run_at`: a job that isn't active has none.
+//!
+//! **Runs** are rows of their own. A server claims a due run by writing it and
+//! moving the job on in one transaction ([`Database::claim_run`]), so that of
+//! two servers on one file only one runs it.
 
 use anyhow::{Context as _, Result, bail};
 
@@ -32,6 +36,106 @@ pub enum JobStatus {
     Paused,
     /// A job that ran once and has nothing left to run.
     Finished,
+}
+
+/// How a run went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStatus {
+    /// It goes on, or waits for the user in the middle.
+    Running,
+    /// It came to its end.
+    Completed,
+    /// It couldn't start, or ended in an error.
+    Failed,
+    /// The user stopped it, or the server went away under it.
+    Stopped,
+    /// It never started, for `reason`.
+    Skipped,
+}
+
+impl RunStatus {
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    /// The status a stored name stands for.
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Running,
+            Self::Completed,
+            Self::Failed,
+            Self::Stopped,
+            Self::Skipped,
+        ]
+        .into_iter()
+        .find(|status| status.as_str() == name)
+    }
+}
+
+/// One run of a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobRun {
+    /// Its id.
+    pub id: String,
+    /// The job.
+    pub job_id: String,
+    /// When it was due, in Unix seconds: for one the user asked for, when
+    /// they did.
+    pub due_at: i64,
+    /// How it went.
+    pub status: RunStatus,
+    /// Why it didn't start, failed or stopped, in words for the user.
+    pub reason: Option<String>,
+    /// The thread it ran in, once it has one; `None` too when that was
+    /// deleted since.
+    pub thread_id: Option<String>,
+    /// How it ended, in a few words.
+    pub summary: Option<String>,
+    /// A command was held back in it that the user can still allow.
+    pub needs_user: bool,
+    /// The tokens it used: input not read from the cache, plus output.
+    pub tokens: i64,
+    /// When it started, in Unix seconds.
+    pub started_at: Option<i64>,
+    /// When it ended, in Unix seconds.
+    pub ended_at: Option<i64>,
+}
+
+/// How a run ended ([`Database::end_run`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEnd {
+    /// How it went.
+    pub status: RunStatus,
+    /// Why, unless it came to its end.
+    pub reason: Option<String>,
+    /// How it ended, in a few words.
+    pub summary: Option<String>,
+    /// The tokens it used.
+    pub tokens: i64,
+    /// It left a command out that the user can still allow.
+    pub needs_user: bool,
+}
+
+/// A due run, to claim or to skip.
+#[derive(Debug, Clone, Copy)]
+pub struct DueRun<'a> {
+    /// The job.
+    pub job_id: &'a str,
+    /// The job's `next_run_at` as it was read: the claim is lost when another
+    /// server has moved it on, or the user changed the job.
+    pub seen: i64,
+    /// When the run was due: `seen`, or a later time of the job's that was
+    /// missed too.
+    pub due_at: i64,
+    /// When the job is due next; `None` finishes it.
+    pub next: Option<i64>,
 }
 
 impl JobStatus {
@@ -99,6 +203,8 @@ pub struct Job {
     pub created_at: i64,
     /// When it last changed, in Unix seconds. A run isn't a change.
     pub updated_at: i64,
+    /// Why Koda paused it, in words for the user; `None` when they did.
+    pub paused_because: Option<String>,
 }
 
 /// A change to a job. What is `None` stays as it is.
@@ -114,6 +220,38 @@ pub struct JobUpdate {
     pub status: Option<JobStatus>,
     /// When it is due next, if that changes with the rest.
     pub next_run_at: Option<Option<i64>>,
+}
+
+/// The columns of a [`JobRow`], named: a connection that was open when another
+/// added a column still reads `*` as the old ones, and SQLite then hands it rows
+/// with one more than it expects.
+macro_rules! job_columns {
+    () => {
+        "id, name, prompt, request, cron, run_at, status, next_run_at, thread_id, created_by, \
+         folder, mode, provider, base_url, model, effort, created_at, updated_at, paused_because"
+    };
+}
+
+/// The columns of a [`RunRow`], named as [`job_columns`] are.
+macro_rules! run_columns {
+    () => {
+        "id, job_id, due_at, status, reason, thread_id, summary, needs_user, tokens, started_at, \
+         ended_at"
+    };
+}
+
+/// A query for [`JobRow`]s.
+macro_rules! select_jobs {
+    ($rest:literal) => {
+        concat!("SELECT ", job_columns!(), " FROM scheduled_jobs ", $rest)
+    };
+}
+
+/// A query for [`RunRow`]s.
+macro_rules! select_runs {
+    ($rest:literal) => {
+        concat!("SELECT ", run_columns!(), " FROM scheduled_runs ", $rest)
+    };
 }
 
 #[derive(sqlx::FromRow)]
@@ -136,6 +274,43 @@ struct JobRow {
     effort: Option<String>,
     created_at: i64,
     updated_at: i64,
+    paused_because: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RunRow {
+    id: String,
+    job_id: String,
+    due_at: i64,
+    status: String,
+    reason: Option<String>,
+    thread_id: Option<String>,
+    summary: Option<String>,
+    needs_user: bool,
+    tokens: i64,
+    started_at: Option<i64>,
+    ended_at: Option<i64>,
+}
+
+impl TryFrom<RunRow> for JobRun {
+    type Error = anyhow::Error;
+
+    fn try_from(row: RunRow) -> Result<Self> {
+        Ok(Self {
+            status: RunStatus::parse(&row.status)
+                .with_context(|| format!("unknown run status {:?}", row.status))?,
+            id: row.id,
+            job_id: row.job_id,
+            due_at: row.due_at,
+            reason: row.reason,
+            thread_id: row.thread_id,
+            summary: row.summary,
+            needs_user: row.needs_user,
+            tokens: row.tokens,
+            started_at: row.started_at,
+            ended_at: row.ended_at,
+        })
+    }
 }
 
 impl TryFrom<JobRow> for Job {
@@ -168,6 +343,7 @@ impl TryFrom<JobRow> for Job {
             },
             created_at: row.created_at,
             updated_at: row.updated_at,
+            paused_because: row.paused_because,
         })
     }
 }
@@ -212,6 +388,47 @@ impl Database {
         Ok(())
     }
 
+    /// Create the runs table, and what a job says of its pause. Called by the
+    /// schema migration.
+    pub(crate) async fn migrate_job_runs(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        let present: Option<(String,)> = sqlx::query_as(
+            "SELECT name FROM pragma_table_info('scheduled_jobs') WHERE name = 'paused_because'",
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        if present.is_none() {
+            sqlx::query("ALTER TABLE scheduled_jobs ADD COLUMN paused_because TEXT")
+                .execute(&mut *conn)
+                .await?;
+        }
+        // `asked` is 1 for a run the user asked for, which can come in the
+        // very second another is due.
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS scheduled_runs (
+                id TEXT PRIMARY KEY NOT NULL,
+                job_id TEXT NOT NULL,
+                due_at INTEGER NOT NULL,
+                asked INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                reason TEXT,
+                thread_id TEXT,
+                summary TEXT,
+                needs_user INTEGER NOT NULL DEFAULT 0,
+                tokens INTEGER NOT NULL DEFAULT 0,
+                started_at INTEGER,
+                ended_at INTEGER
+            )",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduled_runs_due \
+             ON scheduled_runs(job_id, due_at) WHERE asked = 0",
+            "CREATE INDEX IF NOT EXISTS idx_scheduled_runs_job \
+             ON scheduled_runs(job_id, due_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_scheduled_runs_thread ON scheduled_runs(thread_id)",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        Ok(())
+    }
+
     /// Store a new job, active, made at `now`.
     pub async fn create_job(&self, new: NewJob, now: i64) -> Result<Job> {
         let id = uuid::Uuid::new_v4().to_string();
@@ -248,16 +465,16 @@ impl Database {
             status: JobStatus::Active,
             created_at: now,
             updated_at: now,
+            paused_because: None,
         })
     }
 
     /// Every job, oldest first. One whose row can't be read is left out, so
     /// that it doesn't take the others with it.
     pub async fn list_jobs(&self) -> Result<Vec<Job>> {
-        let rows: Vec<JobRow> =
-            sqlx::query_as("SELECT * FROM scheduled_jobs ORDER BY created_at, id")
-                .fetch_all(&self.pool)
-                .await?;
+        let rows: Vec<JobRow> = sqlx::query_as(select_jobs!("ORDER BY created_at, id"))
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows
             .into_iter()
             .filter_map(|row| match Job::try_from(row) {
@@ -272,7 +489,7 @@ impl Database {
 
     /// Job `id`, if there is one.
     pub async fn get_job(&self, id: &str) -> Result<Option<Job>> {
-        let row: Option<JobRow> = sqlx::query_as("SELECT * FROM scheduled_jobs WHERE id = ?")
+        let row: Option<JobRow> = sqlx::query_as(select_jobs!("WHERE id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -289,7 +506,7 @@ impl Database {
         change: impl FnOnce(&Job) -> std::result::Result<JobUpdate, E>,
     ) -> Result<Option<std::result::Result<Job, E>>> {
         let mut tx = self.pool.begin_immediate().await?;
-        let row: Option<JobRow> = sqlx::query_as("SELECT * FROM scheduled_jobs WHERE id = ?")
+        let row: Option<JobRow> = sqlx::query_as(select_jobs!("WHERE id = ?"))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -311,6 +528,7 @@ impl Database {
         }
         if let Some(status) = update.status {
             stored.status = status;
+            stored.paused_because = None;
         }
         if let Some(next_run_at) = update.next_run_at {
             stored.job.next_run_at = next_run_at;
@@ -320,7 +538,7 @@ impl Database {
         sqlx::query(
             "UPDATE scheduled_jobs
              SET name = ?, prompt = ?, cron = ?, run_at = ?, status = ?, next_run_at = ?,
-                 updated_at = ?
+                 updated_at = ?, paused_because = ?
              WHERE id = ?",
         )
         .bind(&stored.job.name)
@@ -330,6 +548,7 @@ impl Database {
         .bind(stored.status.as_str())
         .bind(stored.job.next_run_at)
         .bind(stored.updated_at)
+        .bind(&stored.paused_because)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -337,13 +556,259 @@ impl Database {
         Ok(Some(Ok(stored)))
     }
 
-    /// Remove job `id`; whether there was one.
-    pub async fn delete_job(&self, id: &str) -> Result<bool> {
+    /// Remove job `id` with its runs, and return the threads those were given of
+    /// their own, which stay: none for a job that comes back to a thread. `None`
+    /// when there was no such job.
+    pub async fn delete_job(&self, id: &str) -> Result<Option<Vec<String>>> {
+        // In one step: a run that starts now is among them, or finds itself
+        // gone.
+        let mut tx = self.pool.begin_immediate().await?;
+        let threads: Vec<(String,)> = sqlx::query_as(
+            "SELECT DISTINCT r.thread_id FROM scheduled_runs r
+             JOIN scheduled_jobs j ON j.id = r.job_id
+             WHERE r.job_id = ? AND j.thread_id IS NULL AND r.thread_id IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM scheduled_runs WHERE job_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         let result = sqlx::query("DELETE FROM scheduled_jobs WHERE id = ?")
             .bind(id)
-            .execute_write(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        Ok(result.rows_affected() > 0)
+        tx.commit().await?;
+        let threads = threads.into_iter().map(|(id,)| id).collect();
+        Ok((result.rows_affected() > 0).then_some(threads))
+    }
+
+    /// Pause the active jobs that come back to thread `thread_id`, which they
+    /// can't any more, saying why, and return them.
+    pub async fn pause_jobs_of(
+        &self,
+        thread_id: &str,
+        because: &str,
+        now: i64,
+    ) -> Result<Vec<Job>> {
+        let rows: Vec<JobRow> = sqlx::query_as(concat!(
+            "UPDATE scheduled_jobs
+             SET status = 'paused', next_run_at = NULL, paused_because = ?, updated_at = ?
+             WHERE thread_id = ? AND status = 'active'
+             RETURNING ",
+            job_columns!()
+        ))
+        .bind(because)
+        .bind(now)
+        .bind(thread_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(Job::try_from).collect()
+    }
+
+    /// Take a due run: write it, `started` or skipped for a reason, and move
+    /// its job on, in one step. `None` when it isn't to be had any more
+    /// ([`DueRun::seen`]).
+    pub async fn claim_run(
+        &self,
+        due: DueRun<'_>,
+        skipped: Option<&str>,
+        now: i64,
+    ) -> Result<Option<JobRun>> {
+        let mut tx = self.pool.begin_immediate().await?;
+        let moved = sqlx::query(
+            "UPDATE scheduled_jobs SET next_run_at = ?, status = ?
+             WHERE id = ? AND status = 'active' AND next_run_at = ?",
+        )
+        .bind(due.next)
+        .bind(match due.next {
+            Some(_) => JobStatus::Active.as_str(),
+            None => JobStatus::Finished.as_str(),
+        })
+        .bind(due.job_id)
+        .bind(due.seen)
+        .execute(&mut *tx)
+        .await?;
+        if moved.rows_affected() == 0 {
+            return Ok(None);
+        }
+        // It ran at that time already, when the clock was set back since: the
+        // job moves on all the same.
+        let run = Self::insert_run(&mut tx, due.job_id, due.due_at, false, skipped, now).await?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    /// Start a run of job `job_id` that the user asked for at `now`: its
+    /// schedule stays as it is. `None` without such a job.
+    pub async fn ask_for_run(&self, job_id: &str, now: i64) -> Result<Option<JobRun>> {
+        let mut tx = self.pool.begin_immediate().await?;
+        let job: Option<(String,)> = sqlx::query_as("SELECT id FROM scheduled_jobs WHERE id = ?")
+            .bind(job_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if job.is_none() {
+            return Ok(None);
+        }
+        let run = Self::insert_run(&mut tx, job_id, now, true, None, now).await?;
+        tx.commit().await?;
+        Ok(run)
+    }
+
+    async fn insert_run(
+        conn: &mut sqlx::SqliteConnection,
+        job_id: &str,
+        due_at: i64,
+        asked: bool,
+        skipped: Option<&str>,
+        now: i64,
+    ) -> Result<Option<JobRun>> {
+        let row: Option<RunRow> = sqlx::query_as(concat!(
+            "INSERT INTO scheduled_runs
+                 (id, job_id, due_at, asked, status, reason, started_at, ended_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING
+             RETURNING ",
+            run_columns!()
+        ))
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(job_id)
+        .bind(due_at)
+        .bind(asked)
+        .bind(match skipped {
+            Some(_) => RunStatus::Skipped.as_str(),
+            None => RunStatus::Running.as_str(),
+        })
+        .bind(skipped)
+        .bind(skipped.is_none().then_some(now))
+        .bind(skipped.is_some().then_some(now))
+        .fetch_optional(&mut *conn)
+        .await?;
+        row.map(JobRun::try_from).transpose()
+    }
+
+    /// Run `id` works in thread `thread_id`; whether there is such a run going on.
+    pub async fn run_in_thread(&self, id: &str, thread_id: &str) -> Result<bool> {
+        let noted = sqlx::query(
+            "UPDATE scheduled_runs SET thread_id = ? WHERE id = ? AND status = 'running'",
+        )
+        .bind(thread_id)
+        .bind(id)
+        .execute_write(&self.pool)
+        .await?;
+        Ok(noted.rows_affected() > 0)
+    }
+
+    /// Run `id` is over, as `end` says, at `now`: the run as it is then, or
+    /// `None` when it was over already, or is gone.
+    pub async fn end_run(&self, id: &str, end: RunEnd, now: i64) -> Result<Option<JobRun>> {
+        let row: Option<RunRow> = sqlx::query_as(concat!(
+            "UPDATE scheduled_runs
+             SET status = ?, reason = ?, summary = ?, tokens = ?, ended_at = ?,
+                 needs_user = ?
+             WHERE id = ? AND status = 'running'
+             RETURNING ",
+            run_columns!()
+        ))
+        .bind(end.status.as_str())
+        .bind(end.reason)
+        .bind(end.summary)
+        .bind(end.tokens)
+        .bind(now)
+        .bind(end.needs_user)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(JobRun::try_from).transpose()
+    }
+
+    /// Whether run `id`, which goes on, waits for the user. The run, if that
+    /// changed.
+    pub async fn run_needs_user(&self, id: &str, needs: bool) -> Result<Option<JobRun>> {
+        let row: Option<RunRow> = sqlx::query_as(concat!(
+            "UPDATE scheduled_runs SET needs_user = ?1 WHERE needs_user != ?1 AND id = ?2
+             RETURNING ",
+            run_columns!()
+        ))
+        .bind(needs)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(JobRun::try_from).transpose()
+    }
+
+    /// The runs that are over in thread `thread_id` need the user no more; those
+    /// that did.
+    pub async fn runs_need_no_one(&self, thread_id: &str) -> Result<Vec<JobRun>> {
+        let rows: Vec<RunRow> = sqlx::query_as(concat!(
+            "UPDATE scheduled_runs SET needs_user = 0
+             WHERE needs_user = 1 AND status != 'running' AND thread_id = ?
+             RETURNING ",
+            run_columns!()
+        ))
+        .bind(thread_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(JobRun::try_from).collect()
+    }
+
+    /// Job `job_id`'s runs, the latest first, `limit` of them: those before run
+    /// `before` if that is given.
+    pub async fn list_runs(
+        &self,
+        job_id: &str,
+        before: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<JobRun>> {
+        // Two can be due in one second: one asked for, one by the schedule.
+        let rows: Vec<RunRow> = sqlx::query_as(select_runs!(
+            "WHERE job_id = ?1 AND (?2 IS NULL OR (due_at, rowid) <
+                 (SELECT due_at, rowid FROM scheduled_runs WHERE id = ?2))
+             ORDER BY due_at DESC, rowid DESC LIMIT ?3"
+        ))
+        .bind(job_id)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(JobRun::try_from).collect()
+    }
+
+    /// Move an active job's next run from `seen` to `next`, as when the
+    /// computer's time zone changed; whether it was still at `seen`.
+    pub async fn move_job(&self, id: &str, seen: i64, next: i64) -> Result<bool> {
+        let moved = sqlx::query(
+            "UPDATE scheduled_jobs SET next_run_at = ?
+             WHERE id = ? AND status = 'active' AND next_run_at = ?",
+        )
+        .bind(next)
+        .bind(id)
+        .bind(seen)
+        .execute_write(&self.pool)
+        .await?;
+        Ok(moved.rows_affected() > 0)
+    }
+
+    /// When job `job_id` last began a run before `before`, in Unix seconds.
+    pub async fn last_began(&self, job_id: &str, before: i64) -> Result<Option<i64>> {
+        let (at,): (Option<i64>,) = sqlx::query_as(
+            "SELECT MAX(started_at) FROM scheduled_runs WHERE job_id = ? AND started_at < ?",
+        )
+        .bind(job_id)
+        .bind(before)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(at)
+    }
+
+    /// Every run that is said to go on: this server's, another's, or one's
+    /// that is gone.
+    pub async fn unfinished_runs(&self) -> Result<Vec<JobRun>> {
+        let rows: Vec<RunRow> = sqlx::query_as(select_runs!("WHERE status = 'running'"))
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(JobRun::try_from).collect()
     }
 }
 
@@ -397,8 +862,8 @@ mod tests {
             "oldest first"
         );
         assert_eq!(db.get_job(&once.id).await.unwrap(), Some(once.clone()));
-        assert!(db.delete_job(&once.id).await.unwrap());
-        assert!(!db.delete_job(&once.id).await.unwrap(), "gone already");
+        assert_eq!(db.delete_job(&once.id).await.unwrap(), Some(vec![]));
+        assert_eq!(db.delete_job(&once.id).await.unwrap(), None, "gone already");
         assert_eq!(db.list_jobs().await.unwrap(), [daily]);
     }
 
@@ -471,7 +936,8 @@ mod tests {
             .await
             .unwrap();
         assert!(none.is_none());
-        assert!(db.delete_job(&made.id).await.unwrap(), "nothing is locked");
+        let removed = db.delete_job(&made.id).await.unwrap();
+        assert!(removed.is_some(), "nothing is locked");
     }
 
     /// One row written by something else mustn't hide every other job.
@@ -494,5 +960,28 @@ mod tests {
         assert_eq!(db.list_jobs().await.unwrap(), [good]);
         let error = db.get_job(&bad.id).await.unwrap_err();
         assert!(error.to_string().contains("asleep"), "{error:#}");
+    }
+
+    /// A time that comes a second time, the clock having been set back, doesn't
+    /// run again, and the job moves on.
+    #[tokio::test]
+    async fn a_time_that_comes_twice_runs_once() {
+        let (_dir, db) = db().await;
+        let made = job(JobSchedule::Cron("0 9 * * *".into()));
+        let id = db.create_job(made, 1_000).await.unwrap().id;
+        let due = |seen, next| DueRun {
+            job_id: &id,
+            seen,
+            due_at: 2_000,
+            next: Some(next),
+        };
+        let claimed = db.claim_run(due(2_000, 3_000), None, 2_000).await.unwrap();
+        assert!(claimed.is_some());
+        assert!(db.move_job(&id, 3_000, 2_000).await.unwrap());
+        let again = db.claim_run(due(2_000, 4_000), None, 2_000).await.unwrap();
+        assert_eq!(again, None);
+        let job = db.get_job(&id).await.unwrap().unwrap();
+        assert_eq!(job.job.next_run_at, Some(4_000));
+        assert_eq!(db.list_runs(&id, None, 5).await.unwrap().len(), 1);
     }
 }

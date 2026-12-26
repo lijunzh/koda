@@ -65,6 +65,9 @@
 "job/read" = "Koda's scheduled jobs"
 "job/update" = "Koda's scheduled jobs"
 "job/delete" = "Koda's scheduled jobs"
+"job/run" = "Koda's scheduled jobs"
+"job/runs/list" = "Koda's scheduled jobs"
+"job/run/updated" = "Koda's scheduled jobs"
 "job/updated" = "Koda's scheduled jobs"
 "job/deleted" = "Koda's scheduled jobs"
 "exec/summary" = "koda exec's last line: the run as a whole"
@@ -175,4 +178,5 @@
 "UserInput.scheduledJob" = "A scheduled run's prompt with the job it is from, in turn/start alone; Codex's desktop app sends its own as turn/start.toolOutput with kind automation"
 
 [values]
+"ThreadSourceKind.scheduled" = "A run of a scheduled job, which Koda's server starts; Codex's desktop app starts its own as an app server client"
 "ThreadSourceKind.subAgent" = "Thread.source is the kind alone, as thread/list's sourceKinds; Codex's SessionSource writes a sub-agent's as {subAgent: SubAgentSource}, with its parent and role"

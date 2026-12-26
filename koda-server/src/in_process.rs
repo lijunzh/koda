@@ -37,6 +37,16 @@ pub struct RequestHandle {
 impl RequestHandle {
     /// Call method `M` and wait for its response.
     pub async fn request<M: Method>(&self, params: M::Params) -> Result<M::Response, RequestError> {
+        self.request_as::<M>(params, None).await
+    }
+
+    /// [`Self::request`], said to come from `client`, whose name a thread it
+    /// starts records.
+    pub(crate) async fn request_as<M: Method>(
+        &self,
+        params: M::Params,
+        client: Option<&str>,
+    ) -> Result<M::Response, RequestError> {
         let id = RequestId::Integer(self.next_id.fetch_add(1, Ordering::Relaxed));
         let request =
             koda_protocol::encode::<M>(id, &params).map_err(|source| RequestError::Encode {
@@ -49,7 +59,7 @@ impl RequestHandle {
             .send(HostCommand::Request {
                 request,
                 reply,
-                client: None,
+                client: client.map(Arc::from),
             })
             .await
             .map_err(|_| closed())?;
@@ -135,6 +145,9 @@ pub struct HostStart {
     pub config_file: ConfigFile,
     pub project_root: PathBuf,
     pub home: PathBuf,
+    /// The way to the scheduler of a shared server, the one kind of host whose
+    /// jobs run.
+    pub jobs: Option<Arc<crate::scheduler::Jobs>>,
 }
 
 /// A running host, not yet initialized: the way in, its task, and its
@@ -143,6 +156,9 @@ pub struct Launched {
     pub requests: RequestHandle,
     pub host: JoinHandle<()>,
     pub events: mpsc::UnboundedReceiver<Outgoing>,
+    /// The host's store, for the shared server's scheduler; `None` for a
+    /// connection to another process's host.
+    pub(crate) db: Option<Database>,
 }
 
 /// Open the database, read the config and start a host. Its client sends
@@ -189,12 +205,17 @@ pub async fn launch(
         tracing::warn!("couldn't load the stored API keys: {e:#}");
     }
     let (events_tx, events) = mpsc::unbounded_channel();
+    let store = db.clone();
+    if let Some(jobs) = &args.jobs {
+        jobs.tell_through(&events_tx);
+    }
     let (commands, host) = host::spawn(HostArgs {
         config,
         config_file,
         config_warnings,
         project_root: args.project_root,
         db,
+        jobs: args.jobs,
         sandbox,
         events: events_tx,
     });
@@ -205,6 +226,7 @@ pub async fn launch(
         },
         host,
         events,
+        db: Some(store),
     })
 }
 

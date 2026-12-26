@@ -271,6 +271,8 @@ pub(crate) struct HostArgs {
     pub project_root: PathBuf,
     /// Where threads are stored.
     pub db: Database,
+    /// The way to the scheduler, in a shared server.
+    pub jobs: Option<Arc<crate::scheduler::Jobs>>,
     /// This machine's sandbox, which the mode rules and `state/read` use.
     pub sandbox: SandboxState,
     /// The client's queue of notifications and server requests.
@@ -309,8 +311,8 @@ struct Host {
     /// The passes that extract memory from past threads.
     memories: memories::Memories,
     /// Held from a change to a job until every client is told of it, so that
-    /// they hear of two in the order they were made.
-    job_changes: Mutex<()>,
+    /// they hear of two in the order they were made. The scheduler's too.
+    job_changes: Arc<Mutex<()>>,
 }
 
 /// The host as its threads' tasks reach it ([`thread::TurnWatch`]).
@@ -496,6 +498,8 @@ impl Host {
     /// A host with no thread open, which tells `ended` when a thread's
     /// task ends.
     fn new(args: HostArgs, ended: mpsc::UnboundedSender<(String, Option<String>)>) -> Arc<Self> {
+        let job_changes = args.jobs.as_ref().map(|jobs| Arc::clone(&jobs.changes));
+        let job_changes = job_changes.unwrap_or_default();
         Arc::new_cyclic(|me| Host {
             me: me.clone(),
             context: ThreadContext {
@@ -503,6 +507,7 @@ impl Host {
                 config_file: args.config_file,
                 project_root: args.project_root,
                 db: args.db,
+                jobs: args.jobs,
                 sandbox: args.sandbox,
                 events: args.events,
                 request_ids: Arc::new(AtomicI64::new(0)),
@@ -519,7 +524,7 @@ impl Host {
             ended,
             searches: crate::fuzzy_file_search::PendingSearches::default(),
             memories: memories::Memories::default(),
-            job_changes: Mutex::default(),
+            job_changes,
         })
     }
 
@@ -963,15 +968,48 @@ impl Host {
                 self.answer_then_say(reply, updated, told);
                 return;
             }
-            ClientRequest::JobDelete { params, .. } => {
-                let _in_order = self.job_changes.lock().await;
-                let deleted = crate::jobs::delete(&self.context.db, &params.job_id).await;
-                let gone =
-                    ServerNotification::JobDeleted(koda_protocol::job::JobDeletedNotification {
-                        job_id: params.job_id,
+            // In a task: the scheduler asks the host for what a run takes.
+            ClientRequest::JobRun { params, .. } => {
+                let jobs = self.context.jobs.clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(match jobs {
+                        Some(jobs) => jobs.run(params.job_id).await.and_then(to_json),
+                        None => Err(invalid("job/run needs Koda's shared server (koda serve)")),
                     });
-                let told = matches!(&deleted, Ok(answer) if answer.deleted).then_some(gone);
-                self.answer_then_say(reply, deleted, told);
+                });
+                return;
+            }
+            ClientRequest::JobRunsList { params, .. } => {
+                let runs = crate::jobs::runs(&self.context.db, params).await;
+                let _ = reply.send(runs.and_then(to_json));
+                return;
+            }
+            ClientRequest::JobDelete { params, .. } => {
+                let in_order = self.job_changes.lock().await;
+                let threads = match crate::jobs::delete(&self.context.db, &params.job_id).await {
+                    Ok(threads) => threads,
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                        return;
+                    }
+                };
+                let deleted = threads.is_some();
+                if deleted {
+                    let gone = koda_protocol::job::JobDeletedNotification {
+                        job_id: params.job_id,
+                    };
+                    let gone = ServerNotification::JobDeleted(gone);
+                    let _ = self.context.events.send(Outgoing::Notification(gone));
+                }
+                drop(in_order);
+                // Its runs' threads are put away with it, as Claude Code
+                // archives a deleted task's: they can be brought back.
+                for thread_id in threads.into_iter().flatten() {
+                    if let Ok((_, archived)) = self.archive_thread(thread_id, false).await {
+                        self.tell_archived(archived).await;
+                    }
+                }
+                let _ = reply.send(to_json(koda_protocol::job::JobDeleteResponse { deleted }));
                 return;
             }
             ClientRequest::FeedbackSave { params, .. } => {
@@ -998,9 +1036,12 @@ impl Host {
                         params.discard_worktree_changes.unwrap_or(false),
                     )
                     .await;
-                self.answer_then_tell(reply, archived, |thread_id| {
-                    ServerNotification::ThreadArchived(ThreadArchivedNotification { thread_id })
-                });
+                let (answer, threads) = match archived {
+                    Ok((answer, threads)) => (to_json(answer), threads),
+                    Err(e) => (Err(e), Vec::new()),
+                };
+                let _ = reply.send(answer);
+                self.tell_archived(threads).await;
                 return;
             }
             ClientRequest::ThreadUnarchive { params, .. } => {
@@ -1325,6 +1366,7 @@ impl Host {
                 ThreadSourceKind::Exec => Some(source::EXEC),
                 ThreadSourceKind::AppServer => Some(source::APP_SERVER),
                 ThreadSourceKind::SubAgent => Some(source::SUB_AGENT),
+                ThreadSourceKind::Scheduled => Some(source::SCHEDULED),
                 ThreadSourceKind::Unknown => None,
             })
             .map(str::to_string)
@@ -2009,6 +2051,32 @@ impl Host {
         }
     }
 
+    /// Tell every client that `threads` were archived, and pause the jobs that
+    /// come back to them.
+    async fn tell_archived(&self, threads: Vec<String>) {
+        for thread_id in threads {
+            self.pause_jobs_of(&thread_id, "Its thread was archived.")
+                .await;
+            let _ = self.context.events.send(Outgoing::Notification(
+                ServerNotification::ThreadArchived(ThreadArchivedNotification { thread_id }),
+            ));
+        }
+    }
+
+    /// Pause the jobs that come back to thread `thread_id`, which they can't
+    /// any more.
+    async fn pause_jobs_of(&self, thread_id: &str, because: &str) {
+        let _in_order = self.job_changes.lock().await;
+        for job in crate::jobs::pause_of(&self.context.db, thread_id, because).await {
+            let _ =
+                self.context
+                    .events
+                    .send(Outgoing::Notification(ServerNotification::JobUpdated(
+                        koda_protocol::job::JobUpdatedNotification { job },
+                    )));
+        }
+    }
+
     /// Answer `reply`, then tell every client what came of it.
     fn answer_then_say<T: serde::Serialize>(
         &self,
@@ -2414,6 +2482,7 @@ impl Host {
                 Err(e) => tracing::warn!("{}", e.message),
             }
         }
+        self.pause_jobs_of(&id, "Its thread was deleted.").await;
         let _ =
             self.context
                 .events
@@ -2543,6 +2612,7 @@ impl Host {
         let source = originator.as_deref().map(|name| match name {
             "koda-tui" => source::CLI,
             "koda-exec" => source::EXEC,
+            crate::jobs::SCHEDULER => source::SCHEDULED,
             _ => source::APP_SERVER,
         });
         koda_state::thread_store::ThreadOrigin {
@@ -3092,6 +3162,7 @@ mod tests {
             config_warnings: Vec::new(),
             project_root: dir.path().to_path_buf(),
             db,
+            jobs: None,
             sandbox: SandboxState {
                 backend: "seatbelt".to_string(),
                 available: true,

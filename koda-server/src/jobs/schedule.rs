@@ -56,6 +56,20 @@ impl Schedule {
         }
     }
 
+    /// The last time after `after`, up to `until`, that it was due; `None`
+    /// when it wasn't.
+    pub(crate) fn latest(
+        &self,
+        after: Timestamp,
+        until: Timestamp,
+        tz: &TimeZone,
+    ) -> Option<Timestamp> {
+        match self {
+            Self::Cron(cron) => cron.latest(after, until, tz),
+            Self::Once(at) => (*at > after && *at <= until).then_some(*at),
+        }
+    }
+
     /// The schedule in plain words, as seen at `now`.
     pub(crate) fn words(&self, now: Timestamp, tz: &TimeZone) -> String {
         match self {
@@ -354,6 +368,25 @@ impl Cron {
                 return Some(first);
             }
             date = date.tomorrow().ok()?;
+        }
+        None
+    }
+
+    fn latest(&self, after: Timestamp, until: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
+        let first = tz.to_datetime(after).date();
+        // From the day before, as `next` begins.
+        let first = first.yesterday().unwrap_or(first);
+        let mut date = tz.to_datetime(until).date();
+        while date >= first {
+            let due = self
+                .times(date, tz)
+                .filter(|at| *at > after && *at <= until);
+            if self.on(date)
+                && let Some(last) = due.max()
+            {
+                return Some(last);
+            }
+            date = date.yesterday().ok()?;
         }
         None
     }
@@ -742,6 +775,60 @@ mod tests {
             next(&nuuk, "30 0,23 * * 6", "2026-03-28T22:00:00-02:00"),
             Some(at("2026-03-29T00:30:00-01:00"))
         );
+    }
+
+    /// The one run that makes up for those missed: the last of them.
+    #[test]
+    fn the_last_missed_time() {
+        let tz = texas();
+        for (expression, after, until, expected) in [
+            // Three nights asleep.
+            (
+                "30 8 * * *",
+                "2026-12-23T09:00:00-06:00",
+                "2026-12-26T10:00:00-06:00",
+                Some("2026-12-26T08:30:00-06:00"),
+            ),
+            (
+                "30 8 * * *",
+                "2026-12-23T09:00:00-06:00",
+                "2026-12-26T08:00:00-06:00",
+                Some("2026-12-25T08:30:00-06:00"),
+            ),
+            (
+                "*/10 * * * *",
+                "2026-12-19T10:00:00-06:00",
+                "2026-12-26T10:05:00-06:00",
+                Some("2026-12-26T10:00:00-06:00"),
+            ),
+            // Due this very second, but not at the one it is counted from.
+            (
+                "0 10 * * *",
+                "2026-12-26T09:00:00-06:00",
+                "2026-12-26T10:00:00-06:00",
+                Some("2026-12-26T10:00:00-06:00"),
+            ),
+            (
+                "0 10 * * *",
+                "2026-12-26T10:00:00-06:00",
+                "2026-12-26T11:00:00-06:00",
+                None,
+            ),
+            // Moved by the clocks.
+            (
+                "30 2 * * *",
+                "2026-03-07T12:00:00-06:00",
+                "2026-03-08T12:00:00-05:00",
+                Some("2026-03-08T03:30:00-05:00"),
+            ),
+        ] {
+            let cron = Cron::parse(expression).unwrap();
+            assert_eq!(
+                cron.latest(at(after), at(until), &tz),
+                expected.map(at),
+                "{expression} {after}"
+            );
+        }
     }
 
     /// The same job in another time zone is due at that zone's hour.

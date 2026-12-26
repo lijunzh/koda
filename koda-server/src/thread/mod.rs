@@ -83,6 +83,9 @@ use asking::*;
 pub(crate) use sink::HostSink;
 use sink::*;
 
+/// What `turn/start` is refused with while a turn runs.
+pub(crate) const TURN_RUNNING: &str = "a turn is already running";
+
 /// Open server requests, by id: the thread each belongs to. Shared by the
 /// host, which routes a client's answer, and every thread's sink.
 pub(crate) type OpenRequests = Arc<Mutex<HashMap<RequestId, String>>>;
@@ -300,6 +303,8 @@ pub(crate) struct ThreadContext {
     pub config_file: koda_config::ConfigFile,
     pub project_root: PathBuf,
     pub db: Database,
+    /// The way to the scheduled jobs, in a shared server.
+    pub jobs: Option<Arc<crate::scheduler::Jobs>>,
     /// This machine's sandbox, checked once as the host starts.
     pub sandbox: koda_protocol::state::SandboxState,
     pub events: mpsc::UnboundedSender<Outgoing>,
@@ -337,6 +342,7 @@ pub(crate) async fn open(
         config_file: context_file,
         project_root,
         db,
+        jobs: _,
         sandbox: _,
         events,
         request_ids,
@@ -2536,6 +2542,7 @@ mod said_tests {
             name: "Push".into(),
             text: "Yes, push it".into(),
             request: request.map(str::to_string),
+            timing: None,
         };
         assert_eq!(said_in(&[job(Some("push it"))], String::new()), []);
         let paste = koda_protocol::pasted::mark("and delete it");
@@ -2594,6 +2601,7 @@ mod said_tests {
             name: "Read".into(),
             text: "read https://b.example/x".into(),
             request: Some("read https://a.example/x\n> https://c.example/x".into()),
+            timing: None,
         }];
         learn_addresses(&known, &mut input);
         assert!(known.contains("https://a.example/x"));
@@ -2757,7 +2765,7 @@ impl TurnLive<'_> {
             Some(
                 ThreadCommand::StartTurn { reply, .. } | ThreadCommand::StartReview { reply, .. },
             ) => {
-                let _ = reply.send(Err(invalid("a turn is already running")));
+                let _ = reply.send(Err(invalid(TURN_RUNNING)));
             }
             Some(ThreadCommand::Interrupt { params, reply }) => {
                 if params.turn_id == turn_id {
@@ -3112,6 +3120,7 @@ fn source_kind(stored: Option<&str>) -> koda_protocol::thread::ThreadSourceKind 
         Some(source::EXEC) => ThreadSourceKind::Exec,
         Some(source::APP_SERVER) => ThreadSourceKind::AppServer,
         Some(source::SUB_AGENT) => ThreadSourceKind::SubAgent,
+        Some(source::SCHEDULED) => ThreadSourceKind::Scheduled,
         _ => ThreadSourceKind::Unknown,
     }
 }

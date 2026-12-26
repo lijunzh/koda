@@ -114,6 +114,7 @@ where
             config_file: args.config_file,
             project_root: args.project_root,
             home: args.home,
+            jobs: None,
         },
         config,
         None,
