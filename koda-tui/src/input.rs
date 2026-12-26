@@ -109,6 +109,8 @@ fn unescape_path(path: &str) -> String {
 enum Piece {
     Token(String),
     Space(String),
+    /// A paste, with the mark it came with.
+    Pasted(String),
 }
 
 /// Shell-aware tokenizer that keeps backslash-escaped and quoted paths intact.
@@ -175,6 +177,23 @@ fn split_shell_aware(input: &str) -> Vec<Piece> {
     if !current.is_empty() {
         pieces.push(Piece::Token(current));
     }
+    pieces
+}
+
+/// The pieces of `input`, each marked paste as one of its own.
+fn pieces(input: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut rest = 0;
+    for paste in pasted::find(input) {
+        let (start, end) = (paste.at.start, paste.at.end);
+        pieces.extend(split_shell_aware(
+            input.get(rest..start).unwrap_or_default(),
+        ));
+        let whole = input.get(start..end).unwrap_or_default();
+        pieces.push(Piece::Pasted(whole.to_string()));
+        rest = end;
+    }
+    pieces.extend(split_shell_aware(input.get(rest..).unwrap_or_default()));
     pieces
 }
 
@@ -319,15 +338,21 @@ fn mention_path(raw: &str) -> String {
 ///
 /// The prompt keeps the input's text exactly, newlines and indentation
 /// included, `@path` mentions too. A dragged-in image leaves with the spaces
-/// before it, or the whitespace after it when it opens the prompt.
+/// before it, or the whitespace after it when it opens the prompt. A paste that
+/// is marked already, in a prompt the user rewound to, stays as it is: a path
+/// taken out of it would make its mark's length wrong.
 pub fn process_input(input: &str) -> ProcessedInput {
     let mut prompt = String::new();
     let mut mentions: Vec<String> = Vec::new();
     let mut images = Vec::new();
 
-    for piece in split_shell_aware(input) {
+    for piece in pieces(input) {
         let token = match piece {
             Piece::Token(token) => token,
+            Piece::Pasted(pasted) => {
+                prompt.push_str(&pasted);
+                continue;
+            }
             Piece::Space(space) => {
                 let opens_prompt = prompt.is_empty() && !input.starts_with(&space);
                 if !opens_prompt {
@@ -553,7 +578,7 @@ mod tests {
             .into_iter()
             .filter_map(|piece| match piece {
                 Piece::Token(token) => Some(token),
-                Piece::Space(_) => None,
+                Piece::Space(_) | Piece::Pasted(_) => None,
             })
             .collect()
     }
@@ -611,7 +636,7 @@ mod tests {
             let joined: String = split_shell_aware(input)
                 .into_iter()
                 .map(|piece| match piece {
-                    Piece::Token(text) | Piece::Space(text) => text,
+                    Piece::Token(text) | Piece::Space(text) | Piece::Pasted(text) => text,
                 })
                 .collect();
             assert_eq!(joined, input);
@@ -904,6 +929,23 @@ mod tests {
         // Non-existent file stays as text in prompt
         assert!(result.prompt.contains("/tmp/nonexistent_image_12345.png"));
         assert!(result.images.is_empty());
+    }
+
+    /// A marked paste, in a prompt the user rewound to, keeps its text and so
+    /// its length, whatever paths it names; what is typed around it doesn't.
+    #[test]
+    fn a_marked_paste_keeps_its_paths() {
+        let dir = TempDir::new().unwrap();
+        let shot = dir.path().join("shot.png");
+        fs::write(&shot, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let shot = shot.display();
+        let paste = pasted::mark(&format!("see {shot} and @notes.txt\n\"it's"));
+        let result = process_input(&format!("why {paste} this?"));
+        assert_eq!(result.prompt, format!("why {paste} this?"));
+        assert!(result.images.is_empty() && result.mentions.is_empty());
+        let result = process_input(&format!("{shot} like {paste} and @a.rs"));
+        assert_eq!(result.prompt, format!("like {paste} and @a.rs"));
+        assert_eq!((result.images.len(), result.mentions.len()), (1, 1));
     }
 
     #[test]

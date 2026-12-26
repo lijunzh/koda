@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A prompt you rewind to keeps its long pastes marked as pasted** when you send it again, in the desktop app and the terminal.
+
 ## [0.9.12] - 2026-12-25
 
 ### Added

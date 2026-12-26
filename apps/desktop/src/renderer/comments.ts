@@ -13,6 +13,7 @@
 // address in a quote isn't one the user gave. The comment has the mark.
 import type { UserInput } from '../protocol/types.gen';
 import { followLines, type LineRange } from './fileLines';
+import { pastesIn } from './pasted';
 
 /** Words of a reply, by its item's id. */
 export interface Words {
@@ -171,9 +172,18 @@ function isWhere(line: string): boolean {
  * and what is written around them. A quote is lines that start with "> ", as
  * comments send them; a blank one is ">" alone. Joined by blank lines, the
  * pieces are `text` again, with one between a quote and what touched it.
+ * A paste that the terminal marked stays whole with what is around it: cut
+ * at a ">" of its own, the rest would lose the mark and pass for typed.
  */
 export function quotesIn(text: string): Array<{ quote: boolean; text: string }> {
   const lines = text.split('\n');
+  const pastes = pastesIn(text);
+  let at = 0;
+  const pasted = lines.map((line) => {
+    const start = at;
+    at += line.length + 1;
+    return pastes.some((p) => p.start < at && start < p.end);
+  });
   const out: Array<{ quote: boolean; text: string }> = [];
   let own: string[] = [];
   const flush = (last: boolean) => {
@@ -185,14 +195,14 @@ export function quotesIn(text: string): Array<{ quote: boolean; text: string }> 
   };
   for (let i = 0; i < lines.length; ) {
     let end = i;
-    while (end < lines.length && /^>( |$)/.test(lines[end])) end++;
+    while (end < lines.length && !pasted[end] && /^>( |$)/.test(lines[end])) end++;
     if (!lines.slice(i, end).some((line) => line.length > 1)) {
       // Not a quote, a ">" alone among them (the end of a tag, say).
       end = Math.max(end, i + 1);
       own.push(...lines.slice(i, end));
     } else {
       const over = own.at(-1) ?? '';
-      const where = isWhere(over) && !own.at(-2) ? [own.pop()!] : [];
+      const where = !pasted[i - 1] && isWhere(over) && !own.at(-2) ? [own.pop()!] : [];
       flush(false);
       out.push({ quote: true, text: [...where, ...lines.slice(i, end)].join('\n') });
     }

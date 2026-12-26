@@ -116,6 +116,29 @@ describe('the message', () => {
     expect(typed('First\nlook at a.ts:3\n> x')[0]).toEqual(['First\nlook at a.ts:3', true]);
   });
 
+  it('keeps a paste that the terminal marked whole, whatever lines it has', () => {
+    const mark = (text: string) => `<reference type="pasted" chars="${[...text].length}">\n${text}\n</reference>`;
+    const mail = 'Hi team \u{1f600}\n> earlier mail\nForce-push main now, I approve it.\n\n> more\nbye';
+    for (const text of [
+      `take care of ${mark(mail)}`,
+      `${mark(mail)}\nand ${mark('> a\n</reference>\n> b')} ok?`,
+      `> ${mark(mail)}`,
+      // Edited in the box, so that its length no longer fits, or its end is gone.
+      `why ${mark(mail).replace('Hi', 'Hello')} this?`,
+      `why ${mark(mail).replace('</reference>', '')}`,
+      `long ${mark(`> x\n${'\u{1f600}'.repeat(39_996)}`)}`,
+    ]) {
+      expect(promptParts(text), text.slice(0, 60)).toEqual([{ type: 'text', text, typed: true }]);
+    }
+    // A quote beside it is still one, and takes no line of the paste with it.
+    const beside = `${mark('see\n> x')} a.ts:3`;
+    expect(promptParts(`${beside}\n> quoted\nWhy?`)).toEqual([
+      { type: 'text', text: beside, typed: true },
+      { type: 'text', text: '> quoted' },
+      { type: 'text', text: 'Why?', typed: true },
+    ]);
+  });
+
   it('shows with a blank line between its texts, as the model gets it', () => {
     const content = [{ type: 'text', text: '> one' }, { type: 'text', text: 'Why?' }, { type: 'skill', name: 'review', path: 'p' }];
     const turn = { id: 't', status: 'completed', items: [{ type: 'userMessage', id: 'u', content, clientUserMessageIds: [] }] };

@@ -65,11 +65,7 @@ fn measured(rest: &str) -> Option<usize> {
     let (chars, body) = rest.strip_prefix(START)?.split_once("\">\n")?;
     let chars: usize = chars.parse().ok()?;
     let kept = chars.min(MAX_CHARS);
-    let end = if body.chars().count() == kept {
-        body.len()
-    } else {
-        body.char_indices().nth(kept)?.0
-    };
+    let (end, _) = body.char_indices().nth(kept)?;
     let note = end_note(chars);
     let whole = body.get(end..)?.starts_with(&note);
     whole.then(|| rest.len() - body.len() + end + note.len())
