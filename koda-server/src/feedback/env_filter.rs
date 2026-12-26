@@ -51,6 +51,9 @@ pub(super) const ALLOWLISTED_PREFIXES: &[&str] = &[
     "KODA_", "RUST_", "LC_", // locale categories: LC_ALL, LC_CTYPE, LC_NUMERIC, etc.
 ];
 
+/// What in a name let through by its prefix says that its value is a secret.
+const SECRET_WORDS: &[&str] = &["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"];
+
 /// Names whose **presence and length** are recorded but value is replaced
 /// with `<redacted: N bytes>`. Knowing whether these are set is often the
 /// debug question; the actual value is a credential.
@@ -103,19 +106,19 @@ where
 /// Separated from [`filter`] so it's directly testable without building
 /// an iterator.
 fn classify(name: &str, value: &str) -> Option<String> {
-    if REDACT_NAMES.contains(&name) {
+    // A name let through by its prefix can still be a key: `KODA_API_KEY` is.
+    let kept = ALLOWLISTED_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix));
+    let upper = name.to_ascii_uppercase();
+    let secret = SECRET_WORDS.iter().any(|word| upper.contains(word));
+    if REDACT_NAMES.contains(&name) || (kept && secret) {
         return Some(format!("<redacted: {} bytes>", value.len()));
     }
     if ALLOWLISTED_NAMES.contains(&name) {
         return Some(value.to_string());
     }
-    if ALLOWLISTED_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-    {
-        return Some(value.to_string());
-    }
-    None
+    kept.then(|| value.to_string())
 }
 
 /// Render the filtered map to a deterministic `KEY=VALUE\n` text format
@@ -135,6 +138,14 @@ pub(super) fn render(filtered: &BTreeMap<String, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_with_a_prefix_of_kodas_is_redacted() {
+        for name in ["KODA_API_KEY", "KODA_PROXY_PASSWORD", "RUST_REGISTRY_TOKEN"] {
+            let shown = classify(name, "sekret").unwrap();
+            assert_eq!(shown, "<redacted: 6 bytes>", "{name}");
+        }
+    }
 
     #[test]
     fn koda_prefix_passes_through_verbatim() {

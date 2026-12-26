@@ -126,8 +126,11 @@ impl Socks5Server {
             let (sock, peer) = match self.listener.accept().await {
                 Ok(t) => t,
                 Err(e) => {
+                    // Too many open files, say: the connections that have
+                    // them end, and the next command needs the proxy.
                     warn!("socks5 accept failed: {e}");
-                    return;
+                    tokio::time::sleep(super::ACCEPT_RETRY).await;
+                    continue;
                 }
             };
             let f = filter.clone();

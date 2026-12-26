@@ -295,6 +295,9 @@ const LIVE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// failed or timed out.
 pub async fn ensure_live_claude_ids() -> Option<&'static ClaudeLineIds> {
     let ptype = ProviderType::Anthropic;
+    if key_is_a_gateways() {
+        return None;
+    }
     let key = koda_config::runtime_env::get(ptype.env_key_name()).filter(|k| !k.is_empty())?;
     LIVE.get_or_fetch(|| async move {
         let provider =
@@ -304,6 +307,27 @@ pub async fn ensure_live_claude_ids() -> Option<&'static ClaudeLineIds> {
             .map_err(|_| anyhow::anyhow!("timed out after {LIVE_LOOKUP_TIMEOUT:?}"))?
     })
     .await
+}
+
+/// Whether the config gives the `anthropic` provider an address of the user's
+/// own: the key is that gateway's then, and isn't Anthropic's to see.
+fn key_is_a_gateways() -> bool {
+    let Ok(folder) = koda_config::config_dir() else {
+        return false;
+    };
+    let Ok(loaded) = koda_config::ConfigFile::in_dir(&folder).load() else {
+        return false;
+    };
+    let provider = loaded.config.model_providers.get("anthropic");
+    let address = provider.and_then(|provider| provider.base_url.as_deref());
+    address.is_some_and(|url| !is_anthropics(url))
+}
+
+/// Whether `url` is Anthropic's own API.
+fn is_anthropics(url: &str) -> bool {
+    let host = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = host.split(['/', ':']).next().unwrap_or(host);
+    host.eq_ignore_ascii_case("api.anthropic.com")
 }
 
 /// Take a later answer of the Models API, from a list just asked for
@@ -503,6 +527,26 @@ mod tests {
             .iter()
             .map(|(line, id)| (*line, id.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_gateways_key_is_not_anthropics_to_see() {
+        let base = std::env::temp_dir().join(format!("koda-gateway-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("koda")).unwrap();
+        koda_config::runtime_env::set("XDG_CONFIG_HOME", base.to_string_lossy());
+        let with = |config: &str| {
+            std::fs::write(base.join("koda/config.toml"), config).unwrap();
+            key_is_a_gateways()
+        };
+        assert!(!with(""));
+        let address = |url: &str| format!("[model_providers.anthropic]\nbase_url = \"{url}\"\n");
+        assert!(!with(&address("https://api.anthropic.com")));
+        assert!(!with(&address("https://API.anthropic.com:443/")));
+        assert!(with(&address("https://gateway.example.com/anthropic")));
+        assert!(with(&address("https://example.com/api.anthropic.com")));
+        assert!(with(&address("https://api.anthropic.com.example.com")));
+        koda_config::runtime_env::remove("XDG_CONFIG_HOME");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

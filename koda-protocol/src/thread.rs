@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::TrustMode;
 
+/// What the shared server's refusal says of a thread that it is opening by
+/// itself, by which a client knows to try again.
+pub const REOPENING: &str = "Koda is opening this thread to go on with its background agents,";
+
 /// A thread: one stored conversation. Codex's `Thread`. What it's running
 /// with (`model` through `instruction_sources`) is there only while it is
 /// open, as from `thread/start`; `thread/list` gives stored threads

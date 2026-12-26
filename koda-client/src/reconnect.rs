@@ -63,12 +63,14 @@ where
 
 /// Whether a failed try is worth repeating, as Codex's TUI decides: the
 /// server can't be reached or hung up, or it refused to open the thread
-/// because a server that is going away still holds it.
+/// because a server that is going away still holds it, or because it is opening
+/// the thread itself.
 pub fn worth_retrying(error: &RequestError) -> bool {
     match error {
         RequestError::Connect(_) | RequestError::Closed { .. } => true,
         RequestError::Server { error, .. } => {
             koda_state::writer_lock::is_active_writer(&error.message)
+                || error.message.contains(koda_protocol::thread::REOPENING)
         }
         _ => false,
     }
@@ -169,6 +171,10 @@ mod tests {
         assert!(worth_retrying(&refused(
             "thread s1 already has an active writer"
         )));
+        assert!(worth_retrying(&refused(&format!(
+            "{} and waits.",
+            koda_protocol::thread::REOPENING
+        ))));
         assert!(!worth_retrying(&refused("thread s1 not found")));
     }
 }

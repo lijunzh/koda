@@ -179,6 +179,8 @@ impl Filter {
     /// it exactly, and is never asked about, as Codex's
     /// `host_blocked_with_local_binding` decides.
     pub async fn decide(&self, host: &str, port: u16, protocol: NetworkProtocol) -> bool {
+        // `example.com.` is the same host: rules and answers go by one name.
+        let host = &without_final_dot(host);
         if !is_valid_host(strip_port(host)) || self.denies(host) {
             return false;
         }
@@ -253,7 +255,7 @@ impl Filter {
 
 /// Whether `host` (which may end in `:port`) matches one of `patterns`.
 fn matches_any(patterns: &[Pattern], host: &str) -> bool {
-    let host = strip_port(host).to_ascii_lowercase();
+    let host = host_only(host);
     patterns.iter().any(|p| match p {
         Pattern::Exact(want) => host == *want,
         // Single-label rule: the prefix must be non-empty and contain no
@@ -289,6 +291,15 @@ pub fn is_valid_host(host: &str) -> bool {
         })
 }
 
+/// `host`, which may end in `:port`, without a dot at its name's end.
+fn without_final_dot(host: &str) -> String {
+    let name = strip_port(host);
+    match host.strip_prefix(name) {
+        Some(port) => format!("{}{port}", name.trim_end_matches('.')),
+        None => host.to_string(),
+    }
+}
+
 /// `host` without its port, brackets or a trailing dot, lowercased:
 /// `[::1]:443` is `::1`, `Example.com.:443` is `example.com`.
 fn host_only(host: &str) -> String {
@@ -315,6 +326,10 @@ fn is_local_literal(bare: &str) -> bool {
 /// Strip a `:port` suffix if present. Loopback IPv6 (`[::1]:443`) is
 /// out of scope — those go through `NO_PROXY` and never hit us.
 fn strip_port(host: &str) -> &str {
+    // SOCKS5 gives an address bare, and the end of an IPv6 one is no port.
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return host;
+    }
     match host.rsplit_once(':') {
         Some((h, _)) => h,
         None => host,
@@ -349,7 +364,9 @@ fn parse_pattern(raw: &str) -> Result<Pattern> {
         if lower.contains('*') {
             bail!("pattern {raw:?}: wildcard only allowed as leftmost label, e.g. *.example.com");
         }
-        Ok(Pattern::Exact(lower))
+        // An IPv6 address, with its brackets or without.
+        let address = lower.strip_prefix('[').and_then(|a| a.strip_suffix(']'));
+        Ok(Pattern::Exact(address.unwrap_or(&lower).to_string()))
     }
 }
 
@@ -633,6 +650,20 @@ mod tests {
     #[test]
     fn strip_port_handles_port() {
         assert_eq!(strip_port("github.com:443"), "github.com");
+        assert_eq!(strip_port("2001:470::1:2"), "2001:470::1:2");
+    }
+
+    /// However the list or the request writes it: SOCKS5 gives an address bare,
+    /// `CONNECT` in brackets with a port.
+    #[test]
+    fn an_ipv6_address_is_one_host_in_every_spelling() {
+        for listed in ["2001:470::1", "[2001:470::1]"] {
+            let filter = Filter::new([listed]).unwrap();
+            for asked in ["2001:470::1", "[2001:470::1]", "[2001:470::1]:443"] {
+                assert!(filter.allows(asked), "{listed}, {asked}");
+            }
+            assert!(!filter.allows("[2001:470::2]:443"));
+        }
     }
 
     /// The user's domains: an allowed host passes without asking, a denied
@@ -655,6 +686,10 @@ mod tests {
             )
             .unwrap()
             .with_asker(std::sync::Arc::new(Yes));
+        // The same host, however it is written: refused, and not asked about.
+        for host in ["pypi.org", "pypi.org.", "PyPI.org.:443"] {
+            assert!(!f.decide(host, 443, NetworkProtocol::Https).await, "{host}");
+        }
         assert!(f.allows("github.com"));
         assert!(f.allows("docs.example.org"));
         assert!(!f.allows("pypi.org"), "deny wins over the list");

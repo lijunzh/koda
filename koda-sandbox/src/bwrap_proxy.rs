@@ -106,8 +106,8 @@ pub fn proxy_uds_path(parent_pid: u32, proxy_port: u16) -> PathBuf {
 /// ## Failure modes
 ///
 /// - `bind` fails: returned `Err`. Likely cause: file exists and
-///   isn't ours, or `/tmp` isn't writable. Caller should warn and
-///   fall back to env-var-only enforcement.
+///   isn't ours, or `/tmp` isn't writable. Commands that should go
+///   through the proxy are then refused.
 /// - Per-connection forwarding errors: logged at `trace!` and the
 ///   connection is dropped. Doesn't affect other connections.
 pub async fn spawn_uds_bridge(uds_path: PathBuf, tcp_port: u16) -> Result<JoinHandle<()>> {
@@ -136,9 +136,10 @@ pub async fn spawn_uds_bridge(uds_path: PathBuf, tcp_port: u16) -> Result<JoinHa
             let (uds_stream, _) = match listener.accept().await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    // EBADF after listener drop is the expected shutdown path.
-                    trace!("uds bridge accept error (likely shutdown): {e}");
-                    return;
+                    // Too many open files, say. The end is an abort, not this.
+                    trace!("uds bridge accept error: {e}");
+                    tokio::time::sleep(crate::proxy::ACCEPT_RETRY).await;
+                    continue;
                 }
             };
 

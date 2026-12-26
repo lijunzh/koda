@@ -188,8 +188,15 @@ fn is_quota_exhausted(body: &str) -> bool {
 /// - Anthropic: "prompt is too long", "input is too long"
 /// - OpenAI: "maximum context length exceeded", "context_length_exceeded"
 /// - llama.cpp: "exceeds the available context size" (`exceed_context_size_error`)
+///
+/// "Too long" counts only where it is said of the request: a tool's name can be
+/// too long as well, and compacting for that loses history for nothing.
 fn is_overflow(body: &str) -> bool {
-    body.contains("too long")
+    static TOO_LONG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let what = r"\b(prompt|inputs?|context|conversation|history|messages?|request|sequence)\b";
+        regex::Regex::new(&format!(r"{what}[^.:]{{0,40}}\btoo long")).unwrap()
+    });
+    TOO_LONG.is_match(body)
         || body.contains("context_length_exceeded")
         || body.contains("maximum context length")
         || body.contains("token limit")
@@ -294,6 +301,25 @@ mod tests {
             "context_length_exceeded: max 200000 tokens",
             "maximum context length exceeded",
             "request exceeds the model's input limit",
+        ] {
+            assert_eq!(error(400, body).kind, ContextOverflow, "{body}");
+        }
+    }
+
+    /// It would replace the conversation with a summary, and be refused again.
+    #[test]
+    fn a_name_that_is_too_long_is_no_overflow() {
+        for body in [
+            r#"{"error":{"message":"Invalid 'tools[30].function.name': string too long. Expected a string with maximum length 64, but got a string with length 71 instead.","type":"invalid_request_error","param":"tools[30].function.name","code":"string_above_max_length"}}"#,
+            "tools.3.name: too long",
+        ] {
+            assert_eq!(error(400, body).kind, Other, "{body}");
+        }
+        let anthropic = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#;
+        for body in [
+            anthropic,
+            "Input is too long for requested model.",
+            "The input token count is too long",
         ] {
             assert_eq!(error(400, body).kind, ContextOverflow, "{body}");
         }

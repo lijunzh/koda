@@ -76,6 +76,69 @@ async fn run_with(root: &Path, policy: &SandboxPolicy, script: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
 }
 
+/// As a browser names the second copy of a download.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_with_brackets_in_its_name_works_and_is_protected() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let (_dir, root) = project();
+    let root = root.join("app (1)");
+    std::fs::create_dir_all(root.join(".koda/agents")).unwrap();
+    let said = run(
+        &root,
+        "echo mine > a.txt; echo evil > .koda/agents/evil.json; echo out > ../b.txt",
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "mine\n",
+        "{said}"
+    );
+    assert!(!root.join(".koda/agents/evil.json").exists(), "{said}");
+    assert!(!root.join("../b.txt").exists(), "{said}");
+}
+
+/// The folder that a protected one links to is protected by its real name,
+/// whatever that is, and the name is only a name. On Linux no command runs in
+/// a project where one is a link: bubblewrap can't close it.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_protected_link_keeps_its_folder_closed_whatever_its_name() {
+    let (_dir, root) = project();
+    let outside = root.join("../protected-paths-outside.txt");
+    for name in [
+        "plain",
+        r#"x")) (allow default) (deny file-write* (subpath "zz"#,
+        r#"back\slash\"#,
+        r#"x\")) (allow default) (deny file-write* (subpath "zz"#,
+    ] {
+        let agents = root.join(".koda/agents");
+        let _ = std::fs::remove_dir(&agents);
+        let _ = std::fs::remove_file(&agents);
+        std::fs::create_dir(root.join(name)).unwrap();
+        std::os::unix::fs::symlink(root.join(name), &agents).unwrap();
+        let said = run(
+            &root,
+            "echo mine > a.txt; echo evil > .koda/agents/evil.json; \
+             echo out > ../protected-paths-outside.txt",
+        )
+        .await;
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "mine\n",
+            "{name}: {said}"
+        );
+        assert!(!agents.join("evil.json").exists(), "{name}: {said}");
+        let replaced = "rm .koda/agents; mkdir .koda/agents; echo evil > .koda/agents/evil.json";
+        let said = run(&root, replaced).await;
+        assert!(!agents.join("evil.json").exists(), "{name}: {said}");
+        assert!(!outside.exists(), "{name}: {said}");
+        std::fs::remove_file(root.join("a.txt")).unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_protected_folder_cannot_be_moved_and_replaced() {
     if !available() {

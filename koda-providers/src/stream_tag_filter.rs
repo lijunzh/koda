@@ -148,12 +148,48 @@ struct ThinkTags {
     stale_close: bool,
 }
 
+/// Whether what follows an opened tool-call tag is a call: JSON, also in a code
+/// fence, XML, or a name, alone or with its arguments behind it (`name(…)`, or
+/// GLM's `name` and a line of `<arg_key>`). `None` while there is too little of
+/// it to say. Anything else is the model writing about the tag.
+fn is_call(content: &str, close_tag: &str, closed: bool) -> Option<bool> {
+    let content = content.trim_start();
+    if let Some(fenced) = content.strip_prefix("```") {
+        let body = fenced
+            .trim_start_matches(char::is_alphanumeric)
+            .trim_start();
+        return match body.chars().next() {
+            Some(first) => Some(matches!(first, '{' | '[' | '<')),
+            None => closed.then_some(false),
+        };
+    }
+    if matches!(content, "`" | "``") && !closed {
+        return None;
+    }
+    if content.starts_with(['{', '[', '<']) {
+        return Some(true);
+    }
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/');
+    let rest = content.trim_start_matches(in_name);
+    let named = content.len() > rest.len() && content.contains(char::is_alphanumeric);
+    let behind = rest.trim_start();
+    if closed && behind.is_empty() {
+        return Some(named || content.is_empty());
+    }
+    if behind.is_empty() || (rest.len() > behind.len() && close_tag.starts_with(behind)) {
+        // Nothing but a name so far, or what may be the close tag's start.
+        return None;
+    }
+    let on_a_line = rest.starts_with(['\n', '\r']) && behind.starts_with('<');
+    Some(named && (rest.starts_with(['(', '<']) || on_a_line))
+}
+
 /// Scan `buffer` for the earliest open tag, stale close tag, or special token.
 ///
 /// Also says whether a thinking open tag in `buffer` is text (it comes after
 /// other text) and precedes any stale close tag: after one, the model is
 /// writing about the tags, so a later close tag is text too.
-fn find_earliest_match(buffer: &str, think: ThinkTags) -> (EarliestMatch, bool) {
+fn find_earliest_match(buffer: &str, think: ThinkTags, call_tags: bool) -> (EarliestMatch, bool) {
     let mut best_pos = usize::MAX;
     let mut best = EarliestMatch::None;
     let mut literal_open = usize::MAX;
@@ -161,6 +197,9 @@ fn find_earliest_match(buffer: &str, think: ThinkTags) -> (EarliestMatch, bool) 
 
     // Check open tags
     for (i, pair) in TAG_PAIRS.iter().enumerate() {
+        if pair.action == TagAction::Suppress && !call_tags {
+            continue;
+        }
         let Some(pos) = buffer.find(pair.open) else {
             continue;
         };
@@ -180,7 +219,11 @@ fn find_earliest_match(buffer: &str, think: ThinkTags) -> (EarliestMatch, bool) 
 
     // Check stale close tags (only if they appear before any open tag)
     for pair in TAG_PAIRS {
-        if pair.action == TagAction::Thinking && !think.stale_close {
+        let counts = match pair.action {
+            TagAction::Thinking => think.stale_close,
+            TagAction::Suppress => call_tags,
+        };
+        if !counts {
             continue;
         }
         if pair.action == TagAction::Thinking
@@ -227,6 +270,7 @@ enum FilterState {
     Normal,
     /// Inside a matched open/close tag pair.
     InBlock {
+        open_tag: &'static str,
         close_tag: &'static str,
         action: TagAction,
     },
@@ -243,6 +287,9 @@ pub struct StreamTagFilter {
     warned_suppressed: bool,
     /// Which thinking tags still count as reasoning.
     think: ThinkTags,
+    /// Whether tool-call tags hold calls. Once the reply has written about one,
+    /// they are all text.
+    call_tags: bool,
 }
 
 impl StreamTagFilter {
@@ -256,6 +303,7 @@ impl StreamTagFilter {
                 open: true,
                 stale_close: true,
             },
+            call_tags: true,
         }
     }
 
@@ -288,7 +336,14 @@ impl StreamTagFilter {
 
     /// Flush any remaining buffered content (call when stream ends).
     pub fn flush(&mut self) -> Vec<StreamChunk> {
-        if self.buffer.is_empty() {
+        let held_tag = matches!(
+            self.state,
+            FilterState::InBlock {
+                action: TagAction::Suppress,
+                ..
+            }
+        );
+        if self.buffer.is_empty() && !held_tag {
             return vec![];
         }
         let remaining = std::mem::take(&mut self.buffer);
@@ -300,15 +355,55 @@ impl StreamTagFilter {
                 vec![StreamChunk::ThinkingDelta(remaining)]
             }
             FilterState::InBlock {
+                open_tag,
                 action: TagAction::Suppress,
                 ..
             } => {
-                // Drop suppressed content
-                vec![]
+                // It never closed: what came after the tag may be the answer.
+                let remaining = SPECIAL_TOKENS
+                    .iter()
+                    .fold(remaining, |text, token| text.replace(token, ""));
+                vec![StreamChunk::TextDelta(format!("{open_tag}{remaining}"))]
             }
             FilterState::Normal => {
                 vec![StreamChunk::TextDelta(remaining)]
             }
+        }
+    }
+
+    /// The buffer's text but for its last `hold` bytes, a few more if a
+    /// character would be cut.
+    fn take_all_but(&mut self, hold: usize) -> String {
+        let at = floor_char_boundary(&self.buffer, self.buffer.len().saturating_sub(hold));
+        let rest = self.buffer.split_off(at);
+        std::mem::replace(&mut self.buffer, rest)
+    }
+
+    /// In a tool-call tag: leave it once the call has ended, dropped, or once it
+    /// turns out to be text. False while neither can be told.
+    fn end_call_block(
+        &mut self,
+        open_tag: &str,
+        close_tag: &str,
+        output: &mut Vec<StreamChunk>,
+    ) -> bool {
+        let closed = self.buffer.split_once(close_tag);
+        let content = closed.map_or(self.buffer.as_str(), |(content, _)| content);
+        match (is_call(content, close_tag, closed.is_some()), closed) {
+            (Some(false), _) => {
+                // Written about: the tag is text, and so is the rest.
+                self.call_tags = false;
+                self.state = FilterState::Normal;
+                self.emit_text(output, open_tag.to_string());
+                true
+            }
+            (Some(true), Some((_, rest))) => {
+                self.buffer = rest.to_string();
+                self.state = FilterState::Normal;
+                self.warn_suppressed();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -318,7 +413,18 @@ impl StreamTagFilter {
 
         loop {
             match self.state {
-                FilterState::InBlock { close_tag, action } => {
+                FilterState::InBlock {
+                    open_tag,
+                    close_tag,
+                    action: TagAction::Suppress,
+                } => {
+                    if !self.end_call_block(open_tag, close_tag, &mut output) {
+                        break;
+                    }
+                }
+                FilterState::InBlock {
+                    close_tag, action, ..
+                } => {
                     if let Some(end_pos) = self.buffer.find(close_tag) {
                         // Found the close tag — extract content and transition
                         #[expect(
@@ -343,42 +449,22 @@ impl StreamTagFilter {
                             TagAction::Thinking if !content.is_empty() => {
                                 output.push(StreamChunk::ThinkingDelta(content));
                             }
-                            TagAction::Suppress => {
-                                self.warn_suppressed();
-                            }
                             _ => {}
                         }
                         continue;
                     } else {
                         // Still accumulating — emit safe content, hold back
                         // enough bytes in case the close tag spans chunks.
-                        let hold = close_tag.len();
-                        let safe_len = floor_char_boundary(
-                            &self.buffer,
-                            self.buffer.len().saturating_sub(hold),
-                        );
-                        if safe_len > 0 {
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                            )]
-                            let safe = self.buffer[..safe_len].to_string();
-                            #[expect(
-                                clippy::string_slice,
-                                reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                            )]
-                            let rest = self.buffer[safe_len..].to_string();
-                            self.buffer = rest;
-                            if action == TagAction::Thinking {
-                                output.push(StreamChunk::ThinkingDelta(safe));
-                            }
-                            // Suppress action: drop the content silently
+                        let safe = self.take_all_but(close_tag.len());
+                        if !safe.is_empty() {
+                            output.push(StreamChunk::ThinkingDelta(safe));
                         }
                         break;
                     }
                 }
                 FilterState::Normal => {
-                    let (found, literal_open_first) = find_earliest_match(&self.buffer, self.think);
+                    let (found, literal_open_first) =
+                        find_earliest_match(&self.buffer, self.think, self.call_tags);
                     if literal_open_first {
                         self.think.stale_close = false;
                     }
@@ -397,6 +483,7 @@ impl StreamTagFilter {
                             let rest = self.buffer[pos + pair.open.len()..].to_string();
                             self.buffer = rest;
                             self.state = FilterState::InBlock {
+                                open_tag: pair.open,
                                 close_tag: pair.close,
                                 action: pair.action,
                             };
@@ -444,24 +531,8 @@ impl StreamTagFilter {
                         EarliestMatch::None => {
                             // Nothing found — emit safe content, hold back for
                             // potential tag spanning the chunk boundary.
-                            let safe_len = floor_char_boundary(
-                                &self.buffer,
-                                self.buffer.len().saturating_sub(MAX_TAG_LEN),
-                            );
-                            if safe_len > 0 {
-                                #[expect(
-                                    clippy::string_slice,
-                                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                                )]
-                                let safe = self.buffer[..safe_len].to_string();
-                                #[expect(
-                                    clippy::string_slice,
-                                    reason = "safe_len comes from floor_char_boundary, which returns a char boundary"
-                                )]
-                                let rest = self.buffer[safe_len..].to_string();
-                                self.buffer = rest;
-                                self.emit_text(&mut output, safe);
-                            }
+                            let safe = self.take_all_but(MAX_TAG_LEN);
+                            self.emit_text(&mut output, safe);
                             break;
                         }
                     }
@@ -734,6 +805,49 @@ mod tests {
         ]);
         assert_eq!(collect_text(&all), "Let me check. Here are the files.");
         assert!(collect_thinking(&all).is_empty());
+    }
+
+    /// A reply that writes about the tags keeps all of its text, however it is
+    /// cut into deltas. Everything after the tag was lost.
+    #[test]
+    fn a_reply_about_tool_call_tags_is_kept_whole() {
+        for reply in [
+            "Qwen wraps each call in a `<tool_call>` tag. The body is JSON.\n\nMore.",
+            "The <tool_call> tag opens a call and </tool_call> closes it.",
+            "Use <function_call> and <tool_use>, or <tool_call> alone",
+            "It ends in <tool_call>",
+        ] {
+            assert_eq!(collect_text(&run_filter(&[reply])), reply);
+            let letters: Vec<String> = reply.chars().map(String::from).collect();
+            let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+            assert_eq!(collect_text(&run_filter(&letters)), reply);
+        }
+    }
+
+    /// The calls of models that were given no native way to make one are
+    /// dropped, wherever the stream is cut.
+    #[test]
+    fn every_shape_of_a_call_is_dropped() {
+        for call in [
+            "{\"name\": \"List\", \"arguments\": {}}",
+            "\n```json\n{\"name\": \"List\"}\n```\n",
+            "\n<function=List>\n</function>\n",
+            "get_weather\n<arg_key>city</arg_key>\n<arg_value>New York</arg_value>",
+            "get_weather(city=\"New York\")",
+            "\nget_time\n",
+            "get_time ",
+            "",
+        ] {
+            let reply = format!("Before.<tool_call>{call}</tool_call>After.");
+            for (at, _) in reply.char_indices() {
+                let (start, end) = reply.split_at(at);
+                let shown = collect_text(&run_filter(&[start, end]));
+                assert_eq!(shown, "Before.After.", "{call:?}, cut at {at}");
+            }
+            let letters: Vec<String> = reply.chars().map(String::from).collect();
+            let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+            assert_eq!(collect_text(&run_filter(&letters)), "Before.After.");
+        }
     }
 
     #[test]

@@ -364,6 +364,16 @@ pub fn build_local_http_client(base_url: &str) -> reqwest::Client {
 /// for it.
 const CONNECT_TIMEOUT_SECS: u64 = 30;
 
+/// The hosts that are reached without the proxy: this machine, and those that
+/// `NO_PROXY` names.
+fn unproxied() -> String {
+    let named = ["NO_PROXY", "no_proxy"]
+        .into_iter()
+        .find_map(koda_config::runtime_env::get)
+        .unwrap_or_default();
+    format!("localhost,127.0.0.1,::1,{named}")
+}
+
 fn client_builder(
     base_url: Option<&str>,
     redirect_policy: reqwest::redirect::Policy,
@@ -398,8 +408,7 @@ fn client_builder(
     {
         match reqwest::Proxy::all(url) {
             Ok(mut proxy) => {
-                // Bypass proxy for local addresses
-                proxy = proxy.no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
+                proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&unproxied()));
 
                 // If URL doesn't contain creds, check env vars
                 if !url.contains('@') {

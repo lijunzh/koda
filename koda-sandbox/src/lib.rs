@@ -283,31 +283,12 @@ pub struct BwrapRuntime;
 #[cfg(target_os = "linux")]
 impl SandboxRuntime for BwrapRuntime {
     fn transform(&self, req: SandboxTransformRequest<'_>) -> Result<SandboxExecRequest> {
-        // Phase 3c.1.d: try kernel-enforced egress via the stage 2
-        // helper. Falls back to env-var-only if any prerequisite is
-        // missing (no proxy, bridge spawn failed, stage 2 binary
-        // unlocatable). The fallback path is the same enforcement
-        // tier as Phase 3b — well-behaved clients (curl, gh, npm,
-        // pip, cargo, go, node, python) honor HTTPS_PROXY and route
-        // through the proxy; ill-behaved binaries can still reach
-        // the network. Every fallback emits the once-per-process
-        // warning so the gap stays visible.
-        let command = match try_build_kernel_enforced(&req) {
-            Ok(Some(cmd)) => cmd,
-            Ok(None) => {
-                if req.proxy_port.is_some() && !req.policy.net.offline {
-                    warn_proxy_unenforced_on_linux_once();
-                }
-                bwrap::build_command(req.command, req.project_root, req.policy)?
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "koda-sandbox: kernel-enforced egress setup failed ({e:#}); \
-                     falling back to env-var enforcement."
-                );
-                warn_proxy_unenforced_on_linux_once();
-                bwrap::build_command(req.command, req.project_root, req.policy)?
-            }
+        // With a proxy, the command's only way out is the bridge to it. A
+        // command that can't have one doesn't run: without it, it would reach
+        // any host, and nobody would be asked.
+        let command = match try_build_kernel_enforced(&req)? {
+            Some(command) => command,
+            None => bwrap::build_command(req.command, req.project_root, req.policy)?,
         };
         Ok(SandboxExecRequest { command })
     }
@@ -347,7 +328,7 @@ static HELPER_EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock
 /// starts stage 2 from this executable rather than from a separate
 /// `koda-sandbox-stage2` binary, which an install may not have: the
 /// release archives and `cargo install koda-cli` carry only `koda`.
-/// Without stage 2 a sandboxed command falls back to proxy variables only.
+/// Without stage 2 a sandboxed command that needs the proxy doesn't run.
 ///
 /// A first argument of [`worker::FS_WORKER_ARG1`] runs the filesystem
 /// worker the file tools write through inside the sandbox, and never
@@ -402,10 +383,9 @@ pub(crate) fn cargo_profile_dir(exe: &std::path::Path) -> Option<std::path::Path
 ///
 /// Returns:
 /// - `Ok(Some(cmd))` — prerequisites met, kernel-enforced path active.
-/// - `Ok(None)` — prerequisites missing (no proxy port, or no UDS
-///   bridge spawned). Caller falls back to env-var-only enforcement.
-/// - `Err(_)` — prerequisites partially met but stage 2 binary
-///   couldn't be located. Caller logs and falls back.
+/// - `Ok(None)` — no proxy, or the command is offline anyway.
+/// - `Err(_)` — the bridge's socket is gone, or the stage 2 binary
+///   couldn't be located. The command doesn't run.
 ///
 /// The UDS path is derived deterministically from the proxy port +
 /// our own PID via [`crate::bwrap_proxy::proxy_uds_path`] (same
@@ -420,11 +400,13 @@ fn try_build_kernel_enforced(
         return Ok(None);
     };
     let uds = bwrap_proxy::proxy_uds_path(std::process::id(), port);
-    if !uds.exists() {
-        // Bridge didn't spawn this thread (BuiltInProxy::spawn would
-        // have warned). Fall back silently — no second warning.
-        return Ok(None);
-    }
+    anyhow::ensure!(
+        uds.exists(),
+        "the way to Koda's network proxy, {}, is missing: it couldn't be made (Koda's log \
+         says why), or something removed it from the temp folder. Then closing this thread and \
+         opening it again makes it anew.",
+        uds.display()
+    );
     let stage2 = bwrap::stage2_command().context("locate koda-sandbox-stage2")?;
     let cmd = bwrap::build_command_with_proxy(
         req.command,
@@ -436,32 +418,6 @@ fn try_build_kernel_enforced(
         req.loopback,
     )?;
     Ok(Some(cmd))
-}
-
-/// One-time warning when koda-core asks the bwrap backend to enforce a
-/// proxy port but bwrap can't kernel-enforce it for this thread
-/// (e.g. UDS bridge spawn failed). The env-var bouquet still routes
-/// well-behaved clients through the proxy; only ill-behaved binaries
-/// that ignore `HTTPS_PROXY` escape the filter.
-///
-/// Lives at module scope (not inside `BwrapRuntime`) because the
-/// `OnceLock` must outlive any single runtime instance — each
-/// `KodaThread` builds a fresh `BwrapRuntime`, but the gap is the
-/// same on every invocation, so once-per-process is the right cadence.
-#[cfg(target_os = "linux")]
-fn warn_proxy_unenforced_on_linux_once() {
-    use std::sync::OnceLock;
-    static WARNED: OnceLock<()> = OnceLock::new();
-    WARNED.get_or_init(|| {
-        tracing::warn!(
-            "koda-sandbox: built-in proxy is active but the kernel-enforced \
-             egress path didn't activate for this thread (UDS bridge or \
-             stage 2 helper unavailable). Well-behaved HTTP clients (curl, \
-             gh, npm, pip, cargo, go, node, python) honor HTTPS_PROXY and \
-             route through the filter; ill-behaved binaries can still reach \
-             the network directly."
-        );
-    });
 }
 
 /// Fallback runtime for platforms without a kernel sandbox backend.
@@ -599,6 +555,28 @@ mod tests {
         // sh -c "echo hi" — verify by inspecting the program.
         let program = result.command.as_std().get_program();
         assert_eq!(program, "sh");
+    }
+
+    /// It would have the network open, with nobody asked about a host.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_does_not_run_without_the_way_to_its_proxy() {
+        let policy = SandboxPolicy::strict_default();
+        let transform = |port, policy: &SandboxPolicy| {
+            BwrapRuntime.transform(SandboxTransformRequest {
+                command: "true",
+                project_root: Path::new("/tmp"),
+                policy,
+                proxy_port: Some(port),
+                loopback: &Loopback::default(),
+            })
+        };
+        // A port nothing was started for.
+        let refused = transform(2, &policy).err().unwrap().to_string();
+        assert!(refused.contains("network proxy"), "{refused}");
+        let mut offline = policy;
+        offline.net.offline = true;
+        assert!(transform(2, &offline).is_ok(), "it needs no proxy");
     }
 
     #[test]

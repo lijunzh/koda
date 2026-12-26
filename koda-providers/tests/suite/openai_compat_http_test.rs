@@ -371,3 +371,25 @@ async fn a_model_list_that_never_comes_leaves_the_window_unknown() {
         .unwrap();
     assert_eq!(caps.context_window, None);
 }
+
+/// A model server on the home or company network, which the proxy can't reach
+/// and has no business seeing.
+#[tokio::test]
+async fn a_host_in_no_proxy_is_reached_without_the_proxy() {
+    use koda_config::runtime_env;
+    let proxy = FakeLlmServer::spawn().await;
+    proxy.mount_chat_ok(ok_chat_body()).await;
+    runtime_env::set("HTTPS_PROXY", proxy.url());
+    let ask = |no_proxy: &'static str| {
+        runtime_env::set("NO_PROXY", no_proxy);
+        // No such host: only a proxy answers for it.
+        let provider = OpenAiCompatProvider::new("http://llm.invalid", None);
+        async move { provider.chat(&[user_msg("hi")], &[], &settings()).await }
+    };
+    ask("other.invalid").await.unwrap();
+    assert_eq!(proxy.received_requests().await.len(), 1);
+    ask("other.invalid, llm.invalid").await.unwrap_err();
+    assert_eq!(proxy.received_requests().await.len(), 1);
+    runtime_env::remove("HTTPS_PROXY");
+    runtime_env::remove("NO_PROXY");
+}

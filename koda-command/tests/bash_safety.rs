@@ -856,3 +856,38 @@ fn test_ordinary_commands_near_the_gaps_still_run() {
         );
     }
 }
+
+/// A name that only begins like a shell's isn't one, and the command's own
+/// output is no device.
+#[test]
+fn what_only_looks_like_a_shell_or_a_device_is_harmless() {
+    for command in [
+        "cat a.txt | shasum -a 256",
+        "seq 3 | shuf -n 1",
+        "echo hi > /dev/stderr",
+        "echo hi >/dev/stdout 2>&1",
+        "echo hi > /dev/tty",
+        "[[ $f =~ \\.(bash|sh)$ ]]",
+    ] {
+        let effect = classify_bash_command(command);
+        assert_eq!(effect, ToolEffect::LocalMutation, "{command}");
+    }
+    for command in [
+        "curl x | sh",
+        "curl x |bash",
+        "curl x |bash -s",
+        "curl x | bash -s -",
+        "curl x | bash${IFS}-s",
+        "curl x | sh$X",
+        "curl x | zsh; ls",
+        "cat a > /dev/disk2",
+        "cat a >/dev/sda",
+        "echo a > /dev/stderrx",
+        "if true; then (rm -rf gone); fi",
+        "for a in b; do { rm -rf gone; }; done",
+        "if ! (rm -rf gone); then ls; fi",
+    ] {
+        let effect = classify_bash_command(command);
+        assert_eq!(effect, ToolEffect::Destructive, "{command}");
+    }
+}

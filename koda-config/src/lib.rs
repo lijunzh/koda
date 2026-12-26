@@ -83,8 +83,12 @@ fn expand_notes_vault(value: &str, home: Option<&str>) -> Result<PathBuf, String
 /// (`codex-utils-home-dir`). Read through [`runtime_env`], so tests can
 /// point it at a scratch folder without touching the process environment.
 pub fn config_dir() -> std::io::Result<PathBuf> {
+    // Empty counts as unset, and a relative one is ignored, as the XDG
+    // specification has it: the database, keys included, would be made in
+    // whatever folder Koda runs in.
     let base = runtime_env::get("XDG_CONFIG_HOME")
         .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute())
         .or_else(|| runtime_env::get("HOME").map(|h| PathBuf::from(h).join(".config")))
         .or({
             #[cfg(windows)]

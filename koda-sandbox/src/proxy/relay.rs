@@ -20,8 +20,9 @@
 //! `copy_bidirectional` that adds two cancellation signals:
 //!
 //! * **Idle timeout** — if neither direction has produced bytes within
-//!   `idle`, return `io::ErrorKind::TimedOut`. Per-direction; counted
-//!   from the last successful `read()` on that direction.
+//!   `idle`, return `io::ErrorKind::TimedOut`. Counted from the last
+//!   successful `read()` on either: a client that downloads sends nothing
+//!   after its request, and its tunnel isn't idle.
 //! * **Total cap** — even if both directions are actively pushing
 //!   bytes, the tunnel cannot live longer than `total`. Bounds the
 //!   blast radius of a runaway stream.
@@ -41,23 +42,23 @@
 //! straightforward way out.
 
 use std::io;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
-/// Default per-direction idle timeout. Five minutes is a deliberate
+/// Default idle timeout. Five minutes is a deliberate
 /// compromise: long-poll endpoints (Slack RTM, Server-Sent Events
 /// heartbeats) typically ping every 30-60s, so 5 minutes leaves ample
 /// margin while still reaping wedged tunnels well before the kernel
 /// keepalive (default 7200s) would notice.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Default total-tunnel cap. One hour is enough for very large
-/// downloads (a 50 GB tarball at 100 Mbps is ~70 minutes — we'd cut
-/// that off, which is fine; nobody should be pulling 50 GB through a
-/// dev sandbox proxy without thinking twice).
-pub const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(3600);
+/// Default total-tunnel cap. A tunnel cut off looks like the end of the data
+/// to a program that doesn't check its length, so the cap is past any download
+/// that still moves: the idle timeout ends the others.
+pub const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 
 /// Buffer size per copy direction. 8 KiB matches `tokio::io::copy`'s
 /// internal default and lines up with most NIC MTU * a small handful
@@ -65,8 +66,7 @@ pub const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(3600);
 /// smaller ones hurt syscall counts.
 const BUF_SIZE: usize = 8 * 1024;
 
-/// Bidirectional TCP relay with per-direction idle + overall total
-/// timeouts.
+/// Bidirectional TCP relay with an idle and an overall total timeout.
 ///
 /// Returns `Ok((a_to_b_bytes, b_to_a_bytes))` on clean shutdown,
 /// `Err(io::ErrorKind::TimedOut)` on either timeout firing, or any
@@ -92,10 +92,11 @@ where
     // times out, b→a is dropped (its task is cancelled at the next
     // await point), which closes the reader half — exactly what we
     // want. No double-close, no half-open zombie.
+    let heard = LastHeard(Mutex::new(Instant::now()));
     let work = async {
         tokio::try_join!(
-            copy_one_direction(&mut ar, &mut bw, idle),
-            copy_one_direction(&mut br, &mut aw, idle),
+            copy_one_direction(&mut ar, &mut bw, idle, &heard),
+            copy_one_direction(&mut br, &mut aw, idle, &heard),
         )
     };
 
@@ -109,14 +110,32 @@ where
     }
 }
 
+/// When either direction last had bytes.
+struct LastHeard(Mutex<Instant>);
+
+impl LastHeard {
+    fn now(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    fn at(&self) -> Instant {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// Copy bytes from `r` to `w`, returning [`io::ErrorKind::TimedOut`]
-/// if no bytes arrive within `idle` between successful reads.
+/// if no bytes arrive within `idle` in either direction.
 ///
 /// Counts only **successful** reads as resets — a 0-byte EOF returns
 /// `Ok(total)` so the caller's `try_join!` doesn't treat a clean
 /// half-close as a failure. Mirrors the semantics of
 /// [`tokio::io::copy`].
-async fn copy_one_direction<R, W>(r: &mut R, w: &mut W, idle: Duration) -> io::Result<u64>
+async fn copy_one_direction<R, W>(
+    r: &mut R,
+    w: &mut W,
+    idle: Duration,
+    heard: &LastHeard,
+) -> io::Result<u64>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -125,10 +144,15 @@ where
     let mut total = 0u64;
 
     loop {
-        let n = match timeout(idle, r.read(&mut buf)).await {
+        let n = match timeout_at(heard.at() + idle, r.read(&mut buf)).await {
             Ok(Ok(0)) => break,
-            Ok(Ok(n)) => n,
+            Ok(Ok(n)) => {
+                heard.now();
+                n
+            }
             Ok(Err(e)) => return Err(e),
+            // The other direction had bytes meanwhile.
+            Err(_) if heard.at() + idle > Instant::now() => continue,
             Err(_) => {
                 // Best-effort flush before reporting the timeout so the
                 // peer that *was* talking sees its last frame land.
@@ -155,6 +179,29 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+
+    /// A download: the client is silent for longer than `idle` while the server
+    /// goes on sending. It was cut off, and looked complete.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_only_reads_gets_all_of_it() {
+        let (client, near) = tokio::io::duplex(64);
+        let (far, mut server) = tokio::io::duplex(64);
+        let idle = Duration::from_secs(2);
+        let relay = tokio::spawn(relay_with_timeouts(near, far, idle, idle * 100));
+        let sending = tokio::spawn(async move {
+            for _ in 0..20 {
+                server.write_all(b"x").await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        });
+        let (mut reading, writing) = tokio::io::split(client);
+        let mut all = Vec::new();
+        reading.read_to_end(&mut all).await.unwrap();
+        assert_eq!(all.len(), 20);
+        sending.await.unwrap();
+        drop((reading, writing));
+        let _ = relay.await.unwrap();
+    }
 
     /// Helper: bind a 127.0.0.1:0 listener, return its addr + a future
     /// that yields the accepted server-side socket.

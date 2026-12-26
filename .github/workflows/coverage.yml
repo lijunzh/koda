@@ -109,8 +109,11 @@ jobs:
           # Write and Edit write through `koda-fs-worker` inside the sandbox.
           # `--lib -p koda-core` doesn't build it, and llvm-cov cleans its own
           # target folder, so build it uninstrumented in `target/` and name it.
-          cargo build -p koda-sandbox --bin koda-fs-worker
+          # Linux's sandboxed commands go to their proxy through
+          # `koda-sandbox-stage2`, and don't run without it.
+          cargo build -p koda-sandbox --bins
           export KODA_FS_WORKER_BIN="$PWD/target/debug/koda-fs-worker"
+          export KODA_SANDBOX_STAGE2_BIN="$PWD/target/debug/koda-sandbox-stage2"
           # --test-threads=1: compact::test_circuit_breaker mutates global
           # atomic state; concurrent sibling tests can re-trip the circuit
           # between reset_compact_failures() and the assertion.

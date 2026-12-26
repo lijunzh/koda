@@ -163,7 +163,10 @@ and `mcp__*`, in `disallowed_tools` only, every server's.
 **Model overrides (optional — omit to inherit main agent settings):**
 
 - `model` — e.g. `"gemini-2.5-flash"` for cheap workers
-- `provider`, `base_url` — for non-default providers
+- `provider`, `base_url` — for non-default providers. Only in the personal
+  folder, `~/.config/koda/agents/`: in a project's file Koda ignores them and
+  the file's `model`, and the agent runs on the thread's own provider. So an
+  agent meant for a local model goes in the personal folder.
 - `max_tokens`, `temperature`, `thinking_budget`, `reasoning_effort`
 - `max_context_tokens`, `max_iterations`
 

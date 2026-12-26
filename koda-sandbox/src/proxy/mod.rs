@@ -12,6 +12,9 @@
 //! without it, as Claude Code's `upstreamproxy` does: a broken proxy must
 //! never break an otherwise working thread.
 
+/// The pause before accepting again when it failed.
+pub(crate) const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
 pub mod builtin;
 pub mod builtin_socks5;
 pub mod env;

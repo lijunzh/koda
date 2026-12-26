@@ -583,6 +583,32 @@ fn warn_if_unavailable_once(runtime: &dyn SandboxRuntime) {
 
 // ── Tests ───────────────────────────────────────────────────────────────────────
 
+/// `port` for a test's command that has a proxy's port and no proxy. On Linux a
+/// command doesn't run without the socket that leads to its proxy, so this
+/// leaves a file in its place.
+#[cfg(test)]
+pub(crate) fn stand_in_proxy(port: u16) -> Option<u16> {
+    #[cfg(target_os = "linux")]
+    {
+        let socket = koda_sandbox::bwrap_proxy::proxy_uds_path(std::process::id(), port);
+        std::fs::write(socket, "").unwrap();
+    }
+    Some(port)
+}
+
+/// What a command printed of its proxy, the port as `port`: on Linux it is that
+/// of the command's own bridge to the proxy, a new one each time.
+#[cfg(test)]
+pub(crate) fn with_proxy_port(printed: &[u8], port: u16) -> String {
+    let printed = String::from_utf8_lossy(printed);
+    if cfg!(not(target_os = "linux")) {
+        return printed.into_owned();
+    }
+    let address = regex::Regex::new(r"127\.0\.0\.1:\d+").unwrap();
+    let wanted = format!("127.0.0.1:{port}");
+    address.replace_all(&printed, wanted).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -759,14 +785,14 @@ print(\"connected\")'";
             dir.path(),
             &crate::trust::TrustMode::Auto,
             &koda_sandbox::SandboxPolicy::strict_default(),
-            Some(31415),
+            stand_in_proxy(31415),
             None,
         )
         .unwrap()
         .output()
         .await
         .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stdout = with_proxy_port(&out.stdout, 31415);
         assert!(
             stdout.contains("http://127.0.0.1:31415"),
             "HTTPS_PROXY must be set, got stdout={stdout:?}"
@@ -859,16 +885,24 @@ print(\"connected\")'";
             dir.path(),
             &crate::trust::TrustMode::Auto,
             &koda_sandbox::SandboxPolicy::strict_default(),
-            Some(8080),
+            stand_in_proxy(8080),
             Some(1080),
         )
         .unwrap()
         .output()
         .await
         .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stdout = with_proxy_port(&out.stdout, 8080);
+        // Linux has one bridge for both.
+        let socks = if cfg!(target_os = "linux") {
+            8080
+        } else {
+            1080
+        };
         assert!(
-            stdout.contains("http://127.0.0.1:8080|socks5h://127.0.0.1:1080"),
+            stdout.contains(&format!(
+                "http://127.0.0.1:8080|socks5h://127.0.0.1:{socks}"
+            )),
             "both vars must be set with their distinct schemes, got stdout={stdout:?}"
         );
     }
@@ -892,14 +926,14 @@ print(\"connected\")'";
             dir.path(),
             &crate::trust::TrustMode::Auto,
             &koda_sandbox::SandboxPolicy::strict_default(),
-            Some(8080),
+            stand_in_proxy(8080),
             None,
         )
         .unwrap()
         .output()
         .await
         .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stdout = with_proxy_port(&out.stdout, 8080);
         for v in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
             assert!(
                 stdout.contains(&format!("{v}=http://127.0.0.1:8080")),
@@ -2129,13 +2163,21 @@ print(\"connected\")'";
         let port = proxy.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
         let script = format!(
-            "echo \"proxy=$HTTPS_PROXY\"; python3 -c 'import socket\n\
-socket.create_connection((\"127.0.0.1\", {port}), timeout=5)\n\
+            "echo \"proxy=$HTTPS_PROXY\"; python3 -c 'import os, socket\n\
+port = os.environ.get(\"HTTPS_PROXY\", \":{port}\").rsplit(\":\", 1)[1]\n\
+socket.create_connection((\"127.0.0.1\", int(port)), timeout=5)\n\
 print(\"connected\")'"
         );
         let run = |mode: crate::trust::TrustMode| {
             let policy = policy_for_agent(mode, dir.path());
-            let cmd = build(&script, dir.path(), &mode, &policy, Some(port), None);
+            let cmd = build(
+                &script,
+                dir.path(),
+                &mode,
+                &policy,
+                stand_in_proxy(port),
+                None,
+            );
             async move { cmd.unwrap().output().await.unwrap() }
         };
         let plan = run(crate::trust::TrustMode::Plan).await;
@@ -2157,8 +2199,7 @@ print(\"connected\")'"
     }
 
     /// The sandboxes a command may get: Plan's offline one, Auto's behind the
-    /// proxy, and Auto's when the proxy didn't start. Nothing listens on the
-    /// port, which on Linux makes the second the same as the third.
+    /// proxy, and Auto's when the proxy didn't start.
     #[cfg(unix)]
     const EVERY_SANDBOX: [(crate::trust::TrustMode, Option<u16>); 3] = [
         (crate::trust::TrustMode::Plan, None),
@@ -2178,6 +2219,7 @@ print(\"connected\")'"
         }
         let dir = tempfile::tempdir().unwrap();
         for (mode, proxy) in EVERY_SANDBOX {
+            let proxy = proxy.and_then(stand_in_proxy);
             let mut outside = Command::new("sleep")
                 .arg("600")
                 .kill_on_drop(true)
@@ -2212,6 +2254,7 @@ print(\"connected\")'"
         }
         let dir = tempfile::tempdir().unwrap();
         for (mode, proxy) in EVERY_SANDBOX {
+            let proxy = proxy.and_then(stand_in_proxy);
             let policy = policy_for_agent(mode, dir.path());
             // `wait` gives 128 + 15 for a process that SIGTERM ended. A refused
             // `kill` skips it, and leaves the `sleep` for a minute at most.

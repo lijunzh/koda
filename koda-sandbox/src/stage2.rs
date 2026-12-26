@@ -320,8 +320,14 @@ pub(crate) fn bridge_two_streams(tcp: TcpStream, uds: UnixStream) -> std::io::Re
     let uds_r = uds.try_clone()?;
     let mut uds_w = uds;
 
-    let h = std::thread::spawn(move || copy_until_eof(tcp_r, &mut uds_w));
+    // Each end is passed on, or a client that reads to the end of a reply waits
+    // for good; the other direction goes on.
+    let h = std::thread::spawn(move || {
+        let _ = copy_until_eof(tcp_r, &mut uds_w);
+        let _ = uds_w.shutdown(std::net::Shutdown::Write);
+    });
     let _ = copy_until_eof(uds_r, &mut tcp_w);
+    let _ = tcp_w.shutdown(std::net::Shutdown::Write);
     let _ = h.join();
     Ok(())
 }
