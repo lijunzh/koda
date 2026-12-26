@@ -3,7 +3,7 @@
 //! (`codex-rs/ext/goal/src/spec.rs`, whose descriptions these keep, with
 //! Koda's tool names).
 //!
-//! They read and write the session's goal ([`koda_state::db::goals`]); the
+//! They read and write the thread's goal ([`koda_state::db::goals`]); the
 //! host runs the turns that keep an active goal going. A change is sent to
 //! clients as [`EngineEvent::GoalUpdated`]. Like `TodoWrite`, they change
 //! only Koda's own state, so they run without approval in every mode.
@@ -59,10 +59,10 @@ impl Tool for GetGoalTool {
     }
 
     async fn execute(&self, ctx: &ToolExecCtx<'_>, _args: &Value) -> ToolResult {
-        let Some((db, session_id)) = ctx.session else {
-            return failed(NO_SESSION);
+        let Some((db, thread_id)) = ctx.thread else {
+            return failed(NO_THREAD);
         };
-        match db.get_goal(session_id).await {
+        match db.get_goal(thread_id).await {
             Ok(goal) => answer(goal.as_ref(), false),
             Err(e) => failed(format!("failed to read goal: {e:#}")),
         }
@@ -109,8 +109,8 @@ impl Tool for CreateGoalTool {
     }
 
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
-        let Some((db, session_id)) = ctx.session else {
-            return failed(NO_SESSION);
+        let Some((db, thread_id)) = ctx.thread else {
+            return failed(NO_THREAD);
         };
         let objective = args["objective"].as_str().unwrap_or_default().trim();
         if let Err(why) = goals::validate_objective(objective) {
@@ -127,7 +127,7 @@ impl Tool for CreateGoalTool {
             Ok(budget) => budget,
             Err(why) => return failed(why),
         };
-        match db.create_goal(session_id, objective, token_budget).await {
+        match db.create_goal(thread_id, objective, token_budget).await {
             Ok(Some(goal)) => {
                 updated(ctx, &goal);
                 answer(Some(&goal), false)
@@ -201,8 +201,8 @@ impl Tool for UpdateGoalTool {
     }
 
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
-        let Some((db, session_id)) = ctx.session else {
-            return failed(NO_SESSION);
+        let Some((db, thread_id)) = ctx.thread else {
+            return failed(NO_THREAD);
         };
         let status = match args["status"].as_str() {
             Some("complete") => GoalStatus::Complete,
@@ -220,7 +220,7 @@ impl Tool for UpdateGoalTool {
             status: Some(status),
             ..Default::default()
         };
-        match db.update_goal(session_id, update).await {
+        match db.update_goal(thread_id, update).await {
             Ok(Some(goal)) => {
                 updated(ctx, &goal);
                 answer(Some(&goal), status == GoalStatus::Complete)
@@ -231,7 +231,7 @@ impl Tool for UpdateGoalTool {
     }
 }
 
-const NO_SESSION: &str = "Goal tools require a persistent thread.";
+const NO_THREAD: &str = "Goal tools require a persistent thread.";
 
 /// Tell clients the goal changed.
 fn updated(ctx: &ToolExecCtx<'_>, goal: &Goal) {
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn the_answer_reports_usage_only_for_a_goal_just_completed() {
         let mut goal = Goal {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             goal_id: "g".into(),
             objective: "o".into(),
             status: GoalStatus::Complete,

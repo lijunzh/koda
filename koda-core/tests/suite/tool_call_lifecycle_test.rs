@@ -7,7 +7,7 @@ use koda_core::engine::event::ToolOutcome;
 use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink};
 use koda_core::mcp::config::{McpServerConfig, McpTransport};
 use koda_core::providers::LlmProvider;
-use koda_core::session::KodaSession;
+use koda_core::thread::KodaThread;
 use koda_core::tools::{ToolCatalog, ToolRegistry};
 use koda_core::trust::TrustMode;
 use koda_test_utils::Env;
@@ -74,8 +74,8 @@ async fn run_in(
         semantic_memory: Default::default(),
         interactive: false,
     });
-    let mut session = KodaSession::new(
-        env.session_id.clone(),
+    let mut thread = KodaThread::new(
+        env.thread_id.clone(),
         agent,
         env.db.clone(),
         &env.config,
@@ -83,8 +83,8 @@ async fn run_in(
     )
     .await;
     let servers = fs.map(|fs| ("fs".to_string(), fs)).into_iter().collect();
-    session.start_mcp(servers, None).await.unwrap();
-    session.provider = Box::new(MockProvider::new(responses)) as Box<dyn LlmProvider>;
+    thread.start_mcp(servers, None).await.unwrap();
+    thread.provider = Box::new(MockProvider::new(responses)) as Box<dyn LlmProvider>;
     env.insert_user_message("go").await;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
     let user = User {
@@ -94,7 +94,7 @@ async fn run_in(
     };
     tokio::time::timeout(
         WAIT,
-        session.run_turn(&env.config, None, &user, &mut cmd_rx, None),
+        thread.run_turn(&env.config, None, &user, &mut cmd_rx, None),
     )
     .await
     .expect("the turn did not end")

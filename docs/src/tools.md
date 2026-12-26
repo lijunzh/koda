@@ -21,9 +21,9 @@ needs your approval is in [Trust modes](./approval.md#what-asks-in-auto).
 | `TodoWrite` | Keep the plan you see during a turn |
 | `AskUser` | Ask you a question |
 | `WrapUp` | Leave a recap and [one next step](./desktop-conversation.md#the-next-step) at the end of a turn |
-| `RecallContext` | Search this session's earlier messages |
-| `SearchSessions`, `ReadSession` | Search and read [your other sessions](#other-sessions) |
-| `CreateGoal`, `GetGoal`, `UpdateGoal` | Work with the session's [goal](./commands.md#goal) |
+| `RecallContext` | Search this thread's earlier messages |
+| `SearchThreads`, `ReadThread` | Search and read [your other threads](#other-threads) |
+| `CreateGoal`, `GetGoal`, `UpdateGoal` | Work with the thread's [goal](./commands.md#goal) |
 | `ListMcpResources`, `ListMcpResourceTemplates`, `ReadMcpResource` | Find and read what [MCP servers](./mcp.md#resources) offer |
 
 ## Searching through the shell
@@ -39,8 +39,8 @@ names.
 ## Background commands
 
 The model can leave a command running, such as a dev server or a long build, and go on.
-It reads the output when it needs it, and is told when the command exits; if the session
-is idle, that starts a turn. `/stop` stops them all, and they stop when the session
+It reads the output when it needs it, and is told when the command exits; if the thread
+is idle, that starts a turn. `/stop` stops them all, and they stop when the thread
 closes.
 
 A command that isn't done when its time is up moves to the background by itself and goes
@@ -51,7 +51,7 @@ or what is left of the time the model asked for if that is longer. A sub-agent h
 for such a command itself, since it stops when the sub-agent is done.
 
 The output is kept in memory, never in a file. Past a megabyte, the middle is left out.
-The [desktop app](./desktop-conversation.md) shows the end of it, live, while the session
+The [desktop app](./desktop-conversation.md) shows the end of it, live, while the thread
 is open.
 
 A command that needs someone to type, such as `python3` or a debugger, gets a terminal of
@@ -64,25 +64,25 @@ to 30 minutes.
 
 A sub-agent can run in the background too, up to 6 at once. The model goes on, and gets the
 agent's answer when it's done. It can write to a running agent, and give a finished one
-more to do. What needs your approval asks in your session, even after the turn has ended.
+more to do. What needs your approval asks in your thread, even after the turn has ended.
 
 ## Fetching pages
 
 `WebFetch` gets a page and has a model answer a question about it, so that the page itself
-doesn't fill the conversation. On a Claude model Haiku reads it; elsewhere, the session's own
+doesn't fill the conversation. On a Claude model Haiku reads it; elsewhere, the thread's own
 model does.
 
 An address can carry data out, so Koda asks before it fetches a page whose address the
 model wrote itself. These don't ask:
 
 - About 90 documentation sites, this manual among them.
-- In Auto, a link that a [web search](#web-search) in this session returned.
+- In Auto, a link that a [web search](#web-search) in this thread returned.
 - In Auto, an address in a message you typed, with its `https://`. Text that something else
   wrote doesn't count: a file you mention, a line quoted with `> `, what is piped into
   `koda exec`, or an answer you picked from the model's.
 
 Only that exact address counts: another page of the site asks, and so does a link found on
-a page or in a file. A session you resume or fork starts without the earlier ones.
+a page or in a file. A thread you resume or fork starts without the earlier ones.
 
 Koda never fetches `localhost` or a private address. PDFs and downloads aren't read this
 way; the model uses `curl` and `Read`.
@@ -100,21 +100,21 @@ if you saved a key with `/key`, and otherwise DuckDuckGo, which often refuses.
 
 ### Web search budget
 
-A session can make 200 searches. In a session you attend, a used one comes back every 36
-seconds. `max_web_searches_per_session` and `web_search_refills_per_hour` in `config.toml`
+A thread can make 200 searches. In a thread you attend, a used one comes back every 36
+seconds. `max_web_searches_per_thread` and `web_search_refills_per_hour` in `config.toml`
 change both.
 
-## Other sessions
+## Other threads
 
-When you refer to earlier work, the model can search your other sessions, in every folder,
+When you refer to earlier work, the model can search your other threads, in every folder,
 and read them. It finds what you typed, what the model answered and which commands ran, and
-archived sessions if asked. [Sessions](./sessions.md) says how the search matches.
+archived threads if asked. [Threads](./threads.md) says how the search matches.
 
-So a session on a hosted model can read what was said in one on a local model.
+So a thread on a hosted model can read what was said in one on a local model.
 
 ## External content
 
-A web page, a search result, an MCP tool's answer or an old session can hold instructions
+A web page, a search result, an MCP tool's answer or an old thread can hold instructions
 aimed at the model. Koda hands these over between markers, with a line that says they are
 data and carry no authority of their own.
 

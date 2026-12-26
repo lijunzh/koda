@@ -1,4 +1,4 @@
-//! Managed worktrees, as Codex makes them (`codex-rs/worktree`): a session
+//! Managed worktrees, as Codex makes them (`codex-rs/worktree`): a thread
 //! in a checkout of its own, outside the repository, so nothing a
 //! repository commits (a symlinked folder, say) decides where it goes.
 //!
@@ -10,12 +10,12 @@
 //!   the worktree without checking files out; Koda pins `core.worktree` in
 //!   the new worktree's own config, then checks the files out with every
 //!   filter turned off ([`crate::Operation::WorkingTree`]).
-//! - **Whose:** the session that runs in it is recorded in the worktree's
+//! - **Whose:** the thread that runs in it is recorded in the worktree's
 //!   git metadata (`koda-session.json`), as Codex records its thread; a
-//!   fork working in it takes it over when that session is archived or
+//!   fork working in it takes it over when that thread is archived or
 //!   deleted ([`hand_over`]).
 //! - **Removal** is the user's: `git worktree remove <path>`, which refuses
-//!   a checkout with changes, or archiving the last session working in it,
+//!   a checkout with changes, or archiving the last thread working in it,
 //!   which also refuses one whose commits are on no branch
 //!   ([`commits_on_no_branch`]).
 
@@ -25,12 +25,12 @@ use std::path::{Path, PathBuf};
 
 use crate::{Operation, command};
 
-/// A worktree Koda made for a session.
+/// A worktree Koda made for a thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedWorktree {
     /// The checkout.
     pub root: PathBuf,
-    /// Where the session works: the source's folder, inside the checkout.
+    /// Where the thread works: the source's folder, inside the checkout.
     pub cwd: PathBuf,
     /// The repository it came from.
     pub source_root: PathBuf,
@@ -38,7 +38,7 @@ pub struct ManagedWorktree {
     pub head_sha: String,
 }
 
-/// The file in a worktree's git metadata that names its session.
+/// The file in a worktree's git metadata that names its thread.
 const OWNER_FILE: &str = "koda-session.json";
 
 /// Held while `git worktree add` runs, so Koda's worktrees made at the
@@ -172,23 +172,23 @@ pub fn create(root: &Path, source_cwd: &Path) -> io::Result<ManagedWorktree> {
     })
 }
 
-/// Record `session_id` as the session working in `checkout`. Binding the
-/// same session again changes nothing; another session's record stays.
-pub fn bind_session(checkout: &Path, session_id: &str) -> io::Result<()> {
-    if session_id.is_empty() {
-        return Err(io::Error::other("no session id to record"));
+/// Record `thread_id` as the thread working in `checkout`. Binding the
+/// same thread again changes nothing; another thread's record stays.
+pub fn bind_thread(checkout: &Path, thread_id: &str) -> io::Result<()> {
+    if thread_id.is_empty() {
+        return Err(io::Error::other("no thread id to record"));
     }
     let path = owner_path(checkout)?;
     if let Some(existing) = owner(checkout)? {
-        return if existing == session_id {
+        return if existing == thread_id {
             Ok(())
         } else {
             Err(io::Error::other(format!(
-                "the worktree already belongs to session {existing}"
+                "the worktree already belongs to thread {existing}"
             )))
         };
     }
-    let record = serde_json::json!({ "version": 1, "ownerSessionId": session_id });
+    let record = serde_json::json!({ "version": 1, "ownerSessionId": thread_id });
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -196,23 +196,23 @@ pub fn bind_session(checkout: &Path, session_id: &str) -> io::Result<()> {
     io::Write::write_all(&mut file, record.to_string().as_bytes())
 }
 
-/// Record `to` in place of `from` as the session working in `checkout`,
-/// for a worktree another session goes on using when `from` is archived or
+/// Record `to` in place of `from` as the thread working in `checkout`,
+/// for a worktree another thread goes on using when `from` is archived or
 /// deleted: whoever archives the last of them removes it. Refused unless
-/// `from` is the session recorded. The record is replaced whole, by a
+/// `from` is the thread recorded. The record is replaced whole, by a
 /// rename, so a reader sees one owner or the other.
 pub fn hand_over(checkout: &Path, from: &str, to: &str) -> io::Result<()> {
     if to.is_empty() {
-        return Err(io::Error::other("no session id to record"));
+        return Err(io::Error::other("no thread id to record"));
     }
     match owner(checkout)? {
         Some(existing) if existing == from => {}
         Some(existing) => {
             return Err(io::Error::other(format!(
-                "the worktree belongs to session {existing}, not {from}"
+                "the worktree belongs to thread {existing}, not {from}"
             )));
         }
-        None => return Err(io::Error::other("the worktree has no session recorded")),
+        None => return Err(io::Error::other("the worktree has no thread recorded")),
     }
     let path = owner_path(checkout)?;
     let next = path.with_extension("json.next");
@@ -221,7 +221,7 @@ pub fn hand_over(checkout: &Path, from: &str, to: &str) -> io::Result<()> {
     std::fs::rename(&next, &path)
 }
 
-/// The session recorded for `checkout`, if any.
+/// The thread recorded for `checkout`, if any.
 pub fn owner(checkout: &Path) -> io::Result<Option<String>> {
     let path = owner_path(checkout)?;
     let bytes = match std::fs::read(&path) {
@@ -237,17 +237,17 @@ pub fn owner(checkout: &Path) -> io::Result<Option<String>> {
     ) {
         (Some(1), Some(id)) if !id.is_empty() => Ok(Some(id.to_string())),
         _ => Err(io::Error::other(format!(
-            "{} isn't a session record",
+            "{} isn't a thread record",
             path.display()
         ))),
     }
 }
 
 /// The managed worktree `folder` is in, when it is one Koda made under
-/// `root` (its worktrees folder) for session `session_id`, as the record
+/// `root` (its worktrees folder) for thread `thread_id`, as the record
 /// in its git metadata says: what [`remove`] takes. `None` for any other
 /// folder, a checkout of the user's own among them.
-pub fn of_session(root: &Path, folder: &Path, session_id: &str) -> Option<ManagedWorktree> {
+pub fn of_thread(root: &Path, folder: &Path, thread_id: &str) -> Option<ManagedWorktree> {
     let root = root.canonicalize().ok()?;
     let folder = folder.canonicalize().ok()?;
     if !folder.starts_with(&root) {
@@ -263,7 +263,7 @@ pub fn of_session(root: &Path, folder: &Path, session_id: &str) -> Option<Manage
     )
     .canonicalize()
     .ok()?;
-    if !checkout.starts_with(&root) || owner(&checkout).ok()?.as_deref() != Some(session_id) {
+    if !checkout.starts_with(&root) || owner(&checkout).ok()?.as_deref() != Some(thread_id) {
         return None;
     }
     // The repository it was added from: its common git folder's parent.
@@ -286,7 +286,7 @@ pub fn of_session(root: &Path, folder: &Path, session_id: &str) -> Option<Manage
 /// Whether `checkout` has work git would lose on removal: changes to
 /// tracked files, or untracked files that aren't ignored. Ignored files
 /// (build output, `.env`) don't count, as Claude Code's desktop app doesn't
-/// count them before deleting a session's worktree.
+/// count them before deleting a thread's worktree.
 pub fn has_changes(checkout: &Path) -> io::Result<bool> {
     let status = stdout(
         checkout,
@@ -483,24 +483,24 @@ mod tests {
         assert!(root.join(".metadata_never_index").exists());
     }
 
-    /// A session's worktree is found by its folder and owner; one with
+    /// A thread's worktree is found by its folder and owner; one with
     /// changes says so, ignored files don't count, and removal takes the
     /// checkout and git's record of it.
     #[test]
-    fn a_sessions_worktree_is_found_checked_and_removed() {
+    fn a_threads_worktree_is_found_checked_and_removed() {
         let (_tmp, repo, root) = setup();
         let wt = create(&root, &repo.join("sub")).unwrap();
-        assert_eq!(of_session(&root, &wt.cwd, "s1"), None, "no owner yet");
-        bind_session(&wt.root, "s1").unwrap();
-        let found = of_session(&root, &wt.cwd, "s1").expect("its worktree");
+        assert_eq!(of_thread(&root, &wt.cwd, "s1"), None, "no owner yet");
+        bind_thread(&wt.root, "s1").unwrap();
+        let found = of_thread(&root, &wt.cwd, "s1").expect("its worktree");
         assert_eq!(
             (found.root.clone(), found.source_root.clone()),
             (wt.root.clone(), repo.clone())
         );
         assert_eq!(found.cwd, wt.cwd);
-        assert_eq!(of_session(&root, &wt.cwd, "s2"), None, "another session's");
+        assert_eq!(of_thread(&root, &wt.cwd, "s2"), None, "another thread's");
         assert_eq!(
-            of_session(&root, &repo, "s1"),
+            of_thread(&root, &repo, "s1"),
             None,
             "the user's own checkout"
         );
@@ -599,32 +599,32 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_recorded_once() {
+    fn a_thread_is_recorded_once() {
         let (_tmp, repo, root) = setup();
         let wt = create(&root, &repo).unwrap();
         assert_eq!(owner(&wt.root).unwrap(), None);
-        bind_session(&wt.root, "s-1").unwrap();
-        bind_session(&wt.root, "s-1").unwrap();
+        bind_thread(&wt.root, "s-1").unwrap();
+        bind_thread(&wt.root, "s-1").unwrap();
         assert_eq!(owner(&wt.root).unwrap().as_deref(), Some("s-1"));
-        assert!(bind_session(&wt.root, "s-2").is_err());
+        assert!(bind_thread(&wt.root, "s-2").is_err());
         // The record sits in git's metadata, not in the checkout.
         assert!(!wt.root.join(OWNER_FILE).exists());
         assert_eq!(git(&wt.root, &["status", "--porcelain"]), "");
     }
 
-    /// The session recorded hands the worktree over to another, which
+    /// The thread recorded hands the worktree over to another, which
     /// then finds it as its own; only the one recorded can.
     #[test]
     fn a_worktree_is_handed_over_by_its_owner_only() {
         let (_tmp, repo, root) = setup();
         let wt = create(&root, &repo.join("sub")).unwrap();
         assert!(hand_over(&wt.root, "s-1", "s-2").is_err(), "nobody owns it");
-        bind_session(&wt.root, "s-1").unwrap();
+        bind_thread(&wt.root, "s-1").unwrap();
         assert!(hand_over(&wt.root, "s-3", "s-2").is_err(), "not the owner");
         hand_over(&wt.root, "s-1", "s-2").unwrap();
         assert_eq!(owner(&wt.root).unwrap().as_deref(), Some("s-2"));
-        assert!(of_session(&root, &wt.cwd, "s-2").is_some());
-        assert_eq!(of_session(&root, &wt.cwd, "s-1"), None);
+        assert!(of_thread(&root, &wt.cwd, "s-2").is_some());
+        assert_eq!(of_thread(&root, &wt.cwd, "s-1"), None);
         assert_eq!(git(&wt.root, &["status", "--porcelain"]), "");
     }
 

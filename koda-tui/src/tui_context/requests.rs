@@ -1,6 +1,6 @@
 //! The host's requests to the person, one on screen at a time.
 //!
-//! Sub-agents ask in the main session, as in Claude Code and Codex, so several
+//! Sub-agents ask in the main thread, as in Claude Code and Codex, so several
 //! requests can be open at once: the main agent's, a blocking sub-agent's, a
 //! background agent's. The one on screen is answered first; the rest wait in
 //! [`TuiContext::queued_requests`]. A background agent may ask while no turn

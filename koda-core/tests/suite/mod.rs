@@ -6,7 +6,7 @@
 //! runs every test in its own process.
 
 mod agent_memory_cache_test;
-mod agent_session_approval_test;
+mod agent_thread_approval_test;
 mod agent_tool_lists_test;
 mod auto_review_test;
 mod bash_env_test;
@@ -43,11 +43,11 @@ mod notes_vault_test;
 mod perf_test;
 mod persisting_sink_test;
 mod questions_test;
-mod session_allow_test;
-mod session_test;
 mod snapshot_test;
 mod steering_test;
 mod sub_agent_mcp_test;
+mod thread_allow_test;
+mod thread_test;
 mod tool_call_lifecycle_test;
 mod tool_normalize_test;
 mod tool_wiring_test;

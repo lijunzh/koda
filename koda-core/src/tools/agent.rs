@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn test_invoke_agent_description_mentions_result_caching() {
-        // SubAgentCache lives on KodaSession and survives across turns.
+        // SubAgentCache lives on KodaThread and survives across turns.
         // The model should know calls are memoized so it doesn't build its
         // own (worse) memoization on top.
         let defs = definitions();

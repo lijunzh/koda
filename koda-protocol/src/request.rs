@@ -107,101 +107,101 @@ client_requests! {
         params: crate::initialize::InitializeParams,
         response: crate::initialize::InitializeResponse,
     },
-    /// Stop the shared server (`koda serve`); `ifIdle` only when no session
+    /// Stop the shared server (`koda serve`); `ifIdle` only when no thread
     /// is open and no other client is connected. Answered before it stops.
     ServeStop => "serve/stop" {
         params: crate::serve::ServeStopParams,
         response: crate::serve::ServeStopResponse,
     },
-    /// What a new session starts with: model, provider, context window,
+    /// What a new thread starts with: model, provider, context window,
     /// mode and sandbox.
     StateRead => "state/read" {
         params: crate::state::StateReadParams,
         response: crate::state::StateReadResponse,
     },
-    /// Start a new session. `session/started` follows.
-    SessionStart => "session/start" {
-        params: crate::session::SessionStartParams,
-        response: crate::session::SessionStartResponse,
+    /// Start a new thread. `thread/started` follows.
+    ThreadStart => "thread/start" {
+        params: crate::thread::ThreadStartParams,
+        response: crate::thread::ThreadStartResponse,
     },
-    /// Open an earlier session, or join one this server has open.
-    SessionResume => "session/resume" {
-        params: crate::session::SessionResumeParams,
-        response: crate::session::SessionResumeResponse,
+    /// Open an earlier thread, or join one this server has open.
+    ThreadResume => "thread/resume" {
+        params: crate::thread::ThreadResumeParams,
+        response: crate::thread::ThreadResumeResponse,
     },
-    /// Stored sessions, newest first.
-    SessionList => "session/list" {
-        params: crate::session::SessionListParams,
-        response: crate::session::SessionListResponse,
+    /// Stored threads, newest first.
+    ThreadList => "thread/list" {
+        params: crate::thread::ThreadListParams,
+        response: crate::thread::ThreadListResponse,
     },
-    /// The stored sessions whose conversation contains a text, one result
+    /// The stored threads whose conversation contains a text, one result
     /// each with the text around the first match, as Codex's
     /// `thread/search` finds threads.
-    SessionSearch => "session/search" {
-        params: crate::session::SessionSearchParams,
-        response: crate::session::SessionSearchResponse,
+    ThreadSearch => "thread/search" {
+        params: crate::thread::ThreadSearchParams,
+        response: crate::thread::ThreadSearchResponse,
     },
-    /// A stored session, without opening it, with its turns when asked.
-    SessionRead => "session/read" {
-        params: crate::session::SessionReadParams,
-        response: crate::session::SessionReadResponse,
+    /// A stored thread, without opening it, with its turns when asked.
+    ThreadRead => "thread/read" {
+        params: crate::thread::ThreadReadParams,
+        response: crate::thread::ThreadReadResponse,
     },
-    /// A page of a session's turns, with their items, newest first unless
+    /// A page of a thread's turns, with their items, newest first unless
     /// asked otherwise.
-    SessionTurnsList => "session/turns/list" {
-        params: crate::session::SessionTurnsListParams,
-        response: crate::session::SessionTurnsListResponse,
+    ThreadTurnsList => "thread/turns/list" {
+        params: crate::thread::ThreadTurnsListParams,
+        response: crate::thread::ThreadTurnsListResponse,
     },
-    /// Delete a stored session, closing it first if it is open.
-    /// `session/deleted` follows.
-    SessionDelete => "session/delete" {
-        params: crate::session::SessionDeleteParams,
-        response: crate::session::SessionDeleteResponse,
+    /// Delete a stored thread, closing it first if it is open.
+    /// `thread/deleted` follows.
+    ThreadDelete => "thread/delete" {
+        params: crate::thread::ThreadDeleteParams,
+        response: crate::thread::ThreadDeleteResponse,
     },
-    /// Archive a stored session, closing it first if it is open, as
-    /// Codex's `thread/archive` does. `session/archived` follows.
-    SessionArchive => "session/archive" {
-        params: crate::session::SessionArchiveParams,
-        response: crate::session::SessionArchiveResponse,
+    /// Archive a stored thread, closing it first if it is open, as
+    /// Codex's `thread/archive` does. `thread/archived` follows.
+    ThreadArchive => "thread/archive" {
+        params: crate::thread::ThreadArchiveParams,
+        response: crate::thread::ThreadArchiveResponse,
     },
-    /// Bring an archived session back, without opening it, as Codex's
-    /// `thread/unarchive` does. `session/unarchived` follows.
-    SessionUnarchive => "session/unarchive" {
-        params: crate::session::SessionUnarchiveParams,
-        response: crate::session::SessionUnarchiveResponse,
+    /// Bring an archived thread back, without opening it, as Codex's
+    /// `thread/unarchive` does. `thread/unarchived` follows.
+    ThreadUnarchive => "thread/unarchive" {
+        params: crate::thread::ThreadUnarchiveParams,
+        response: crate::thread::ThreadUnarchiveResponse,
     },
-    /// Copy a stored session into a new one and open it, as Codex's
+    /// Copy a stored thread into a new one and open it, as Codex's
     /// `thread/fork` does.
-    SessionFork => "session/fork" {
-        params: crate::session::SessionForkParams,
-        response: crate::session::SessionForkResponse,
+    ThreadFork => "thread/fork" {
+        params: crate::thread::ThreadForkParams,
+        response: crate::thread::ThreadForkResponse,
     },
-    /// Name a stored session; `session/name/updated` follows.
-    SessionNameSet => "session/name/set" {
-        params: crate::session::SessionNameSetParams,
-        response: crate::session::SessionNameSetResponse,
+    /// Name a stored thread; `thread/name/updated` follows.
+    ThreadNameSet => "thread/name/set" {
+        params: crate::thread::ThreadNameSetParams,
+        response: crate::thread::ThreadNameSetResponse,
     },
-    /// Set or change an open session's goal; `session/goal/updated`
+    /// Set or change an open thread's goal; `thread/goal/updated`
     /// follows.
-    SessionGoalSet => "session/goal/set" {
-        params: crate::goal::SessionGoalSetParams,
-        response: crate::goal::SessionGoalSetResponse,
+    ThreadGoalSet => "thread/goal/set" {
+        params: crate::goal::ThreadGoalSetParams,
+        response: crate::goal::ThreadGoalSetResponse,
     },
-    /// An open session's goal.
-    SessionGoalGet => "session/goal/get" {
-        params: crate::goal::SessionGoalGetParams,
-        response: crate::goal::SessionGoalGetResponse,
+    /// An open thread's goal.
+    ThreadGoalGet => "thread/goal/get" {
+        params: crate::goal::ThreadGoalGetParams,
+        response: crate::goal::ThreadGoalGetResponse,
     },
-    /// Remove an open session's goal; `session/goal/cleared` follows.
-    SessionGoalClear => "session/goal/clear" {
-        params: crate::goal::SessionGoalClearParams,
-        response: crate::goal::SessionGoalClearResponse,
+    /// Remove an open thread's goal; `thread/goal/cleared` follows.
+    ThreadGoalClear => "thread/goal/clear" {
+        params: crate::goal::ThreadGoalClearParams,
+        response: crate::goal::ThreadGoalClearResponse,
     },
-    /// Change what a session's next turns run with. A running turn keeps
-    /// its own; `session/settings/updated` follows once applied.
-    SessionSettingsUpdate => "session/settings/update" {
-        params: crate::session::SessionSettingsUpdateParams,
-        response: crate::session::SessionSettingsUpdateResponse,
+    /// Change what a thread's next turns run with. A running turn keeps
+    /// its own; `thread/settings/updated` follows once applied.
+    ThreadSettingsUpdate => "thread/settings/update" {
+        params: crate::thread::ThreadSettingsUpdateParams,
+        response: crate::thread::ThreadSettingsUpdateResponse,
     },
     /// Koda's saved settings.
     ConfigRead => "config/read" {
@@ -213,12 +213,12 @@ client_requests! {
         params: crate::config::ConfigBatchWriteParams,
         response: crate::config::ConfigWriteResponse,
     },
-    /// MCP servers and where each stands: a session's, or the stored ones.
+    /// MCP servers and where each stands: a thread's, or the stored ones.
     McpServerStatusList => "mcpServerStatus/list" {
         params: crate::mcp::ListMcpServerStatusParams,
         response: crate::mcp::ListMcpServerStatusResponse,
     },
-    /// Every open session takes the stored MCP servers again before its
+    /// Every open thread takes the stored MCP servers again before its
     /// next turn. Answered once the idle ones have.
     McpServerRefresh => "config/mcpServer/reload" {
         params: crate::mcp::McpServerRefreshParams,
@@ -270,49 +270,49 @@ client_requests! {
         params: crate::model::ModelProviderListParams,
         response: crate::model::ModelProviderListResponse,
     },
-    /// Compact a session's history now. Answered at once; the compaction
+    /// Compact a thread's history now. Answered at once; the compaction
     /// runs as a turn of its own, replacing a running turn.
-    SessionCompactStart => "session/compact/start" {
-        params: crate::session::SessionCompactStartParams,
-        response: crate::session::SessionCompactStartResponse,
+    ThreadCompactStart => "thread/compact/start" {
+        params: crate::thread::ThreadCompactStartParams,
+        response: crate::thread::ThreadCompactStartResponse,
     },
     /// Allow a command the second model held back, once, or leave it.
-    SessionHeldBackAnswer => "session/heldBack/answer" {
-        params: crate::turn::SessionHeldBackAnswerParams,
-        response: crate::turn::SessionHeldBackAnswerResponse,
+    ThreadHeldBackAnswer => "thread/heldBack/answer" {
+        params: crate::turn::ThreadHeldBackAnswerParams,
+        response: crate::turn::ThreadHeldBackAnswerResponse,
     },
-    /// Take a turn and every later one out of an idle session's history.
-    SessionRevert => "session/revert" {
-        params: crate::session::SessionRevertParams,
-        response: crate::session::SessionRevertResponse,
+    /// Take a turn and every later one out of an idle thread's history.
+    ThreadRevert => "thread/revert" {
+        params: crate::thread::ThreadRevertParams,
+        response: crate::thread::ThreadRevertResponse,
     },
-    /// What fills the session's context window, by category, as Claude
+    /// What fills the thread's context window, by category, as Claude
     /// Code's `/context` shows it.
-    SessionContextRead => "session/context/read" {
-        params: crate::context::SessionContextReadParams,
-        response: crate::context::SessionContextReadResponse,
+    ThreadContextRead => "thread/context/read" {
+        params: crate::context::ThreadContextReadParams,
+        response: crate::context::ThreadContextReadResponse,
     },
-    /// A session's background processes that are still running.
-    SessionBackgroundTerminalsList => "session/backgroundTerminals/list" {
+    /// A thread's background processes that are still running.
+    ThreadBackgroundTerminalsList => "thread/backgroundTerminals/list" {
         params: crate::background::BackgroundTerminalsListParams,
         response: crate::background::BackgroundTerminalsListResponse,
     },
-    /// The end of what one of a session's background processes printed.
-    SessionBackgroundTerminalsRead => "session/backgroundTerminals/read" {
+    /// The end of what one of a thread's background processes printed.
+    ThreadBackgroundTerminalsRead => "thread/backgroundTerminals/read" {
         params: crate::background::BackgroundTerminalsReadParams,
         response: crate::background::BackgroundTerminalsReadResponse,
     },
-    /// Stop one of a session's background processes.
-    SessionBackgroundTerminalsTerminate => "session/backgroundTerminals/terminate" {
+    /// Stop one of a thread's background processes.
+    ThreadBackgroundTerminalsTerminate => "thread/backgroundTerminals/terminate" {
         params: crate::background::BackgroundTerminalsTerminateParams,
         response: crate::background::BackgroundTerminalsTerminateResponse,
     },
-    /// Stop all of a session's background processes.
-    SessionBackgroundTerminalsClean => "session/backgroundTerminals/clean" {
+    /// Stop all of a thread's background processes.
+    ThreadBackgroundTerminalsClean => "thread/backgroundTerminals/clean" {
         params: crate::background::BackgroundTerminalsCleanParams,
         response: crate::background::BackgroundTerminalsCleanResponse,
     },
-    /// The sub-agents a session's model can call.
+    /// The sub-agents a thread's model can call.
     AgentList => "agent/list" {
         params: crate::agent::AgentListParams,
         response: crate::agent::AgentListResponse,
@@ -330,7 +330,7 @@ client_requests! {
         response: crate::search::FuzzyFileSearchResponse,
     },
     /// What a folder's working tree changes against the closest commit a
-    /// remote has: everything a session changed, its commands' edits
+    /// remote has: everything a thread changed, its commands' edits
     /// included. Codex's `gitDiffToRemote`.
     GitDiffToRemote => "gitDiffToRemote" {
         params: crate::git::GitDiffToRemoteParams,
@@ -389,16 +389,16 @@ client_requests! {
         params: crate::command_exec::CommandExecTerminateParams,
         response: crate::command_exec::CommandExecEmptyResponse,
     },
-    /// Write a feedback report, and with consent the session's logs and
+    /// Write a feedback report, and with consent the thread's logs and
     /// history, to a ZIP on the host, as Codex's does.
     FeedbackSave => "feedback/save" {
         params: crate::feedback::FeedbackSaveParams,
         response: crate::feedback::FeedbackSaveResponse,
     },
-    /// Close a session the client is done with, stopping its running turn.
-    SessionUnsubscribe => "session/unsubscribe" {
-        params: crate::session::SessionUnsubscribeParams,
-        response: crate::session::SessionUnsubscribeResponse,
+    /// Close a thread the client is done with, stopping its running turn.
+    ThreadUnsubscribe => "thread/unsubscribe" {
+        params: crate::thread::ThreadUnsubscribeParams,
+        response: crate::thread::ThreadUnsubscribeResponse,
     },
     /// Start a turn. Answered at once with the turn in progress, before its
     /// first notification; everything after arrives as notifications, ending
@@ -407,7 +407,7 @@ client_requests! {
         params: crate::turn::TurnStartParams,
         response: crate::turn::TurnStartResponse,
     },
-    /// Review the session's changes as a turn of its own, as Codex's
+    /// Review the thread's changes as a turn of its own, as Codex's
     /// `review/start`. Answered at once with the turn in progress, as
     /// `turn/start` is, and refused while a turn is running.
     ReviewStart => "review/start" {
@@ -520,54 +520,47 @@ mod tests {
     }
 
     /// Archiving goes on the wire as Codex's `thread/archive`,
-    /// `thread/unarchive` and `thread/list`'s `archived` do, with session
+    /// `thread/unarchive` and `thread/list`'s `archived` do, with thread
     /// for thread: a client written for one reads the other.
     #[test]
     fn archiving_is_on_the_wire_as_codexs() {
         use crate::ServerNotification;
-        use crate::session::{
-            SessionArchiveParams, SessionArchivedNotification, SessionListParams,
-            SessionUnarchiveParams, SessionUnarchivedNotification,
+        use crate::thread::{
+            ThreadArchiveParams, ThreadArchivedNotification, ThreadListParams,
+            ThreadUnarchiveParams, ThreadUnarchivedNotification,
         };
         let id = || "s-1".to_string();
-        let archive = encode::<methods::SessionArchive>(
+        let archive = encode::<methods::ThreadArchive>(
             RequestId::Integer(1),
-            &SessionArchiveParams {
-                session_id: id(),
+            &ThreadArchiveParams {
+                thread_id: id(),
                 discard_worktree_changes: None,
             },
         )
         .unwrap();
-        let unarchive = encode::<methods::SessionUnarchive>(
+        let unarchive = encode::<methods::ThreadUnarchive>(
             RequestId::Integer(2),
-            &SessionUnarchiveParams { session_id: id() },
+            &ThreadUnarchiveParams { thread_id: id() },
         )
         .unwrap();
-        for (request, method) in [
-            (archive, "session/archive"),
-            (unarchive, "session/unarchive"),
-        ] {
+        for (request, method) in [(archive, "thread/archive"), (unarchive, "thread/unarchive")] {
             assert_eq!(request.method, method);
-            assert_eq!(
-                request.params,
-                Some(json!({"sessionId": "s-1"})),
-                "{method}"
-            );
+            assert_eq!(request.params, Some(json!({"threadId": "s-1"})), "{method}");
             let decoded = ClientRequest::try_from(request).unwrap();
             assert_eq!(decoded.method(), method);
         }
         // `thread/unarchive` answers with the thread; `thread/archive`, nothing.
-        let restored: <methods::SessionUnarchive as Method>::Response = serde_json::from_value(
-            json!({"session": {"id": "s-1", "createdAt": 1, "updatedAt": 2}}),
+        let restored: <methods::ThreadUnarchive as Method>::Response = serde_json::from_value(
+            json!({"thread": {"id": "s-1", "createdAt": 1, "updatedAt": 2}}),
         )
         .unwrap();
-        assert_eq!(restored.session.id, "s-1");
-        let archived: <methods::SessionArchive as Method>::Response = Default::default();
+        assert_eq!(restored.thread.id, "s-1");
+        let archived: <methods::ThreadArchive as Method>::Response = Default::default();
         assert_eq!(serde_json::to_value(archived).unwrap(), json!({}));
 
         // The filter is sent only when set.
         let listing = |archived| {
-            serde_json::to_value(SessionListParams {
+            serde_json::to_value(ThreadListParams {
                 archived,
                 ..Default::default()
             })
@@ -578,22 +571,20 @@ mod tests {
 
         let told = [
             (
-                ServerNotification::SessionArchived(SessionArchivedNotification {
-                    session_id: id(),
-                }),
-                "session/archived",
+                ServerNotification::ThreadArchived(ThreadArchivedNotification { thread_id: id() }),
+                "thread/archived",
             ),
             (
-                ServerNotification::SessionUnarchived(SessionUnarchivedNotification {
-                    session_id: id(),
+                ServerNotification::ThreadUnarchived(ThreadUnarchivedNotification {
+                    thread_id: id(),
                 }),
-                "session/unarchived",
+                "thread/unarchived",
             ),
         ];
         for (notification, method) in told {
             assert_eq!(
                 serde_json::to_value(notification).unwrap(),
-                json!({"method": method, "params": {"sessionId": "s-1"}})
+                json!({"method": method, "params": {"threadId": "s-1"}})
             );
         }
     }

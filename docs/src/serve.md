@@ -14,14 +14,14 @@ method and notification, with each field described, and is generated from
 Koda's code. This page covers what no single method says: the order of
 messages, who gets them, and what happens when things go wrong.
 
-## A session, line by line
+## A thread, line by line
 
 The client sends `initialize` first. It needn't wait for the answer:
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"my-app","version":"1.0"}}}
-{"jsonrpc":"2.0","id":2,"method":"session/start","params":{"model":"claude-haiku"}}
-{"jsonrpc":"2.0","id":3,"method":"turn/start","params":{"sessionId":"a3f8bc12-…","input":[{"type":"text","text":"Why does the test fail?"}]}}
+{"jsonrpc":"2.0","id":2,"method":"thread/start","params":{"model":"claude-haiku"}}
+{"jsonrpc":"2.0","id":3,"method":"turn/start","params":{"threadId":"a3f8bc12-…","input":[{"type":"text","text":"Why does the test fail?"}]}}
 ```
 
 Koda answers each request by its `id`, and sends notifications as the turn
@@ -29,23 +29,23 @@ runs. When it needs an answer, it sends a request of its own and the turn
 waits. The second line here is the client's answer:
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"item/toolCall/requestApproval","params":{"sessionId":"a3f8bc12-…","itemId":"call_1","tool":"Write","…":"…"}}
+{"jsonrpc":"2.0","id":1,"method":"item/toolCall/requestApproval","params":{"threadId":"a3f8bc12-…","itemId":"call_1","tool":"Write","…":"…"}}
 {"jsonrpc":"2.0","id":1,"result":{"decision":"accept"}}
 ```
 
 Koda numbers its requests apart from the client's. `koda serve` takes `-c` and
-the flags that set a config value; the client names each session's model,
-provider and folder in `session/start`.
+the flags that set a config value; the client names each thread's model,
+provider and folder in `thread/start`.
 
 ## What there is
 
 | Methods | For |
 |---|---|
-| `session/start`, `session/resume`, `session/fork`, `session/unsubscribe` | Opening and leaving a session |
-| `session/list`, `session/search`, `session/read`, `session/turns/list` | Finding and reading stored ones, without opening them |
-| `session/name/set`, `session/archive`, `session/unarchive`, `session/delete`, `session/revert` | Managing them |
-| `turn/start`, `turn/steer`, `turn/interrupt`, `review/start`, `session/compact/start` | Running turns |
-| `session/settings/update`, `session/goal/set`, `session/context/read`, `session/backgroundTerminals/list` | An open session's settings, goal, context and background work |
+| `thread/start`, `thread/resume`, `thread/fork`, `thread/unsubscribe` | Opening and leaving a thread |
+| `thread/list`, `thread/search`, `thread/read`, `thread/turns/list` | Finding and reading stored ones, without opening them |
+| `thread/name/set`, `thread/archive`, `thread/unarchive`, `thread/delete`, `thread/revert` | Managing them |
+| `turn/start`, `turn/steer`, `turn/interrupt`, `review/start`, `thread/compact/start` | Running turns |
+| `thread/settings/update`, `thread/goal/set`, `thread/context/read`, `thread/backgroundTerminals/list` | An open thread's settings, goal, context and background work |
 | `config/read`, `config/batchWrite`, `modelProvider/list`, `model/list`, `skills/list`, `agent/list`, `mcpServerStatus/list` | What Koda is set up with |
 | `fuzzyFileSearch`, `gitDiffToRemote`, `fs/readFile`, `fs/watch`, `command/exec` | What a client needs around the conversation |
 
@@ -65,10 +65,10 @@ work only on the shared server.
 - **Koda starts turns itself** when a [goal](./commands.md#goal) is active, a
   background command or agent ends, or a monitor reports. There is then a
   `turn/started` that no `turn/start` asked for.
-- **A sub-agent's work is a turn of its own session,** sent under that
-  session's `sessionId` to every client of the session that started it. The
-  `InvokeAgent` call names the session in `receiverSessionIds`. While it runs,
-  its session can be read, steered and interrupted, but not resumed: it runs in
+- **A sub-agent's work is a turn of its own thread,** sent under that
+  thread's `threadId` to every client of the thread that started it. The
+  `InvokeAgent` call names the thread in `receiverThreadIds`. While it runs,
+  its thread can be read, steered and interrupted, but not resumed: it runs in
   its parent.
 
 ## Approvals and questions
@@ -76,11 +76,11 @@ work only on the shared server.
 Four requests wait for the client: `item/toolCall/requestApproval`,
 `item/tool/requestUserInput`, `turn/loopCap/requestDecision` and
 `mcpServer/elicitation/request`. On the shared server each goes to every client
-of the session; the first answer counts, and `serverRequest/resolved` tells the
+of the thread; the first answer counts, and `serverRequest/resolved` tells the
 others to drop their prompt. An answer to a request that is closed changes
 nothing.
 
-A session started with `approvalPolicy: never` has nobody to ask, and Koda
+A thread started with `approvalPolicy: never` has nobody to ask, and Koda
 answers for it, as in [`koda exec`](./headless.md#what-runs-without-asking).
 
 ## Reading what you don't know
@@ -106,13 +106,13 @@ answers for it, as in [`koda exec`](./headless.md#what-runs-without-asking).
 | A request before `initialize`, or a second `initialize` | `-32600`, `Not initialized` or `Already initialized` |
 | A method Koda doesn't have | `-32601` |
 | Parameters that don't fit | `-32602` |
-| A request that can't be done now, such as one for a session that isn't open | An error that says so; nothing else is affected |
+| A request that can't be done now, such as one for a thread that isn't open | An error that says so; nothing else is affected |
 | A message over 64 MiB | `-32600`, with `"id": null`, and the connection ends |
 
 **Read promptly.** Messages wait in order until the client reads them, and
 Koda's turns don't wait for the client. On stdio the queue grows without
 limit. On the shared server, a client with 4,096 messages waiting is
-disconnected; its sessions go on, and it can come back to them.
+disconnected; its threads go on, and it can come back to them.
 
 ## The shared server
 
@@ -120,29 +120,29 @@ Its socket is `~/.config/koda/serve/koda.sock`, or the one `--listen
 unix://PATH` names. Only its owner can connect. `nc -U
 ~/.config/koda/serve/koda.sock` is enough to try it.
 
-- **Who hears what:** a session's messages go to the clients that started,
-  forked or resumed it. Starting, naming, archiving and deleting a session, and
-  `session/status/changed`, go to every client, so a list stays right.
-- **Coming back:** `session/resume` on an open session joins it. The answer has
+- **Who hears what:** a thread's messages go to the clients that started,
+  forked or resumed it. Starting, naming, archiving and deleting a thread, and
+  `thread/status/changed`, go to every client, so a list stays right.
+- **Coming back:** `thread/resume` on an open thread joins it. The answer has
   the running turn as it stands; the token counts, the plan, the diff and any
   waiting request follow, then everything new, once.
-- **Leaving:** a client that disconnects or sends `session/unsubscribe` stops
-  nothing. A session with no client closes a minute after the last of its work
+- **Leaving:** a client that disconnects or sends `thread/unsubscribe` stops
+  nothing. A thread with no client closes a minute after the last of its work
   ends: no turn, no waiting request, no background agent or command. (On stdio,
-  `session/unsubscribe` closes the session at once and stops its turn.)
+  `thread/unsubscribe` closes the thread at once and stops its turn.)
 - **Unanswered requests** are answered no after a day.
-- **One writer:** a session is open in one Koda process at a time. Opening,
-  renaming or deleting it from another is refused with "session … already has
+- **One writer:** a thread is open in one Koda process at a time. Opening,
+  renaming or deleting it from another is refused with "thread … already has
   an active writer"; reading it works.
 
-`session_unload_delay_secs` and `approval_wait_timeout_secs` in
+`thread_unload_delay_secs` and `approval_wait_timeout_secs` in
 [`config.toml`](./config-sample.md) change the minute and the day.
 
 ## Ending
 
 `koda serve --stdio` stops when stdin closes, when stdout breaks, or on Ctrl+C,
 `SIGTERM` or `SIGHUP` (its terminal closed). The shared server stops on those signals, `koda serve --stop` or
-`serve/stop`. Either way running turns end `interrupted`, sessions stay stored,
+`serve/stop`. Either way running turns end `interrupted`, threads stay stored,
 and the process exits 0. After a crash, a turn that was running reads as
 `interrupted`.
 
@@ -157,7 +157,7 @@ and the process exits 0. After a crash, a turn that was running reads as
   this for you.
 
 To replace it over the protocol, send `serve/stop` with `forUpdate` (your
-version) and `ifIdle`. If sessions are working, it answers how many and changes
+version) and `ifIdle`. If threads are working, it answers how many and changes
 nothing: ask the user, then send it again with `forUpdate` and `afterTurns` to
 wait for the work, or `forUpdate` alone to stop it. With `restarts: true` in the
 answer, a service manager starts the new server: wait for it, and start none.
@@ -181,7 +181,7 @@ answers, starting or replacing one, then prints one JSON object and exits:
 | `alreadyRunning` | 0 | A server of this version was running |
 | `started` | 0 | None answered, so one was started |
 | `restarted` | 0 | An older one was replaced |
-| `busy` | 1 | An older one has `working` sessions, and nothing changed. Ask the user, then run it again with `--running-turns wait` or `--running-turns stop`. With `draining: true`, only `wait` is left |
+| `busy` | 1 | An older one has `working` threads, and nothing changed. Ask the user, then run it again with `--running-turns wait` or `--running-turns stop`. With `draining: true`, only `wait` is left |
 | `newerServer` | 1 | Koda was updated: start the updated one |
 | `failed` | 1 | It couldn't be reached or started |
 

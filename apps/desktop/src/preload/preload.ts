@@ -14,14 +14,14 @@ contextBridge.exposeInMainWorld('koda', {
   },
   /** Where the server is and whether it runs this app's version. */
   status: () => ipcRenderer.invoke('koda:status'),
-  /** The sessions listed, with their titles, and those on screen: which a notification may be about. */
-  setAttention: (sent: { sessions: Array<{ id: string; title: string }>; viewing: string[] }) =>
+  /** The threads listed, with their titles, and those on screen: which a notification may be about. */
+  setAttention: (sent: { threads: Array<{ id: string; title: string }>; viewing: string[] }) =>
     ipcRenderer.invoke('koda:attention', sent),
-  /** Called when a notification about a session is clicked. Returns a function that stops it. */
-  onOpenSession: (listener: (id: string) => void) => {
+  /** Called when a notification about a thread is clicked. Returns a function that stops it. */
+  onOpenThread: (listener: (id: string) => void) => {
     const handler = (_event: IpcRendererEvent, id: unknown) => typeof id === 'string' && listener(id);
-    ipcRenderer.on('koda:openSession', handler);
-    return () => ipcRenderer.removeListener('koda:openSession', handler);
+    ipcRenderer.on('koda:openThread', handler);
+    return () => ipcRenderer.removeListener('koda:openThread', handler);
   },
   /** Called with the server status whenever it changes. Returns a function that stops it. */
   onStatus: (listener: (status: unknown) => void) => {
@@ -37,8 +37,8 @@ contextBridge.exposeInMainWorld('koda', {
   replaceServer: (turns: 'wait' | 'stop') => ipcRenderer.invoke('koda:replaceServer', turns),
   /** Ask the user for a folder in the system's dialog; resolves with it, or null if they cancelled. */
   pickFolder: () => ipcRenderer.invoke('koda:pickFolder'),
-  /** What the session's working tree changes against the closest commit a remote has. */
-  workingTreeDiff: (target: { sessionId: string }) => ipcRenderer.invoke('koda:workingTreeDiff', target),
+  /** What the thread's working tree changes against the closest commit a remote has. */
+  workingTreeDiff: (target: { threadId: string }) => ipcRenderer.invoke('koda:workingTreeDiff', target),
   /** A pull request's title, state and checks, by its address on github.com. */
   pullRequest: (url: string) => ipcRenderer.invoke('koda:pullRequest', url),
   /** Ask the user for files to attach in the system's dialog; resolves with them, none if they cancelled. */
@@ -56,23 +56,23 @@ contextBridge.exposeInMainWorld('koda', {
   pastedImage: (image: { type: string; bytes: Uint8Array }) => ipcRenderer.invoke('koda:pastedImage', image),
   /** A small picture of an attached image, as a data URL; null if it can't be read. */
   thumbnail: (file: string) => ipcRenderer.invoke('koda:thumbnail', file),
-  /** Files below a session's folder (or a new session's) that match `query`, for `@`. */
-  searchFiles: (search: { sessionId?: string; folder?: string; query: string; box?: string }) =>
+  /** Files below a thread's folder (or a new thread's) that match `query`, for `@`. */
+  searchFiles: (search: { threadId?: string; folder?: string; query: string; box?: string }) =>
     ipcRenderer.invoke('koda:searchFiles', search),
-  /** A new session in a folder the user picked or that has a session, on a provider the server lists. */
-  startSession: (options: { folder: string; provider?: string; model?: string; worktree?: boolean }) =>
-    ipcRenderer.invoke('koda:startSession', options),
-  /** Whether a folder a session may start in is in a git repository, for the Worktree toggle. */
+  /** A new thread in a folder the user picked or that has a thread, on a provider the server lists. */
+  startThread: (options: { folder: string; provider?: string; model?: string; worktree?: boolean }) =>
+    ipcRenderer.invoke('koda:startThread', options),
+  /** Whether a folder a thread may start in is in a git repository, for the Worktree toggle. */
   isRepository: (folder: string) => ipcRenderer.invoke('koda:isRepository', folder),
-  /** Archive a session; one whose worktree has changes asks first (`main/sessions.ts`). */
-  archiveSession: (id: string) => ipcRenderer.invoke('koda:archiveSession', id),
-  /** Delete a session once the user confirms; resolves with whether it was deleted. */
-  deleteSession: (id: string) => ipcRenderer.invoke('koda:deleteSession', id),
-  /** A side chat on a session: a fork the main process makes, with Codex's side instructions. */
-  startSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:startSideChat', target),
+  /** Archive a thread; one whose worktree has changes asks first (`main/threads.ts`). */
+  archiveThread: (id: string) => ipcRenderer.invoke('koda:archiveThread', id),
+  /** Delete a thread once the user confirms; resolves with whether it was deleted. */
+  deleteThread: (id: string) => ipcRenderer.invoke('koda:deleteThread', id),
+  /** A side chat on a thread: a fork the main process makes, with Codex's side instructions. */
+  startSideChat: (target: { threadId: string }) => ipcRenderer.invoke('koda:startSideChat', target),
   /** The Browser pane: a page per pane, laid over `rect` in the window (null hides it). */
-  browserOpen: (id: string, owner: { sessionId: string; folder: string | null }) => ipcRenderer.invoke('koda:browserOpen', id, owner),
-  /** Where the Browser keeps cookies: none (until quit), shared (per project) or session. */
+  browserOpen: (id: string, owner: { threadId: string; folder: string | null }) => ipcRenderer.invoke('koda:browserOpen', id, owner),
+  /** Where the Browser keeps cookies: none (until quit), shared (per project) or thread. */
   browserKeepCookies: () => ipcRenderer.invoke('koda:browserKeepCookies'),
   setBrowserKeepCookies: (keep: string) => ipcRenderer.invoke('koda:setBrowserKeepCookies', keep),
   onBrowserKeepCookies: (listener: (keep: unknown) => void) => {
@@ -99,20 +99,20 @@ contextBridge.exposeInMainWorld('koda', {
     ipcRenderer.on('koda:browserState', handler);
     return () => ipcRenderer.removeListener('koda:browserState', handler);
   },
-  /** A folder's entries in the session's folder (`dir` relative to it). */
-  filesList: (target: { sessionId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
-  /** A file in the session's folder, as text when it is. */
-  fileRead: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
-  /** Save a file in the session's folder; with `base`, only while the file still has it (false if not). */
-  fileWrite: (target: { sessionId: string; path: string; text: string; base?: string }) => ipcRenderer.invoke('koda:fileWrite', target),
-  /** The instruction file of the session's folder, or the user's own, and a save of it. */
-  instructions: (target: { sessionId: string; scope: 'folder' | 'personal' }) => ipcRenderer.invoke('koda:instructions', target),
-  saveInstructions: (target: { sessionId: string; scope: 'folder' | 'personal'; file: string; text: string; base: string | null }) =>
+  /** A folder's entries in the thread's folder (`dir` relative to it). */
+  filesList: (target: { threadId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
+  /** A file in the thread's folder, as text when it is. */
+  fileRead: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
+  /** Save a file in the thread's folder; with `base`, only while the file still has it (false if not). */
+  fileWrite: (target: { threadId: string; path: string; text: string; base?: string }) => ipcRenderer.invoke('koda:fileWrite', target),
+  /** The instruction file of the thread's folder, or the user's own, and a save of it. */
+  instructions: (target: { threadId: string; scope: 'folder' | 'personal' }) => ipcRenderer.invoke('koda:instructions', target),
+  saveInstructions: (target: { threadId: string; scope: 'folder' | 'personal'; file: string; text: string; base: string | null }) =>
     ipcRenderer.invoke('koda:saveInstructions', target),
-  filesWatch: (target: { sessionId: string; path: string }) => ipcRenderer.invoke('koda:filesWatch', target),
+  filesWatch: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:filesWatch', target),
   filesUnwatch: (watchId: string) => ipcRenderer.invoke('koda:filesUnwatch', watchId),
-  /** A shell in the session's folder, sandboxed unless asked and confirmed; null if the user declined. */
-  terminalStart: (target: { sessionId: string; unsandboxed?: boolean; size?: { rows: number; cols: number } }) =>
+  /** A shell in the thread's folder, sandboxed unless asked and confirmed; null if the user declined. */
+  terminalStart: (target: { threadId: string; unsandboxed?: boolean; size?: { rows: number; cols: number } }) =>
     ipcRenderer.invoke('koda:terminalStart', target),
   terminalWrite: (target: { processId: string; data: string }) => ipcRenderer.invoke('koda:terminalWrite', target),
   terminalResize: (target: { processId: string; size: { rows: number; cols: number } }) =>
@@ -125,8 +125,8 @@ contextBridge.exposeInMainWorld('koda', {
     return () => ipcRenderer.removeListener('koda:terminalExited', handler);
   },
   /** Delete a side chat this window opened. */
-  closeSideChat: (target: { sessionId: string }) => ipcRenderer.invoke('koda:closeSideChat', target),
-  /** Put a session in Auto (after the user confirms) or Plan; resolves with whether it changed. */
+  closeSideChat: (target: { threadId: string }) => ipcRenderer.invoke('koda:closeSideChat', target),
+  /** Put a thread in Auto (after the user confirms) or Plan; resolves with whether it changed. */
   setMode: (id: string, mode: 'auto' | 'plan') => ipcRenderer.invoke('koda:setMode', id, mode),
   /** The notes vault config.toml names, or null. */
   notesVault: () => ipcRenderer.invoke('koda:notesVault'),
@@ -134,21 +134,21 @@ contextBridge.exposeInMainWorld('koda', {
   pickNotesVault: () => ipcRenderer.invoke('koda:pickNotesVault'),
   /** Forget the notes vault; resolves with null. */
   clearNotesVault: () => ipcRenderer.invoke('koda:clearNotesVault'),
-  /** Whether new sessions suggest the next prompt (config.toml's `prompt_suggestions`). */
+  /** Whether new threads suggest the next prompt (config.toml's `prompt_suggestions`). */
   promptSuggestions: () => ipcRenderer.invoke('koda:promptSuggestions'),
   /** Turn prompt suggestions on or off; resolves with the setting now. */
   setPromptSuggestions: (on: boolean) => ipcRenderer.invoke('koda:setPromptSuggestions', on),
-  /** Save the model new sessions start on (config.toml's model_provider, model, model_reasoning_effort). */
+  /** Save the model new threads start on (config.toml's model_provider, model, model_reasoning_effort). */
   saveDefaultModel: (choice: { provider: string; model: string; effort?: string | null }) => ipcRenderer.invoke('koda:saveDefaultModel', choice),
-  /** Save the effort new sessions start with. */
+  /** Save the effort new threads start with. */
   saveDefaultEffort: (effort: string | null) => ipcRenderer.invoke('koda:saveDefaultEffort', effort),
   /** What was typed, oldest first (Koda's history.jsonl, shared with the TUI). */
   history: () => ipcRenderer.invoke('koda:history'),
   /** Add what was typed to that history. */
-  appendHistory: (entry: { sessionId: string; text: string }) => ipcRenderer.invoke('koda:appendHistory', entry),
-  /** Where sessions compact, in tokens (config.toml's `model_auto_compact_token_limit`); null is Koda's own. */
+  appendHistory: (entry: { threadId: string; text: string }) => ipcRenderer.invoke('koda:appendHistory', entry),
+  /** Where threads compact, in tokens (config.toml's `model_auto_compact_token_limit`); null is Koda's own. */
   autoCompactLimit: () => ipcRenderer.invoke('koda:autoCompactLimit'),
-  /** Set where sessions compact, or null for Koda's own; resolves with the setting now. */
+  /** Set where threads compact, or null for Koda's own; resolves with the setting now. */
   setAutoCompactLimit: (tokens: number | null) => ipcRenderer.invoke('koda:setAutoCompactLimit', tokens),
   /** The hosts allowed or refused for good (config.toml's `[sandbox.network.domains]`). */
   networkHosts: () => ipcRenderer.invoke('koda:networkHosts'),
@@ -160,19 +160,19 @@ contextBridge.exposeInMainWorld('koda', {
   // The commands that leave the sandbox without asking, by repository; forget one.
   allowedCommands: () => ipcRenderer.invoke('koda:allowedCommands'),
   removeAllowedCommand: (allowed: { repository: string; command: string }) => ipcRenderer.invoke('koda:removeAllowedCommand', allowed),
-  /** Show a session's folder in Finder: where it works, or the notes vault. */
+  /** Show a thread's folder in Finder: where it works, or the notes vault. */
   /** Sign in to MCP server `name`: its page opens in the browser (`main/mcp.ts`). */
   mcpSignIn: (name: string) => ipcRenderer.invoke('koda:mcpSignIn', name),
   /** Store an API key for a provider, or `webSearch` (`main/keys.ts`). */
   setApiKey: (target: string, key: string) => ipcRenderer.invoke('koda:setApiKey', target, key),
   /** Forget a stored API key once the user confirms it; whether it was removed. */
   removeApiKey: (target: string) => ipcRenderer.invoke('koda:removeApiKey', target),
-  /** Review what `/review`'s words name in the session (`main/review.ts`). */
-  startReview: (sessionId: string, arg: string) => ipcRenderer.invoke('koda:startReview', sessionId, arg),
-  revealFolder: (target: { sessionId: string; folder: 'project' | 'vault' }) =>
+  /** Review what `/review`'s words name in the thread (`main/review.ts`). */
+  startReview: (threadId: string, arg: string) => ipcRenderer.invoke('koda:startReview', threadId, arg),
+  revealFolder: (target: { threadId: string; folder: 'project' | 'vault' }) =>
     ipcRenderer.invoke('koda:revealFolder', target),
-  /** Open a terminal in a session's folder: where it works, or the notes vault. */
-  openTerminal: (target: { sessionId: string; folder: 'project' | 'vault' }) =>
+  /** Open a terminal in a thread's folder: where it works, or the notes vault. */
+  openTerminal: (target: { threadId: string; folder: 'project' | 'vault' }) =>
     ipcRenderer.invoke('koda:openTerminal', target),
   /** What Settings says the main process should do: send notifications, keep the computer awake. */
   setAppPrefs: (prefs: { notifications: boolean; keepAwake: boolean }) => ipcRenderer.invoke('koda:setAppPrefs', prefs),
@@ -182,7 +182,7 @@ contextBridge.exposeInMainWorld('koda', {
   relaunch: () => ipcRenderer.invoke('koda:relaunch'),
   /** The version of a newer Koda installed since the app started, or null. */
   update: () => ipcRenderer.invoke('koda:update'),
-  /** What the server said that belongs to no session, since it connected. */
+  /** What the server said that belongs to no thread, since it connected. */
   serverNotes: () => ipcRenderer.invoke('koda:serverNotes'),
   /** Called with that version when one is found. Returns a function that stops it. */
   onUpdate: (listener: (version: string) => void) => {

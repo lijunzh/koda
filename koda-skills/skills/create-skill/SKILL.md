@@ -140,7 +140,7 @@ Optionally add:
 - **Don't duplicate context the model already has.** Don't explain what
   `Grep` does. Don't list every git command. Skills add value by
   encoding *workflow* and *constraints*, not basic knowledge.
-- **Don't conflate creating a skill with capturing a session.** This
+- **Don't conflate creating a skill with capturing a thread.** This
   skill scaffolds a new SKILL.md from a description. If the user wants
   to capture an in-progress workflow, that's a different (future)
   skillify-style operation.

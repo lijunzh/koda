@@ -69,7 +69,7 @@ describe('context card', () => {
     expect(deferred).toMatchObject({ label: 'MCP tools (deferred)', share: '—', inWindow: false, deferred: true });
   });
 
-  it('shows a memory file in the session folder from there, any other by its folder and name', () => {
+  it('shows a memory file in the thread folder from there, any other by its folder and name', () => {
     expect(shownPath('/p/koda/AGENTS.md', '/p/koda')).toBe('AGENTS.md');
     expect(shownPath('/home/me/.config/koda/AGENTS.md', '/p/koda')).toBe('…/koda/AGENTS.md');
     expect(shownPath('/p/kodax/AGENTS.md', '/p/koda')).toBe('…/kodax/AGENTS.md');

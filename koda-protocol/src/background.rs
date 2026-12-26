@@ -1,10 +1,10 @@
-//! A session's background processes, the commands the model started with
+//! A thread's background processes, the commands the model started with
 //! `Bash {background: true}`, which outlive the turn. Codex's
 //! `thread/backgroundTerminals/*`, under Koda's noun: `list`, `terminate`
 //! and `clean`, and Koda's own `read` for what one printed. Stopping a turn leaves them running, as in Codex; a client
 //! stops them with these, and Koda stops any left when it exits. When one
 //! exits by itself, Koda tells the model, as Claude Code does, and reports
-//! it with `session/backgroundTerminals/exited`.
+//! it with `thread/backgroundTerminals/exited`.
 //!
 //! Clients needn't ask again to stay current: `changed` carries the whole
 //! list each time it changes, as Claude Code's `background_tasks_changed`
@@ -15,12 +15,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// `session/backgroundTerminals/list`.
+/// `thread/backgroundTerminals/list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackgroundTerminalsListParams {
-    /// An open session.
-    pub session_id: String,
+    /// An open thread.
+    pub thread_id: String,
 }
 
 /// A background process that is still running.
@@ -44,14 +44,14 @@ pub struct BackgroundTerminal {
     pub started_at: i64,
 }
 
-/// The answer to `session/backgroundTerminals/list`: the running ones,
+/// The answer to `thread/backgroundTerminals/list`: the running ones,
 /// oldest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTerminalsListResponse {
     /// The running processes.
     pub data: Vec<BackgroundTerminal>,
-    /// Whether the session will start a turn by itself for the model's
+    /// Whether the thread will start a turn by itself for the model's
     /// background commands: one is still running, or has ended and the
     /// model hasn't been told yet. A sub-agent's commands don't count, nor
     /// do processes an ordinary command left running.
@@ -82,29 +82,29 @@ pub struct BackgroundAgent {
     /// Whether it waits for the person to approve one of its calls.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_for_approval: bool,
-    /// Its own session, where its runs are turns; absent until its first
+    /// Its own thread, where its runs are turns; absent until its first
     /// run has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    pub thread_id: Option<String>,
     /// The mode its next tool call runs in: its own trust (its declared
     /// trust, clamped to the mode it was started or continued in), or the
-    /// session's mode when that is stricter. A session switched to Plan
+    /// thread's mode when that is stricter. A thread switched to Plan
     /// shows its agents in Plan; switched back, each returns to its own.
     pub mode: crate::state::TrustMode,
 }
 
-/// `session/backgroundTerminals/terminate`: stop one, and whatever it
+/// `thread/backgroundTerminals/terminate`: stop one, and whatever it
 /// started.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackgroundTerminalsTerminateParams {
-    /// An open session.
-    pub session_id: String,
+    /// An open thread.
+    pub thread_id: String,
     /// From the list: a process's `processId`, or an agent's `agentId`.
     pub process_id: String,
 }
 
-/// The answer to `session/backgroundTerminals/terminate`.
+/// The answer to `thread/backgroundTerminals/terminate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTerminalsTerminateResponse {
@@ -112,21 +112,21 @@ pub struct BackgroundTerminalsTerminateResponse {
     pub terminated: bool,
 }
 
-/// `session/backgroundTerminals/read`: the end of what one printed. Reading
+/// `thread/backgroundTerminals/read`: the end of what one printed. Reading
 /// takes nothing from the model, which reads its output with `WriteStdin`.
 /// Koda's own: Claude Code's clients open a background command's output;
 /// Codex's have no way to ask for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackgroundTerminalsReadParams {
-    /// An open session.
-    pub session_id: String,
+    /// An open thread.
+    pub thread_id: String,
     /// The `processId` the list gave it. One that has exited can still be
-    /// read while the session stays open.
+    /// read while the thread stays open.
     pub process_id: String,
 }
 
-/// The answer to `session/backgroundTerminals/read`.
+/// The answer to `thread/backgroundTerminals/read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTerminalsReadResponse {
@@ -139,15 +139,15 @@ pub struct BackgroundTerminalsReadResponse {
     pub truncated: bool,
 }
 
-/// `session/backgroundTerminals/clean`: stop them all.
+/// `thread/backgroundTerminals/clean`: stop them all.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackgroundTerminalsCleanParams {
-    /// An open session.
-    pub session_id: String,
+    /// An open thread.
+    pub thread_id: String,
 }
 
-/// The answer to `session/backgroundTerminals/clean`.
+/// The answer to `thread/backgroundTerminals/clean`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTerminalsCleanResponse {
@@ -156,17 +156,17 @@ pub struct BackgroundTerminalsCleanResponse {
     pub terminated: u32,
 }
 
-/// `session/backgroundTerminals/exited`: background processes the model
+/// `thread/backgroundTerminals/exited`: background processes the model
 /// started have exited by themselves, and the model is being told, as
 /// Claude Code tells Claude when a background task finishes. Its
 /// `turnId` is the turn that tells it: a running one, or one Koda starts
-/// for it when the session is idle. A process a client or Koda stopped
+/// for it when the thread is idle. A process a client or Koda stopped
 /// isn't reported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTerminalsExitedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn that tells the model.
     pub turn_id: String,
     /// The processes.
@@ -186,20 +186,20 @@ pub struct BackgroundTerminalExit {
     pub exit_code: Option<i32>,
 }
 
-/// `session/backgroundTerminals/changed`: what `list` would answer now, sent
+/// `thread/backgroundTerminals/changed`: what `list` would answer now, sent
 /// whenever that changes: a process or agent starts or ends, an agent's
-/// session, mode or wait for an approval changes, or `waiting` flips. A
+/// thread, mode or wait for an approval changes, or `waiting` flips. A
 /// burst of changes sends one. Also sent to a client right after it joins
-/// an open session, so it learns what runs without waiting for the next
+/// an open thread, so it learns what runs without waiting for the next
 /// change. The whole set each time, to replace what the client had, as
 /// Claude Code's `background_tasks_changed` does; Codex has no
 /// notification for its background terminals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTerminalsChangedNotification {
-    /// The session.
-    pub session_id: String,
-    /// The list as `session/backgroundTerminals/list` answers it.
+    /// The thread.
+    pub thread_id: String,
+    /// The list as `thread/backgroundTerminals/list` answers it.
     #[serde(flatten)]
     pub list: BackgroundTerminalsListResponse,
 }
@@ -216,7 +216,7 @@ pub enum BackgroundAgentStatus {
     Stopped,
 }
 
-/// `session/backgroundTerminals/agentEnded`: a background agent's run ended,
+/// `thread/backgroundTerminals/agentEnded`: a background agent's run ended,
 /// sent as it ends, before the `changed` that drops it from the list, as
 /// Claude Code's `task_notification` (completed, failed or stopped) comes
 /// before its `background_tasks_changed`. The model is told of a finish at
@@ -227,16 +227,16 @@ pub enum BackgroundAgentStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundAgentEndedNotification {
-    /// The session that started it.
-    pub session_id: String,
+    /// The thread that started it.
+    pub thread_id: String,
     /// Its id, as `list` gave it.
     pub agent_id: String,
     /// Which agent it is (`explore`, `task`, ...).
     pub agent_name: String,
-    /// Its own session, where the run's turn is; absent if it ended before
+    /// Its own thread, where the run's turn is; absent if it ended before
     /// it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_session_id: Option<String>,
+    pub agent_thread_id: Option<String>,
     /// How it ended.
     pub status: BackgroundAgentStatus,
 }

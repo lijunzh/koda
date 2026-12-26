@@ -1,5 +1,5 @@
-// What a session's prompt box asks of the window as a whole: `/new` starts a
-// session and `/key` opens Settings, as Cmd+N and Cmd+, do. The window
+// What a thread's prompt box asks of the window as a whole: `/new` starts a
+// thread and `/key` opens Settings, as Cmd+N and Cmd+, do. The window
 // listens (`App.tsx`), so a pane needs no line to it.
 
 export type AppAction = 'new' | 'settings' | 'keys' | 'search';

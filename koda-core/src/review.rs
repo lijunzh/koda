@@ -1,18 +1,18 @@
 //! Code review (`review/start`), as Codex's review task runs one
-//! (`core/src/tasks/review.rs`, `core/src/session/review.rs`).
+//! (`core/src/tasks/review.rs`, `core/src/thread/review.rs`).
 //!
-//! A review is a turn of the session. It says what it reviews
+//! A review is a turn of the thread. It says what it reviews
 //! ([`crate::engine::EngineEvent::ReviewEntered`]), runs a reviewer on the sub-agent
 //! machinery (`sub_agent_dispatch::run_reviewer`, the main inference loop)
 //! with Codex's rubric as its instructions and the request for the target as
-//! its prompt, then records the outcome in the session's history in Codex's
+//! its prompt, then records the outcome in the thread's history in Codex's
 //! words: a user message saying a review ran, with its findings, and an
 //! assistant message with the review as text, which the turn's clients see
 //! as its answer. The next turn's request carries both, so "fix the P1"
 //! works, as in Codex.
 //!
 //! The reviewer runs on `review_model` from the config file when it names
-//! one, else on the session's model (the host resolves which), in Plan trust
+//! one, else on the thread's model (the host resolves which), in Plan trust
 //! with nothing that asks. Codex gives its reviewer the approval policy
 //! `Never`; Koda's equivalent is Plan with no approver: commands run in the
 //! read-only sandbox, so `git diff` and `rg` work, edits are refused, and a
@@ -42,14 +42,14 @@ use std::path::Path;
 
 use koda_protocol::review::ReviewTarget;
 use koda_state::db::{Database, Role};
-use koda_state::session_store::SessionStore as _;
+use koda_state::thread_store::ThreadStore as _;
 
 use crate::engine::{EngineEvent, EngineSink};
 
 /// Codex's review rubric, verbatim: the reviewer's instructions.
 pub const REVIEW_RUBRIC: &str = include_str!("review_prompts/rubric.md");
 
-/// What the session's history records after a review that finished.
+/// What the thread's history records after a review that finished.
 const EXIT_SUCCESS: &str = include_str!("review_prompts/exit_success.xml");
 
 /// What it records after one that was interrupted or failed.
@@ -69,7 +69,7 @@ pub(crate) const REVIEWER: &str = "review";
 /// with the agent tools Codex's collab features would give.
 const REVIEWER_DENIED: &[&str] = &["WebSearch", "WebFetch", "ListAgents"];
 
-/// The reviewer's config: `base` (the session's, on the review model) with
+/// The reviewer's config: `base` (the thread's, on the review model) with
 /// the rubric as its instructions, Plan trust and no web.
 pub(crate) fn reviewer_config(base: &crate::config::KodaConfig) -> crate::config::KodaConfig {
     let mut config = base.clone();
@@ -77,8 +77,8 @@ pub(crate) fn reviewer_config(base: &crate::config::KodaConfig) -> crate::config
     config.system_prompt = REVIEW_RUBRIC.to_string();
     config.developer_instructions = None;
     config.trust = crate::trust::TrustMode::Plan;
-    // Its own tools, not those of the agent the session runs: Codex's
-    // reviewer doesn't take over its session's allowlist either. Without
+    // Its own tools, not those of the agent the thread runs: Codex's
+    // reviewer doesn't take over its thread's allowlist either. Without
     // `Bash` it couldn't read the diff.
     config.allowed_tools.clear();
     config.disallowed_tools = REVIEWER_DENIED.iter().map(|n| n.to_string()).collect();
@@ -323,7 +323,7 @@ pub fn review_output_text(output: Option<&ReviewOutput>) -> String {
         .unwrap_or_else(|| REVIEW_FALLBACK_MESSAGE.to_string())
 }
 
-/// What the session's history records after a review, Codex's
+/// What the thread's history records after a review, Codex's
 /// `exit_review_mode`: the user's message (the review's findings, or that it
 /// was interrupted) and the assistant's.
 fn exit_messages(output: Option<&ReviewOutput>) -> (String, String) {
@@ -346,18 +346,18 @@ fn exit_messages(output: Option<&ReviewOutput>) -> (String, String) {
 }
 
 /// End the review, as Codex's `exit_review_mode` does: record the user's
-/// message in the session's history, say the review ended
+/// message in the thread's history, say the review ended
 /// ([`EngineEvent::ReviewExited`]), then record the assistant's message and
 /// send it as the turn's answer. `output` is `None` when the review was
 /// interrupted or failed.
 pub(crate) async fn exit_review_mode(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     output: Option<&ReviewOutput>,
     sink: &dyn EngineSink,
 ) -> anyhow::Result<()> {
     let (user, assistant) = exit_messages(output);
-    db.insert_message(session_id, &Role::User, Some(&user), None, None, None)
+    db.insert_message(thread_id, &Role::User, Some(&user), None, None, None)
         .await?;
     sink.emit(EngineEvent::ReviewExited {
         id: uuid::Uuid::new_v4().to_string(),
@@ -365,7 +365,7 @@ pub(crate) async fn exit_review_mode(
     });
     let id = db
         .insert_message(
-            session_id,
+            thread_id,
             &Role::Assistant,
             Some(&assistant),
             None,
@@ -452,7 +452,7 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// The reviewer has its own tools, whatever the session's agent has: one
+    /// The reviewer has its own tools, whatever the thread's agent has: one
     /// without `Bash` couldn't read the diff.
     #[test]
     fn the_reviewer_does_not_take_the_agents_lists() {
@@ -461,12 +461,12 @@ mod tests {
             (names(&["Read", "WebSearch"]), vec![]),
             (vec![], names(&["Bash"])),
         ] {
-            let mut session = crate::config::KodaConfig::default_for_testing(
+            let mut thread = crate::config::KodaConfig::default_for_testing(
                 crate::config::ProviderType::LMStudio,
             );
-            session.allowed_tools = allowed;
-            session.disallowed_tools = denied;
-            let config = reviewer_config(&session);
+            thread.allowed_tools = allowed;
+            thread.disallowed_tools = denied;
+            let config = reviewer_config(&thread);
             assert!(
                 config.allowed_tools.is_empty(),
                 "{:?}",

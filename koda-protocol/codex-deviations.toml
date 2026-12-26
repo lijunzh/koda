@@ -1,6 +1,6 @@
 # Where Koda's protocol differs from Codex's app-server protocol, and why.
 #
-# Koda follows Codex's protocol and says "session" where Codex says
+# Koda follows Codex's protocol and says "thread" where Codex says
 # "thread"; that mapping is applied before comparing and isn't listed here.
 # `scripts/check_codex_parity.sh` compares every method, notification and
 # server request Koda has with Codex's, field by field and enum value by
@@ -23,13 +23,13 @@
 "item/toolCall/outputDelta" = "Koda's one toolCall item: Codex's item/commandExecution/outputDelta"
 "item/toolCall/progress" = "Koda's one toolCall item: Codex's item/mcpToolCall/progress"
 "item/toolCall/requestApproval" = "Koda's one approval request: Codex's item/commandExecution/requestApproval and item/fileChange/requestApproval"
-"session/heldBack" = "Lists what the second model held back, for the prompt that allows one; Codex's clients gather its review events"
-"session/heldBack/answer" = "Allows one by its id; Codex's thread/approveGuardianDeniedAction takes the whole review event"
+"thread/heldBack" = "Lists what the second model held back, for the prompt that allows one; Codex's clients gather its review events"
+"thread/heldBack/answer" = "Allows one by its id; Codex's thread/approveGuardianDeniedAction takes the whole review event"
 # The shared server's own lifecycle; Codex manages its daemon outside the
 # protocol (app-server-daemon).
 "serve/stop" = "Koda's shared server: stop, or make way for a newer Koda (Codex's daemon manager does this outside the protocol)"
 "serve/updating" = "Koda's shared server: tells clients it is making way for a newer Koda"
-"state/read" = "What a new session starts with: model, provider, window, mode, sandbox (Codex has no equivalent read)"
+"state/read" = "What a new thread starts with: model, provider, window, mode, sandbox (Codex has no equivalent read)"
 # Koda stores API keys itself; Codex signs in to OpenAI or reads the
 # environment.
 "modelProvider/apiKey/set" = "Koda stores provider API keys"
@@ -46,18 +46,18 @@
 # app heads its Changes pane), diffs against the fork point rather than the
 # remote branch's tip, and falls back to HEAD without a remote.
 "gitDiffToRemote" = "Codex's v1 gitDiffToRemote (absent from its v2 schema), with baseRef added"
-"session/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
-"session/goal/held" = "Koda's goal: held after turns without progress"
-"session/goal/judged" = "Koda's goal: the judge's verdict on a turn"
-"session/promptSuggestion" = "Claude Code's prompt suggestions: the next prompt the user may type, after their turn; Codex has none"
-"session/backgroundTerminals/exited" = "Koda tells clients when a background command exits"
+"thread/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
+"thread/goal/held" = "Koda's goal: held after turns without progress"
+"thread/goal/judged" = "Koda's goal: the judge's verdict on a turn"
+"thread/promptSuggestion" = "Claude Code's prompt suggestions: the next prompt the user may type, after their turn; Codex has none"
+"thread/backgroundTerminals/exited" = "Koda tells clients when a background command exits"
 # Codex's clients list its background terminals and learn of a sub-agent
 # from its thread's items; Koda sends the list whole as it changes, and
 # each background agent's end, as Claude Code's background_tasks_changed
 # and task_notification do.
-"session/backgroundTerminals/changed" = "Koda sends the background list whole each time it changes, as Claude Code's background_tasks_changed; Codex has no notification for background terminals"
-"session/backgroundTerminals/agentEnded" = "Koda says how a background agent ended as it ends, as Claude Code's task_notification; Codex adds a subAgentActivity item to the parent thread"
-"session/backgroundTerminals/read" = "The end of a background command's output, for the desktop app to show, as Claude Code's; Codex's clients can't ask for it"
+"thread/backgroundTerminals/changed" = "Koda sends the background list whole each time it changes, as Claude Code's background_tasks_changed; Codex has no notification for background terminals"
+"thread/backgroundTerminals/agentEnded" = "Koda says how a background agent ended as it ends, as Claude Code's task_notification; Codex adds a subAgentActivity item to the parent thread"
+"thread/backgroundTerminals/read" = "The end of a background command's output, for the desktop app to show, as Claude Code's; Codex's clients can't ask for it"
 "turn/loopGuard" = "Koda's loop guard: the model repeated itself"
 "turn/loopCap/requestDecision" = "Koda's loop cap: whether to go on past the tool-call limit"
 "exec/summary" = "koda exec's last line: the run as a whole"
@@ -66,25 +66,25 @@
 # initialize: the version check Koda's one-version rule needs. Codex
 # answers with codexHome, platform and userAgent.
 "InitializeResponse.serverInfo" = "Koda's server name and version, which every client compares with its own"
-"SessionStartedNotification.kodaVersion" = "For koda exec --json readers, which see no initialize answer"
+"ThreadStartedNotification.kodaVersion" = "For koda exec --json readers, which see no initialize answer"
 # Trust modes (auto, plan) in place of Codex's approval and sandbox
 # policies.
-"Session.mode" = "Koda's trust mode"
-"SessionSettings.mode" = "Koda's trust mode"
-"SessionSettingsUpdateParams.mode" = "Koda's trust mode"
+"Thread.mode" = "Koda's trust mode"
+"ThreadSettings.mode" = "Koda's trust mode"
+"ThreadSettingsUpdateParams.mode" = "Koda's trust mode"
 "TurnStartParams.mode" = "Koda's trust mode"
 "UserInput.text.typed" = "Whether the user typed the text: WebFetch opens an address in it without asking in Auto (Codex has no fetch tool that asks), and in turn/steer only a $name in it picks a skill, not one in a quote or a review's finding (Codex looks in all the text)"
-# Endpoints: Koda runs against local servers and gateways, per session.
-"SessionStartParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
-"SessionStartParams.worktree" = "The session in a new worktree, made by the server with koda --worktree's checkout (Codex's): Codex's clients make theirs; the desktop app's Worktree toggle has the server do it"
-"SessionArchiveParams.discardWorktreeChanges" = "Archiving removes the session's own worktree, as Claude Code's desktop app does; this discards its uncommitted changes and its commits on no branch (\"Archive anyway\")"
-"SessionResumeParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
-"SessionForkParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
-"SessionSettings.baseUrl" = "The provider's endpoint, for a local server or a gateway"
+# Endpoints: Koda runs against local servers and gateways, per thread.
+"ThreadStartParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
+"ThreadStartParams.worktree" = "The thread in a new worktree, made by the server with koda --worktree's checkout (Codex's): Codex's clients make theirs; the desktop app's Worktree toggle has the server do it"
+"ThreadArchiveParams.discardWorktreeChanges" = "Archiving removes the thread's own worktree, as Claude Code's desktop app does; this discards its uncommitted changes and its commits on no branch (\"Archive anyway\")"
+"ThreadResumeParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
+"ThreadForkParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
+"ThreadSettings.baseUrl" = "The provider's endpoint, for a local server or a gateway"
 "ModelListParams.baseUrl" = "Lists a local server's models"
 # Models and providers.
 "Model.alias" = "Koda's model aliases, which follow a line's newest model"
-"SessionSettings.alias" = "Koda's model aliases"
+"ThreadSettings.alias" = "Koda's model aliases"
 "ModelProviderSummary.envKey" = "Koda stores provider API keys: the variable a key can come from"
 "ModelProviderSummary.hasApiKey" = "Koda stores provider API keys"
 "ModelProviderSummary.requiresApiKey" = "Koda stores provider API keys"
@@ -104,28 +104,28 @@
 "KodaConfigValues.model_thinking_budget" = "config/read gives Koda's config file"
 "KodaConfigValues.sandbox" = "config/read gives Koda's config file"
 "KodaConfigValues.tui" = "config/read gives Koda's config file"
-# What Koda puts on the session that Codex sends beside the thread, or not
+# What Koda puts on the thread that Codex sends beside the thread, or not
 # at all.
-"Session.contextWindow" = "The window the session runs with, for a client's context meter"
-"Session.tools" = "The tools the session's model is given"
-"Session.instructionSources" = "On the session; Codex sends instructionSources beside the thread in thread/start and thread/resume answers"
-"Session.settings" = "What the session's turns run with, for a client that joins it; Codex sends ThreadSettings only in thread/settings/updated"
-"SessionSettings.contextWindow" = "The window the session runs with"
+"Thread.contextWindow" = "The window the thread runs with, for a client's context meter"
+"Thread.tools" = "The tools the thread's model is given"
+"Thread.instructionSources" = "On the thread; Codex sends instructionSources beside the thread in thread/start and thread/resume answers"
+"Thread.settings" = "What the thread's turns run with, for a client that joins it; Codex sends ThreadSettings only in thread/settings/updated"
+"ThreadSettings.contextWindow" = "The window the thread runs with"
 # Search: Codex's thread/search answers with the thread and a snippet, from
 # user and assistant messages, across every folder.
 #
 # One difference isn't a field, so this file can't hold it and the parity
-# check can't see it: where no session has searchTerm as written, Koda
+# check can't see it: where no thread has searchTerm as written, Koda
 # looks for it more loosely (other separators, then its words in one text,
-# then its words anywhere in the session), which Codex's literal scan
+# then its words anywhere in the thread), which Codex's literal scan
 # doesn't. An eval on 2026-11-29 showed a model giving up after one literal
-# search that a looser one answers (koda-server/src/session_search.rs).
+# search that a looser one answers (koda-server/src/thread_search.rs).
 # The answer keeps Codex's shape: no field says how it matched.
-"SessionSearchParams.cwd" = "Search one folder's sessions, as session/list's cwd; Codex's thread/search has no folder filter"
-"SessionSearchParams.includeToolOutput" = "Whether what tools returned is searched too; Codex's searches messages only"
-"SessionSearchResult.turnId" = "Where the match is, so a client can open the session at it; Codex's result has the snippet alone"
-"SessionSearchResult.itemId" = "Where the match is"
-"SessionSearchResult.matched" = "Which of the item's texts matched: user, assistant, toolCall or toolOutput"
+"ThreadSearchParams.cwd" = "Search one folder's threads, as thread/list's cwd; Codex's thread/search has no folder filter"
+"ThreadSearchParams.includeToolOutput" = "Whether what tools returned is searched too; Codex's searches messages only"
+"ThreadSearchResult.turnId" = "Where the match is, so a client can open the thread at it; Codex's result has the snippet alone"
+"ThreadSearchResult.itemId" = "Where the match is"
+"ThreadSearchResult.matched" = "Which of the item's texts matched: user, assistant, toolCall or toolOutput"
 # Usage: Koda counts each turn and each sub-agent.
 "Turn.usage" = "What the turn used; Codex reports usage only in thread/tokenUsage/updated"
 "TokenUsage.byAgent" = "Usage by sub-agent"
@@ -167,4 +167,4 @@
 "TurnItem.toolCall" = "As Item.toolCall"
 
 [values]
-"SessionSourceKind.subAgent" = "Session.source is the kind alone, as session/list's sourceKinds; Codex's SessionSource writes a sub-agent's as {subAgent: SubAgentSource}, with its parent and role"
+"ThreadSourceKind.subAgent" = "Thread.source is the kind alone, as thread/list's sourceKinds; Codex's SessionSource writes a sub-agent's as {subAgent: SubAgentSource}, with its parent and role"

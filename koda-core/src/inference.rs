@@ -34,7 +34,7 @@
 //!   not plan, verify, or make decisions — the model does. This loop streams
 //!   the response, dispatches tool calls, and feeds results back.
 //! - **Rate Limit Retry**: Exponential backoff for 429 errors. Long
-//!   sessions with Opus hit rate limits regularly.
+//!   threads with Opus hit rate limits regularly.
 
 use crate::approval_flow::CommandInbox;
 use crate::config::KodaConfig;
@@ -60,7 +60,7 @@ use crate::tool_dispatch::{execute_tools_split_batch, runs_alone, until_stopped}
 use crate::tools::ToolRegistry;
 use crate::trust::TrustMode;
 use koda_state::db::{Database, Role};
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -80,7 +80,7 @@ use tokio_util::sync::CancellationToken;
 /// (since `system_message` and `iteration` change per turn).
 struct TurnState<'a> {
     db: &'a Database,
-    session_id: &'a str,
+    thread_id: &'a str,
     system_message: &'a ChatMessage,
     /// Project memory that opens the first user message, if there is any.
     memory_context: Option<&'a str>,
@@ -156,7 +156,7 @@ struct StreamResult {
     ///
     /// Empty string when the model produced no thinking blocks (non-Claude
     /// providers, or Claude with thinking disabled). Persisted to the DB so
-    /// it can be re-rendered on session resume.
+    /// it can be re-rendered on thread resume.
     thinking_content: String,
     /// Tool calls requested by the model.
     tool_calls: Vec<ToolCall>,
@@ -175,7 +175,7 @@ struct StreamResult {
     /// Whether the stream ended due to a network error.
     ///
     /// When `true` the partial response MUST be discarded — it is incomplete
-    /// and storing it would corrupt the session history on resume.
+    /// and storing it would corrupt the thread history on resume.
     network_error: Option<String>,
     /// The reply was stopped for repeating itself: an excerpt of the repeat.
     /// The partial reply is discarded, as for a network error.
@@ -195,7 +195,7 @@ struct StreamResult {
 /// returned value: the atomics are process-wide, so another turn may have
 /// overwritten them by the time they are read back.
 async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usize)> {
-    let mut history = turn.db.load_context(turn.session_id).await?;
+    let mut history = turn.db.load_context(turn.thread_id).await?;
     // Tell the model what changed since the start of the conversation (the
     // mode, the instruction files) in messages after it, never by editing
     // what was sent. Checked against the history on every assembly, so a
@@ -205,10 +205,10 @@ async fn assemble_context(turn: &TurnState<'_>) -> Result<(Vec<ChatMessage>, usi
         if !notes.is_empty() {
             for note in &notes {
                 turn.db
-                    .insert_message(turn.session_id, &Role::User, Some(note), None, None, None)
+                    .insert_message(turn.thread_id, &Role::User, Some(note), None, None, None)
                     .await?;
             }
-            history = turn.db.load_context(turn.session_id).await?;
+            history = turn.db.load_context(turn.thread_id).await?;
         }
     }
 
@@ -359,7 +359,7 @@ async fn preflight_compact_if_needed(
 
     // Circuit breaker: stop wasting API calls after repeated failures. It only
     // stops the summary call; a context past the window is still shrunk below.
-    if crate::compact::is_compact_circuit_broken(turn.session_id) {
+    if crate::compact::is_compact_circuit_broken(turn.thread_id) {
         tracing::warn!("Pre-flight: context at {ctx_pct}% but circuit breaker tripped — skipping");
         return shrink_if_over_window(turn, messages, context_used)
             .await
@@ -388,9 +388,9 @@ async fn preflight_compact_if_needed(
     // its transaction, if it got that far, so the history is as it was.
     let settings = turn.call_settings();
     let compacted = crate::inference_helpers::finish_unless_cancelled(
-        crate::compact::compact_session_with_provider(
+        crate::compact::compact_thread_with_provider(
             turn.db,
-            turn.session_id,
+            turn.thread_id,
             turn.max_context_tokens,
             &settings,
             turn.provider,
@@ -441,7 +441,7 @@ async fn finish_preflight_compaction(
                 notice: Some(notice),
             });
             if result.no_summary {
-                compacted_without_summary(turn.session_id, turn.sink);
+                compacted_without_summary(turn.thread_id, turn.sink);
             }
             turn.compacted();
             turn.context_correction.store(0, Ordering::Relaxed);
@@ -459,20 +459,20 @@ async fn finish_preflight_compaction(
                 notice: too_large.then(|| {
                     Notice::Warn(
                         "\u{26a0}\u{fe0f} Context is full but history is too large for \
-                         this model to summarize. Start a new session (/session) or \
+                         this model to summarize. Start a new thread (/thread) or \
                          switch to a model with a larger context window."
                             .to_string(),
                     )
                 }),
             });
             if too_large {
-                compaction_failed(turn.session_id, turn.sink);
+                compaction_failed(turn.thread_id, turn.sink);
             }
             shrink_if_over_window(turn, messages, context_used).await
         }
         Err(e) => {
             tracing::warn!("Pre-flight compact failed: {e:#}");
-            let tripped = crate::compact::record_compact_failure(turn.session_id);
+            let tripped = crate::compact::record_compact_failure(turn.thread_id);
             let suffix = if tripped {
                 " Auto-compact disabled after repeated failures."
             } else {
@@ -515,7 +515,7 @@ pub(crate) enum CompactOutcome {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn compact_now(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     settings: &crate::config::ModelSettings,
     max_context_tokens: usize,
     provider: &dyn LlmProvider,
@@ -539,9 +539,9 @@ pub(crate) async fn compact_now(
     // far: the history stays as it was. One that has committed is kept and
     // reported, cancel or not.
     let compacted = match crate::inference_helpers::finish_unless_cancelled(
-        crate::compact::compact_session_with_provider(
+        crate::compact::compact_thread_with_provider(
             db,
-            session_id,
+            thread_id,
             max_context_tokens,
             settings,
             provider,
@@ -560,7 +560,7 @@ pub(crate) async fn compact_now(
         }
     };
     match compacted {
-        // The compaction has counted itself: a summary reset the session's
+        // The compaction has counted itself: a summary reset the thread's
         // failures and a marker added one. Resetting here too undid the
         // marker's, so a model that never summarized never tripped the
         // breaker.
@@ -585,7 +585,7 @@ pub(crate) async fn compact_now(
                 notice: Some(notice),
             });
             if result.no_summary {
-                compacted_without_summary(session_id, sink);
+                compacted_without_summary(thread_id, sink);
             }
             CompactOutcome::Done
         }
@@ -603,7 +603,7 @@ pub(crate) async fn compact_now(
                 ))),
                 CompactSkip::HistoryTooLarge => Some(Notice::Warn(
                     "History is too large for this model to summarize without data loss. \
-                     Switch to a model with a larger context window, or start a new session."
+                     Switch to a model with a larger context window, or start a new thread."
                         .into(),
                 )),
             };
@@ -643,7 +643,7 @@ pub(crate) async fn compact_now(
 /// Past the window the server trims the prompt itself, so the model loses
 /// history it cannot see. A marker in its place is the lesser loss. Does
 /// nothing below the window, or when nothing can be dropped (pending tool
-/// calls, a short session): overflow recovery then takes over.
+/// calls, a short thread): overflow recovery then takes over.
 async fn shrink_if_over_window(
     turn: &TurnState<'_>,
     mut messages: Vec<ChatMessage>,
@@ -653,7 +653,7 @@ async fn shrink_if_over_window(
         return Ok(messages);
     }
     for _ in 0..3 {
-        match crate::compact::compact_without_summary(turn.db, turn.session_id).await {
+        match crate::compact::compact_without_summary(turn.db, turn.thread_id).await {
             Ok(Ok(result)) if result.deleted > 0 => {
                 turn.sink.emit(EngineEvent::Compaction {
                     trigger: CompactionTrigger::Window,
@@ -773,16 +773,16 @@ pub(crate) async fn try_with_rate_limit(
 
 /// Count a compaction that failed, saying so if that turns automatic
 /// compaction off.
-fn compaction_failed(session_id: &str, sink: &dyn EngineSink) {
-    if crate::compact::record_compact_failure(session_id) {
+fn compaction_failed(thread_id: &str, sink: &dyn EngineSink) {
+    if crate::compact::record_compact_failure(thread_id) {
         say_auto_compact_is_off(sink);
     }
 }
 
 /// As [`compaction_failed`], for one that replaced history with no summary,
 /// which has counted itself.
-fn compacted_without_summary(session_id: &str, sink: &dyn EngineSink) {
-    if crate::compact::just_tripped(session_id) {
+fn compacted_without_summary(thread_id: &str, sink: &dyn EngineSink) {
+    if crate::compact::just_tripped(thread_id) {
         say_auto_compact_is_off(sink);
     }
 }
@@ -793,7 +793,7 @@ fn say_auto_compact_is_off(sink: &dyn EngineSink) {
     });
 }
 
-/// Recover from a context overflow error: compact the session, re-assemble
+/// Recover from a context overflow error: compact the thread, re-assemble
 /// context, and retry the provider call once.
 ///
 /// Returns `Ok(Some((rx, messages)))` on success (receiver + updated messages),
@@ -831,9 +831,9 @@ async fn try_overflow_recovery(
     // The request is what didn't fit: the older history goes as text. Esc
     // stops it, leaving the history as it was (see the pre-flight's).
     let Some(compacted) = crate::inference_helpers::finish_unless_cancelled(
-        crate::compact::compact_session_with_provider(
+        crate::compact::compact_thread_with_provider(
             turn.db,
-            turn.session_id,
+            turn.thread_id,
             turn.max_context_tokens,
             &turn.call_settings(),
             turn.provider,
@@ -860,7 +860,7 @@ async fn try_overflow_recovery(
                 ))),
             });
             if result.no_summary {
-                compacted_without_summary(turn.session_id, turn.sink);
+                compacted_without_summary(turn.thread_id, turn.sink);
             }
             turn.compacted();
             None
@@ -869,14 +869,14 @@ async fn try_overflow_recovery(
             // As the pre-flight counts them: a history too large to
             // summarize fails every time.
             if matches!(skip, crate::compact::CompactSkip::HistoryTooLarge) {
-                compaction_failed(turn.session_id, turn.sink);
+                compaction_failed(turn.thread_id, turn.sink);
             }
             Some(CompactionStatus::Skipped {
                 reason: skip.reason().to_string(),
             })
         }
         Err(e) => {
-            compaction_failed(turn.session_id, turn.sink);
+            compaction_failed(turn.thread_id, turn.sink);
             Some(CompactionStatus::Failed {
                 error: format!("{e:#}"),
             })
@@ -1148,7 +1148,7 @@ impl StreamCollector {
     ) {
         self.end_thinking_block(sink);
         let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
-        // A background agent's call runs in its session's mode as it
+        // A background agent's call runs in its thread's mode as it
         // is now, if that is stricter ([`crate::trust::FollowedMode`]).
         let mode = mode();
         let is_read_only = !tools.catalog().is_mutating_call(&tc.function_name, &args);
@@ -1297,9 +1297,9 @@ pub struct InferenceContext<'a> {
     pub config: &'a KodaConfig,
     /// Database handle for message persistence.
     pub db: &'a Database,
-    /// Current session identifier.
-    pub session_id: &'a str,
-    /// System prompt for this session.
+    /// Current thread identifier.
+    pub thread_id: &'a str,
+    /// System prompt for this thread.
     pub system_prompt: &'a str,
     /// What opens the first user message: the instruction files' block, as
     /// [`crate::prompt::memory_context`] made it. `None` when there are none.
@@ -1309,7 +1309,7 @@ pub struct InferenceContext<'a> {
     /// ([`crate::context_notes`]). `None` for a sub-agent, whose mode and
     /// instructions are fixed for its one run.
     pub context_notes: Option<&'a crate::context_notes::Expected>,
-    /// Git context taken once per session, so the prompt prefix stays stable.
+    /// Git context taken once per thread, so the prompt prefix stays stable.
     pub git_snapshot: &'a crate::git::GitSnapshot,
     /// LLM provider to use.
     pub provider: &'a dyn LlmProvider,
@@ -1329,8 +1329,8 @@ pub struct InferenceContext<'a> {
     pub pending_images: Option<Vec<ImageData>>,
     /// The mode the turn runs in.
     pub mode: TrustMode,
-    /// A background agent's mode as its session's changes: its calls run in
-    /// the stricter of `mode` and the session's mode at each call
+    /// A background agent's mode as its thread's changes: its calls run in
+    /// the stricter of `mode` and the thread's mode at each call
     /// ([`crate::trust::FollowedMode`]). `None` for every other turn.
     pub follows: Option<crate::trust::FollowedMode>,
     /// Event sink for streaming output to the client.
@@ -1340,20 +1340,20 @@ pub struct InferenceContext<'a> {
     /// Channel for receiving client commands (approval responses, etc.).
     pub cmd_rx: &'a mut mpsc::Receiver<EngineCommand>,
     /// Messages read from `cmd_rx` and not yet in the conversation.
-    /// Owned by [`crate::session::KodaSession`], so what a turn doesn't use
+    /// Owned by [`crate::thread::KodaThread`], so what a turn doesn't use
     /// survives it, even if the turn is dropped.
     pub queued_steers: &'a mut Vec<crate::engine::Steer>,
     /// The subfolders' instruction files the conversation has been sent.
     pub sent_folder_instructions: &'a crate::user_input::SentFolderInstructions,
-    /// What the user allowed for the rest of the session at a prompt.
-    /// Owned by [`crate::session::KodaSession`].
-    pub session_allows: &'a crate::trust::SessionAllows,
-    /// Background sub-agent registry (#1022 B12). Owned by [`crate::session::KodaSession`]
+    /// What the user allowed for the rest of the thread at a prompt.
+    /// Owned by [`crate::thread::KodaThread`].
+    pub thread_allows: &'a crate::trust::ThreadAllows,
+    /// Background sub-agent registry (#1022 B12). Owned by [`crate::thread::KodaThread`]
     /// so bg agents survive across turns; this is just a borrow into
     /// the loop. Drained at the top of every iteration to inject
     /// completed bg results into the conversation.
     pub bg_agents: &'a std::sync::Arc<crate::child_agent::ChildAgentRegistry>,
-    /// Cross-turn sub-agent result cache (#1022 B12). Owned by [`crate::session::KodaSession`].
+    /// Cross-turn sub-agent result cache (#1022 B12). Owned by [`crate::thread::KodaThread`].
     /// Generation-based invalidation on mutating tool calls is
     /// honored uniformly via `crate::tool_dispatch::execute_one_tool`.
     pub sub_agent_cache: &'a crate::sub_agent_cache::SubAgentCache,
@@ -1371,7 +1371,7 @@ pub struct InferenceContext<'a> {
 }
 
 /// Run the inference loop: send messages, stream responses, dispatch tool calls.
-#[tracing::instrument(skip_all, fields(session_id = %ctx.session_id, agent = %ctx.config.agent_name))]
+#[tracing::instrument(skip_all, fields(thread_id = %ctx.thread_id, agent = %ctx.config.agent_name))]
 pub async fn inference_loop(ctx: InferenceContext<'_>) -> Result<()> {
     inference_loop_outcome(ctx).await.map(|_| ())
 }
@@ -1427,10 +1427,10 @@ struct TurnStats {
 
 impl TurnStats {
     /// Write the `turn end` line every run gets, whatever its log level.
-    fn log(&self, session_id: &str, outcome: &str) {
+    fn log(&self, thread_id: &str, outcome: &str) {
         let (text_chars, question) = self.final_reply.unwrap_or_default();
         tracing::info!(
-            session_id,
+            thread_id,
             outcome,
             model_calls = self.model_calls,
             tool_calls = self.tool_calls,
@@ -1536,11 +1536,11 @@ async fn until_abandoned(
 /// Like [`inference_loop`], but says whether the turn stopped early on a
 /// warning. `inference_loop` keeps returning `Ok(())` for those turns.
 pub async fn inference_loop_outcome(ctx: InferenceContext<'_>) -> Result<TurnOutcome> {
-    let session_id = ctx.session_id;
+    let thread_id = ctx.thread_id;
     let cancel = ctx.cancel.clone();
     let mut stats = TurnStats::default();
     let result = until_abandoned(inference_loop_inner(ctx, &mut stats), &cancel).await;
-    stats.log(session_id, stats.outcome(&result, cancel.is_cancelled()));
+    stats.log(thread_id, stats.outcome(&result, cancel.is_cancelled()));
     match result {
         Ok(()) => Ok(TurnOutcome::Finished {
             stopped: stats.limit,
@@ -1568,7 +1568,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         project_root,
         config,
         db,
-        session_id,
+        thread_id,
         system_prompt,
         memory_context,
         context_notes,
@@ -1586,7 +1586,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         cmd_rx,
         queued_steers,
         sent_folder_instructions,
-        session_allows,
+        thread_allows,
         bg_agents,
         sub_agent_cache,
         output_schema,
@@ -1595,17 +1595,17 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
     } = ctx;
     let mut cmd_rx = CommandInbox::new(cmd_rx, queued_steers);
 
-    store_prompt_images(db, session_id, pending_images.as_deref()).await?;
+    store_prompt_images(db, thread_id, pending_images.as_deref()).await?;
 
     // #1108 P1b: wrap the user-facing sink with `PersistingSink` so
-    // every `Info` / `ChildTaskUpdate` event lands in `session_events`
+    // every `Info` / `ChildTaskUpdate` event lands in `thread_events`
     // for the markdown transcript export. Pre-#1108 these were
     // sink-only and disappeared once the user closed the TUI.
     let _persisting_sink = crate::engine::sink::PersistingSink::new(
         sink,
         std::sync::Arc::new(db.clone())
-            as std::sync::Arc<dyn koda_state::session_store::SessionStore>,
-        session_id.to_string(),
+            as std::sync::Arc<dyn koda_state::thread_store::ThreadStore>,
+        thread_id.to_string(),
         None,
     );
     let sink: &dyn EngineSink = &_persisting_sink;
@@ -1621,14 +1621,14 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         project_root,
         config,
         db,
-        session_id,
+        thread_id,
         sink,
         cancel.clone(),
         sub_agent_cache,
         bg_agents,
         mode,
         tools,
-        session_allows,
+        thread_allows,
     );
     turn_ctx.follows = follows.as_ref();
     // Phase E of #996: top-level inference has no spawner identity —
@@ -1652,7 +1652,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         project_root,
         config,
         db,
-        session_id,
+        thread_id,
         git_snapshot,
         provider,
         tools,
@@ -1694,14 +1694,14 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
 /// Store the prompt's images on its message.
 async fn store_prompt_images(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     pending_images: Option<&[crate::providers::ImageData]>,
 ) -> Result<()> {
     // The prompt's images go on its stored message, so every call of this
-    // turn, every later turn and a resumed session send them, as Claude
+    // turn, every later turn and a resumed thread send them, as Claude
     // Code keeps an image in the conversation (Read v2).
     if let Some(images) = pending_images.filter(|images| !images.is_empty()) {
-        db.set_last_user_message_images(session_id, &serde_json::to_string(images)?)
+        db.set_last_user_message_images(thread_id, &serde_json::to_string(images)?)
             .await
             .context("couldn't store the prompt's images")?;
     }
@@ -1765,7 +1765,7 @@ async fn run_step(
         };
     }
     let env = &senv.env;
-    let (db, session_id, config, sink) = (env.db, env.session_id, env.config, env.sink);
+    let (db, thread_id, config, sink) = (env.db, env.thread_id, env.config, env.sink);
     phase!(before_step(env, st, cmd_rx, stats).await?);
     deliver_pending_input(env, cmd_rx).await?;
     let request = request_shape(env, st);
@@ -1773,7 +1773,7 @@ async fn run_step(
     // Build per-iteration immutable context for helpers
     let turn = TurnState {
         db,
-        session_id,
+        thread_id,
         system_message: &request.system_message,
         memory_context: senv.memory_context,
         context_notes: senv.context_notes,
@@ -1855,14 +1855,14 @@ struct LoopEnv<'a> {
     project_root: &'a Path,
     config: &'a KodaConfig,
     db: &'a Database,
-    session_id: &'a str,
+    thread_id: &'a str,
     git_snapshot: &'a crate::git::GitSnapshot,
     provider: &'a dyn LlmProvider,
     tools: &'a ToolRegistry,
     tool_defs: &'a [ToolDefinition],
     prompt_parts: Option<&'a crate::context_usage::PromptParts>,
     mode: TrustMode,
-    /// A background agent's mode as its session's changes
+    /// A background agent's mode as its thread's changes
     /// ([`InferenceContext::follows`]).
     follows: Option<&'a crate::trust::FollowedMode>,
     sink: &'a dyn EngineSink,
@@ -1953,7 +1953,7 @@ async fn before_step(
 ) -> Result<Step> {
     let LoopEnv {
         db,
-        session_id,
+        thread_id,
         tools,
         sink,
         cancel,
@@ -1963,13 +1963,13 @@ async fn before_step(
         ..
     } = *env;
     // #1321: bg-task status events normally flow continuously
-    // through the session-spawned forwarder (see
-    // `KodaSession::attach_event_sink`). When that forwarder is
+    // through the thread-spawned forwarder (see
+    // `KodaThread::attach_event_sink`). When that forwarder is
     // active, `drain_status_events()` is a benign empty-vec
     // no-op (the forwarder owns the receiver) and this loop
     // does nothing.
     //
-    // For clients that don't / can't attach a session-lifetime
+    // For clients that don't / can't attach a thread-lifetime
     // sink — headless mode (per-turn `HeadlessSink`), tests,
     // and any external embedder using `inference_loop`
     // directly — this drain is the only way bg-status events
@@ -1977,7 +1977,7 @@ async fn before_step(
     // bound (events visible only between iterations, parked
     // for the duration of any in-flight tool call) but that's
     // strictly no-worse than the pre-#1321 baseline for those
-    // call sites. Migrate them later by exposing a session-
+    // call sites. Migrate them later by exposing a thread-
     // lifetime sink and calling `attach_event_sink`.
     for ev in bg_agents.drain_status_events() {
         sink.emit(ev);
@@ -2055,7 +2055,7 @@ async fn before_step(
                 "turn budget nearly spent; asking the model to wrap up"
             );
             db.insert_message(
-                session_id,
+                thread_id,
                 &Role::User,
                 Some(&budget.wrap_up_message()),
                 None,
@@ -2074,7 +2074,7 @@ async fn before_step(
 async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Result<()> {
     let LoopEnv {
         db,
-        session_id,
+        thread_id,
         tools,
         sink,
         ..
@@ -2082,17 +2082,17 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
     // Koda's own notices (a goal's budget used up, its objective
     // changed) go in the same way, unseen by the client.
     for notice in cmd_rx.take_notices() {
-        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+        db.insert_message(thread_id, &Role::User, Some(&notice), None, None, None)
             .await?;
     }
     // Background commands that exited since the last step, as Claude
     // Code tells Claude: the model needn't poll for them. An idle
-    // session starts a turn for them (the host), whose first step this
+    // thread starts a turn for them (the host), whose first step this
     // is.
     let exits = tools.bg_registry.take_exits();
     if !exits.is_empty() {
         let notice = crate::tools::bg_process::exit_notice(&exits);
-        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+        db.insert_message(thread_id, &Role::User, Some(&notice), None, None, None)
             .await?;
         sink.emit(EngineEvent::BackgroundExited {
             exits: exits
@@ -2107,7 +2107,7 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
     if !monitor_notices.is_empty() {
         let lines: usize = monitor_notices.iter().map(|n| n.lines.len()).sum();
         let notice = crate::tools::monitor::notice_text(&monitor_notices);
-        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+        db.insert_message(thread_id, &Role::User, Some(&notice), None, None, None)
             .await?;
         sink.emit(EngineEvent::Info {
             message: format!(
@@ -2123,7 +2123,7 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
     let agent_notices = tools.bg_registry.agents().take_notices();
     if !agent_notices.is_empty() {
         let notice = crate::tools::bg_agents::notice_text(&agent_notices);
-        db.insert_message(session_id, &Role::User, Some(&notice), None, None, None)
+        db.insert_message(thread_id, &Role::User, Some(&notice), None, None, None)
             .await?;
         for agent in &agent_notices {
             sink.emit(EngineEvent::Info {
@@ -2142,11 +2142,11 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
 /// The "mid-turn steer" lane: whatever the client sent since the last model
 /// call, as one user message. This comes after the loop cap, so a stop there
 /// leaves it out of the history. What is left over when a turn ends comes
-/// back to the client from `KodaSession::take_queued_steers`.
+/// back to the client from `KodaThread::take_queued_steers`.
 async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Result<()> {
     let LoopEnv {
         db,
-        session_id,
+        thread_id,
         tools,
         sink,
         ..
@@ -2194,7 +2194,7 @@ async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Res
     });
     let id = db
         .insert_message(
-            session_id,
+            thread_id,
             &Role::User,
             Some(&message.text),
             None,
@@ -2202,7 +2202,7 @@ async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Res
             None,
         )
         .await?;
-    crate::tool_dispatch::store_message_images(db, session_id, id, &message.images).await?;
+    crate::tool_dispatch::store_message_images(db, thread_id, id, &message.images).await?;
     sink.emit(EngineEvent::SteerDelivered {
         inputs: steers.into_iter().map(|steer| steer.input).collect(),
     });
@@ -2308,7 +2308,7 @@ async fn open_stream(
     match stream_result {
         Ok(Some(c)) => {
             // The window learned from a refused reply limit has proved
-            // itself: the session keeps it.
+            // itself: the thread keeps it.
             if std::mem::take(&mut st.shorter_reply) {
                 sink.emit(EngineEvent::ContextWindowChanged {
                     tokens: turn.max_context_tokens,
@@ -2414,7 +2414,7 @@ async fn recover_from_stream_error(
             let message = format!(
                 "Provider returned a server error: {e:#}. \
                  This often means the model can't handle the current \
-                 conversation state. Try a different model or start a new session."
+                 conversation state. Try a different model or start a new thread."
             );
             sink.emit(EngineEvent::Warn {
                 message: message.clone(),
@@ -2500,7 +2500,7 @@ async fn read_reply(
     }
 
     // Failed stream: discard the partial response — storing it would
-    // corrupt the session. Only read-only tools run during streaming, so
+    // corrupt the thread. Only read-only tools run during streaming, so
     // nothing the retry repeats has changed anything. What was shown stays
     // on screen, with a line saying the reply starts over.
     if let Some(err) = stream_result.network_error {
@@ -2514,7 +2514,7 @@ async fn read_reply(
     // incomplete, so it is discarded like a failed stream's.
     if let Some(message) = refusal_message(&config.model, &stream_result.usage) {
         tracing::debug!("Discarded a declined reply:\n{}", stream_result.text);
-        store_usage_alone(env.db, env.session_id, &stream_result.usage).await?;
+        store_usage_alone(env.db, env.thread_id, &stream_result.usage).await?;
         // Said once, by the failed turn's line.
         let category = stream_result
             .usage
@@ -2558,15 +2558,15 @@ async fn read_reply(
 }
 
 /// The usage of a reply that isn't kept. The row is never marked complete,
-/// so `load_context` leaves it out of the conversation while the session's
+/// so `load_context` leaves it out of the conversation while the thread's
 /// usage totals still count it.
 pub(crate) async fn store_usage_alone(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     usage: &TokenUsage,
 ) -> Result<()> {
     db.insert_message(
-        session_id,
+        thread_id,
         &Role::Assistant,
         None,
         None,
@@ -2648,7 +2648,7 @@ async fn keep_interrupted_reply(env: &LoopEnv<'_>, stream_result: &StreamResult)
     let LoopEnv {
         config,
         db,
-        session_id,
+        thread_id,
         ..
     } = *env;
     let has_text = !stream_result.text.is_empty();
@@ -2656,7 +2656,7 @@ async fn keep_interrupted_reply(env: &LoopEnv<'_>, stream_result: &StreamResult)
     if has_text || has_thinking {
         let mid = db
             .insert_message(
-                session_id,
+                thread_id,
                 &Role::Assistant,
                 if has_text {
                     Some(stream_result.text.as_str())
@@ -2747,7 +2747,7 @@ async fn nudge_after_repetition(
 ) -> Result<Step<Reply>> {
     let LoopEnv {
         db,
-        session_id,
+        thread_id,
         sink,
         ..
     } = *env;
@@ -2777,7 +2777,7 @@ async fn nudge_after_repetition(
         detail,
     });
     db.insert_message(
-        session_id,
+        thread_id,
         &Role::User,
         Some(&repeated_reply_nudge(excerpt)),
         None,
@@ -2795,7 +2795,7 @@ async fn store_reply(env: &LoopEnv<'_>, st: &mut LoopState, reply: &mut Reply) -
     let LoopEnv {
         config,
         db,
-        session_id,
+        thread_id,
         sink,
         ..
     } = *env;
@@ -2812,7 +2812,7 @@ async fn store_reply(env: &LoopEnv<'_>, st: &mut LoopState, reply: &mut Reply) -
         && !st.retried_empty
     {
         st.retried_empty = true;
-        store_usage_alone(db, session_id, usage).await?;
+        store_usage_alone(db, thread_id, usage).await?;
         sink.emit(EngineEvent::Retry {
             reason: RetryReason::EmptyResponse,
             attempt: 1,
@@ -2840,7 +2840,7 @@ async fn store_reply(env: &LoopEnv<'_>, st: &mut LoopState, reply: &mut Reply) -
 
     let msg_id = db
         .insert_message(
-            session_id,
+            thread_id,
             &Role::Assistant,
             content,
             tool_calls_json.as_deref(),
@@ -2855,7 +2855,7 @@ async fn store_reply(env: &LoopEnv<'_>, st: &mut LoopState, reply: &mut Reply) -
     }
 
     // Mark the message as fully delivered. This distinguishes clean
-    // completions from interrupted/in-progress turns on session resume.
+    // completions from interrupted/in-progress turns on thread resume.
     db.mark_message_complete(msg_id).await?;
 
     // Persist the reply's reasoning text, with the model that wrote it.
@@ -2954,7 +2954,7 @@ async fn check_stop_reason(
     let LoopEnv {
         config,
         db,
-        session_id,
+        thread_id,
         sink,
         ..
     } = *env;
@@ -2975,7 +2975,7 @@ async fn check_stop_reason(
             // Say what happened, as Claude Code does, so the model
             // doesn't start the same long reply again.
             db.insert_message(
-                session_id,
+                thread_id,
                 &Role::User,
                 Some(cut_off_reply_nudge(full_text.trim().is_empty())),
                 None,
@@ -3023,7 +3023,7 @@ async fn judge_and_conform(
     let LoopEnv {
         config,
         db,
-        session_id,
+        thread_id,
         provider,
         tools,
         mode,
@@ -3051,7 +3051,7 @@ async fn judge_and_conform(
         let (messages, _) = assemble_context(turn).await?;
         crate::goal_judge::judge_turn(
             db,
-            session_id,
+            thread_id,
             crate::goal_judge::TurnRequest {
                 provider,
                 messages,
@@ -3074,7 +3074,7 @@ async fn judge_and_conform(
         let (messages, _) = assemble_context(turn).await?;
         crate::output_schema::conform(
             db,
-            session_id,
+            thread_id,
             schema,
             full_text,
             crate::output_schema::TurnRequest {
@@ -3103,7 +3103,7 @@ async fn keep_suggestion_request(
 ) {
     let LoopEnv {
         db,
-        session_id,
+        thread_id,
         cancel,
         output_schema,
         ..
@@ -3120,7 +3120,7 @@ async fn keep_suggestion_request(
     {
         // Best-effort, as the suggestion is: a failed read skips it and
         // leaves the turn, whose reply is done, as it is.
-        match db.load_context(session_id).await {
+        match db.load_context(thread_id).await {
             Ok(history) => {
                 let request = crate::prompt_suggestion::Request {
                     messages: request_messages(turn, &history),
@@ -3147,7 +3147,7 @@ async fn compact_after_turn(
     let LoopEnv {
         config,
         db,
-        session_id,
+        thread_id,
         provider,
         sink,
         cancel,
@@ -3162,10 +3162,10 @@ async fn compact_after_turn(
     if after_turn > 0 && !cancel.is_cancelled() && !cmd_rx.has_steers() {
         let used = last_prompt_tokens.max(0) as usize + usage.completion_tokens.max(0) as usize;
         let pct = crate::context::percent_of(used, max_context);
-        if pct >= after_turn && !crate::compact::is_compact_circuit_broken(session_id) {
+        if pct >= after_turn && !crate::compact::is_compact_circuit_broken(thread_id) {
             // The summary is asked for after the turn's next request,
             // the reply included, so it reuses the turn's prompt cache.
-            let history = db.load_context(session_id).await?;
+            let history = db.load_context(thread_id).await?;
             let messages = request_messages(turn, &history);
             let request = crate::compact::ConversationRequest {
                 messages: &messages,
@@ -3173,7 +3173,7 @@ async fn compact_after_turn(
             };
             let outcome = compact_now(
                 db,
-                session_id,
+                thread_id,
                 model_settings,
                 max_context,
                 provider,
@@ -3185,7 +3185,7 @@ async fn compact_after_turn(
             )
             .await;
             if let CompactOutcome::Failed(_) = outcome {
-                compaction_failed(session_id, sink);
+                compaction_failed(thread_id, sink);
             }
         }
     }
@@ -3281,7 +3281,7 @@ async fn record_eager_results(
 
 /// Run `calls` in the turn's mode, in parallel or in order. One that
 /// [`runs_alone`], an edit say, is a group of its own.
-/// Each group runs in the mode it starts in: a background agent's session may
+/// Each group runs in the mode it starts in: a background agent's thread may
 /// have switched to a stricter one since the last
 /// ([`crate::turn_context::TurnContext::now`]). Calls run one at a time read it
 /// again, each as it starts. No group starts once the turn is stopped: its
@@ -3355,7 +3355,7 @@ async fn apply_loop_guard(
 ) -> Result<Step> {
     let LoopEnv {
         db,
-        session_id,
+        thread_id,
         sink,
         ..
     } = *env;
@@ -3372,7 +3372,7 @@ async fn apply_loop_guard(
             });
             // Inject a system-style user message to redirect the model.
             db.insert_message(
-                session_id,
+                thread_id,
                 &Role::User,
                 Some(&format!(
                     "System: Potential loop detected — {detail}. \

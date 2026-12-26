@@ -6,7 +6,7 @@
 //! the host's database. The record is Codex's, one JSON object per line:
 //!
 //! ```text
-//! {"session_id":"<id>","ts":<unix seconds>,"text":"<what was typed>"}
+//! {"thread_id":"<id>","ts":<unix seconds>,"text":"<what was typed>"}
 //! ```
 //!
 //! As in Codex, each line is written whole under an exclusive advisory lock,
@@ -38,7 +38,7 @@ const LOCK_WAIT: Duration = Duration::from_millis(100);
 /// One line of the file, in Codex's shape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Entry {
-    session_id: String,
+    thread_id: String,
     ts: u64,
     text: String,
     /// The pastes behind the text's `[Pasted text #N]` markers, so a
@@ -108,24 +108,24 @@ impl InputHistory {
     }
 
     #[cfg(test)]
-    /// Append `text`, typed in session `session_id`. The write happens off
+    /// Append `text`, typed in thread `thread_id`. The write happens off
     /// the async runtime and isn't waited for, as in Codex; a failure is
     /// logged, since history is a convenience.
-    pub(crate) fn push(&self, session_id: &str, text: &str) {
-        self.push_with_pastes(session_id, text, &[]);
+    pub(crate) fn push(&self, thread_id: &str, text: &str) {
+        self.push_with_pastes(thread_id, text, &[]);
     }
 
     /// [`Self::push`] with the pastes behind `text`'s markers, those still
     /// in it.
     pub(crate) fn push_with_pastes(
         &self,
-        session_id: &str,
+        thread_id: &str,
         text: &str,
         pastes: &[(String, String)],
     ) {
         let history = self.clone();
         let entry = Entry {
-            session_id: session_id.to_string(),
+            thread_id: thread_id.to_string(),
             ts: now(),
             text: text.to_string(),
             pastes: pastes
@@ -150,7 +150,7 @@ impl InputHistory {
         }
     }
 
-    /// Write `texts`, oldest first, as entries without a session: history
+    /// Write `texts`, oldest first, as entries without a thread: history
     /// brought over from the database Koda kept it in before.
     pub(crate) fn import(&self, texts: Vec<String>) -> std::io::Result<()> {
         let ts = now();
@@ -160,7 +160,7 @@ impl InputHistory {
             .take(MAX_ENTRIES)
             .rev()
             .map(|text| Entry {
-                session_id: String::new(),
+                thread_id: String::new(),
                 ts,
                 text,
                 pastes: Vec::new(),
@@ -278,7 +278,7 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
         let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        assert_eq!(first["session_id"], "s1");
+        assert_eq!(first["thread_id"], "s1");
         assert_eq!(first["text"], "hello");
         assert!(first["ts"].as_u64().unwrap() > 1_700_000_000);
     }

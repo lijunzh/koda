@@ -1,27 +1,27 @@
 //! `feedback/save`, as Codex's: a ZIP on the host with a report and, with
-//! the user's consent, what a maintainer needs to debug the session.
+//! the user's consent, what a maintainer needs to debug the thread.
 //!
 //! ```text
-//! report.json                     category, note, session, versions
-//! attachments/0000/koda-logs.log  the sessions' log lines (consent)
-//! attachments/0001/session-….json each session's stored rows (consent)
+//! report.json                     category, note, thread, versions
+//! attachments/0000/koda-logs.log  the threads' log lines (consent)
+//! attachments/0001/thread-….json each thread's stored rows (consent)
 //! attachments/…/diagnostics.txt   versions, sandbox, environment (consent)
 //! manifest.json                   what each attachment is
 //! ```
 //!
-//! The sessions are the one reported and its sub-agents', as Codex takes a
-//! thread and its sub-agent threads. A session's stored rows stand in for
+//! The threads are the one reported and its sub-agents', as Codex takes a
+//! thread and its sub-agent threads. A thread's stored rows stand in for
 //! the rollout file Codex attaches: the data, not a rendering of it. The
 //! ZIP is written as Codex writes it: to a new absolute path, through a
 //! temp file, never replacing a file, within 200 MiB and 128 attachments.
 
 mod env_filter;
 
-use crate::session::{internal, invalid};
+use crate::thread::{internal, invalid};
 use koda_protocol::feedback::{FeedbackSaveParams, FeedbackSaveResponse};
 use koda_protocol::rpc::ErrorObject;
 use koda_state::db::Database;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,7 +43,7 @@ struct Attachment {
     bytes: Vec<u8>,
 }
 
-/// Answer `feedback/save` from the sessions in `db`.
+/// Answer `feedback/save` from the threads in `db`.
 pub(crate) async fn save(
     db: &Database,
     params: FeedbackSaveParams,
@@ -59,14 +59,14 @@ pub(crate) async fn save(
         return Err(invalid(format!("{} already exists", path.display())));
     }
 
-    let sessions = match &params.session_id {
+    let threads = match &params.thread_id {
         Some(id) => {
             let found = db
-                .get_session(id)
+                .get_thread(id)
                 .await
-                .map_err(|e| internal(format!("couldn't read the session: {e:#}")))?;
+                .map_err(|e| internal(format!("couldn't read the thread: {e:#}")))?;
             if found.is_none() {
-                return Err(invalid(format!("no session {id:?}")));
+                return Err(invalid(format!("no thread {id:?}")));
             }
             with_sub_agents(db, id)
                 .await
@@ -75,10 +75,10 @@ pub(crate) async fn save(
         None => Vec::new(),
     };
 
-    let report = report(&params, &sessions);
+    let report = report(&params, &threads);
     let mut attachments = Vec::new();
     if params.include_logs {
-        let lines = koda_core::log_db::session_lines(&sessions)
+        let lines = koda_core::log_db::thread_lines(&threads)
             .await
             .map_err(|e| internal(format!("couldn't read the log: {e:#}")))?;
         let mut log = String::new();
@@ -91,13 +91,13 @@ pub(crate) async fn save(
             content_type: "text/plain",
             bytes: log.into_bytes(),
         });
-        for id in &sessions {
+        for id in &threads {
             let stored = db
-                .export_session(id)
+                .export_thread(id)
                 .await
-                .map_err(|e| internal(format!("couldn't read session {id}: {e:#}")))?;
+                .map_err(|e| internal(format!("couldn't read thread {id}: {e:#}")))?;
             attachments.push(Attachment {
-                filename: format!("session-{id}.json"),
+                filename: format!("thread-{id}.json"),
                 content_type: "application/json",
                 bytes: serde_json::to_vec_pretty(&stored).unwrap_or_default(),
             });
@@ -118,16 +118,16 @@ pub(crate) async fn save(
         path = %path.display(),
         classification = %params.classification,
         include_logs = params.include_logs,
-        sessions = sessions.len(),
+        threads = threads.len(),
         "feedback saved"
     );
     Ok(FeedbackSaveResponse {
         saved_path: path.display().to_string(),
-        session_id: params.session_id,
+        thread_id: params.thread_id,
     })
 }
 
-/// `id` and every session it ran as a sub-agent, depth first, oldest
+/// `id` and every thread it ran as a sub-agent, depth first, oldest
 /// first.
 async fn with_sub_agents(db: &Database, id: &str) -> anyhow::Result<Vec<String>> {
     let mut seen = HashSet::new();
@@ -137,7 +137,7 @@ async fn with_sub_agents(db: &Database, id: &str) -> anyhow::Result<Vec<String>>
         if !seen.insert(next.clone()) {
             continue;
         }
-        let children = db.child_session_ids(&next).await?;
+        let children = db.child_thread_ids(&next).await?;
         order.push(next);
         stack.extend(children.into_iter().rev());
     }
@@ -145,9 +145,9 @@ async fn with_sub_agents(db: &Database, id: &str) -> anyhow::Result<Vec<String>>
 }
 
 /// `report.json`: Codex's report fields (title, level, category, note,
-/// session, version) as plain JSON; Codex's is a Sentry event because it
+/// thread, version) as plain JSON; Codex's is a Sentry event because it
 /// uploads to Sentry, and Koda uploads nothing.
-fn report(params: &FeedbackSaveParams, sessions: &[String]) -> Vec<u8> {
+fn report(params: &FeedbackSaveParams, threads: &[String]) -> Vec<u8> {
     let name = match params.classification.as_str() {
         "bug" => "Bug",
         "bad_result" => "Bad result",
@@ -155,8 +155,8 @@ fn report(params: &FeedbackSaveParams, sessions: &[String]) -> Vec<u8> {
         "other" => "Other",
         other => other,
     };
-    let title = match &params.session_id {
-        Some(id) => format!("[{name}]: Koda session {id}"),
+    let title = match &params.thread_id {
+        Some(id) => format!("[{name}]: Koda thread {id}"),
         None => format!("[{name}]: Koda"),
     };
     let level = match params.classification.as_str() {
@@ -172,8 +172,8 @@ fn report(params: &FeedbackSaveParams, sessions: &[String]) -> Vec<u8> {
         "level": level,
         "classification": params.classification,
         "reason": params.reason,
-        "sessionId": params.session_id,
-        "subAgentSessionIds": sessions.iter().skip(1).collect::<Vec<_>>(),
+        "threadId": params.thread_id,
+        "subAgentThreadIds": threads.iter().skip(1).collect::<Vec<_>>(),
         "includeLogs": params.include_logs,
         "kodaVersion": env!("CARGO_PKG_VERSION"),
         "gitSha": option_env!("KODA_GIT_SHA"),
@@ -289,35 +289,31 @@ mod tests {
             .collect()
     }
 
-    fn params(dir: &Path, session: Option<&str>, include_logs: bool) -> FeedbackSaveParams {
+    fn params(dir: &Path, thread: Option<&str>, include_logs: bool) -> FeedbackSaveParams {
         FeedbackSaveParams {
             classification: "bug".into(),
             reason: Some("it hung".into()),
-            session_id: session.map(str::to_string),
+            thread_id: thread.map(str::to_string),
             include_logs,
             save_path: dir.join("report.zip").display().to_string(),
         }
     }
 
-    /// With consent: the report, the logs, each session's rows (its
+    /// With consent: the report, the logs, each thread's rows (its
     /// sub-agent's too, compacted messages included) and diagnostics, with
     /// a manifest naming them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_report_with_logs_holds_the_sessions_and_their_sub_agents() {
+    async fn a_report_with_logs_holds_the_threads_and_their_sub_agents() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::init(dir.path()).await.unwrap();
-        let parent = db.create_session("default", dir.path()).await.unwrap();
-        let child = db.create_session("explore", dir.path()).await.unwrap();
-        db.set_metadata(
-            &child,
-            koda_state::session_store::PARENT_SESSION_KEY,
-            &parent,
-        )
-        .await
-        .unwrap();
+        let parent = db.create_thread("default", dir.path()).await.unwrap();
+        let child = db.create_thread("explore", dir.path()).await.unwrap();
+        db.set_metadata(&child, koda_state::thread_store::PARENT_THREAD_KEY, &parent)
+            .await
+            .unwrap();
         db.insert_message(
             &parent,
-            &koda_state::session_store::Role::User,
+            &koda_state::thread_store::Role::User,
             Some("fix it"),
             None,
             None,
@@ -325,12 +321,12 @@ mod tests {
         )
         .await
         .unwrap();
-        db.compact_session(&parent, "summary", 0).await.unwrap();
+        db.compact_thread(&parent, "summary", 0).await.unwrap();
 
         let saved = save(&db, params(dir.path(), Some(&parent), true))
             .await
             .unwrap();
-        assert_eq!(saved.session_id.as_deref(), Some(parent.as_str()));
+        assert_eq!(saved.thread_id.as_deref(), Some(parent.as_str()));
         let files = entries(Path::new(&saved.saved_path));
         let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(
@@ -338,8 +334,8 @@ mod tests {
             [
                 "report.json",
                 "attachments/0000/koda-logs.log",
-                &format!("attachments/0001/session-{parent}.json"),
-                &format!("attachments/0002/session-{child}.json"),
+                &format!("attachments/0001/thread-{parent}.json"),
+                &format!("attachments/0002/thread-{child}.json"),
                 "attachments/0003/diagnostics.txt",
                 "manifest.json",
             ]
@@ -348,11 +344,11 @@ mod tests {
         assert_eq!(report["classification"], "bug");
         assert_eq!(report["level"], "error");
         assert_eq!(report["reason"], "it hung");
-        assert_eq!(report["subAgentSessionIds"][0], child.as_str());
-        assert_eq!(report["title"], format!("[Bug]: Koda session {parent}"));
+        assert_eq!(report["subAgentThreadIds"][0], child.as_str());
+        assert_eq!(report["title"], format!("[Bug]: Koda thread {parent}"));
 
         let stored: serde_json::Value = serde_json::from_str(&files[2].1).unwrap();
-        assert_eq!(stored["sessions"][0]["id"], parent.as_str());
+        assert_eq!(stored["threads"][0]["id"], parent.as_str());
         let messages = stored["messages"].as_array().unwrap();
         assert!(
             messages
@@ -370,8 +366,8 @@ mod tests {
     async fn without_consent_only_the_report_is_saved() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::init(dir.path()).await.unwrap();
-        let session = db.create_session("default", dir.path()).await.unwrap();
-        let saved = save(&db, params(dir.path(), Some(&session), false))
+        let thread = db.create_thread("default", dir.path()).await.unwrap();
+        let saved = save(&db, params(dir.path(), Some(&thread), false))
             .await
             .unwrap();
         let names: Vec<_> = entries(Path::new(&saved.saved_path))
@@ -381,10 +377,10 @@ mod tests {
         assert_eq!(names, ["report.json", "manifest.json"]);
     }
 
-    /// A relative path, an existing file and an unknown session are
+    /// A relative path, an existing file and an unknown thread are
     /// refused, and nothing is replaced.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn bad_paths_and_sessions_are_refused() {
+    async fn bad_paths_and_threads_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::init(dir.path()).await.unwrap();
         let mut relative = params(dir.path(), None, false);
@@ -399,7 +395,7 @@ mod tests {
             "keep"
         );
 
-        let mut unknown = params(dir.path(), Some("no-such-session"), false);
+        let mut unknown = params(dir.path(), Some("no-such-thread"), false);
         unknown.save_path = dir.path().join("other.zip").display().to_string();
         assert!(save(&db, unknown).await.is_err());
     }

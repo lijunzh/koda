@@ -6,8 +6,8 @@
 //! steps (on Linux one, `pipe2`): the pipe is made, then marked. A command
 //! started by another thread between the two keeps the pipe. If it is one
 //! that stays, such as an MCP server, whoever reads that pipe to its end
-//! waits as long as it runs: a session's `git` had long exited, and opening
-//! the session hung on it.
+//! waits as long as it runs: a thread's `git` had long exited, and opening
+//! the thread hung on it.
 //!
 //! So a command that may run for long starts through [`stdio_only`], as
 //! Codex's MCP servers and commands get only the files they are given

@@ -2,7 +2,7 @@
 //! tool call (`elicitation/create`), as Codex and Claude Code answer it.
 //!
 //! Koda tells servers it can elicit, in form mode (fields from a flat JSON
-//! Schema) and URL mode (a page to visit). A request goes to the session's
+//! Schema) and URL mode (a page to visit). A request goes to the thread's
 //! [`Elicitor`](crate::elicitation::Elicitor), which the host fills: it asks the client
 //! (`mcpServer/elicitation/request`), or declines when nobody can answer, as
 //! in `koda exec`. Without an elicitor, Koda declines.
@@ -50,7 +50,7 @@ pub trait Elicitor: Send + Sync {
     async fn elicit(&self, request: ElicitationRequest) -> ElicitationAnswer;
 }
 
-/// The session's elicitor, shared with every client so one the host sets
+/// The thread's elicitor, shared with every client so one the host sets
 /// after a server started still answers it.
 #[derive(Clone, Default)]
 pub struct ElicitorSlot(Arc<RwLock<Option<Arc<dyn Elicitor>>>>);

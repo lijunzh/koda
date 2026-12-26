@@ -1,5 +1,5 @@
-// The session's MCP servers in the Activity panel, as Claude Code's desktop
-// app lists a session's connectors: names, the first few until Show more. A
+// The thread's MCP servers in the Activity panel, as Claude Code's desktop
+// app lists a thread's connectors: names, the first few until Show more. A
 // server that isn't working says so, and comes first so it is never behind
 // Show more. A click opens the MCP servers dialog at that server.
 import { useEffect, useState } from 'react';
@@ -33,11 +33,11 @@ export function mcpRows(
 }
 
 export function McpCard({
-  sessionId,
+  threadId,
   startup,
   onOpen,
 }: {
-  sessionId: string;
+  threadId: string;
   /** The servers' startup as last reported: the card lists them again as it changes. */
   startup: Record<string, McpStartup> | undefined;
   onOpen(name: string): void;
@@ -48,14 +48,14 @@ export function McpCard({
   const startupKey = JSON.stringify(startup ?? {});
   useEffect(() => {
     let live = true;
-    call('mcpServerStatus/list', { sessionId }).then(
+    call('mcpServerStatus/list', { threadId }).then(
       (answer) => live && setServers(answer.data ?? []),
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [sessionId, startupKey]);
+  }, [threadId, startupKey]);
   // How a server signs in is only in the configured listing: asked for once one has failed.
   const anyFailed = servers.some((server) => mcpState(server, startup?.[server.name]).failed);
   useEffect(() => {

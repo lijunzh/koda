@@ -119,12 +119,12 @@ impl WorkerClient {
     /// process swaps a folder on the way for a link to somewhere else.
     ///
     /// The worker has no network (`net.offline`), and gets none of the
-    /// session's proxy variables: it only touches files. Pipes rather than
+    /// thread's proxy variables: it only touches files. Pipes rather than
     /// a socket, as Codex's helper uses, because a socket file in the temp
     /// folder would need the sandbox to let the worker bind it. Unlike
     /// Codex's helper, which runs one request and exits, the worker serves
     /// requests until the client is dropped, so one start serves a whole
-    /// session's writes under one policy.
+    /// thread's writes under one policy.
     ///
     /// Answers a [`Request::Ping`] before returning, so a worker the
     /// sandbox or the system refused to start is an error here.

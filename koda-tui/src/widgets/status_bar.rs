@@ -6,7 +6,7 @@
 //!
 //! The cwd was previously rendered as the leftmost segment (#1105),
 //! but the welcome banner already shows `cwd` and it can't change
-//! during a session. Carrying it in the persistent footer was pure
+//! during a thread. Carrying it in the persistent footer was pure
 //! redundancy — the status bar is prime real estate that should only
 //! show information that changes. Removed in #1194/#1195 follow-up;
 //! the codex / gemini-cli status lines also omit cwd for the same
@@ -20,14 +20,14 @@ use ratatui::{
     widgets::Widget,
 };
 
-/// The MCP pill: the session's servers, from the host's reports.
+/// The MCP pill: the thread's servers, from the host's reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpStatusBarInfo {
     /// Connected servers.
     pub connected: usize,
     /// Servers that failed to start.
     pub failed: usize,
-    /// All the session's servers, those still starting included.
+    /// All the thread's servers, those still starting included.
     pub total: usize,
 }
 
@@ -389,7 +389,7 @@ mod tests {
 
     // ── #1194/#1195 follow-up: segment ordering ──────────────────────
     // The cwd segment was removed (banner already shows it; can't
-    // change in a session). Mode now leads the bar because it changes
+    // change in a thread). Mode now leads the bar because it changes
     // most often (Shift+Tab cycles trust modes) and has a distinct
     // color, so eye-anchoring it leftmost matches user attention.
 
@@ -437,7 +437,7 @@ mod tests {
 
     // ── #1232 §8a: loud trust-mode badge ─────────────────────────────
     //
-    // The bug-review session that opened #1232 reported that the user
+    // The bug-review thread that opened #1232 reported that the user
     // couldn't tell whether they were in Safe or Auto. The fix makes
     // the trust-mode segment unmissable: icon + UPPERCASE + bold for
     // every mode. (#1243 originally rendered Auto as an inverted

@@ -1,6 +1,6 @@
 //! Koda's protocol against Codex's app-server protocol, field by field.
 //!
-//! Koda follows Codex's protocol, saying "session" where Codex says
+//! Koda follows Codex's protocol, saying "thread" where Codex says
 //! "thread". This walks every method, notification and server request Koda
 //! has, pairs it with Codex's of the same name, and compares their params
 //! and results down through the types they reach: each field Koda has must
@@ -271,10 +271,9 @@ fn inner(schema: &Value) -> &Value {
     schema
 }
 
-/// Codex's name for a Koda name: "session" is Codex's "thread".
+/// Codex's name for a Koda name: "thread" is Codex's "thread".
 fn codex_name(name: &str) -> String {
-    name.replace("session", "thread")
-        .replace("Session", "Thread")
+    name.replace("thread", "thread").replace("Thread", "Thread")
 }
 
 /// What differs, each as `kind`, `where`, with what each side has where
@@ -525,30 +524,30 @@ fn koda_s_protocol_is_codex_s_or_a_recorded_deviation() {
 }
 
 /// The walk itself, on two small schemas: a field under Codex's name
-/// (`sessionId` for `threadId`) matches, one under another name doesn't,
+/// (`threadId` for `threadId`) matches, one under another name doesn't,
 /// a tagged union is compared by its tags, and a method Codex lacks is
 /// reported.
 #[test]
 fn a_renamed_field_or_a_missing_variant_is_a_difference() {
     let koda = serde_json::json!({
         "methods": {
-            "session/read": {
-                "params": {"$ref": "#/$defs/SessionReadParams"},
-                "result": {"$ref": "#/$defs/SessionReadResponse"}
+            "thread/read": {
+                "params": {"$ref": "#/$defs/ThreadReadParams"},
+                "result": {"$ref": "#/$defs/ThreadReadResponse"}
             },
-            "koda/only": {"params": {"$ref": "#/$defs/SessionReadParams"}}
+            "koda/only": {"params": {"$ref": "#/$defs/ThreadReadParams"}}
         },
         "notifications": {},
         "serverRequests": {},
         "$defs": {
-            "SessionReadParams": {"properties": {
-                "sessionId": {"type": "string"},
+            "ThreadReadParams": {"properties": {
+                "threadId": {"type": "string"},
                 "withTurns": {"type": "boolean"}
             }},
-            "SessionReadResponse": {"properties": {
-                "status": {"$ref": "#/$defs/SessionStatus"}
+            "ThreadReadResponse": {"properties": {
+                "status": {"$ref": "#/$defs/ThreadStatus"}
             }},
-            "SessionStatus": {"oneOf": [
+            "ThreadStatus": {"oneOf": [
                 {"properties": {"type": {"const": "idle"}}},
                 {"properties": {"type": {"const": "sleeping"}}}
             ]}
@@ -578,9 +577,9 @@ fn a_renamed_field_or_a_missing_variant_is_a_difference() {
     assert_eq!(
         found,
         [
-            "fields: SessionReadParams.withTurns",
+            "fields: ThreadReadParams.withTurns",
             "methods: koda/only",
-            "variants: SessionStatus.sleeping",
+            "variants: ThreadStatus.sleeping",
         ]
     );
 }

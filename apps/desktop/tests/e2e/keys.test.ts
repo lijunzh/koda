@@ -31,11 +31,11 @@ describe.skipIf(!koda)('API keys', () => {
     // No Brave Search key from the shell the tests run in.
     open = await openApp(home, { BRAVE_API_KEY: '' });
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.waitFor({ timeout: 30_000 });
     await box.fill('Hello');

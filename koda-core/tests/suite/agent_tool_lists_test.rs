@@ -5,7 +5,7 @@
 
 use koda_core::engine::EngineEvent;
 use koda_core::providers::ToolCall;
-use koda_state::db::SessionStore;
+use koda_state::db::ThreadStore;
 use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::openai;
 use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
@@ -64,7 +64,7 @@ async fn background_reports(env: &Env) -> String {
     }
     let provider = MockProvider::new(vec![MockResponse::Text("Noted.".into())]);
     env.run_inference(&provider).await;
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     history
         .into_iter()
         .filter_map(|message| message.content)
@@ -234,7 +234,7 @@ async fn a_sub_agent_whose_list_names_no_tool_isnt_started() {
             json!({ "allowed_tools": ["Grpe", "github__*", "SpawnAgent", "AskUser"] }),
             Some(
                 "resolved to nothing: unrecognized [Grpe]; not available to sub-agents \
-                 [SpawnAgent, AskUser]; matched no tools in this session [github__*]. Fix",
+                 [SpawnAgent, AskUser]; matched no tools in this thread [github__*]. Fix",
             ),
         ),
         (json!({ "allowed_tools": ["Grpe", "Read"] }), None),

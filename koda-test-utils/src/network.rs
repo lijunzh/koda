@@ -179,7 +179,7 @@ impl FakeLlmServer {
             .await;
     }
 
-    /// Claude's API, as far as a session with a second model needs it: the
+    /// Claude's API, as far as a thread with a second model needs it: the
     /// working model asks to run `touch made.txt` outside the sandbox after each
     /// prompt, and says "Done." after each result; the second model, whose
     /// requests aren't streamed, holds everything back.

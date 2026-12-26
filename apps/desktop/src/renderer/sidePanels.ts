@@ -1,19 +1,19 @@
-// A session's side panel, kept while the session isn't on screen: its tabs,
+// A thread's side panel, kept while the thread isn't on screen: its tabs,
 // the one in front, the minimized pane and those popped out, whether the
 // panel shows or is expanded, the sub-agent open in its pane, and which plan
 // the Plan pane last opened for. Claude Code's desktop app gives each
-// session its own panes ("The terminal opens in your session's working
-// directory"; "the background work running inside the current session"),
-// and a pane makes its view again for each session it shows, so this can't
-// live in the component: it lives here, by session id, as the prompt boxes
-// do (`drafts.ts`), and goes when the session is deleted or archived.
+// thread its own panes ("The terminal opens in your thread's working
+// directory"; "the background work running inside the current thread"),
+// and a pane makes its view again for each thread it shows, so this can't
+// live in the component: it lives here, by thread id, as the prompt boxes
+// do (`drafts.ts`), and goes when the thread is deleted or archived.
 //
 // What the panes run lives on with it: the Terminal's shell (`TerminalPane`
 // keeps it, with what it printed, for the pane drawn next), the Browser's
 // page (the main process's, hidden while its pane isn't drawn) and the side
 // chat (`sideChat.ts`); and what they hold: Files' open file and Changes'
 // comments (`kept.ts`).
-// Either closes when its tab closes, when its session is archived or
+// Either closes when its tab closes, when its thread is archived or
 // deleted (the main process closes them as it hears so), when the window's
 // page loads again (`page-reset.ts`) or when the app quits. There is no cap:
 // Claude Code's docs name none, and a shell left running is the user's.
@@ -24,12 +24,12 @@ import { dropKept } from './kept';
 import type { PaneWindow } from './paneWindow';
 import { dockedPane, type PaneKind, type SideState } from './SidePanel';
 
-/** One session's side panel. */
+/** One thread's side panel. */
 export interface Panel {
   side: SideState;
   /** Whether the panel shows; hidden, its panes are kept (#2039). */
   shown: boolean;
-  /** Whether it has the session's width, the conversation set aside. */
+  /** Whether it has the thread's width, the conversation set aside. */
   expanded: boolean;
   /** The sub-agent open in its pane, from Background tasks. */
   agent: Task | null;
@@ -40,28 +40,28 @@ export interface Panel {
 export const NO_PANEL: Panel = { side: { tabs: [], active: null }, shown: false, expanded: false, agent: null, plan: null };
 
 /**
- * The popped-out panes whose windows stay open while their session isn't
- * on screen, drawn by the app (`PoppedPanes`) rather than by the session's
- * view: a shell or a file tree needs only the session's id. Changes is
- * drawn from the session's conversation and diffs, which the app follows
- * only while the session is open in a pane, so its window closes when the
- * session is left and the pane is back in the panel when it is shown again.
+ * The popped-out panes whose windows stay open while their thread isn't
+ * on screen, drawn by the app (`PoppedPanes`) rather than by the thread's
+ * view: a shell or a file tree needs only the thread's id. Changes is
+ * drawn from the thread's conversation and diffs, which the app follows
+ * only while the thread is open in a pane, so its window closes when the
+ * thread is left and the pane is back in the panel when it is shown again.
  */
 export const KEPT_POPPED: readonly PaneKind[] = ['terminal', 'files'];
 
 const panels = new Map<string, Panel>();
 const watchers = new Map<string, Set<() => void>>();
-/** The popped-out panes' windows, by session and pane. */
+/** The popped-out panes' windows, by thread and pane. */
 const windows = new Map<string, Map<PaneKind, PaneWindow>>();
 const windowWatchers = new Set<() => void>();
-let windowList: ReadonlyArray<{ sessionId: string; kind: PaneKind; window: PaneWindow }> = [];
+let windowList: ReadonlyArray<{ threadId: string; kind: PaneKind; window: PaneWindow }> = [];
 
-/** What a pane that runs something does when its tab closes, or its session goes. */
+/** What a pane that runs something does when its tab closes, or its thread goes. */
 export interface PaneEnd {
   /** Its tab was closed: what it runs stops. */
-  closed(sessionId: string): void;
-  /** Its session was archived or deleted: the main process stops what it ran; forget it here. */
-  forgotten(sessionId: string): void;
+  closed(threadId: string): void;
+  /** Its thread was archived or deleted: the main process stops what it ran; forget it here. */
+  forgotten(threadId: string): void;
 }
 const ends = new Map<PaneKind, PaneEnd>();
 
@@ -70,7 +70,7 @@ export function onPaneEnd(kind: PaneKind, end: PaneEnd): void {
   ends.set(kind, end);
 }
 
-/** Session `id`'s side panel: the same object until it changes. */
+/** Thread `id`'s side panel: the same object until it changes. */
 export function panelOf(id: string): Panel {
   return panels.get(id) ?? NO_PANEL;
 }
@@ -80,16 +80,16 @@ function notify(id: string) {
 }
 
 function windowsChanged() {
-  windowList = [...windows].flatMap(([sessionId, kinds]) => [...kinds].map(([kind, window]) => ({ sessionId, kind, window })));
+  windowList = [...windows].flatMap(([threadId, kinds]) => [...kinds].map(([kind, window]) => ({ threadId, kind, window })));
   for (const watcher of windowWatchers) watcher();
 }
 
-/** The window pane `kind` of session `id` is popped out in, if it is. */
+/** The window pane `kind` of thread `id` is popped out in, if it is. */
 export function poppedWindow(id: string, kind: PaneKind): PaneWindow | undefined {
   return windows.get(id)?.get(kind);
 }
 
-/** Pane `kind` of session `id` now has a window of its own. */
+/** Pane `kind` of thread `id` now has a window of its own. */
 export function keepPoppedWindow(id: string, kind: PaneKind, window: PaneWindow): void {
   const kinds = windows.get(id) ?? new Map<PaneKind, PaneWindow>();
   kinds.get(kind)?.close();
@@ -128,7 +128,7 @@ function cameBack(before: SideState, after: SideState): boolean {
 }
 
 /**
- * Change session `id`'s side panel. A pane whose tab closes ends what it
+ * Change thread `id`'s side panel. A pane whose tab closes ends what it
  * runs; one no longer popped out loses its window; and a minimized pane
  * brought back, or a popped-out one docked, shows the hidden panel with it.
  */
@@ -144,7 +144,7 @@ export function updatePanel(id: string, change: (panel: Panel) => Panel): void {
 }
 
 /**
- * Session `id` is no longer on screen: what only its view draws goes with
+ * Thread `id` is no longer on screen: what only its view draws goes with
  * it, the rest stays. Changes popped out docks back (its window closes).
  */
 export function leavePanel(id: string): void {
@@ -156,7 +156,7 @@ export function leavePanel(id: string): void {
   });
 }
 
-/** Session `id` was archived or deleted: its panel, windows and what its panes ran go. */
+/** Thread `id` was archived or deleted: its panel, windows and what its panes ran go. */
 export function forgetPanel(id: string): void {
   for (const kind of [...(windows.get(id)?.keys() ?? [])]) closeWindow(id, kind);
   for (const end of ends.values()) end.forgotten(id);
@@ -164,11 +164,11 @@ export function forgetPanel(id: string): void {
   if (panels.delete(id)) notify(id);
 }
 
-/** The server's events: a deleted or archived session's panel goes. */
+/** The server's events: a deleted or archived thread's panel goes. */
 export function hearForPanels(batch: readonly RpcMessage[]): void {
   for (const message of batch) {
-    const id = (message.params as { sessionId?: unknown } | undefined)?.sessionId;
-    if (typeof id === 'string' && (message.method === 'session/deleted' || message.method === 'session/archived')) forgetPanel(id);
+    const id = (message.params as { threadId?: unknown } | undefined)?.threadId;
+    if (typeof id === 'string' && (message.method === 'thread/deleted' || message.method === 'thread/archived')) forgetPanel(id);
   }
 }
 
@@ -182,7 +182,7 @@ function watchPanel(id: string, watcher: () => void): () => void {
   };
 }
 
-/** Session `id`'s side panel in a component, and the way to change it. */
+/** Thread `id`'s side panel in a component, and the way to change it. */
 export function usePanel(id: string): [Panel, (change: (panel: Panel) => Panel) => void] {
   const panel = useSyncExternalStore(
     useCallback((watcher: () => void) => watchPanel(id, watcher), [id]),
@@ -207,7 +207,7 @@ let nextBrowser = 1;
 const browserIds = new Map<string, string>();
 
 /**
- * Session `id`'s Browser page, by the id the main process knows it by: the
+ * Thread `id`'s Browser page, by the id the main process knows it by: the
  * same one each time its pane is drawn, until its tab closes. Counted from 1
  * in each page, as the main process expects (`browser-views.ts`).
  */
@@ -220,7 +220,7 @@ export function browserIdOf(id: string): string {
   return browser;
 }
 
-/** Session `id`'s Browser page is gone: a pane drawn next opens another. */
+/** Thread `id`'s Browser page is gone: a pane drawn next opens another. */
 export function dropBrowserId(id: string): string | undefined {
   const browser = browserIds.get(id);
   browserIds.delete(id);

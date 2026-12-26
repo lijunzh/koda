@@ -48,7 +48,7 @@ its number. To answer in your own words, start typing. `Esc` stops the turn.
 
 **The panel above the status bar** lists running sub-agents and background commands.
 `↓` on an empty prompt goes into it: `x` stops a row, and `Enter` opens a sub-agent's own
-session, where what you type goes to it. `Ctrl+C` on an empty prompt comes back.
+thread, where what you type goes to it. `Ctrl+C` on an empty prompt comes back.
 
 ## Going back
 
@@ -58,7 +58,7 @@ puts it back in the input box. Files stay as they are; use git to undo changes.
 
 ## Side conversations
 
-`/side` asks a question about the work without adding it to the session:
+`/side` asks a question about the work without adding it to the thread:
 
 ```text
 /side which file held the retry settings?
@@ -66,7 +66,7 @@ puts it back in the input box. Files stay as they are; use git to undo changes.
 
 It knows the whole conversation and can look things up, but is told to change nothing
 unless you ask it to.
-The main session goes on, even in the middle of a turn. `Ctrl+C` on an empty prompt goes
+The main thread goes on, even in the middle of a turn. `Ctrl+C` on an empty prompt goes
 back, and the side conversation is deleted.
 
 ## Keys
@@ -101,8 +101,8 @@ The keys that answer an approval are in [Trust modes](./approval.md#answering).
 
 ### Vim mode
 
-`/vim` turns vim editing on in the input box, for this session. `vim_mode_default = true`
-under `[tui]` in `config.toml` starts every session with it. `Esc` goes to Normal mode.
+`/vim` turns vim editing on in the input box, for this thread. `vim_mode_default = true`
+under `[tui]` in `config.toml` starts every thread with it. `Esc` goes to Normal mode.
 It has the basics only:
 
 | Keys | What they do |

@@ -1,15 +1,15 @@
 // The side panel, beside the conversation, as Claude Code's desktop app has
-// it (as of 2026-11-29): the panes a session has open,
+// it (as of 2026-11-29): the panes a thread has open,
 // as tabs, the one in front outlined and each closed from a button that
 // shows on hover; a "+" that lists every pane with its shortcut, Claude's
 // separator before the side chat; and at the right, what the pane in front
 // offers (Background tasks clears what finished), then Expand, which gives
-// the panel the session's width, and Hide. With none open it lists what can
+// the panel the thread's width, and Hide. With none open it lists what can
 // be opened. Every open pane stays drawn, the ones behind hidden, so a
 // shell or a side chat goes on while another tab is in front. Koda's
 // panes, in Claude's order: Changes, Browser, Files, Terminal; Side chat,
-// Background tasks, Plan. What the panel holds is its session's, kept while
-// another session is on screen (`sidePanels.ts`).
+// Background tasks, Plan. What the panel holds is its thread's, kept while
+// another thread is on screen (`sidePanels.ts`).
 import { type PointerEvent, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -167,7 +167,7 @@ export function saveWidth(storage: Pick<Storage, 'setItem' | 'removeItem'>, widt
   else storage.setItem(WIDTH_KEY, String(Math.round(width)));
 }
 
-/** What the session has to show in the panes Claude offers only then. */
+/** What the thread has to show in the panes Claude offers only then. */
 export interface Shown {
   plan: boolean;
   background: boolean;
@@ -176,8 +176,8 @@ const EVERYTHING: Shown = { plan: true, background: true };
 
 /**
  * The panes to offer: as Claude Code's, Plan and Background tasks only once
- * the session has something to show in them ("To open Background tasks or
- * Plan, select it from the side panel or the ⋮ menu once the session has
+ * the thread has something to show in them ("To open Background tasks or
+ * Plan, select it from the side panel or the ⋮ menu once the thread has
  * something to show in it", its desktop docs). An open one stays open.
  */
 export function offeredPanes(shown: Shown = EVERYTHING): typeof PANES {
@@ -200,25 +200,25 @@ interface Props {
   onState(state: SideState): void;
   /** Open a pane from the list or the "+" (the side chat starts as it opens). */
   onOpen(kind: PaneKind): void;
-  /** Whether the panel has the session's width, the conversation set aside. */
+  /** Whether the panel has the thread's width, the conversation set aside. */
   expanded: boolean;
   onExpand(expanded: boolean): void;
   /** Hide the panel (Cmd+.). */
   onHide(): void;
   /** Whether the panel is hidden: its panes are kept, only the minimized and popped-out ones in sight. */
   collapsed?: boolean;
-  /** The session's id and title, for a popped-out pane's window. */
-  sessionId?: string;
+  /** The thread's id and title, for a popped-out pane's window. */
+  threadId?: string;
   title?: string;
   /** What a pane shows. */
   render(kind: PaneKind): ReactNode;
-  /** Whether the session has a plan and background work to show: their panes are offered only then. */
+  /** Whether the thread has a plan and background work to show: their panes are offered only then. */
   shown?: Shown;
   /** The buttons the pane in front offers, at the right of the tabs. */
   actions?(kind: PaneKind): ReactNode;
 }
 
-/** What a dragged tab carries, so a drop from elsewhere (a session, a file) is ignored. */
+/** What a dragged tab carries, so a drop from elsewhere (a thread, a file) is ignored. */
 const TAB_DRAG = 'application/x-koda-pane';
 /** The least the conversation keeps beside the panel, and the space around a minimized pane. */
 const CONVERSATION_LEAST = 300;
@@ -264,18 +264,18 @@ function placed(m: Minimized, box: Box) {
   return { left, top, width, height };
 }
 
-export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, collapsed, sessionId, title, render, actions, shown }: Props) {
+export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, collapsed, threadId, title, render, actions, shown }: Props) {
   const panel = useRef<HTMLElement>(null);
-  // A popped-out pane's window is the session's, kept with its panel
+  // A popped-out pane's window is the thread's, kept with its panel
   // (`sidePanels.ts`): the user closing it docks the pane back.
-  const session = sessionId ?? 'session';
+  const thread = threadId ?? 'thread';
   const popOut = (kind: PaneKind) => {
     const label = paneOf(kind).label;
-    const opened = openPaneWindow(paneWindowName(session, kind), title ? `${label} — ${title}` : label, () =>
-      poppedWindowClosed(session, kind),
+    const opened = openPaneWindow(paneWindowName(thread, kind), title ? `${label} — ${title}` : label, () =>
+      poppedWindowClosed(thread, kind),
     );
     if (!opened) return;
-    keepPoppedWindow(session, kind, opened);
+    keepPoppedWindow(thread, kind, opened);
     onState(poppedPane(state, kind));
   };
   const dock = (kind: PaneKind) => onState(dockedPane(state, kind));
@@ -475,10 +475,10 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
       </div>
       {/* Every open pane stays drawn, the minimized one in its corner. A
           popped-out Terminal or Files is drawn by the app (`PoppedPanes`),
-          so its window stays open while another session is on screen. */}
+          so its window stays open while another thread is on screen. */}
       {state.tabs.map((kind) => {
         if (state.popped?.includes(kind)) {
-          const popped = KEPT_POPPED.includes(kind) ? undefined : poppedWindow(session, kind);
+          const popped = KEPT_POPPED.includes(kind) ? undefined : poppedWindow(thread, kind);
           return popped ? (
             <PoppedOut key={kind} kind={kind} window={popped} onDock={() => dock(kind)} actions={actions?.(kind)}>
               {render(kind)}
@@ -543,7 +543,7 @@ export function SidePanel({ state, onState, onOpen, expanded, onExpand, onHide, 
 /**
  * A pane in its own window: its header names it, with the pane's own
  * buttons and Dock, which puts it back in the side panel. The window closes
- * when its session's panel no longer has the pane popped out
+ * when its thread's panel no longer has the pane popped out
  * (`sidePanels.ts`).
  */
 export function PoppedOut({

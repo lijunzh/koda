@@ -170,10 +170,10 @@ export function ImportCookies({ browser, keep, onClose }: ImportProps) {
                 onChange={(e) => setKeepSignedIn(e.target.checked)}
               />
               <span>
-                Keep me signed in between sessions
+                Keep me signed in between threads
                 <span className="meta">
-                  {keep === 'session'
-                    ? 'Keep cookies is set to Per session'
+                  {keep === 'thread'
+                    ? 'Keep cookies is set to Per thread'
                     : keep === 'shared'
                       ? 'Keep cookies is already on'
                       : keepSignedIn

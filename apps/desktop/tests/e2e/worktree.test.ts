@@ -1,5 +1,5 @@
-// The Worktree toggle under a new session's prompt, as Claude Code's: in a
-// git repository, the session works in a checkout of its own (Koda's, in
+// The Worktree toggle under a new thread's prompt, as Claude Code's: in a
+// git repository, the thread works in a checkout of its own (Koda's, in
 // its worktrees folder), the project's files untouched. Archiving it
 // removes the checkout; one with uncommitted changes asks first ("Archive
 // anyway").
@@ -32,7 +32,7 @@ function checkouts(home: string): string[] {
 }
 
 describe.skipIf(!koda)('worktrees', () => {
-  it('starts a session in a worktree of its own, and asks before archiving away its changes', async () => {
+  it('starts a thread in a worktree of its own, and asks before archiving away its changes', async () => {
     const home = scratch();
     homes.push(home);
     mkdirSync(path.join(home, 'project'));
@@ -46,11 +46,11 @@ describe.skipIf(!koda)('worktrees', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, project);
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     // The folder is picked first; in a repository, the toggle shows, off.
     await page.getByRole('button', { name: 'Folder' }).click();
     await page.getByRole('menuitem', { name: 'Open folder…' }).click();
@@ -80,7 +80,7 @@ describe.skipIf(!koda)('worktrees', () => {
       }) as unknown as typeof dialog.showMessageBox;
     });
     void asked;
-    await page.getByRole('button', { name: 'Session menu' }).click();
+    await page.getByRole('button', { name: 'Thread menu' }).click();
     await page.getByRole('menuitem', { name: 'Archive' }).click();
     await expect.poll(() => existsSync(checkout), { timeout: 30_000 }).toBe(false);
     const messages = await app.evaluate(() => (globalThis as unknown as { asked: string[] }).asked);

@@ -1,4 +1,4 @@
-// The model new sessions start on, which the app's model menu saves in
+// The model new threads start on, which the app's model menu saves in
 // config.toml through the server, as Codex's /model does.
 import { describe, expect, it } from 'vitest';
 import { type DefaultModelDeps, saveDefaultEffort, saveDefaultModel } from '../src/main/default-model';

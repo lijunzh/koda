@@ -10,7 +10,7 @@ import remarkGfm from 'remark-gfm';
 import { filePathIn } from './filePath';
 
 /**
- * Opening a file of the session's folder in Files, as Claude Code's desktop
+ * Opening a file of the thread's folder in Files, as Claude Code's desktop
  * app does when a file path in the conversation is clicked; null where the
  * conversation has no Files pane.
  */

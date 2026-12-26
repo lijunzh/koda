@@ -1,47 +1,47 @@
 //! Generated memory state: what the background memory pipeline has
-//! extracted from each past session, and the jobs that do the extracting.
+//! extracted from each past thread, and the jobs that do the extracting.
 //! Codex keeps the same two tables (`stage1_outputs`, `jobs`) with the same
 //! claim, lease, retry and watermark rules
 //! (`codex-rs/state/src/runtime/memories.rs`, its memories v2), in a
 //! SQLite file of their own, and so does Koda.
 //!
-//! - **`stage1_outputs`**: one row per session, Codex's with "session" for
-//!   "thread" and "rollout": the summary a model wrote of the session, a
-//!   slug for a file name, the session's updated time the summary was made
+//! - **`stage1_outputs`**: one row per thread, Codex's with "thread" for
+//!   "thread" and "rollout": the summary a model wrote of the thread, a
+//!   slug for a file name, the thread's updated time the summary was made
 //!   from (`source_updated_at`), and how often and when it was last used.
-//!   A session extracted again replaces its row.
-//! - **`jobs`**: one row per session for extraction (kind
-//!   [`JOB_KIND_STAGE1`], keyed by the session's id). A claim sets it
+//!   A thread extracted again replaces its row.
+//! - **`jobs`**: one row per thread for extraction (kind
+//!   [`JOB_KIND_STAGE1`], keyed by the thread's id). A claim sets it
 //!   `running` under a random ownership token with a lease; only the
 //!   holder of the token may finish it. A failure waits out a retry delay
 //!   and uses up one of three tries; the tries and the delay start afresh
-//!   when the session has changed since. A success records the session's
-//!   updated time as the job's watermark, so the session isn't looked at
+//!   when the thread has changed since. A success records the thread's
+//!   updated time as the job's watermark, so the thread isn't looked at
 //!   again until it changes.
 //!
-//! **The file** is `memories_1.db` beside the sessions' database
+//! **The file** is `memories_1.db` beside the threads' database
 //! ([`crate::sqlite::MEMORIES_DB`]), opened as Koda's other files are and
 //! readable by its owner only, with its own schema version. It can be
-//! deleted, and its rows rebuilt from the sessions, without touching them.
-//! It is made when a pass first has a session to claim: until then, and
+//! deleted, and its rows rebuilt from the threads, without touching them.
+//! It is made when a pass first has a thread to claim: until then, and
 //! always with memories off, it doesn't exist, and nothing here creates it
 //! to read from it or to clean it.
 //!
-//! **Two files, so no transaction spans a session and its memory.** What
-//! keeps a deleted session's text out of memory instead:
+//! **Two files, so no transaction spans a thread and its memory.** What
+//! keeps a deleted thread's text out of memory instead:
 //!
-//! - Deleting a session removes its rows here right after the sessions'
-//!   write ([`MemoryStore::forget_sessions`]).
-//! - A claim reads the session's row after it has written the job, inside
-//!   the job's transaction, and gives up when the session is gone or
-//!   archived. A result is stored the same way: the session's row is read
-//!   inside the transaction that stores it, and a result for a session
+//! - Deleting a thread removes its rows here right after the threads'
+//!   write ([`MemoryStore::forget_threads`]).
+//! - A claim reads the thread's row after it has written the job, inside
+//!   the job's transaction, and gives up when the thread is gone or
+//!   archived. A result is stored the same way: the thread's row is read
+//!   inside the transaction that stores it, and a result for a thread
 //!   that is gone is dropped with its job. Either the deletion was written
 //!   before that read, and is seen; or its cleanup comes after the
 //!   transaction, and removes what it wrote.
-//! - A crash between the sessions' write and the cleanup leaves rows
-//!   behind; every pass starts by removing rows whose session is gone
-//!   ([`MemoryStore::forget_stale_sessions`]).
+//! - A crash between the threads' write and the cleanup leaves rows
+//!   behind; every pass starts by removing rows whose thread is gone
+//!   ([`MemoryStore::forget_stale_threads`]).
 //!
 //! Times are Unix seconds.
 //!
@@ -59,11 +59,11 @@ use sqlx::sqlite::SqlitePool;
 use crate::busy_retry::{PoolWriteExt as _, WriteQueryExt as _};
 use crate::sqlite::MEMORIES_DB;
 
-/// The kind of a job that extracts one session: Codex's.
+/// The kind of a job that extracts one thread: Codex's.
 pub const JOB_KIND_STAGE1: &str = "memory_stage1";
 
-/// How many times a session's extraction may fail before it is left alone
-/// until the session changes: Codex's.
+/// How many times a thread's extraction may fail before it is left alone
+/// until the thread changes: Codex's.
 const DEFAULT_RETRY_REMAINING: i64 = 3;
 
 /// The file's schema version, kept in its `user_version`.
@@ -71,24 +71,24 @@ const SCHEMA_VERSION: i64 = 1;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
 const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 1";
 
-/// How many sessions one statement asks the sessions' database about.
-const SESSIONS_PER_QUERY: usize = 500;
+/// How many threads one statement asks the threads' database about.
+const THREADS_PER_QUERY: usize = 500;
 
-/// A session's updated time in Unix seconds, as `session/list` gives it.
+/// A thread's updated time in Unix seconds, as `thread/list` gives it.
 const UPDATED_UNIX: &str =
     "CAST(strftime('%s', COALESCE(s.last_accessed_at, s.created_at)) AS INTEGER)";
 
-/// What was extracted from one session.
+/// What was extracted from one thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stage1Output {
-    /// The session.
-    pub session_id: String,
-    /// The session's updated time the summary was made from.
+    /// The thread.
+    pub thread_id: String,
+    /// The thread's updated time the summary was made from.
     pub source_updated_at: i64,
     /// The summary.
-    pub session_summary: String,
+    pub thread_summary: String,
     /// A short name for the summary's file, when the model gave one.
-    pub session_slug: Option<String>,
+    pub thread_slug: Option<String>,
     /// When it was generated.
     pub generated_at: i64,
     /// How many times it has been used; `None` for never.
@@ -97,11 +97,11 @@ pub struct Stage1Output {
     pub last_usage: Option<i64>,
 }
 
-/// A session claimed for extraction.
+/// A thread claimed for extraction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stage1JobClaim {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// Its updated time when it was claimed: what a result is stored as
     /// made from.
     pub source_updated_at: i64,
@@ -109,7 +109,7 @@ pub struct Stage1JobClaim {
     pub ownership_token: String,
 }
 
-/// A session's extraction job, as it stands.
+/// A thread's extraction job, as it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stage1Job {
     /// `running`, `done`, `error`, or `pending` for one given back.
@@ -118,11 +118,11 @@ pub struct Stage1Job {
     pub retry_remaining: i64,
     /// Why it last failed.
     pub last_error: Option<String>,
-    /// The session's updated time it last succeeded at.
+    /// The thread's updated time it last succeeded at.
     pub last_success_watermark: Option<i64>,
 }
 
-/// What came of trying to claim one session's extraction.
+/// What came of trying to claim one thread's extraction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stage1JobClaimOutcome {
     /// Claimed, under this token.
@@ -130,33 +130,33 @@ pub enum Stage1JobClaimOutcome {
         /// What finishing the job takes.
         ownership_token: String,
     },
-    /// What is stored is at least as new as the session.
+    /// What is stored is at least as new as the thread.
     SkippedUpToDate,
     /// Another claim holds it, or as many jobs are running as may.
     SkippedRunning,
     /// It failed and its retry time hasn't come.
     SkippedRetryBackoff,
-    /// It failed as often as it may; it waits for the session to change.
+    /// It failed as often as it may; it waits for the thread to change.
     SkippedRetryExhausted,
-    /// The session may not be extracted from: it is gone or archived.
+    /// The thread may not be extracted from: it is gone or archived.
     SkippedIneligible,
 }
 
-/// Which sessions a pass may claim.
+/// Which threads a pass may claim.
 #[derive(Debug, Clone, Copy)]
 pub struct Stage1ClaimParams<'a> {
-    /// The most sessions to look at.
+    /// The most threads to look at.
     pub scan_limit: usize,
     /// The most to claim in this call.
     pub max_claimed: usize,
     /// The most jobs that may run at once across every Koda on this
     /// store: Codex's is the number a pass claims.
     pub max_running: usize,
-    /// How many days back a session may have last changed.
+    /// How many days back a thread may have last changed.
     pub max_age_days: i64,
-    /// How many hours a session must have been left alone.
+    /// How many hours a thread must have been left alone.
     pub min_idle_hours: i64,
-    /// The [`crate::session_store::source`]s extracted from.
+    /// The [`crate::thread_store::source`]s extracted from.
     pub allowed_sources: &'a [&'a str],
     /// How long a claim holds.
     pub lease_seconds: i64,
@@ -167,27 +167,27 @@ fn now() -> i64 {
 }
 
 /// Generated memory: the store of what was extracted, and of its jobs,
-/// beside a sessions' database. Cheap to clone; the clones share the
+/// beside a threads' database. Cheap to clone; the clones share the
 /// file's connections.
 #[derive(Debug, Clone)]
 pub struct MemoryStore {
-    /// The folder the file is in: the sessions' database's.
+    /// The folder the file is in: the threads' database's.
     folder: Arc<PathBuf>,
     /// The file's connections, once it has been opened.
     pool: Arc<tokio::sync::OnceCell<SqlitePool>>,
-    /// The sessions' database, read to see which sessions are due and
+    /// The threads' database, read to see which threads are due and
     /// what has become of one.
-    sessions: SqlitePool,
+    threads: SqlitePool,
 }
 
 impl MemoryStore {
-    /// The store whose file is in `folder`, for the sessions in
-    /// `sessions`. Opens nothing.
-    pub(crate) fn beside(folder: &Path, sessions: SqlitePool) -> Self {
+    /// The store whose file is in `folder`, for the threads in
+    /// `threads`. Opens nothing.
+    pub(crate) fn beside(folder: &Path, threads: SqlitePool) -> Self {
         Self {
             folder: Arc::new(folder.to_path_buf()),
             pool: Arc::default(),
-            sessions,
+            threads,
         }
     }
 
@@ -197,7 +197,7 @@ impl MemoryStore {
     }
 
     /// The file's connections, making the file if there is none: for a
-    /// pass that has a session to claim.
+    /// pass that has a thread to claim.
     async fn open(&self) -> Result<&SqlitePool> {
         self.pool
             .get_or_try_init(|| async {
@@ -217,22 +217,22 @@ impl MemoryStore {
         self.open().await.map(Some)
     }
 
-    /// Claim the sessions a pass extracts from, the most recently updated
+    /// Claim the threads a pass extracts from, the most recently updated
     /// first, `max_claimed` at most and none while `max_running` jobs run.
     ///
-    /// As Codex does across its two files: the sessions' database gives
-    /// the sessions that may be extracted from, newest first up to
+    /// As Codex does across its two files: the threads' database gives
+    /// the threads that may be extracted from, newest first up to
     /// `scan_limit`, and each is then checked against this store and
     /// claimed ([`Self::try_claim_stage1_job`]), which another Koda may
-    /// win. A session may be extracted from when it is a person's own and
+    /// win. A thread may be extracted from when it is a person's own and
     /// kept: its source is one of `allowed_sources`, and it is not
     /// ephemeral, not a sub-agent's and not archived; it has a preview
     /// (someone said something in it); it isn't `current`,
-    /// the session whose turn started the pass; and it was last updated
+    /// the thread whose turn started the pass; and it was last updated
     /// within `max_age_days` and at least `min_idle_hours` ago. `worker`
     /// names the claimant in the job's row.
     ///
-    /// With no such session nothing is opened, so a store that was never
+    /// With no such thread nothing is opened, so a store that was never
     /// needed has no file.
     pub async fn claim_stage1_jobs(
         &self,
@@ -279,34 +279,28 @@ impl MemoryStore {
             .push_bind(idle_cutoff);
         sql.push(" ORDER BY updated_unix DESC, s.rowid DESC LIMIT ");
         sql.push_bind(i64::try_from(scan_limit).unwrap_or(i64::MAX));
-        let listed: Vec<(String, i64)> = sql.build_query_as().fetch_all(&self.sessions).await?;
+        let listed: Vec<(String, i64)> = sql.build_query_as().fetch_all(&self.threads).await?;
         if listed.is_empty() {
             return Ok(Vec::new());
         }
 
         let pool = self.open().await?;
         let mut claimed = Vec::new();
-        for (session_id, updated_unix) in listed {
+        for (thread_id, updated_unix) in listed {
             if claimed.len() >= max_claimed {
                 break;
             }
-            // Read before the claim's write transaction: most sessions
+            // Read before the claim's write transaction: most threads
             // listed are done already.
-            if up_to_date(pool, &session_id, updated_unix).await? {
+            if up_to_date(pool, &thread_id, updated_unix).await? {
                 continue;
             }
             let outcome = self
-                .try_claim_stage1_job(
-                    &session_id,
-                    worker,
-                    updated_unix,
-                    lease_seconds,
-                    max_running,
-                )
+                .try_claim_stage1_job(&thread_id, worker, updated_unix, lease_seconds, max_running)
                 .await?;
             if let Stage1JobClaimOutcome::Claimed { ownership_token } = outcome {
                 claimed.push(Stage1JobClaim {
-                    session_id,
+                    thread_id,
                     source_updated_at: updated_unix,
                     ownership_token,
                 });
@@ -315,7 +309,7 @@ impl MemoryStore {
         Ok(claimed)
     }
 
-    /// Try to claim session `session_id`'s extraction as it stood at
+    /// Try to claim thread `thread_id`'s extraction as it stood at
     /// `source_updated_at`, for `lease_seconds`.
     ///
     /// One transaction on this store. Nothing is claimed when what is
@@ -329,12 +323,12 @@ impl MemoryStore {
     ///   left. Either is waived when `source_updated_at` is newer than the
     ///   job's last input, and the tries start again at three.
     ///
-    /// Before the claim is committed the session's own row is read, and
-    /// the claim is given up for a session that is gone or archived
+    /// Before the claim is committed the thread's own row is read, and
+    /// the claim is given up for a thread that is gone or archived
     /// (Koda's check; see the module's notes on two files).
     pub async fn try_claim_stage1_job(
         &self,
-        session_id: &str,
+        thread_id: &str,
         worker: &str,
         source_updated_at: i64,
         lease_seconds: i64,
@@ -350,7 +344,7 @@ impl MemoryStore {
 
         let stored: Option<(i64,)> =
             sqlx::query_as("SELECT source_updated_at FROM stage1_outputs WHERE session_id = ?")
-                .bind(session_id)
+                .bind(thread_id)
                 .fetch_optional(&mut *tx)
                 .await?;
         if stored.is_some_and(|(stored,)| stored >= source_updated_at) {
@@ -361,7 +355,7 @@ impl MemoryStore {
             "SELECT last_success_watermark FROM jobs WHERE kind = ? AND job_key = ?",
         )
         .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_optional(&mut *tx)
         .await?;
         if watermark.is_some_and(|(mark,)| mark.is_some_and(|mark| mark >= source_updated_at)) {
@@ -416,7 +410,7 @@ impl MemoryStore {
                 ) < ?",
         )
         .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
+        .bind(thread_id)
         .bind(worker)
         .bind(&ownership_token)
         .bind(now)
@@ -436,7 +430,7 @@ impl MemoryStore {
             // deletion written before this read is seen here, and the
             // cleanup of one written after it waits for this transaction
             // and removes the job.
-            if self.session_state(session_id).await? != SessionState::Extractable {
+            if self.thread_state(thread_id).await? != ThreadState::Extractable {
                 tx.rollback().await?;
                 return Ok(Stage1JobClaimOutcome::SkippedIneligible);
             }
@@ -449,7 +443,7 @@ impl MemoryStore {
             "SELECT retry_at, retry_remaining FROM jobs WHERE kind = ? AND job_key = ?",
         )
         .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -467,30 +461,30 @@ impl MemoryStore {
     }
 
     /// Finish a claimed job with what was extracted: the job is `done`
-    /// with its watermark at the claim's input, and the session's row is
+    /// with its watermark at the claim's input, and the thread's row is
     /// stored, replacing an older one. `false`, with nothing stored, when
     /// `ownership_token` no longer holds the job (another claim took it
-    /// over after its lease ran out, or the session's cleanup removed
-    /// it), or when the session is gone by now: its row is read before the
-    /// result is committed, and then its job goes too. A session archived
+    /// over after its lease ran out, or the thread's cleanup removed
+    /// it), or when the thread is gone by now: its row is read before the
+    /// result is committed, and then its job goes too. A thread archived
     /// meanwhile keeps its result.
     pub async fn mark_stage1_job_succeeded(
         &self,
-        session_id: &str,
+        thread_id: &str,
         ownership_token: &str,
         source_updated_at: i64,
-        session_summary: &str,
-        session_slug: Option<&str>,
+        thread_summary: &str,
+        thread_slug: Option<&str>,
     ) -> Result<bool> {
         let now = now();
         let pool = self.open().await?;
         let mut tx = pool.begin_immediate().await?;
-        if !finish_owned(&mut tx, session_id, ownership_token, now).await? {
+        if !finish_owned(&mut tx, thread_id, ownership_token, now).await? {
             tx.commit().await?;
             return Ok(false);
         }
-        if self.session_state(session_id).await? == SessionState::Gone {
-            forget(&mut tx, session_id).await?;
+        if self.thread_state(thread_id).await? == ThreadState::Gone {
+            forget(&mut tx, thread_id).await?;
             tx.commit().await?;
             return Ok(false);
         }
@@ -505,10 +499,10 @@ impl MemoryStore {
                  generated_at = excluded.generated_at
               WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(source_updated_at)
-        .bind(session_summary)
-        .bind(session_slug)
+        .bind(thread_summary)
+        .bind(thread_slug)
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -517,23 +511,23 @@ impl MemoryStore {
     }
 
     /// Finish a claimed job that found nothing worth keeping: the job is
-    /// `done` with its watermark at the claim's input, so the session
+    /// `done` with its watermark at the claim's input, so the thread
     /// isn't asked about again until it changes, and a row stored for it
     /// earlier is removed. `false` when `ownership_token` no longer holds
     /// the job.
     pub async fn mark_stage1_job_succeeded_no_output(
         &self,
-        session_id: &str,
+        thread_id: &str,
         ownership_token: &str,
     ) -> Result<bool> {
         let pool = self.open().await?;
         let mut tx = pool.begin_immediate().await?;
-        if !finish_owned(&mut tx, session_id, ownership_token, now()).await? {
+        if !finish_owned(&mut tx, thread_id, ownership_token, now()).await? {
             tx.commit().await?;
             return Ok(false);
         }
         sqlx::query("DELETE FROM stage1_outputs WHERE session_id = ?")
-            .bind(session_id)
+            .bind(thread_id)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -545,7 +539,7 @@ impl MemoryStore {
     /// when `ownership_token` no longer holds the job.
     pub async fn mark_stage1_job_failed(
         &self,
-        session_id: &str,
+        thread_id: &str,
         ownership_token: &str,
         failure_reason: &str,
         retry_delay_seconds: i64,
@@ -566,7 +560,7 @@ impl MemoryStore {
         .bind(now.saturating_add(retry_delay_seconds.max(0)))
         .bind(failure_reason)
         .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
+        .bind(thread_id)
         .bind(ownership_token)
         .execute_write(self.open().await?)
         .await?
@@ -579,11 +573,7 @@ impl MemoryStore {
     /// and no retry delay, so the next pass may claim it at once. Koda's
     /// own; Codex leaves a stopped job's lease to run out. `false` when
     /// `ownership_token` no longer holds the job.
-    pub async fn release_stage1_job(
-        &self,
-        session_id: &str,
-        ownership_token: &str,
-    ) -> Result<bool> {
+    pub async fn release_stage1_job(&self, thread_id: &str, ownership_token: &str) -> Result<bool> {
         let released = sqlx::query(
             "UPDATE jobs
                 SET status = 'pending', finished_at = ?, lease_until = NULL
@@ -592,7 +582,7 @@ impl MemoryStore {
         )
         .bind(now())
         .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
+        .bind(thread_id)
         .bind(ownership_token)
         .execute_write(self.open().await?)
         .await?
@@ -600,9 +590,9 @@ impl MemoryStore {
         Ok(released > 0)
     }
 
-    /// What was extracted from session `session_id`, if anything is
-    /// stored. The caller checks the session's mark before it uses it.
-    pub async fn stage1_output(&self, session_id: &str) -> Result<Option<Stage1Output>> {
+    /// What was extracted from thread `thread_id`, if anything is
+    /// stored. The caller checks the thread's mark before it uses it.
+    pub async fn stage1_output(&self, thread_id: &str) -> Result<Option<Stage1Output>> {
         let Some(pool) = self.existing().await? else {
             return Ok(None);
         };
@@ -611,15 +601,15 @@ impl MemoryStore {
                     generated_at, usage_count, last_usage
                FROM stage1_outputs WHERE session_id = ?",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_optional(pool)
         .await?;
         row.map(|row| {
             Ok(Stage1Output {
-                session_id: row.try_get("session_id")?,
+                thread_id: row.try_get("thread_id")?,
                 source_updated_at: row.try_get("source_updated_at")?,
-                session_summary: row.try_get("session_summary")?,
-                session_slug: row.try_get("session_slug")?,
+                thread_summary: row.try_get("thread_summary")?,
+                thread_slug: row.try_get("thread_slug")?,
                 generated_at: row.try_get("generated_at")?,
                 usage_count: row.try_get("usage_count")?,
                 last_usage: row.try_get("last_usage")?,
@@ -628,8 +618,8 @@ impl MemoryStore {
         .transpose()
     }
 
-    /// Session `session_id`'s extraction job, if it has one.
-    pub async fn stage1_job(&self, session_id: &str) -> Result<Option<Stage1Job>> {
+    /// Thread `thread_id`'s extraction job, if it has one.
+    pub async fn stage1_job(&self, thread_id: &str) -> Result<Option<Stage1Job>> {
         let Some(pool) = self.existing().await? else {
             return Ok(None);
         };
@@ -638,7 +628,7 @@ impl MemoryStore {
                FROM jobs WHERE kind = ? AND job_key = ?",
         )
         .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_optional(pool)
         .await?;
         row.map(|row| {
@@ -653,9 +643,9 @@ impl MemoryStore {
     }
 
     /// Remove up to `limit` stored rows not used for `max_unused_days`,
-    /// the stalest first: by when each was last used, or by its session's
+    /// the stalest first: by when each was last used, or by its thread's
     /// updated time when it never was. The jobs' watermarks stay, so a
-    /// pruned session isn't extracted again until it changes. Returns how
+    /// pruned thread isn't extracted again until it changes. Returns how
     /// many went; none, with no file made, when there is no file.
     pub async fn prune_stage1_outputs_for_retention(
         &self,
@@ -687,43 +677,43 @@ impl MemoryStore {
         Ok(usize::try_from(pruned).unwrap_or(usize::MAX))
     }
 
-    /// Remove what was extracted from `sessions`, and their jobs, so a
-    /// claim still running on one stores nothing: for sessions just
+    /// Remove what was extracted from `threads`, and their jobs, so a
+    /// claim still running on one stores nothing: for threads just
     /// deleted or rewound. With no file there is nothing to remove, and
     /// none is made.
-    pub async fn forget_sessions(&self, sessions: &[&str]) -> Result<()> {
-        if sessions.is_empty() {
+    pub async fn forget_threads(&self, threads: &[&str]) -> Result<()> {
+        if threads.is_empty() {
             return Ok(());
         }
         let Some(pool) = self.existing().await? else {
             return Ok(());
         };
         let mut tx = pool.begin_immediate().await?;
-        for session_id in sessions {
-            forget(&mut tx, session_id).await?;
+        for thread_id in threads {
+            forget(&mut tx, thread_id).await?;
         }
         tx.commit().await?;
         Ok(())
     }
 
-    /// [`Self::forget_sessions`] after the sessions' own write has been
+    /// [`Self::forget_threads`] after the threads' own write has been
     /// committed. That write stands whatever happens here, so a failure is
     /// logged, not returned: the next pass's
-    /// [`Self::forget_stale_sessions`] removes what is left.
-    pub(crate) async fn forget_after_write(&self, sessions: &[&str]) {
-        if let Err(e) = self.forget_sessions(sessions).await {
+    /// [`Self::forget_stale_threads`] removes what is left.
+    pub(crate) async fn forget_after_write(&self, threads: &[&str]) {
+        if let Err(e) = self.forget_threads(threads).await {
             tracing::warn!(
-                "couldn't remove {} session(s)' memory rows; the next memory pass will: {e:#}",
-                sessions.len()
+                "couldn't remove {} thread(s)' memory rows; the next memory pass will: {e:#}",
+                threads.len()
             );
         }
     }
 
-    /// Remove the rows of every session that is gone by now: what a crash
-    /// between a session's deletion and its cleanup left behind. Every
-    /// pass starts with it. Returns how many sessions' rows went; none,
+    /// Remove the rows of every thread that is gone by now: what a crash
+    /// between a thread's deletion and its cleanup left behind. Every
+    /// pass starts with it. Returns how many threads' rows went; none,
     /// with no file made, when there is no file.
-    pub async fn forget_stale_sessions(&self) -> Result<usize> {
+    pub async fn forget_stale_threads(&self) -> Result<usize> {
         let Some(pool) = self.existing().await? else {
             return Ok(0);
         };
@@ -736,7 +726,7 @@ impl MemoryStore {
         .fetch_all(pool)
         .await?;
         let mut stale: Vec<&str> = Vec::new();
-        for ids in known.chunks(SESSIONS_PER_QUERY) {
+        for ids in known.chunks(THREADS_PER_QUERY) {
             let mut sql =
                 sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT id FROM sessions WHERE id IN (");
             let mut list = sql.separated(", ");
@@ -744,7 +734,7 @@ impl MemoryStore {
                 list.push_bind(id.as_str());
             }
             sql.push(")");
-            let kept: Vec<(String,)> = sql.build_query_as().fetch_all(&self.sessions).await?;
+            let kept: Vec<(String,)> = sql.build_query_as().fetch_all(&self.threads).await?;
             let kept: std::collections::HashSet<&str> =
                 kept.iter().map(|(id,)| id.as_str()).collect();
             stale.extend(
@@ -755,10 +745,10 @@ impl MemoryStore {
         }
         // Each read again as its rows go.
         let mut forgotten = 0;
-        for session_id in stale {
+        for thread_id in stale {
             let mut tx = pool.begin_immediate().await?;
-            if self.session_state(session_id).await? == SessionState::Gone {
-                forget(&mut tx, session_id).await?;
+            if self.thread_state(thread_id).await? == ThreadState::Gone {
+                forget(&mut tx, thread_id).await?;
                 forgotten += 1;
             }
             tx.commit().await?;
@@ -766,24 +756,24 @@ impl MemoryStore {
         Ok(forgotten)
     }
 
-    /// What has become of session `session_id`, by its own row.
-    async fn session_state(&self, session_id: &str) -> Result<SessionState> {
+    /// What has become of thread `thread_id`, by its own row.
+    async fn thread_state(&self, thread_id: &str) -> Result<ThreadState> {
         let row: Option<(bool,)> =
             sqlx::query_as("SELECT archived_at IS NOT NULL FROM sessions WHERE id = ?")
-                .bind(session_id)
-                .fetch_optional(&self.sessions)
+                .bind(thread_id)
+                .fetch_optional(&self.threads)
                 .await?;
         Ok(match row {
-            None => SessionState::Gone,
-            Some((true,)) => SessionState::Archived,
-            Some((false,)) => SessionState::Extractable,
+            None => ThreadState::Gone,
+            Some((true,)) => ThreadState::Archived,
+            Some((false,)) => ThreadState::Extractable,
         })
     }
 }
 
-/// What a session's own row says of it, for this store.
+/// What a thread's own row says of it, for this store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SessionState {
+enum ThreadState {
     /// Deleted: nothing of it is kept.
     Gone,
     /// Archived: it isn't claimed, and what was extracted stays.
@@ -792,7 +782,7 @@ enum SessionState {
     Extractable,
 }
 
-/// Bring a new file to [`SCHEMA_VERSION`], as the sessions' database
+/// Bring a new file to [`SCHEMA_VERSION`], as the threads' database
 /// brings itself to its own: checked again inside the write transaction,
 /// so two Kodas making the file at once take turns.
 async fn migrate(pool: &SqlitePool) -> Result<()> {
@@ -848,12 +838,12 @@ async fn migrate(pool: &SqlitePool) -> Result<()> {
     Ok(())
 }
 
-/// Whether what is stored for session `session_id`, or its job's
+/// Whether what is stored for thread `thread_id`, or its job's
 /// watermark, is at least as new as `source_updated_at`.
-async fn up_to_date(pool: &SqlitePool, session_id: &str, source_updated_at: i64) -> Result<bool> {
+async fn up_to_date(pool: &SqlitePool, thread_id: &str, source_updated_at: i64) -> Result<bool> {
     let stored: Option<(i64,)> =
         sqlx::query_as("SELECT source_updated_at FROM stage1_outputs WHERE session_id = ?")
-            .bind(session_id)
+            .bind(thread_id)
             .fetch_optional(pool)
             .await?;
     if stored.is_some_and(|(stored,)| stored >= source_updated_at) {
@@ -862,31 +852,31 @@ async fn up_to_date(pool: &SqlitePool, session_id: &str, source_updated_at: i64)
     let watermark: Option<(Option<i64>,)> =
         sqlx::query_as("SELECT last_success_watermark FROM jobs WHERE kind = ? AND job_key = ?")
             .bind(JOB_KIND_STAGE1)
-            .bind(session_id)
+            .bind(thread_id)
             .fetch_optional(pool)
             .await?;
     Ok(watermark.is_some_and(|(mark,)| mark.is_some_and(|mark| mark >= source_updated_at)))
 }
 
-/// Remove session `session_id`'s stored row and its job.
-async fn forget(conn: &mut sqlx::SqliteConnection, session_id: &str) -> Result<()> {
+/// Remove thread `thread_id`'s stored row and its job.
+async fn forget(conn: &mut sqlx::SqliteConnection, thread_id: &str) -> Result<()> {
     sqlx::query("DELETE FROM stage1_outputs WHERE session_id = ?")
-        .bind(session_id)
+        .bind(thread_id)
         .execute(&mut *conn)
         .await?;
     sqlx::query("DELETE FROM jobs WHERE kind = ? AND job_key = ?")
         .bind(JOB_KIND_STAGE1)
-        .bind(session_id)
+        .bind(thread_id)
         .execute(&mut *conn)
         .await?;
     Ok(())
 }
 
-/// Mark session `session_id`'s running job `done`, with its watermark at
+/// Mark thread `thread_id`'s running job `done`, with its watermark at
 /// the claim's input, if `ownership_token` holds it. Whether it did.
 async fn finish_owned(
     conn: &mut sqlx::SqliteConnection,
-    session_id: &str,
+    thread_id: &str,
     ownership_token: &str,
     now: i64,
 ) -> Result<bool> {
@@ -902,7 +892,7 @@ async fn finish_owned(
     )
     .bind(now)
     .bind(JOB_KIND_STAGE1)
-    .bind(session_id)
+    .bind(thread_id)
     .bind(ownership_token)
     .execute(&mut *conn)
     .await?

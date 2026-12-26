@@ -35,7 +35,7 @@
 //! | Destructive | ❌ deny | ⚠️ confirm |
 //! | Leaving the sandbox | ❌ deny | ⚠️ confirm |
 //! | Outside project | ❌ deny | ⚠️ confirm, but the file tools refuse the path first |
-//! | The notes vault (`notes_vault`) | ❌ deny | ⚠️ confirm; "this session" covers the vault |
+//! | The notes vault (`notes_vault`) | ❌ deny | ⚠️ confirm; "this thread" covers the vault |
 //!
 //! **Destructive confirms in Auto** (#1251): the sandbox can't undo an
 //! `rm -rf` inside the project or a `git push --force`.
@@ -43,8 +43,8 @@
 //! ## Sub-agents
 //!
 //! A sub-agent's calls go through the same matrix, as Claude Code's
-//! sub-agents inherit the session's mode and rules. What would ask for the
-//! main agent asks for a sub-agent too, in the main session, naming it
+//! sub-agents inherit the thread's mode and rules. What would ask for the
+//! main agent asks for a sub-agent too, in the main thread, naming it
 //! (`approval_flow::Approver`); with nobody to ask it is refused.
 //!
 //! ## Always-on safety floors
@@ -56,10 +56,10 @@
 //!   `~/.cache/koda` are exempt (#560, #1236). A command's paths aren't
 //!   checked: the kernel sandbox decides what it can write, as in Codex.
 //! - **The notes vault:** an Edit or Write there asks in Auto, and the tool
-//!   writes there only once approved. A "this session" answer is Codex's
+//!   writes there only once approved. A "this thread" answer is Codex's
 //!   `grant_root`: one key for the vault ([`crate::trust::notes_vault_key`]) covering
 //!   every later edit there (its `.git` aside), which also lets the
-//!   session's Auto commands write there
+//!   thread's Auto commands write there
 //!   ([`crate::sandbox::with_writable_vault`]).
 //! - **No sandbox on this machine** (#860): every command and change
 //!   asks first in Auto, as Claude Code asks with its sandbox off, and Plan
@@ -199,12 +199,12 @@ pub fn cycle_trust(shared: &SharedTrustMode) -> TrustMode {
 }
 
 /// The mode a background agent's tool calls run in: the stricter of its own
-/// trust and its session's mode now.
+/// trust and its thread's mode now.
 ///
-/// A background agent outlives the turn that started it, so the session's
+/// A background agent outlives the turn that started it, so the thread's
 /// mode can change under it. Its own trust is its declared trust clamped to
 /// the mode of the turn that started it (or continued it), and it never
-/// widens; the session's mode is read at each call's approval gate. So a
+/// widens; the thread's mode is read at each call's approval gate. So a
 /// switch to Plan reaches a running agent at its next call, and a switch
 /// back to Auto gives it back no more than it started with.
 ///
@@ -212,27 +212,27 @@ pub fn cycle_trust(shared: &SharedTrustMode) -> TrustMode {
 /// sandbox it was spawned with (`agent/child_config.rs`), and follows
 /// Claude Code, whose agent-team teammates run in the lead's current mode.
 /// It only ever narrows: someone who switches to Plan expects nothing in
-/// the session to write from then on, background agents included.
+/// the thread to write from then on, background agents included.
 #[derive(Debug, Clone)]
 pub struct FollowedMode {
     own: SharedTrustMode,
-    session: Option<SharedTrustMode>,
+    thread: Option<SharedTrustMode>,
 }
 
 impl FollowedMode {
-    /// `own` until set otherwise, under `session`'s mode when there is one.
-    pub fn new(own: TrustMode, session: Option<SharedTrustMode>) -> Self {
+    /// `own` until set otherwise, under `thread`'s mode when there is one.
+    pub fn new(own: TrustMode, thread: Option<SharedTrustMode>) -> Self {
         Self {
             own: new_shared_trust(own),
-            session,
+            thread,
         }
     }
 
     /// The mode a call that starts now runs in.
     pub fn now(&self) -> TrustMode {
         let own = read_trust(&self.own);
-        match &self.session {
-            Some(session) => TrustMode::clamp(read_trust(session), own),
+        match &self.thread {
+            Some(thread) => TrustMode::clamp(read_trust(thread), own),
             None => own,
         }
     }
@@ -261,7 +261,7 @@ impl FollowedMode {
 pub enum ToolApproval {
     /// Execute without asking.
     AutoApprove,
-    /// Ask the person; for a sub-agent, in the main session.
+    /// Ask the person; for a sub-agent, in the main thread.
     NeedsConfirmation,
     /// Blocked. Reasons include:
     /// - Plan trust mode (denies all non-read effects)
@@ -312,8 +312,8 @@ pub fn check_tool(
 /// read-only, so Plan runs it. [`check_tool`] uses a
 /// catalog without MCP servers, where every MCP tool counts as a remote
 /// action. The registry's notes vault counts too: a Write or Edit there asks,
-/// as one outside the project does, but a "this session" answer covers the
-/// whole vault ([`session_allow_keys`]).
+/// as one outside the project does, but a "this thread" answer covers the
+/// whole vault ([`thread_allow_keys`]).
 pub fn check_tool_with_registry(
     tool_name: &str,
     args: &serde_json::Value,
@@ -404,7 +404,7 @@ fn check_tool_inner(
             // Auto hasn't, so Koda asks there too: the URL itself can carry
             // data out, and WebFetch runs in Koda's process, outside the
             // sandbox and its proxy, which asks for the same host from
-            // `curl`. "This session" covers the site, where Claude Code
+            // `curl`. "This thread" covers the site, where Claude Code
             // remembers it for the project. The model can't put
             // anything into an address a search returned or the user typed,
             // so those don't ask.
@@ -491,7 +491,7 @@ pub(crate) enum EditTarget {
     /// skills, the notes vault's `.git`, anywhere else outside the project
     /// (#218), where the tool then refuses it.
     AsksEveryTime,
-    /// The notes vault, outside its `.git`: asks, and a "this session"
+    /// The notes vault, outside its `.git`: asks, and a "this thread"
     /// answer covers the whole vault, the folder held here (resolved).
     NotesVault(std::path::PathBuf),
 }
@@ -508,14 +508,14 @@ pub(crate) fn edit_target(
     let Some(resolved) = file_tool_target(tool_name, args, project_root) else {
         return EditTarget::Free;
     };
-    // Koda's own settings ask even inside the project (a session started in
-    // `~`): a change there decides what the next session runs.
+    // Koda's own settings ask even inside the project (a thread started in
+    // `~`): a change there decides what the next thread runs.
     if koda_sandbox::is_koda_config(&resolved) {
         return EditTarget::AsksEveryTime;
     }
     let root = resolve_through_links(project_root);
     // So do credentials where the project holds them, as the sandbox keeps
-    // commands from changing them there. In a session on `~/.ssh` itself they
+    // commands from changing them there. In a thread on `~/.ssh` itself they
     // are the project.
     if koda_sandbox::is_credential_in(&resolved, &root) {
         return EditTarget::AsksEveryTime;
@@ -523,7 +523,7 @@ pub(crate) fn edit_target(
     // What the kernel sandbox keeps read-only inside the project asks too,
     // as Codex's patches do for `.git` and `.codex`: git runs hooks and
     // `config` programs outside the sandbox, and agents and skills decide
-    // what the next session runs.
+    // what the next thread runs.
     // In a repository further down the sandbox closes only its hooks and
     // `config`; a file tool has no business in the rest either.
     let in_git_of = |folder: &Path| {
@@ -557,9 +557,9 @@ pub(crate) fn edit_target(
 
 /// The notes vault's folder, resolved, when `path` (resolved with
 /// [`resolve_through_links`]) is in it and the vault's rules apply there.
-/// They don't where the project is the vault or a folder in it: a session
+/// They don't where the project is the vault or a folder in it: a thread
 /// started in the vault works on it as its project. They do where the
-/// project holds the vault (a session started in `~`).
+/// project holds the vault (a thread started in `~`).
 pub(crate) fn vault_holding(
     path: &Path,
     project_root: &Path,
@@ -570,7 +570,7 @@ pub(crate) fn vault_holding(
     (path.starts_with(&vault) && !in_project).then_some(vault)
 }
 
-/// The folder a "this session" answer to a Write or Edit of `tool_name`
+/// The folder a "this thread" answer to a Write or Edit of `tool_name`
 /// would cover: the notes vault, when the call edits a file there (outside
 /// its `.git`), as Codex's file-change approval carries a `grant_root`.
 pub fn grant_root(
@@ -585,14 +585,14 @@ pub fn grant_root(
     }
 }
 
-/// The session key that allows writing anywhere in the notes vault at
-/// `vault`: what a "this session" answer to an edit there adds, and what
-/// widens the session's Bash sandbox to the vault.
+/// The thread key that allows writing anywhere in the notes vault at
+/// `vault`: what a "this thread" answer to an edit there adds, and what
+/// widens the thread's Bash sandbox to the vault.
 pub fn notes_vault_key(vault: &Path) -> String {
     format!("{VAULT_KEY}{}", resolve_through_links(vault).display())
 }
 
-/// The start of the session key that allows writing in the notes vault.
+/// The start of the thread key that allows writing in the notes vault.
 const VAULT_KEY: &str = "NotesVault\0";
 
 /// The file a Write or Edit targets, resolved with [`resolve_through_links`].
@@ -633,24 +633,24 @@ pub(crate) fn resolve_through_links(path: &Path) -> std::path::PathBuf {
     }
 }
 
-// ── Allow for this session ────────────────────────────────
+// ── Allow for this thread ────────────────────────────────
 
-/// What the user allowed "for this session" at an approval prompt.
+/// What the user allowed "for this thread" at an approval prompt.
 ///
 /// As Codex's `ApprovedForSession`, an allow is held in memory for one
-/// session and never written down; what is kept for good is per repository
+/// thread and never written down; what is kept for good is per repository
 /// ([`crate::saved_commands`]). It doesn't add a
 /// second gating mechanism beside [`TrustMode`]; it only remembers a yes the
 /// mode asked for. A clone shares the set, so the main agent and every
 /// sub-agent, background ones included, read and add to one set, as Claude
-/// Code applies a sub-agent's "allow for session" to the whole session.
+/// Code applies a sub-agent's "allow for thread" to the whole thread.
 #[derive(Debug, Default, Clone)]
-pub struct SessionAllows(
+pub struct ThreadAllows(
     std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     std::sync::Arc<std::sync::Mutex<Requests>>,
 );
 
-/// What [`SessionAllows::sent_back`] goes by.
+/// What [`ThreadAllows::sent_back`] goes by.
 #[derive(Debug, Default)]
 struct Requests {
     /// The last request to leave the sandbox was sent back.
@@ -662,8 +662,8 @@ struct Requests {
 /// How many commands that ran inside are remembered.
 const MAX_RAN_INSIDE: usize = 100;
 
-impl SessionAllows {
-    /// Whether every one of `wanted` (from [`session_allow_keys`]) was
+impl ThreadAllows {
+    /// Whether every one of `wanted` (from [`thread_allow_keys`]) was
     /// allowed.
     pub fn contains(&self, wanted: &[String]) -> bool {
         self.0
@@ -671,16 +671,16 @@ impl SessionAllows {
             .is_ok_and(|keys| wanted.iter().all(|key| keys.contains(key)))
     }
 
-    /// Allow `keys` for the rest of the session.
+    /// Allow `keys` for the rest of the thread.
     pub fn insert(&self, keys: Vec<String>) {
         if let Ok(mut allowed) = self.0.lock() {
             allowed.extend(keys);
         }
     }
 
-    /// Whether a "yes for the session" covers this call: the same keys, or,
+    /// Whether a "yes for the thread" covers this call: the same keys, or,
     /// for a command asking to leave the sandbox, an allowed
-    /// [`SessionCommand`] for each command in it, as Codex and Claude Code
+    /// [`ThreadCommand`] for each command in it, as Codex and Claude Code
     /// check every part of a joined command. A command dangerous in itself
     /// (`git push --force` under an allowed `git push`) is never covered.
     pub fn covers(
@@ -692,7 +692,7 @@ impl SessionAllows {
         notes_vault: Option<&Path>,
     ) -> bool {
         if tool_name != "Bash" || !crate::tools::shell::wants_outside_sandbox(args) {
-            return session_allow_keys(tool_name, args, effect, project_root, notes_vault)
+            return thread_allow_keys(tool_name, args, effect, project_root, notes_vault)
                 .is_some_and(|keys| self.contains(&keys));
         }
         if always_asks(args) {
@@ -709,10 +709,10 @@ impl SessionAllows {
             return false;
         };
         let scope = placed.scope();
-        let start = SessionCommand::Prefix(Vec::new()).key(&scope);
+        let start = ThreadCommand::Prefix(Vec::new()).key(&scope);
         let repository = placed.repository.as_deref();
         placed.commands.iter().all(|argv| {
-            keys.contains(&SessionCommand::Exact(argv.clone()).key(&scope))
+            keys.contains(&ThreadCommand::Exact(argv.clone()).key(&scope))
                 || keys
                     .iter()
                     .filter_map(|key| key.strip_prefix(&start))
@@ -771,7 +771,7 @@ impl SessionAllows {
         }
         if !parts.before.is_empty() {
             hint.push_str(&format!(
-                "\nEach call starts in the session's folder with no variables set, so repeat what a \
+                "\nEach call starts in the thread's folder with no variables set, so repeat what a \
                  part needs before it:{}",
                 list(&parts.before)
             ));
@@ -784,10 +784,10 @@ impl SessionAllows {
     }
 }
 
-/// The start of a session key that allows a command prefix.
+/// The start of a thread key that allows a command prefix.
 const PREFIX_KEY: &str = "Bash-prefix\0";
 
-/// The start of a session key that allows one command, word for word.
+/// The start of a thread key that allows one command, word for word.
 const EXACT_KEY: &str = "Bash-exact\0";
 
 /// Prefixes too broad to allow, as Codex refuses to suggest them
@@ -1039,17 +1039,17 @@ fn plain_commands(command: &str, project_root: &Path) -> Option<Vec<Plain>> {
     (!commands.is_empty()).then_some(commands)
 }
 
-/// One command a yes for the session covers.
+/// One command a yes for the thread covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionCommand {
+pub enum ThreadCommand {
     /// Every command that starts with these words.
     Prefix(Vec<String>),
     /// This command, word for word.
     Exact(Vec<String>),
 }
 
-impl SessionCommand {
-    /// What [`SessionAllows`] remembers it by, for commands run in `scope`.
+impl ThreadCommand {
+    /// What [`ThreadAllows`] remembers it by, for commands run in `scope`.
     fn key(&self, scope: &str) -> String {
         match self {
             Self::Prefix(words) => format!("{PREFIX_KEY}{scope}\u{1}{}", words.join("\0")),
@@ -1108,7 +1108,7 @@ fn is_dangerous_in_itself(args: &serde_json::Value) -> bool {
 const MAX_SHOWN: usize = 56;
 
 /// How many commands one yes covers at most, as in Claude Code.
-const MAX_SESSION_COMMANDS: usize = 5;
+const MAX_THREAD_COMMANDS: usize = 5;
 
 /// What stages and commits, by its prefix: the files and the message differ
 /// each time.
@@ -1133,7 +1133,7 @@ struct Placed {
 }
 
 impl Placed {
-    /// What a yes for the session belongs to: the repository, or nothing
+    /// What a yes for the thread belongs to: the repository, or nothing
     /// for the project's folder.
     fn scope(&self) -> String {
         self.repository
@@ -1288,11 +1288,11 @@ fn leading_cd<'a>(command: &'a str, project_root: &Path) -> Option<(std::path::P
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
     /// The commands, each by its start or word for word.
-    pub commands: Vec<SessionCommand>,
+    pub commands: Vec<ThreadCommand>,
     /// The repository it can be kept for, when it can: the one the commands
     /// work in.
     pub repository: Option<std::path::PathBuf>,
-    /// What the session's yes belongs to ([`Placed::scope`]).
+    /// What the thread's yes belongs to ([`Placed::scope`]).
     scope: String,
 }
 
@@ -1362,14 +1362,14 @@ pub fn offer(args: &serde_json::Value, project_root: &Path) -> Option<Offer> {
             .as_ref()
             .filter(|rule| crate::saved_commands::start_covers(rule, &argv, repository));
         let entry = if let Some(rule) = named {
-            SessionCommand::Prefix(rule.clone())
+            ThreadCommand::Prefix(rule.clone())
         } else if let Some(prefix) = own_prefix(&argv).filter(|_| {
             rule.is_none()
                 || COMMIT_PREFIXES
                     .iter()
                     .any(|prefix| argv.iter().take(2).eq(prefix))
         }) {
-            SessionCommand::Prefix(prefix)
+            ThreadCommand::Prefix(prefix)
         } else if argv.iter().enumerate().any(|(at, word)| {
             // `git rm a` and `go vet ./cmd` name no program there.
             let argument = at > 0 && ["rm", "./cmd", "cmd", "env"].contains(&word.as_str());
@@ -1378,10 +1378,10 @@ pub fn offer(args: &serde_json::Value, project_root: &Path) -> Option<Offer> {
             // `… | timeout 30 python3` runs whatever comes before it.
             return None;
         } else {
-            SessionCommand::Exact(argv)
+            ThreadCommand::Exact(argv)
         };
         // Other than ASCII can be wider than it counts, or not show at all.
-        let (SessionCommand::Prefix(words) | SessionCommand::Exact(words)) = &entry;
+        let (ThreadCommand::Prefix(words) | ThreadCommand::Exact(words)) = &entry;
         let plain = |c: char| c == ' ' || c.is_ascii_graphic();
         if !words.iter().all(|word| word.chars().all(plain))
             || entry.shown().chars().count() > MAX_SHOWN
@@ -1392,14 +1392,14 @@ pub fn offer(args: &serde_json::Value, project_root: &Path) -> Option<Offer> {
             covered.push(entry);
         }
     }
-    (covered.len() <= MAX_SESSION_COMMANDS).then_some(Offer {
+    (covered.len() <= MAX_THREAD_COMMANDS).then_some(Offer {
         commands: covered,
         repository: kept_for,
         scope,
     })
 }
 
-/// The keys a call can be allowed for the session under, or `None` when it
+/// The keys a call can be allowed for the thread under, or `None` when it
 /// has to ask every time. Only a joined command has more than one.
 ///
 /// Only a [`ToolEffect::LocalMutation`] inside the project or the notes
@@ -1411,26 +1411,26 @@ pub fn offer(args: &serde_json::Value, project_root: &Path) -> Option<Offer> {
 /// - **Bash:** the exact command (and whether it runs in the background).
 /// - **Edit, Write:** the file, so later edits to it don't ask; in the
 ///   notes vault, the vault ([`notes_vault_key`]), as Codex's `grant_root`
-///   allows writes under a root for the rest of the session.
+///   allows writes under a root for the rest of the thread.
 /// - **Anything else:** the exact arguments.
-pub fn session_allow_keys(
+pub fn thread_allow_keys(
     tool_name: &str,
     args: &serde_json::Value,
     effect: ToolEffect,
     project_root: &Path,
     notes_vault: Option<&Path>,
 ) -> Option<Vec<String>> {
-    // A fetch from a site: "allow for session" covers the site, as Claude
+    // A fetch from a site: "allow for thread" covers the site, as Claude
     // Code's allow covers a domain.
     if tool_name == "WebFetch" && effect == ToolEffect::RemoteAction {
         let url = args.get("url").and_then(|v| v.as_str())?;
         let host = crate::tools::web_fetch::host_of(url)?;
         return Some(vec![format!("WebFetch\0{host}")]);
     }
-    // A command asking to leave the sandbox: see [`SessionAllows::covers`].
+    // A command asking to leave the sandbox: see [`ThreadAllows::covers`].
     if tool_name == "Bash" && crate::tools::shell::wants_outside_sandbox(args) {
         return offer(args, project_root).map(|offer| {
-            let key = |command: &SessionCommand| command.key(&offer.scope);
+            let key = |command: &ThreadCommand| command.key(&offer.scope);
             offer.commands.iter().map(key).collect()
         });
     }
@@ -1462,18 +1462,18 @@ pub fn session_allow_keys(
 mod tests {
     use super::*;
 
-    fn offered(args: &serde_json::Value, root: &Path) -> Option<Vec<SessionCommand>> {
+    fn offered(args: &serde_json::Value, root: &Path) -> Option<Vec<ThreadCommand>> {
         offer(args, root).map(|offer| offer.commands)
     }
 
     /// A background agent's call runs in the stricter of its own trust and
-    /// its session's mode now: a switch to Plan reaches it, a switch back
-    /// gives it back its own and no more, and without a session it keeps
+    /// its thread's mode now: a switch to Plan reaches it, a switch back
+    /// gives it back its own and no more, and without a thread it keeps
     /// its own.
     #[test]
-    fn a_followed_mode_is_the_stricter_of_its_own_and_the_session_s() {
+    fn a_followed_mode_is_the_stricter_of_its_own_and_the_thread_s() {
         use TrustMode::{Auto, Plan};
-        for (own, session, expected) in [
+        for (own, thread, expected) in [
             (Auto, Some(Auto), Auto),
             (Auto, Some(Plan), Plan),
             (Plan, Some(Auto), Plan),
@@ -1481,10 +1481,10 @@ mod tests {
             (Auto, None, Auto),
             (Plan, None, Plan),
         ] {
-            let shared = session.map(new_shared_trust);
+            let shared = thread.map(new_shared_trust);
             let followed = FollowedMode::new(own, shared.clone());
-            assert_eq!(followed.now(), expected, "own {own:?}, session {session:?}");
-            // Read at each call: the session's later switch is seen.
+            assert_eq!(followed.now(), expected, "own {own:?}, thread {thread:?}");
+            // Read at each call: the thread's later switch is seen.
             if let Some(shared) = &shared {
                 set_trust(shared, Plan);
                 assert_eq!(followed.now(), Plan, "own {own:?}, switched to Plan");
@@ -1605,11 +1605,11 @@ mod tests {
         "ListAgents",
         "InvokeAgent",
         "WebSearch",
-        "SearchSessions",
-        "ReadSession",
+        "SearchThreads",
+        "ReadThread",
         "ListSkills",
         "ActivateSkill",
-        // TodoWrite mutates Koda-owned session state only — no FS impact —
+        // TodoWrite mutates Koda-owned thread state only — no FS impact —
         // so it must auto-approve in every trust mode (#1212).
         "TodoWrite",
     ];
@@ -1663,7 +1663,7 @@ mod tests {
 
     /// `WebFetch` asks, as Claude Code's does in its default and acceptEdits
     /// modes, except for a preapproved documentation site, in Plan and in
-    /// Auto alike, and "allow for session" covers the site.
+    /// Auto alike, and "allow for thread" covers the site.
     #[test]
     fn web_fetch_asks_except_for_documentation_sites() {
         let docs = serde_json::json!({"url": "https://doc.rust-lang.org/std/", "prompt": "q"});
@@ -1691,7 +1691,7 @@ mod tests {
         let root = Path::new("/project");
         let key = |url: &str| {
             let args = serde_json::json!({"url": url, "prompt": "q"});
-            session_allow_keys(
+            thread_allow_keys(
                 "WebFetch",
                 &args,
                 resolve_tool_effect("WebFetch", &args),
@@ -1936,8 +1936,8 @@ mod tests {
         );
     }
 
-    /// In a session on the home folder an edit of a credential asks, as the
-    /// sandbox keeps commands from changing it. A session on the credential's
+    /// In a thread on the home folder an edit of a credential asks, as the
+    /// sandbox keeps commands from changing it. A thread on the credential's
     /// own folder works there.
     #[test]
     fn an_edit_of_a_credential_in_the_project_asks() {
@@ -2101,7 +2101,7 @@ mod tests {
         );
     }
 
-    // ── Allow for this session ──
+    // ── Allow for this thread ──
 
     /// A folder with a repository in it that has the remote `origin`.
     fn repository() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -2116,7 +2116,7 @@ mod tests {
         std::fs::write(at.join(".git/config"), "[remote \"origin\"]\n\turl = x\n").unwrap();
     }
 
-    /// A command asking to leave the sandbox may be allowed for the session
+    /// A command asking to leave the sandbox may be allowed for the thread
     /// by its `prefix_rule`, as Codex's model proposes one: only a plain
     /// command that starts with the prefix, and never one too broad to mean
     /// anything.
@@ -2128,7 +2128,7 @@ mod tests {
             let args = serde_json::json!({
                 "command": command, "outside_sandbox": true, "reason": "r", "prefix_rule": rule,
             });
-            session_allow_keys(
+            thread_allow_keys(
                 "Bash",
                 &args,
                 resolve_tool_effect("Bash", &args),
@@ -2209,7 +2209,7 @@ mod tests {
         ] {
             let args = serde_json::json!({"command": command, "outside_sandbox": true});
             let got = offered(&args, &root)
-                .map(|all| all.iter().map(SessionCommand::shown).collect::<Vec<_>>());
+                .map(|all| all.iter().map(ThreadCommand::shown).collect::<Vec<_>>());
             let shown = shown.map(|all| all.into_iter().map(String::from).collect::<Vec<_>>());
             assert_eq!(got, shown, "{command}");
         }
@@ -2274,11 +2274,11 @@ mod tests {
             .map(String::from)
             .to_vec(),
         )]));
-        let session = SessionAllows::default();
+        let thread = ThreadAllows::default();
         let covers = |command: &str| {
             let args = args(command);
             let effect = resolve_tool_effect("Bash", &args);
-            session.covers("Bash", &args, effect, &top, None)
+            thread.covers("Bash", &args, effect, &top, None)
         };
         assert!(covers("cd a && git push -u origin x 2>&1 | tail -3"));
         for command in [
@@ -2309,10 +2309,10 @@ mod tests {
         assert!(covers(
             "cd a && gh pr comment 1 --body x; cargo build --release"
         ));
-        // For the session, the same holds.
+        // For the thread, the same holds.
         let asked = args("cd b && git commit -m one");
         let effect = resolve_tool_effect("Bash", &asked);
-        session.insert(session_allow_keys("Bash", &asked, effect, &top, None).unwrap());
+        thread.insert(thread_allow_keys("Bash", &asked, effect, &top, None).unwrap());
         assert!(covers("cd b && git commit --amend --no-edit"));
         assert!(!covers("cd a && git commit -m one"));
     }
@@ -2321,7 +2321,7 @@ mod tests {
     /// the model once; what it asks for next goes to the person.
     #[test]
     fn a_mixed_request_is_sent_back_once() {
-        let allows = SessionAllows::default();
+        let allows = ThreadAllows::default();
         let mixed = "df -h; ls a; ls b; diskutil list";
         let hint = allows.sent_back(mixed).expect("three parts only read");
         for part in ["- df -h", "- ls a", "- ls b", "- diskutil list"] {
@@ -2389,7 +2389,7 @@ mod tests {
     fn an_allowed_prefix_covers_what_starts_with_it_and_nothing_dangerous() {
         let (_dir, root) = repository();
         let root = root.as_path();
-        let allows = SessionAllows::default();
+        let allows = ThreadAllows::default();
         let call = |command: &str| serde_json::json!({"command": command, "outside_sandbox": true});
         let covers = |command: &str| {
             let args = call(command);
@@ -2411,7 +2411,7 @@ mod tests {
             if rule[1] == "push" {
                 args["command"] = serde_json::json!("git push origin main");
             }
-            let key = session_allow_keys(
+            let key = thread_allow_keys(
                 "Bash",
                 &args,
                 resolve_tool_effect("Bash", &args),
@@ -2651,12 +2651,12 @@ mod tests {
             ("git commit -m one && echo 'a\nb'", commit, None),
         ] {
             let got = offered(&args(command, rule), root)
-                .map(|all| all.iter().map(SessionCommand::shown).collect::<Vec<_>>());
+                .map(|all| all.iter().map(ThreadCommand::shown).collect::<Vec<_>>());
             let shown = shown.map(|all| all.into_iter().map(String::from).collect::<Vec<_>>());
             assert_eq!(got, shown, "{command}");
         }
 
-        let allows = SessionAllows::default();
+        let allows = ThreadAllows::default();
         let asked = args(
             "git add a.rs && git commit -m one && git log --oneline",
             commit,
@@ -2673,7 +2673,7 @@ mod tests {
             )
         };
         assert!(!covers("git add b.rs && git commit -m two"), "nothing yet");
-        allows.insert(session_allow_keys("Bash", &asked, effect, root, None).unwrap());
+        allows.insert(thread_allow_keys("Bash", &asked, effect, root, None).unwrap());
         for (command, covered) in [
             ("git add b.rs c.rs && git commit -m 'two && three'", true),
             ("git log --oneline; git add b.rs", true),
@@ -2690,11 +2690,11 @@ mod tests {
 
     fn key(tool: &str, args: serde_json::Value, root: &Path) -> Option<Vec<String>> {
         let effect = resolve_tool_effect(tool, &args);
-        session_allow_keys(tool, &args, effect, root, None)
+        thread_allow_keys(tool, &args, effect, root, None)
     }
 
     #[test]
-    fn test_session_allow_is_only_for_local_changes_in_the_project() {
+    fn test_thread_allow_is_only_for_local_changes_in_the_project() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let bash = |command: &str| key("Bash", serde_json::json!({ "command": command }), root);
@@ -2717,12 +2717,12 @@ mod tests {
         // Read-only calls don't ask; remote actions (MCP tools) always do.
         let read = serde_json::json!({"file_path": "src/lib.rs"});
         assert_eq!(
-            session_allow_keys("Read", &read, ToolEffect::ReadOnly, root, None),
+            thread_allow_keys("Read", &read, ToolEffect::ReadOnly, root, None),
             None
         );
         let args = serde_json::json!({"issue": 1});
         assert_eq!(
-            session_allow_keys(
+            thread_allow_keys(
                 "tracker__close",
                 &args,
                 ToolEffect::RemoteAction,
@@ -2734,7 +2734,7 @@ mod tests {
     }
 
     #[test]
-    fn test_session_allow_key_is_the_command_or_the_file() {
+    fn test_thread_allow_key_is_the_command_or_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let bash = |args: serde_json::Value| key("Bash", args, root).unwrap();
@@ -2769,7 +2769,7 @@ mod tests {
     /// A file that didn't exist when it was allowed has the same key once it
     /// does: macOS temp dirs are reached through the /var → /private/var link.
     #[test]
-    fn test_session_allow_key_survives_the_file_being_created() {
+    fn test_thread_allow_key_survives_the_file_being_created() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let args = serde_json::json!({"file_path": "new/a.txt", "content": "x"});
@@ -2783,7 +2783,7 @@ mod tests {
 
     /// A Write or Edit in the notes vault asks in Auto, outside the project
     /// or inside one that holds the vault, and is refused in Plan; the
-    /// vault's `.git` asks too. A session started in the vault, or in a
+    /// vault's `.git` asks too. A thread started in the vault, or in a
     /// folder of it, edits it as its project.
     #[test]
     fn an_edit_in_the_notes_vault_asks_unless_the_vault_is_the_project() {
@@ -2800,7 +2800,7 @@ mod tests {
         let note = vault.join("daily/today.md");
         let git = vault.join(".git/config");
         for (root, path, auto) in [
-            // The project is elsewhere, or holds the vault (a session in `~`).
+            // The project is elsewhere, or holds the vault (a thread in `~`).
             (&project, &note, ToolApproval::NeedsConfirmation),
             (&project, &git, ToolApproval::NeedsConfirmation),
             (
@@ -2842,11 +2842,11 @@ mod tests {
         );
     }
 
-    /// "This session" on an edit in the vault covers every later Write or
+    /// "This thread" on an edit in the vault covers every later Write or
     /// Edit in it, as Codex's `grant_root`, but not its `.git`, and not a
     /// file outside it.
     #[test]
-    fn a_session_answer_in_the_vault_covers_the_vault_and_nothing_else() {
+    fn a_thread_answer_in_the_vault_covers_the_vault_and_nothing_else() {
         let home = tempfile::tempdir().unwrap();
         let vault = home.path().join("notes");
         let project = home.path().join("code");
@@ -2859,7 +2859,7 @@ mod tests {
         };
         let key = |tool: &str, path: &Path| {
             let (args, effect) = call(tool, path);
-            session_allow_keys(tool, &args, effect, &project, Some(&vault))
+            thread_allow_keys(tool, &args, effect, &project, Some(&vault))
         };
         let first = key("Write", &vault.join("a.md")).expect("a vault edit can be allowed");
         assert_eq!(first, [notes_vault_key(&vault)]);
@@ -2870,7 +2870,7 @@ mod tests {
         assert_eq!(key("Write", &vault.join(".git/hooks/pre-commit")), None);
         assert_eq!(key("Write", Path::new("/elsewhere/notes.md")), None);
 
-        let allows = SessionAllows::default();
+        let allows = ThreadAllows::default();
         allows.insert(first);
         let covers = |tool: &str, path: &Path| {
             let (args, effect) = call(tool, path);
@@ -2892,7 +2892,7 @@ mod tests {
             !covers("Write", &project.join(".git/config")),
             "the project's .git"
         );
-        // A session whose vault is set elsewhere doesn't get it either.
+        // A thread whose vault is set elsewhere doesn't get it either.
         let (args, effect) = call("Write", &vault.join("a.md"));
         assert!(!allows.covers("Write", &args, effect, &project, None));
     }
@@ -2928,8 +2928,8 @@ mod tests {
     }
 
     #[test]
-    fn test_session_allows_remember_keys() {
-        let allows = SessionAllows::default();
+    fn test_thread_allows_remember_keys() {
+        let allows = ThreadAllows::default();
         let [fmt, test] = ["cargo fmt", "cargo test"].map(|c| format!("Bash\0false\0{c}"));
         assert!(!allows.contains(std::slice::from_ref(&fmt)));
         allows.insert(vec![fmt.clone()]);

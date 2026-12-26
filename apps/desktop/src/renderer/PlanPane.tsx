@@ -1,6 +1,6 @@
 // The Plan pane, in the side panel, as Claude Code's desktop app has one
 // ("To open Background tasks or Plan, select it from the side panel or the ⋮
-// menu once the session has something to show in it"): the plan Plan mode
+// menu once the thread has something to show in it"): the plan Plan mode
 // proposed, with the TUI's question, Implement this plan? Yes switches to
 // Auto (asking first, as switching always does) and sends "Implement the
 // plan.", as the TUI's does; the running turn's checklist, while it has one.
@@ -12,7 +12,7 @@ import type { ProposedPlan } from './transcript';
 import { EmptyPane } from './EmptyPane';
 
 interface Props {
-  sessionId: string;
+  threadId: string;
   controls: ControlsState | null;
   plan: ProposedPlan | null;
 }
@@ -20,7 +20,7 @@ interface Props {
 /** What Yes sends, the TUI's words. */
 export const IMPLEMENT = 'Implement the plan.';
 
-export function PlanPane({ sessionId, controls, plan }: Props) {
+export function PlanPane({ threadId, controls, plan }: Props) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const steps = controls?.plan ?? [];
@@ -29,8 +29,8 @@ export function PlanPane({ sessionId, controls, plan }: Props) {
     setError(null);
     try {
       // Auto asks first in the system's dialog; a no leaves things as they are.
-      if (controls?.settings?.mode !== 'auto' && !(await window.koda.setMode(sessionId, 'auto'))) return;
-      await call('turn/start', { sessionId, input: [{ type: 'text', text: IMPLEMENT }] });
+      if (controls?.settings?.mode !== 'auto' && !(await window.koda.setMode(threadId, 'auto'))) return;
+      await call('turn/start', { threadId, input: [{ type: 'text', text: IMPLEMENT }] });
     } catch (e) {
       setError((e as Error).message);
     } finally {

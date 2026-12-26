@@ -1,6 +1,6 @@
 // Background tasks lists a running blocking sub-agent, as Claude Code's
-// tasks pane lists a session's sub-agents; clicking it opens the sub-agent
-// pane with its own session's turn, live, a box whose text goes to the agent
+// tasks pane lists a thread's sub-agents; clicking it opens the sub-agent
+// pane with its own thread's turn, live, a box whose text goes to the agent
 // and Stop, which stops the agent alone: the turn that called it goes on.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -36,11 +36,11 @@ describe.skipIf(!koda)('the sub-agent pane', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, project);
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await box.fill('Ask a sub-agent');
     await box.press('Enter');

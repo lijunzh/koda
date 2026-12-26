@@ -24,7 +24,7 @@
 //!                              └─ no upward dependency
 //! ```
 //!
-//! `koda-sandbox` knows nothing about `SessionStore`, `Provider`,
+//! `koda-sandbox` knows nothing about `ThreadStore`, `Provider`,
 //! `ToolRegistry`. Pure infrastructure — testable with
 //! `assert_eq!(transform(cmd, policy), expected)`.
 //!
@@ -117,7 +117,7 @@ pub struct SandboxTransformRequest<'a> {
     /// progressively enforce them.
     pub policy: &'a SandboxPolicy,
 
-    /// Loopback port of the per-session HTTP CONNECT proxy spawned by
+    /// Loopback port of the per-thread HTTP CONNECT proxy spawned by
     /// [`crate::proxy::BuiltInProxy::spawn`].
     ///
     /// **Phase 3c semantics:** when `Some(port)`, the runtime is asked
@@ -421,7 +421,7 @@ fn try_build_kernel_enforced(
     };
     let uds = bwrap_proxy::proxy_uds_path(std::process::id(), port);
     if !uds.exists() {
-        // Bridge didn't spawn this session (BuiltInProxy::spawn would
+        // Bridge didn't spawn this thread (BuiltInProxy::spawn would
         // have warned). Fall back silently — no second warning.
         return Ok(None);
     }
@@ -439,14 +439,14 @@ fn try_build_kernel_enforced(
 }
 
 /// One-time warning when koda-core asks the bwrap backend to enforce a
-/// proxy port but bwrap can't kernel-enforce it for this session
+/// proxy port but bwrap can't kernel-enforce it for this thread
 /// (e.g. UDS bridge spawn failed). The env-var bouquet still routes
 /// well-behaved clients through the proxy; only ill-behaved binaries
 /// that ignore `HTTPS_PROXY` escape the filter.
 ///
 /// Lives at module scope (not inside `BwrapRuntime`) because the
 /// `OnceLock` must outlive any single runtime instance — each
-/// `KodaSession` builds a fresh `BwrapRuntime`, but the gap is the
+/// `KodaThread` builds a fresh `BwrapRuntime`, but the gap is the
 /// same on every invocation, so once-per-process is the right cadence.
 #[cfg(target_os = "linux")]
 fn warn_proxy_unenforced_on_linux_once() {
@@ -455,7 +455,7 @@ fn warn_proxy_unenforced_on_linux_once() {
     WARNED.get_or_init(|| {
         tracing::warn!(
             "koda-sandbox: built-in proxy is active but the kernel-enforced \
-             egress path didn't activate for this session (UDS bridge or \
+             egress path didn't activate for this thread (UDS bridge or \
              stage 2 helper unavailable). Well-behaved HTTP clients (curl, \
              gh, npm, pip, cargo, go, node, python) honor HTTPS_PROXY and \
              route through the filter; ill-behaved binaries can still reach \

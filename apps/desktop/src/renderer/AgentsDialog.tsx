@@ -1,4 +1,4 @@
-// `/agents`: the sub-agents the model can call in this session, as Claude
+// `/agents`: the sub-agents the model can call in this thread, as Claude
 // Code's `/agents` lists them by where they're defined, from the server's
 // `agent/list` (Koda's built-ins, the user's `agents/`, the project's
 // `.koda/agents/`). A project's overrides a user's, which overrides a
@@ -14,19 +14,19 @@ const WHERE: Record<AgentInfo['source'], string> = {
   project: 'This project',
 };
 
-export function AgentsDialog({ sessionId, onClose }: { sessionId: string; onClose(): void }) {
+export function AgentsDialog({ threadId, onClose }: { threadId: string; onClose(): void }) {
   const [agents, setAgents] = useState<AgentInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    call('agent/list', { sessionId }).then(
+    call('agent/list', { threadId }).then(
       (answer) => live && setAgents(answer.data),
       (e: Error) => live && setError(e.message),
     );
     return () => {
       live = false;
     };
-  }, [sessionId]);
+  }, [threadId]);
   const dialog = useDialog(onClose);
   const groups = (['project', 'user', 'builtin'] as const)
     .map((source) => ({ source, list: (agents ?? []).filter((a) => a.source === source) }))

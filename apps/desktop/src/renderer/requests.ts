@@ -1,7 +1,7 @@
 // What the server is waiting on the user for: tool approvals, the model's
 // questions, the loop cap and MCP servers' requests. They come as requests
 // with an id; one answered anywhere (this window, another, the TUI) is
-// withdrawn with `serverRequest/resolved`, and opening a session sends again
+// withdrawn with `serverRequest/resolved`, and opening a thread sends again
 // those still waiting.
 import type {
   LoopCapParams,
@@ -57,9 +57,9 @@ export function asksBeforeCall(request: Pending): boolean {
   return request.method === 'item/toolCall/requestApproval' && !request.params.networkApprovalContext;
 }
 
-/** The requests of session `sessionId`. */
-export function forSession(pending: readonly Pending[], sessionId: string): Pending[] {
-  return pending.filter((p) => p.params.sessionId === sessionId);
+/** The requests of thread `threadId`. */
+export function forThread(pending: readonly Pending[], threadId: string): Pending[] {
+  return pending.filter((p) => p.params.threadId === threadId);
 }
 
 /**
@@ -96,7 +96,7 @@ export interface ApprovalAnswer {
  * Cmd+Enter takes: the first, or none where Koda found a danger in the
  * command, which is then only approved on purpose.
  *
- * A network request is about its host, and a yes to it covers the session:
+ * A network request is about its host, and a yes to it covers the thread:
  * for one connection only, a command that opens several would ask for each.
  */
 export function approvalQuestion(params: ToolCallApprovalParams): {
@@ -115,15 +115,15 @@ export function approvalQuestion(params: ToolCallApprovalParams): {
     const allow = (params.proposedNetworkPolicyAmendments ?? []).find((a) => a.action === 'allow' && a.host === host);
     const answers: ApprovalAnswer[] = [
       {
-        label: params.allowForSession ? 'Yes, for this session' : 'Yes',
-        description: params.allowForSession ? 'Any command can reach it until the session ends' : 'This once',
+        label: params.allowForSession ? 'Yes, for this thread' : 'Yes',
+        description: params.allowForSession ? 'Any command can reach it until the thread ends' : 'This once',
         response: { decision: params.allowForSession ? 'acceptForSession' : 'accept' },
       },
     ];
     if (allow) {
       answers.push({
         label: 'Yes, always',
-        description: 'Any command in any session, also to send something there. Settings > Permissions takes it back',
+        description: 'Any command in any thread, also to send something there. Settings > Permissions takes it back',
         response: { decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: allow } } },
       });
     }
@@ -149,14 +149,14 @@ export function approvalQuestion(params: ToolCallApprovalParams): {
     const covered = commands.length ? `For ${listed(commands)}` : params.grantRoot ? `For every edit in \`${params.grantRoot}\`` : 'For the same call';
     const forced = commands.some((command) => command.startsWith('git push')) ? '. A forced push still asks' : '';
     answers.push({
-      label: "Yes, and don't ask again this session",
+      label: "Yes, and don't ask again this thread",
       description: covered + forced,
       response: { decision: 'acceptForSession' },
     });
     if (params.repository) {
       answers.push({
         label: `Yes, and don't ask again in ${folderName(params.repository)}`,
-        description: `The same, in every session. Settings > Permissions takes it back`,
+        description: `The same, in every thread. Settings > Permissions takes it back`,
         response: { decision: 'acceptForRepository' },
       });
     }

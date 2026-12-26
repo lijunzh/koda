@@ -69,39 +69,39 @@ struct Run {
 }
 
 impl Run {
-    /// The run's session's messages with this method: a sub-agent's turn
-    /// comes in its own session ([`Self::sub_agents`]).
+    /// The run's thread's messages with this method: a sub-agent's turn
+    /// comes in its own thread ([`Self::sub_agents`]).
     fn of(&self, method: &str) -> Vec<&Value> {
-        let own = self.session();
+        let own = self.thread();
         self.lines
             .iter()
             .filter(|l| l["method"] == method)
             .filter(|l| {
                 own.is_none()
-                    || l["params"]["sessionId"]
+                    || l["params"]["threadId"]
                         .as_str()
                         .is_none_or(|s| Some(s) == own)
             })
             .collect()
     }
 
-    /// The run's session, from its summary.
-    fn session(&self) -> Option<&str> {
+    /// The run's thread, from its summary.
+    fn thread(&self) -> Option<&str> {
         self.lines
             .iter()
             .rev()
             .find(|l| l["method"] == "exec/summary")
-            .and_then(|l| l["params"]["sessionId"].as_str())
+            .and_then(|l| l["params"]["threadId"].as_str())
     }
 
-    /// Sub-agents' sessions' messages with this method.
+    /// Sub-agents' threads' messages with this method.
     fn sub_agents(&self, method: &str) -> Vec<&Value> {
-        let own = self.session();
+        let own = self.thread();
         self.lines
             .iter()
             .filter(|l| l["method"] == method)
             .filter(|l| {
-                l["params"]["sessionId"]
+                l["params"]["threadId"]
                     .as_str()
                     .is_some_and(|s| Some(s) != own)
             })
@@ -221,15 +221,15 @@ fn no_other_calls(_: &Value) -> ResponseTemplate {
 // ── Framing ──────────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_opens_with_its_session_and_closes_with_the_summary() {
+async fn a_run_opens_with_its_thread_and_closes_with_the_summary() {
     let server = stub(vec![], no_other_calls).await;
     let run = run_koda(&server).await;
     assert!(run.output.status.success(), "{}", run.stdout);
 
-    // The session, what starting it said (the stub reports no context
+    // The thread, what starting it said (the stub reports no context
     // window, so Koda says what it assumed), then the turn.
     let methods = run.methods();
-    assert_eq!(methods[..3], ["session/started", "warning", "turn/started"]);
+    assert_eq!(methods[..3], ["thread/started", "warning", "turn/started"]);
     assert_eq!(
         methods[methods.len() - 2..],
         ["turn/completed", "exec/summary"]
@@ -238,28 +238,28 @@ async fn a_run_opens_with_its_session_and_closes_with_the_summary() {
     let started = &run.lines[0]["params"];
     assert_eq!(started["kodaVersion"], env!("CARGO_PKG_VERSION"));
     assert!(started.get("protocolVersion").is_none(), "{started}");
-    let session = &started["session"];
-    assert_eq!(session["modelProvider"], "lm-studio");
-    assert_eq!(session["model"], "stub");
-    assert!(session["contextWindow"].as_u64().unwrap() > 0, "{session}");
-    assert_eq!(session["mode"], "auto");
-    let tools = session["tools"].as_array().unwrap();
-    assert!(tools.contains(&json!("Read")), "{session}");
-    assert!(tools.contains(&json!("Bash")), "{session}");
+    let thread = &started["thread"];
+    assert_eq!(thread["modelProvider"], "lm-studio");
+    assert_eq!(thread["model"], "stub");
+    assert!(thread["contextWindow"].as_u64().unwrap() > 0, "{thread}");
+    assert_eq!(thread["mode"], "auto");
+    let tools = thread["tools"].as_array().unwrap();
+    assert!(tools.contains(&json!("Read")), "{thread}");
+    assert!(tools.contains(&json!("Bash")), "{thread}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_message_says_which_session_and_turn_it_belongs_to() {
+async fn every_message_says_which_thread_and_turn_it_belongs_to() {
     let server = stub(vec![], no_other_calls).await;
     let run = run_koda(&server).await;
 
-    let session = run.lines[0]["params"]["session"]["id"].as_str().unwrap();
-    assert!(!session.is_empty());
+    let thread = run.lines[0]["params"]["thread"]["id"].as_str().unwrap();
+    assert!(!thread.is_empty());
     let turn = run.one("turn/started")["params"]["turn"]["id"]
         .as_str()
         .unwrap();
     for line in &run.lines[1..] {
-        assert_eq!(line["params"]["sessionId"], session, "{line}");
+        assert_eq!(line["params"]["threadId"], thread, "{line}");
     }
     let first = run
         .methods()
@@ -426,17 +426,17 @@ async fn sub_agent_items_name_the_call_that_started_them() {
     std::fs::write(tmp.path().join("beta.txt"), "b").unwrap();
     let run = finish(command(&server, tmp.path())).await;
 
-    // Each sub-agent's turn is its own session's, as a Codex child
-    // thread's: its turn has the call's id, and the call names the session.
+    // Each sub-agent's turn is its own thread's, as a Codex child
+    // thread's: its turn has the call's id, and the call names the thread.
     let child = |read: &str| {
         let done = run
             .sub_agents("item/completed")
             .into_iter()
             .find(|l| l["params"]["item"]["id"] == read)
-            .unwrap_or_else(|| panic!("no {read} in a sub-agent's session: {}", run.stdout));
+            .unwrap_or_else(|| panic!("no {read} in a sub-agent's thread: {}", run.stdout));
         assert_eq!(done["params"]["item"]["status"], "completed");
         (
-            done["params"]["sessionId"].as_str().unwrap().to_string(),
+            done["params"]["threadId"].as_str().unwrap().to_string(),
             done["params"]["turnId"].as_str().unwrap().to_string(),
         )
     };
@@ -448,14 +448,14 @@ async fn sub_agent_items_name_the_call_that_started_them() {
         ("agent-1", "agent-2")
     );
     assert_eq!(
-        run.call("agent-1")["item"]["receiverSessionIds"],
+        run.call("agent-1")["item"]["receiverThreadIds"],
         json!([alpha])
     );
     assert_eq!(
-        run.call("agent-2")["item"]["receiverSessionIds"],
+        run.call("agent-2")["item"]["receiverThreadIds"],
         json!([beta])
     );
-    // Neither is a turn of the run's session, nor its calls the session's.
+    // Neither is a turn of the run's thread, nor its calls the thread's.
     assert_eq!(run.of("turn/started").len(), 1, "{}", run.stdout);
     assert_eq!(run.sub_agents("turn/completed").len(), 2, "{}", run.stdout);
     assert!(
@@ -511,7 +511,7 @@ async fn a_retry_is_an_error_that_will_retry() {
     assert_eq!(retry["attempt"], 1, "{retry}");
     assert_eq!(retry["maxAttempts"], 5, "{retry}");
     assert_eq!(retry["delayMs"], 1000, "{retry}");
-    // Only the session's start warned (the stub reports no context window).
+    // Only the thread's start warned (the stub reports no context window).
     assert_eq!(run.of("warning").len(), 1, "{}", run.stdout);
     assert_eq!(run.methods()[1], "warning");
     assert_eq!(run.turn()["status"], "completed");
@@ -798,26 +798,26 @@ async fn a_resumed_turn_reports_only_itself() {
     let tmp = tempfile::tempdir().unwrap();
     let first = finish(command(&server, tmp.path())).await;
     assert!(first.output.status.success(), "{}", first.stdout);
-    let session = first.lines[0]["params"]["session"]["id"].as_str().unwrap();
+    let thread = first.lines[0]["params"]["thread"]["id"].as_str().unwrap();
 
     let mut again = command(&server, tmp.path());
-    again.args(["-s", session]);
+    again.args(["-s", thread]);
     let second = finish(again).await;
     assert!(second.output.status.success(), "{}", second.stdout);
 
-    assert_eq!(second.lines[0]["params"]["session"]["id"], session);
+    assert_eq!(second.lines[0]["params"]["thread"]["id"], thread);
     let usage = &second.turn()["usage"];
     assert_eq!(usage["inputTokens"], 200, "this turn: {usage}");
     assert_eq!(usage["modelCalls"], 1, "this turn: {usage}");
 
-    // The run summary covers the stored session, by design.
+    // The run summary covers the stored thread, by design.
     let totals = &second.summary()["usage"];
-    assert_eq!(totals["inputTokens"], 400, "the session: {totals}");
-    assert_eq!(totals["modelCalls"], 2, "the session: {totals}");
+    assert_eq!(totals["inputTokens"], 400, "the thread: {totals}");
+    assert_eq!(totals["modelCalls"], 2, "the thread: {totals}");
 }
 
 /// `--last` is the conversation, not the sub-agent it started, and either
-/// goes on where it ran. The sub-agent's session was taken for the last one
+/// goes on where it ran. The sub-agent's thread was taken for the last one
 /// and stored no provider: its history went to the one in `config.toml`.
 #[tokio::test(flavor = "multi_thread")]
 async fn exec_resume_skips_a_sub_agent_and_keeps_its_provider() {
@@ -851,13 +851,13 @@ async fn exec_resume_skips_a_sub_agent_and_keeps_its_provider() {
     let run = exec(&["--provider", "vllm", "--base-url", &url, "--model", "stub"]).await;
     assert!(run.output.status.success(), "{}", run.stdout);
     let started = run.sub_agents("turn/started");
-    let sub_agent = started[0]["params"]["sessionId"].as_str().unwrap();
+    let sub_agent = started[0]["params"]["threadId"].as_str().unwrap();
 
-    for (which, opened) in [("--last", run.session().unwrap()), (sub_agent, sub_agent)] {
+    for (which, opened) in [("--last", run.thread().unwrap()), (sub_agent, sub_agent)] {
         let before = chat_bodies(&chosen).await.len();
         let resumed = exec(&["resume", which]).await;
         assert!(resumed.output.status.success(), "{}", resumed.stdout);
-        assert_eq!(resumed.session(), Some(opened), "resume {which}");
+        assert_eq!(resumed.thread(), Some(opened), "resume {which}");
         assert_eq!(chat_bodies(&chosen).await.len(), before + 1, "{which}");
     }
     assert!(
@@ -944,14 +944,14 @@ async fn an_agent_runs_at_its_own_address() {
     }
 }
 
-/// `koda exec resume` picks a saved session as `codex exec resume` does:
+/// `koda exec resume` picks a saved thread as `codex exec resume` does:
 /// `--last` the most recent in this project, or an id's first characters.
 #[tokio::test(flavor = "multi_thread")]
-async fn exec_resume_takes_the_last_session_or_an_id() {
+async fn exec_resume_takes_the_last_thread_or_an_id() {
     let server = stub(vec![], no_other_calls).await;
     let tmp = tempfile::tempdir().unwrap();
-    let session_of = |run: &Run| {
-        run.lines[0]["params"]["session"]["id"]
+    let thread_of = |run: &Run| {
+        run.lines[0]["params"]["thread"]["id"]
             .as_str()
             .unwrap()
             .to_string()
@@ -960,7 +960,7 @@ async fn exec_resume_takes_the_last_session_or_an_id() {
     assert!(first.output.status.success(), "{}", first.stdout);
     let second = finish(command(&server, tmp.path())).await;
     assert!(second.output.status.success(), "{}", second.stdout);
-    let (first, second) = (session_of(&first), session_of(&second));
+    let (first, second) = (thread_of(&first), thread_of(&second));
     assert_ne!(first, second);
 
     let resume = |args: &[&str]| {
@@ -978,37 +978,37 @@ async fn exec_resume_takes_the_last_session_or_an_id() {
     };
     let last = finish(resume(&["--last", "Carry on"])).await;
     assert!(last.output.status.success(), "{}", last.stdout);
-    assert_eq!(session_of(&last), second, "--last");
+    assert_eq!(thread_of(&last), second, "--last");
 
     let by_id = finish(resume(&[&first[..8], "Carry on"])).await;
     assert!(by_id.output.status.success(), "{}", by_id.stdout);
-    assert_eq!(session_of(&by_id), first, "by id");
+    assert_eq!(thread_of(&by_id), first, "by id");
 
     let neither = finish(resume(&["Carry on"])).await;
     assert!(
         !neither.output.status.success(),
-        "a prompt alone names no session"
+        "a prompt alone names no thread"
     );
 }
 
-/// `koda exec fork` runs the prompt in a copy of the session, as `codex
+/// `koda exec fork` runs the prompt in a copy of the thread, as `codex
 /// exec fork` does: by an id's first characters, with the history, the
 /// original left as it was. Without a prompt it only forks and prints the
 /// copy's id.
 #[tokio::test(flavor = "multi_thread")]
 async fn exec_fork_runs_the_prompt_in_a_copy_or_only_forks() {
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     let server = stub(vec![], no_other_calls).await;
     let tmp = tempfile::tempdir().unwrap();
-    let session_of = |run: &Run| {
-        run.lines[0]["params"]["session"]["id"]
+    let thread_of = |run: &Run| {
+        run.lines[0]["params"]["thread"]["id"]
             .as_str()
             .unwrap()
             .to_string()
     };
     let first = finish(command(&server, tmp.path())).await;
     assert!(first.output.status.success(), "{}", first.stdout);
-    let source = session_of(&first);
+    let source = thread_of(&first);
 
     let fork = |args: &[&str]| {
         let mut command = tokio::process::Command::new(koda_bin());
@@ -1025,7 +1025,7 @@ async fn exec_fork_runs_the_prompt_in_a_copy_or_only_forks() {
     };
     let run = finish(fork(&[&source[..8], "Carry on", "--json"])).await;
     assert!(run.output.status.success(), "{}", run.stdout);
-    let copy = session_of(&run);
+    let copy = thread_of(&run);
     assert_ne!(copy, source);
     let requests = server.received_requests().await;
     let last = String::from_utf8_lossy(&requests.last().unwrap().body).to_string();
@@ -1034,7 +1034,7 @@ async fn exec_fork_runs_the_prompt_in_a_copy_or_only_forks() {
     let db = koda_state::db::Database::init(&tmp.path().join("koda"))
         .await
         .unwrap();
-    let said = |messages: Vec<koda_state::session_store::Message>| {
+    let said = |messages: Vec<koda_state::thread_store::Message>| {
         messages
             .iter()
             .filter_map(|m| m.content.clone())
@@ -1075,10 +1075,10 @@ async fn exec_fork_runs_the_prompt_in_a_copy_or_only_forks() {
 }
 
 /// `koda exec fork <id> --worktree` runs the copy in a new worktree of the
-/// repository the session worked in, wherever the command runs, as `codex
+/// repository the thread worked in, wherever the command runs, as `codex
 /// exec fork --worktree` takes the thread's saved cwd.
 #[tokio::test(flavor = "multi_thread")]
-async fn exec_fork_worktree_runs_the_copy_in_a_checkout_of_the_sessions_repository() {
+async fn exec_fork_worktree_runs_the_copy_in_a_checkout_of_the_threads_repository() {
     let server = stub(vec![], no_other_calls).await;
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("proj");
@@ -1102,7 +1102,7 @@ async fn exec_fork_worktree_runs_the_copy_in_a_checkout_of_the_sessions_reposito
     first.env("XDG_CONFIG_HOME", &config);
     let first = finish(first).await;
     assert!(first.output.status.success(), "{}", first.stdout);
-    let source = first.lines[0]["params"]["session"]["id"]
+    let source = first.lines[0]["params"]["thread"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1136,11 +1136,11 @@ async fn exec_fork_worktree_runs_the_copy_in_a_checkout_of_the_sessions_reposito
     let stderr = String::from_utf8_lossy(&run.output.stderr);
     assert!(run.output.status.success(), "{stderr}");
     assert!(stderr.contains("The worktree stays at"), "{stderr}");
-    let started = run.of("session/started")[0];
-    let copy = started["params"]["session"]["id"].as_str().unwrap();
+    let started = run.of("thread/started")[0];
+    let copy = started["params"]["thread"]["id"].as_str().unwrap();
     assert_ne!(copy, source);
-    // This run's checkout is the one its session started in.
-    let checkout = std::path::PathBuf::from(started["params"]["session"]["cwd"].as_str().unwrap());
+    // This run's checkout is the one its thread started in.
+    let checkout = std::path::PathBuf::from(started["params"]["thread"]["cwd"].as_str().unwrap());
     assert!(
         checkout.starts_with(config.join("koda/worktrees").canonicalize().unwrap()),
         "{}",
@@ -1351,7 +1351,7 @@ async fn exec_image_goes_with_the_prompt() {
     assert!(stderr.contains("--image notes.txt"), "{stderr}");
 }
 
-/// `koda exec -s` keeps the session's own provider, endpoint and model
+/// `koda exec -s` keeps the thread's own provider, endpoint and model
 /// unless flags name others, as `codex exec resume` does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_run_keeps_its_model_unless_flags_say_otherwise() {
@@ -1380,18 +1380,15 @@ async fn a_resumed_run_keeps_its_model_unless_flags_say_otherwise() {
     ]))
     .await;
     assert!(first.output.status.success(), "{}", first.stdout);
-    let session = first.lines[0]["params"]["session"]["id"]
+    let thread = first.lines[0]["params"]["thread"]["id"]
         .as_str()
         .unwrap()
         .to_string();
 
-    // No provider, endpoint or model flags: the session's own come back.
-    let resumed = finish(exec(&["-s", &session])).await;
+    // No provider, endpoint or model flags: the thread's own come back.
+    let resumed = finish(exec(&["-s", &thread])).await;
     assert!(resumed.output.status.success(), "{}", resumed.stdout);
-    assert_eq!(
-        resumed.lines[0]["params"]["session"]["model"],
-        "first-model"
-    );
+    assert_eq!(resumed.lines[0]["params"]["thread"]["model"], "first-model");
 
     let flagged = finish(exec(&[
         "--provider",
@@ -1401,11 +1398,11 @@ async fn a_resumed_run_keeps_its_model_unless_flags_say_otherwise() {
         "--model",
         "flag-model",
         "-s",
-        &session,
+        &thread,
     ]))
     .await;
     assert!(flagged.output.status.success(), "{}", flagged.stdout);
-    assert_eq!(flagged.lines[0]["params"]["session"]["model"], "flag-model");
+    assert_eq!(flagged.lines[0]["params"]["thread"]["model"], "flag-model");
 
     let models: Vec<String> = server
         .received_requests()
@@ -1449,11 +1446,11 @@ async fn a_run_without_flags_uses_the_saved_choice() {
 
     let plain = finish(exec(&[])).await;
     assert!(plain.output.status.success(), "{}", plain.stdout);
-    assert_eq!(plain.lines[0]["params"]["session"]["model"], "saved-model");
+    assert_eq!(plain.lines[0]["params"]["thread"]["model"], "saved-model");
 
     let flagged = finish(exec(&["--model", "flag-model"])).await;
     assert!(flagged.output.status.success(), "{}", flagged.stdout);
-    assert_eq!(flagged.lines[0]["params"]["session"]["model"], "flag-model");
+    assert_eq!(flagged.lines[0]["params"]["thread"]["model"], "flag-model");
 
     let models: Vec<String> = server
         .received_requests()
@@ -1496,11 +1493,11 @@ async fn a_config_override_beats_the_file_and_a_flag_beats_it() {
 
     let overridden = finish(exec(&["-c", "model=c-model"])).await;
     assert!(overridden.output.status.success(), "{}", overridden.stdout);
-    assert_eq!(overridden.lines[0]["params"]["session"]["model"], "c-model");
+    assert_eq!(overridden.lines[0]["params"]["thread"]["model"], "c-model");
 
     let flagged = finish(exec(&["-c", "model=c-model", "--model", "flag-model"])).await;
     assert!(flagged.output.status.success(), "{}", flagged.stdout);
-    assert_eq!(flagged.lines[0]["params"]["session"]["model"], "flag-model");
+    assert_eq!(flagged.lines[0]["params"]["thread"]["model"], "flag-model");
 
     // Nothing from -c reached the file.
     let file = std::fs::read_to_string(tmp.path().join("koda/config.toml")).unwrap();
@@ -1533,7 +1530,7 @@ async fn a_config_value_koda_cant_use_stops_the_run_before_anything_starts() {
     }
 }
 
-/// A new session starts in the config file's `mode`, and `-c mode=` beats
+/// A new thread starts in the config file's `mode`, and `-c mode=` beats
 /// it, as `--mode` does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_starts_in_the_files_mode() {
@@ -1545,13 +1542,13 @@ async fn a_run_starts_in_the_files_mode() {
     let plain = command(&server, tmp.path());
     let run = finish(plain).await;
     assert!(run.output.status.success(), "{}", run.stdout);
-    assert_eq!(run.lines[0]["params"]["session"]["mode"], "plan");
+    assert_eq!(run.lines[0]["params"]["thread"]["mode"], "plan");
 
     let mut flagged = command(&server, tmp.path());
     flagged.args(["-c", "mode=auto"]);
     let run = finish(flagged).await;
     assert!(run.output.status.success(), "{}", run.stdout);
-    assert_eq!(run.lines[0]["params"]["session"]["mode"], "auto");
+    assert_eq!(run.lines[0]["params"]["thread"]["mode"], "auto");
 }
 
 /// A setting variable Koda no longer reads changes nothing (CF-3b).
@@ -1563,19 +1560,19 @@ async fn a_retired_variable_is_ignored() {
     run.env("KODA_MODEL", "from-env").env("KODA_MODE", "plan");
     let run = finish(run).await;
     assert!(run.output.status.success(), "{}", run.stdout);
-    let session = &run.lines[0]["params"]["session"];
-    assert_eq!(session["model"], "stub");
-    assert_eq!(session["mode"], "auto");
+    let thread = &run.lines[0]["params"]["thread"];
+    assert_eq!(thread["model"], "stub");
+    assert_eq!(thread["mode"], "auto");
 }
 
 // ── --worktree ───────────────────────────────────────────────────────────
 
 /// `koda exec --worktree` runs in a new managed worktree, as Codex's flag
 /// does: a detached checkout of the project's HEAD under Koda's config
-/// folder, outside the repository, recorded with the session that ran in
+/// folder, outside the repository, recorded with the thread that ran in
 /// it, and kept afterwards.
 #[tokio::test]
-async fn worktree_runs_the_session_in_a_new_checkout_outside_the_repository() {
+async fn worktree_runs_the_thread_in_a_new_checkout_outside_the_repository() {
     let server = stub(vec![text("Done.")], no_other_calls).await;
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("proj");
@@ -1617,19 +1614,19 @@ async fn worktree_runs_the_session_in_a_new_checkout_outside_the_repository() {
         std::fs::read_to_string(checkout.join("README.md")).unwrap(),
         "hi\n"
     );
-    // The session that ran there is recorded with it.
+    // The thread that ran there is recorded with it.
     let started = run
         .lines
         .iter()
-        .find(|line| line["method"] == "session/started")
-        .expect("no session/started");
-    let id = started["params"]["session"]["id"].as_str().unwrap();
+        .find(|line| line["method"] == "thread/started")
+        .expect("no thread/started");
+    let id = started["params"]["thread"]["id"].as_str().unwrap();
     assert_eq!(
         koda_git::worktree::owner(&checkout).unwrap().as_deref(),
         Some(id)
     );
     assert_eq!(
-        started["params"]["session"]["cwd"]
+        started["params"]["thread"]["cwd"]
             .as_str()
             .map(std::path::Path::new),
         Some(checkout.canonicalize().unwrap().as_path())
@@ -1651,14 +1648,14 @@ async fn worktree_refuses_to_resume() {
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("can't resume a session"), "{stderr}");
+    assert!(stderr.contains("can't resume a thread"), "{stderr}");
     assert!(stderr.contains("koda fork <id> --worktree"), "{stderr}");
 }
 
-/// `koda fork --worktree` needs the session named, as `codex fork
+/// `koda fork --worktree` needs the thread named, as `codex fork
 /// --worktree` refuses `--last` and the picker.
 #[tokio::test]
-async fn fork_worktree_needs_a_session_id() {
+async fn fork_worktree_needs_a_thread_id() {
     let server = stub(vec![], no_other_calls).await;
     let tmp = tempfile::tempdir().unwrap();
     for args in [
@@ -1676,7 +1673,7 @@ async fn fork_worktree_needs_a_session_id() {
             .unwrap();
         assert!(!output.status.success(), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("needs a session id"), "{args:?}: {stderr}");
+        assert!(stderr.contains("needs a thread id"), "{args:?}: {stderr}");
     }
 }
 
@@ -1730,7 +1727,7 @@ async fn a_run_waits_for_its_background_command() {
 
     assert_eq!(run.of("turn/completed").len(), 2, "{}", run.stdout);
     assert_eq!(
-        run.of("session/backgroundTerminals/exited").len(),
+        run.of("thread/backgroundTerminals/exited").len(),
         1,
         "{}",
         run.stdout
@@ -1758,7 +1755,7 @@ async fn a_run_waits_for_its_background_command() {
 
 /// A background command can exit while a process it started in a group of
 /// its own still holds its output open. The run still gets the turn that
-/// tells the model: the session kept looking in until the exit could be told.
+/// tells the model: the thread kept looking in until the exit could be told.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_waits_for_a_background_command_whose_output_outlives_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1889,7 +1886,7 @@ async fn a_background_command_the_model_stops_needs_no_turn() {
     assert!(run.output.status.success(), "{}", run.stdout);
     assert!(started.elapsed() < Duration::from_secs(30), "kept waiting");
     assert_eq!(run.of("turn/completed").len(), 1, "{}", run.stdout);
-    assert!(run.of("session/backgroundTerminals/exited").is_empty());
+    assert!(run.of("thread/backgroundTerminals/exited").is_empty());
 }
 
 /// `$name` in an exec prompt loads the skill, as in the TUI: the host reads
@@ -1941,7 +1938,7 @@ async fn run_prompt(server: &FakeLlmServer, prompt: &str, extra: &[&str]) -> Run
 
 /// The goal statuses the run reported, in order.
 fn goal_statuses(run: &Run) -> Vec<String> {
-    run.of("session/goal/updated")
+    run.of("thread/goal/updated")
         .iter()
         .map(|l| l["params"]["goal"]["status"].as_str().unwrap().to_string())
         .collect()
@@ -2066,10 +2063,10 @@ async fn a_failed_goal_turn_ends_the_run() {
 }
 
 /// What is piped in beside `/goal …` is part of the goal, which may be 4,000
-/// characters. A longer one is refused before the session opens: setting a
-/// goal clears the one the session has, which was then gone.
+/// characters. A longer one is refused before the thread opens: setting a
+/// goal clears the one the thread has, which was then gone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_piped_goal_that_is_too_long_leaves_the_sessions_goal() {
+async fn a_piped_goal_that_is_too_long_leaves_the_threads_goal() {
     let rejected = || {
         ResponseTemplate::new(401)
             .set_body_json(json!({"error": {"message": "invalid api key", "type": "auth"}}))
@@ -2091,12 +2088,12 @@ async fn a_piped_goal_that_is_too_long_leaves_the_sessions_goal() {
         finish(command)
     };
     let first = koda(&["/goal Keep the docs current"], Stdio::null()).await;
-    let session = first.summary()["sessionId"].as_str().unwrap().to_string();
+    let thread = first.summary()["threadId"].as_str().unwrap().to_string();
 
     let log = tmp.path().join("build.log");
     std::fs::write(&log, "x".repeat(4_000)).unwrap();
     let piped = std::fs::File::open(&log).unwrap();
-    let second = koda(&["resume", &session, "/goal Fix this"], piped.into()).await;
+    let second = koda(&["resume", &thread, "/goal Fix this"], piped.into()).await;
 
     assert_eq!(second.output.status.code(), Some(1), "{}", second.stdout);
     let stderr = String::from_utf8_lossy(&second.output.stderr).into_owned();
@@ -2105,7 +2102,7 @@ async fn a_piped_goal_that_is_too_long_leaves_the_sessions_goal() {
         .await
         .unwrap();
     let goal = db
-        .get_goal(&session)
+        .get_goal(&thread)
         .await
         .unwrap()
         .expect("the goal is gone");
@@ -2136,7 +2133,7 @@ async fn a_goal_with_the_evaluator_runs_until_it_is_met() {
     assert!(run.output.status.success(), "{}", run.stdout);
     assert_eq!(run.of("turn/completed").len(), 2, "{}", run.stdout);
     let verdicts: Vec<&str> = run
-        .of("session/goal/judged")
+        .of("thread/goal/judged")
         .iter()
         .map(|l| l["params"]["verdict"].as_str().unwrap())
         .collect();
@@ -2191,7 +2188,7 @@ async fn the_evaluator_judges_the_goal_of_an_agent_without_update_goal() {
 
     assert!(run.output.status.success(), "{}", run.stdout);
     assert_eq!(run.of("turn/completed").len(), 1, "{}", run.stdout);
-    let judged = run.one("session/goal/judged");
+    let judged = run.one("thread/goal/judged");
     assert_eq!(judged["params"]["verdict"], "met", "{}", run.stdout);
     assert_eq!(
         goal_statuses(&run).last().map(String::as_str),
@@ -2216,7 +2213,7 @@ async fn a_goal_that_only_answers_is_held_and_the_run_ends() {
     let run = run_prompt(&server, "/goal Keep the docs current", &[]).await;
     assert!(run.output.status.success(), "{}", run.stdout);
     assert_eq!(run.of("turn/completed").len(), 8, "{}", run.stdout);
-    assert_eq!(run.one("session/goal/held")["params"]["turns"], 8);
+    assert_eq!(run.one("thread/goal/held")["params"]["turns"], 8);
     assert_eq!(
         goal_statuses(&run).last().map(String::as_str),
         Some("active")
@@ -2239,7 +2236,7 @@ async fn a_goal_whose_calls_are_all_refused_is_held() {
     let run = run_prompt(&server, "/goal Keep the docs current", &evaluator).await;
     assert!(run.output.status.success(), "{}", run.stdout);
     assert_eq!(run.of("turn/completed").len(), 8, "{}", run.stdout);
-    assert_eq!(run.one("session/goal/held")["params"]["turns"], 8);
+    assert_eq!(run.one("thread/goal/held")["params"]["turns"], 8);
     assert_eq!(chat_calls(&server).await.len(), 8 * 3);
 }
 
@@ -2255,7 +2252,7 @@ async fn the_maximum_budget_ends_a_goal_in_exec() {
     )
     .await;
     assert!(run.output.status.success(), "{}", run.stdout);
-    let first = &run.of("session/goal/updated")[0]["params"]["goal"];
+    let first = &run.of("thread/goal/updated")[0]["params"]["goal"];
     assert_eq!(first["tokenBudget"], 500, "{}", run.stdout);
     assert_eq!(
         goal_statuses(&run).last().map(String::as_str),

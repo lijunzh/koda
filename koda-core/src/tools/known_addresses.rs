@@ -24,8 +24,8 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// The session's known addresses, shared by its sub-agents. In memory only:
-/// a resumed session starts with none.
+/// The thread's known addresses, shared by its sub-agents. In memory only:
+/// a resumed thread starts with none.
 #[derive(Debug, Default, Clone)]
 pub struct KnownAddresses(Arc<Mutex<HashSet<String>>>);
 

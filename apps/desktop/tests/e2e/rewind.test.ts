@@ -1,5 +1,5 @@
 // `/rewind` in the app, against a real `koda serve` and a scripted model:
-// turns come out of the conversation (`session/revert`), the prompt goes
+// turns come out of the conversation (`thread/revert`), the prompt goes
 // back in the box, and the next prompt goes out without them.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -19,7 +19,7 @@ afterEach(async () => {
   model = undefined;
 });
 
-async function session(replies: Reply[]) {
+async function thread(replies: Reply[]) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
@@ -28,18 +28,18 @@ async function session(replies: Reply[]) {
   mkdirSync(project);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   await page.getByRole('textbox', { name: 'Prompt' }).waitFor({ timeout: 30_000 });
   return page;
 }
 
 describe.skipIf(!koda)('/rewind', () => {
   it('takes turns out, puts the prompt back, and the model never sees them again', async () => {
-    const page = await session([{ text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }, { text: 'Four.' }]);
+    const page = await thread([{ text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }, { text: 'Four.' }]);
     const box = page.getByRole('textbox', { name: 'Prompt' });
     const say = async (prompt: string, reply: string) => {
       await box.fill(prompt);
@@ -84,7 +84,7 @@ describe.skipIf(!koda)('/rewind', () => {
   });
 
   it('opens on Esc twice in the empty box, and takes ↑, ↓, Enter and Esc', async () => {
-    const page = await session([{ text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }]);
+    const page = await thread([{ text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }]);
     const box = page.getByRole('textbox', { name: 'Prompt' });
     const say = async (prompt: string, reply: string) => {
       await box.fill(prompt);
@@ -159,7 +159,7 @@ describe.skipIf(!koda)('/rewind', () => {
     await box.fill('');
     await box.press('Escape');
     await box.press('Escape');
-    await page.getByText('No prompt in this session to rewind to.').waitFor({ timeout: 30_000 });
+    await page.getByText('No prompt in this thread to rewind to.').waitFor({ timeout: 30_000 });
     expect(await picker.count()).toBe(0);
   });
 });

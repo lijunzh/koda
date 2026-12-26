@@ -32,14 +32,14 @@ Two limits apply to every command you run here, by design:
 
 ## Step 1: The log
 
-Koda logs every line to `<config>/db/logs_1.db`, filed by session.
+Koda logs every line to `<config>/db/logs_1.db`, filed by thread.
 `koda-logs` reads it:
 
 ```bash
 # Warnings and errors from the last two hours
 koda-logs --level warn --since 2h
 
-# The newest lines, every session
+# The newest lines, every thread
 koda-logs --backfill 50
 ```
 
@@ -49,7 +49,7 @@ can `Read` without leaving the sandbox.
 
 ## Step 2: Provider, model and settings
 
-Ask the user for `/status`'s output: the session's model, provider and
+Ask the user for `/status`'s output: the thread's model, provider and
 endpoint, mode, sandbox and the instruction files loaded. Then read the
 config:
 

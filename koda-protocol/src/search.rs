@@ -4,7 +4,7 @@
 //! Codex's method, in its shape (`codex-rs/app-server-protocol`, at
 //! upstream commit `06f334aa4b`): the parameters are camelCase and the
 //! results keep Codex's snake_case field names. Codex's streaming variant
-//! (`fuzzyFileSearch/sessionStart`, `sessionUpdate`, `sessionStop`), which
+//! (`fuzzyFileSearch/threadStart`, `threadUpdate`, `threadStop`), which
 //! it marks experimental, is left out.
 
 use schemars::JsonSchema;

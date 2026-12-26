@@ -50,7 +50,7 @@ pub(crate) fn draw_viewport(
     child_activity_total: usize,
     // What stops the rows shown, for the overlay's hint row.
     child_activity_hint: &str,
-    // In a side conversation (`/side`) or a sub-agent's session: what the
+    // In a side conversation (`/side`) or a sub-agent's thread: what the
     // empty prompt says, with how to go back.
     side: Option<String>,
     // The working area while a turn runs: its status line, then the plan
@@ -92,7 +92,7 @@ pub(crate) fn draw_viewport(
     // around the prompt and gives it breathing room from the footer.
     //
     // Round 4 (#1194/#1195): the `? for shortcuts` hint moved to the
-    // banner (shown on every session start). The footer is now just
+    // banner (shown on every thread start). The footer is now just
     // the status bar — saves 1 row of persistent chrome.
     // The working area sits right above the prompt, where Claude Code draws
     // its status line and task list. Never more than half the screen.
@@ -250,7 +250,7 @@ fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
         MenuContent::PlanImplement(dd) => dd.visible_count() as u16 + 1,
         MenuContent::ArchiveConfirm(dd) => dd.visible_count() as u16 + 1,
         MenuContent::Rewind(dd) => dd.visible_count() as u16 + 1,
-        MenuContent::Session(picker) => picker.dropdown.visible_count() as u16 + 1,
+        MenuContent::Thread(picker) => picker.dropdown.visible_count() as u16 + 1,
         MenuContent::File { dropdown: dd, .. } => dd.visible_count() as u16 + 1,
         MenuContent::HistorySearch { matches, .. } => {
             // 1 header + up to 6 match rows
@@ -506,7 +506,7 @@ fn render_menu(frame: &mut ratatui::Frame, menu: &MenuContent, menu_area: ratatu
             crate::widgets::dropdown::build_dropdown_lines(dd),
             menu_area,
         ),
-        MenuContent::Session(picker) => draw_lines(
+        MenuContent::Thread(picker) => draw_lines(
             frame,
             crate::widgets::dropdown::build_dropdown_lines(&picker.dropdown),
             menu_area,
@@ -608,7 +608,7 @@ fn approval_rows(menu: &MenuContent, width: u16, most: u16) -> Vec<Line<'static>
         detail,
         about,
         allow_for_session,
-        session_label,
+        thread_label,
         session_commands,
         always,
         agent,
@@ -635,7 +635,7 @@ fn approval_rows(menu: &MenuContent, width: u16, most: u16) -> Vec<Line<'static>
     keys.push(approval_keys_line(
         about.as_ref(),
         *allow_for_session,
-        session_label.as_deref(),
+        thread_label.as_deref(),
         always.as_ref(),
         agent.is_some(),
         *background,
@@ -738,7 +738,7 @@ fn approval_request_lines(
 fn approval_keys_line(
     about: Option<&crate::approval_menu::AboutCommand>,
     allow_for_session: bool,
-    session_label: Option<&str>,
+    thread_label: Option<&str>,
     always: Option<&koda_client::protocol::item::NetworkPolicyAmendment>,
     from_agent: bool,
     background: bool,
@@ -754,7 +754,7 @@ fn approval_keys_line(
         keys.extend([
             Span::styled("[s]", Style::default().fg(Color::Green)),
             Span::styled(
-                format!(" {}  ", session_label.unwrap_or("this session")),
+                format!(" {}  ", thread_label.unwrap_or("this thread")),
                 Style::default().fg(Color::DarkGray),
             ),
         ]);
@@ -1136,7 +1136,7 @@ fn install_signal_handler_with(restore: fn()) {
             // iterator yields one signal per occurrence; we only need to
             // restore + exit once, so we take the first.
             if let Some(sig) = signals.forever().next() {
-                // A host in this process stops its sessions, and with them
+                // A host in this process stops its threads, and with them
                 // the commands they run, which lead sessions of their own
                 // and would outlive Koda. Before the terminal is put back:
                 // the TUI still draws while they stop.
@@ -1696,7 +1696,7 @@ mod approval_tests {
     /// Every command a yes for a joined command covers has its row above the
     /// keys, so none is cut off behind another.
     #[test]
-    fn a_joined_command_lists_what_the_session_answer_covers() {
+    fn a_joined_command_lists_what_the_thread_answer_covers() {
         let covered = ["git add …", "git commit …", "git status --short"];
         let menu = MenuContent::Approval {
             id: koda_client::protocol::rpc::RequestId::Integer(1),
@@ -1704,7 +1704,7 @@ mod approval_tests {
             detail: "git add a && git commit -m x && git status --short".into(),
             about: None,
             allow_for_session: true,
-            session_label: Some("these 3 this session".into()),
+            thread_label: Some("these 3 this thread".into()),
             session_commands: covered.map(String::from).to_vec(),
             always: None,
             agent: None,
@@ -1724,7 +1724,7 @@ mod approval_tests {
             assert_eq!(row.trim_end(), format!("  [s] `{command}`"), "{rows:#?}");
         }
         let keys = rows.last().expect("a row of keys");
-        assert!(keys.contains("[s] these 3 this session"), "{rows:#?}");
+        assert!(keys.contains("[s] these 3 this thread"), "{rows:#?}");
         assert!(keys.contains("[n] reject"), "{rows:#?}");
     }
 
@@ -1740,7 +1740,7 @@ mod approval_tests {
             text: text.into(),
         };
         let mut params: ToolCallApprovalParams = serde_json::from_value(serde_json::json!({
-            "sessionId": "s", "turnId": "t", "itemId": "i", "tool": "Bash", "detail": "x",
+            "threadId": "s", "turnId": "t", "itemId": "i", "tool": "Bash", "detail": "x",
             "effect": "destructive", "allowForSession": false, "outsideSandbox": true,
             "command": "git worktree remove ../old; git worktree list",
             "question": "Remove the finished worktree?", "reason": "Its branch is merged",
@@ -1771,7 +1771,7 @@ mod approval_tests {
             detail: "x".into(),
             about,
             allow_for_session: false,
-            session_label: None,
+            thread_label: None,
             session_commands: Vec::new(),
             always: None,
             agent: None,

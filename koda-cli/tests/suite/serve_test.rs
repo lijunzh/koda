@@ -105,7 +105,7 @@ impl Served {
     }
 }
 
-/// An MCP server is killed with its session when that is cut off, as Codex kills
+/// An MCP server is killed with its thread when that is cut off, as Codex kills
 /// one's process group: here a turn won't stop as Koda exits. The server stops
 /// for neither its input closing nor `SIGTERM`, and nothing would end it once
 /// Koda is gone.
@@ -171,19 +171,15 @@ sleep 600
     .await;
     koda.send(
         2,
-        "session/start",
+        "thread/start",
         json!({"modelProvider": "lm-studio", "baseUrl": server.url(), "model": "stub"}),
     )
     .await;
     koda.result(1).await;
-    let session = koda.result(2).await["session"]["id"].clone();
+    let thread = koda.result(2).await["thread"]["id"].clone();
     let input = json!([{"type": "text", "text": "Wait"}]);
-    koda.send(
-        3,
-        "turn/start",
-        json!({"sessionId": session, "input": input}),
-    )
-    .await;
+    koda.send(3, "turn/start", json!({"threadId": thread, "input": input}))
+        .await;
     writes.until_begun().await;
     drop(koda.stdin.take());
     koda.exits_in_time().await;
@@ -225,13 +221,13 @@ async fn a_client_runs_a_turn_and_eof_ends_the_process() {
     .await;
     koda.send(
         2,
-        "session/start",
+        "thread/start",
         json!({"modelProvider": "lm-studio", "baseUrl": server.url(), "model": "stub"}),
     )
     .await;
     let init = koda.result(1).await;
     assert_eq!(init["serverInfo"]["name"], "koda");
-    let session = koda.result(2).await["session"]["id"]
+    let thread = koda.result(2).await["thread"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -239,7 +235,7 @@ async fn a_client_runs_a_turn_and_eof_ends_the_process() {
     koda.send(
         3,
         "turn/start",
-        json!({"sessionId": session, "input": [{"type": "text", "text": "Say something"}]}),
+        json!({"threadId": thread, "input": [{"type": "text", "text": "Say something"}]}),
     )
     .await;
     let lines = koda.until(|l| l["method"] == "turn/completed").await;
@@ -261,7 +257,7 @@ async fn a_client_runs_a_turn_and_eof_ends_the_process() {
 
 /// A client may keep stdin open; SIGTERM still stops the process, and so does
 /// a closed terminal, as cleanly: killed by the hangup, it would leave its
-/// sessions' commands running.
+/// threads' commands running.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_and_sighup_end_the_process_with_stdin_open() {
@@ -352,7 +348,7 @@ async fn serve_listens_on_a_socket_until_sigterm() {
         ),
         (
             2,
-            "session/start",
+            "thread/start",
             json!({"modelProvider": "lm-studio", "baseUrl": server.url(), "model": "stub"}),
         ),
     ] {
@@ -372,17 +368,14 @@ async fn serve_listens_on_a_socket_until_sigterm() {
             .expect("the socket closed");
         serde_json::from_str::<Value>(&line).unwrap()
     }
-    let session = loop {
+    let thread = loop {
         let line = read(&mut lines).await;
         if line["id"] == 2 {
-            break line["result"]["session"]["id"]
-                .as_str()
-                .unwrap()
-                .to_string();
+            break line["result"]["thread"]["id"].as_str().unwrap().to_string();
         }
     };
     let line = json!({"jsonrpc": "2.0", "id": 3, "method": "turn/start",
-        "params": {"sessionId": session, "input": [{"type": "text", "text": "Say something"}]}});
+        "params": {"threadId": thread, "input": [{"type": "text", "text": "Say something"}]}});
     input
         .write_all(format!("{line}\n").as_bytes())
         .await
@@ -417,7 +410,7 @@ async fn serve_listens_on_a_socket_until_sigterm() {
 }
 
 #[test]
-fn serve_refuses_an_unknown_listen_and_a_sessions_flags() {
+fn serve_refuses_an_unknown_listen_and_a_threads_flags() {
     let root = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
         std::process::Command::new(koda_bin())
@@ -449,7 +442,7 @@ fn serve_refuses_an_unknown_listen_and_a_sessions_flags() {
         let out = run(&args);
         assert_eq!(out.status.code(), Some(2), "{flag:?}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("session/start"), "{flag:?}: {stderr}");
+        assert!(stderr.contains("thread/start"), "{flag:?}: {stderr}");
     }
     // Nothing was created for a refused start.
     assert!(!root.path().join("koda").exists());
@@ -596,14 +589,14 @@ fn the_tuis_server_flags_are_refused_where_they_dont_apply() {
 }
 
 /// `koda serve` killed in the middle of a turn (a crash, `kill -9`, the Mac
-/// losing power): the next server opens the session from what was stored,
+/// losing power): the next server opens the thread from what was stored,
 /// says how the cut-off turn ended, and runs the next turn.
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario told in order: start a turn, kill the server, start another, go on"
 )]
-async fn a_server_killed_mid_turn_leaves_the_session_to_go_on() {
+async fn a_server_killed_mid_turn_leaves_the_thread_to_go_on() {
     use tokio::net::UnixStream;
     let server = FakeLlmServer::spawn().await;
     // The first turn's call never answers in time; any other (the second
@@ -716,14 +709,14 @@ async fn a_server_killed_mid_turn_leaves_the_session_to_go_on() {
     let mut conn = Conn::open(&socket).await;
     let started = conn
         .request(
-            "session/start",
+            "thread/start",
             json!({"modelProvider": "lm-studio", "baseUrl": server.url(), "model": "stub"}),
         )
         .await;
-    let session = started["session"]["id"].as_str().unwrap().to_string();
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
     conn.request(
         "turn/start",
-        json!({"sessionId": session, "input": [{"type": "text", "text": "First question"}]}),
+        json!({"threadId": thread, "input": [{"type": "text", "text": "First question"}]}),
     )
     .await;
     conn.until("turn/started").await;
@@ -750,12 +743,12 @@ async fn a_server_killed_mid_turn_leaves_the_session_to_go_on() {
     let _koda = spawn();
     let mut conn = Conn::open(&socket).await;
     let opened = conn
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await;
-    assert_eq!(opened["session"]["id"], session.as_str(), "{opened}");
+    assert_eq!(opened["thread"]["id"], thread.as_str(), "{opened}");
     conn.request(
         "turn/start",
-        json!({"sessionId": session, "input": [{"type": "text", "text": "Second question"}]}),
+        json!({"threadId": thread, "input": [{"type": "text", "text": "Second question"}]}),
     )
     .await;
     let completed = conn.until("turn/completed").await;
@@ -766,7 +759,7 @@ async fn a_server_killed_mid_turn_leaves_the_session_to_go_on() {
     // The cut-off turn reads as interrupted, as Codex marks a turn its
     // server didn't finish; its question stays in the conversation.
     let turns = conn
-        .request("session/turns/list", json!({"sessionId": session}))
+        .request("thread/turns/list", json!({"threadId": thread}))
         .await;
     let statuses: Vec<&str> = turns["data"]
         .as_array()

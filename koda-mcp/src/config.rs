@@ -110,7 +110,7 @@ pub struct McpServerConfig {
     #[serde(default)]
     pub disabled_tools: Option<Vec<String>>,
 
-    /// A session doesn't start without this server: opening one fails
+    /// A thread doesn't start without this server: opening one fails
     /// when it fails to start, as Codex's `required`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,

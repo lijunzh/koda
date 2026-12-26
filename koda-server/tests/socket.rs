@@ -1,5 +1,5 @@
 //! `koda serve` on a Unix socket: several clients at once, each hearing its
-//! own sessions; sessions that outlive their client; one server per socket,
+//! own threads; threads that outlive their client; one server per socket,
 //! private to the user. The JSON-RPC itself is `koda serve --stdio`'s,
 //! checked in `serve.rs`.
 #![cfg(unix)]
@@ -169,7 +169,7 @@ async fn answer_one(
     stream.write_all(chunk.as_bytes()).await
 }
 
-/// The text a session's message `item` was streamed in `lines`.
+/// The text a thread's message `item` was streamed in `lines`.
 fn streamed(lines: &[Value], item: &str) -> String {
     lines
         .iter()
@@ -419,36 +419,36 @@ impl Client {
         self.pending.drain(..).collect()
     }
 
-    async fn start_session(&mut self) -> String {
-        let started = self.request("session/start", json!({})).await.unwrap();
-        started["session"]["id"].as_str().unwrap().to_string()
+    async fn start_thread(&mut self) -> String {
+        let started = self.request("thread/start", json!({})).await.unwrap();
+        started["thread"]["id"].as_str().unwrap().to_string()
     }
 }
 
-fn session_of(line: &Value) -> Option<&str> {
+fn thread_of(line: &Value) -> Option<&str> {
     let params = &line["params"];
-    params["sessionId"]
+    params["threadId"]
         .as_str()
-        .or_else(|| params["session"]["id"].as_str())
+        .or_else(|| params["thread"]["id"].as_str())
 }
 
-/// Two clients at once: each is answered and hears its own sessions' turns,
+/// Two clients at once: each is answered and hears its own threads' turns,
 /// as Codex routes a thread's messages to its subscribers, and both hear
-/// what changes the list of sessions.
+/// what changes the list of threads.
 #[tokio::test(flavor = "multi_thread")]
-async fn each_client_hears_its_own_sessions() {
+async fn each_client_hears_its_own_threads() {
     let server = model(vec![text("for alpha")]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut alpha = Client::ready(&koda).await;
     let mut beta = Client::ready(&koda).await;
-    let alpha_session = alpha.start_session().await;
-    let beta_session = beta.start_session().await;
-    assert_ne!(alpha_session, beta_session);
+    let alpha_thread = alpha.start_thread().await;
+    let beta_thread = beta.start_thread().await;
+    assert_ne!(alpha_thread, beta_thread);
 
     alpha
         .request(
             "turn/start",
-            json!({"sessionId": alpha_session, "input": [{"type": "text", "text": "hi"}]}),
+            json!({"threadId": alpha_thread, "input": [{"type": "text", "text": "hi"}]}),
         )
         .await
         .unwrap();
@@ -459,49 +459,47 @@ async fn each_client_hears_its_own_sessions() {
             .any(|l| l["method"] == "item/agentMessage/delta"),
         "{heard:?}"
     );
-    // What changes the list of sessions (a start, a rename, a delete) goes
-    // to every client, as Codex sends them; a session's turns only to its
+    // What changes the list of threads (a start, a rename, a delete) goes
+    // to every client, as Codex sends them; a thread's turns only to its
     // own.
     let lists = |l: &Value| {
         matches!(
             l["method"].as_str(),
             Some(
-                "session/started"
-                    | "session/name/updated"
-                    | "session/deleted"
-                    | "session/status/changed"
+                "thread/started"
+                    | "thread/name/updated"
+                    | "thread/deleted"
+                    | "thread/status/changed"
             )
         )
     };
     assert!(
         heard
             .iter()
-            .all(|l| lists(l) || session_of(l).is_none_or(|s| s == alpha_session)),
+            .all(|l| lists(l) || thread_of(l).is_none_or(|s| s == alpha_thread)),
         "{heard:?}"
     );
     assert!(
         heard
             .iter()
-            .any(|l| l["method"] == "session/started"
-                && session_of(l) == Some(beta_session.as_str())),
-        "alpha hears of beta's new session: {heard:?}"
+            .any(|l| l["method"] == "thread/started" && thread_of(l) == Some(beta_thread.as_str())),
+        "alpha hears of beta's new thread: {heard:?}"
     );
 
-    // Beta heard its own session start, and of alpha's turn nothing.
+    // Beta heard its own thread start, and of alpha's turn nothing.
     beta.request("state/read", json!({})).await.unwrap();
     let beta_heard = beta.seen();
     assert!(
         beta_heard
             .iter()
-            .all(|l| lists(l) || session_of(l) != Some(alpha_session.as_str())),
+            .all(|l| lists(l) || thread_of(l) != Some(alpha_thread.as_str())),
         "{beta_heard:?}"
     );
     assert!(
         beta_heard
             .iter()
-            .any(|l| l["method"] == "session/started"
-                && session_of(l) == Some(beta_session.as_str())),
-        "the new session's first message reaches its client: {beta_heard:?}"
+            .any(|l| l["method"] == "thread/started" && thread_of(l) == Some(beta_thread.as_str())),
+        "the new thread's first message reaches its client: {beta_heard:?}"
     );
     koda.stop().await;
 }
@@ -522,11 +520,11 @@ async fn a_connection_opts_out_of_notifications_it_names() {
 
     let mut heard = Vec::new();
     for client in [&mut quiet, &mut loud] {
-        let session = client.start_session().await;
+        let thread = client.start_thread().await;
         client
             .request(
                 "turn/start",
-                json!({"sessionId": session, "input": [{"type": "text", "text": "hi"}]}),
+                json!({"threadId": thread, "input": [{"type": "text", "text": "hi"}]}),
             )
             .await
             .unwrap();
@@ -554,12 +552,12 @@ async fn a_connection_opts_out_of_notifications_it_names() {
     koda.stop().await;
 }
 
-/// A session resumed with its goal active goes on with it as soon as the
+/// A thread resumed with its goal active goes on with it as soon as the
 /// client has the answer, as Codex's `thread/resume` runs its idle step: no
 /// other request is needed, and the client hears the goal's turn from its
 /// start.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_resumed_session_goes_on_with_its_active_goal() {
+async fn a_resumed_thread_goes_on_with_its_active_goal() {
     let server = model(vec![
         tool_call("call_1", "UpdateGoal", json!({"status": "complete"})),
         text("Done: the goal is complete."),
@@ -567,30 +565,30 @@ async fn a_resumed_session_goes_on_with_its_active_goal() {
     .await;
     let koda = Server::start(config(&server), Duration::from_millis(300)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     // Set in Plan, where Koda starts no turn on a goal.
     client
         .request(
-            "session/settings/update",
-            json!({"sessionId": session, "mode": "plan"}),
+            "thread/settings/update",
+            json!({"threadId": thread, "mode": "plan"}),
         )
         .await
         .unwrap();
     client
         .request(
-            "session/goal/set",
-            json!({"sessionId": session, "objective": "Ship it"}),
+            "thread/goal/set",
+            json!({"threadId": thread, "objective": "Ship it"}),
         )
         .await
         .unwrap();
     client
-        .request("session/unsubscribe", json!({"sessionId": session}))
+        .request("thread/unsubscribe", json!({"threadId": thread}))
         .await
         .unwrap();
     client
         .until(|l| {
-            l["method"] == "session/status/changed"
-                && session_of(l) == Some(session.as_str())
+            l["method"] == "thread/status/changed"
+                && thread_of(l) == Some(thread.as_str())
                 && l["params"]["status"]["type"] == "notLoaded"
         })
         .await;
@@ -598,8 +596,8 @@ async fn a_resumed_session_goes_on_with_its_active_goal() {
 
     client
         .request(
-            "session/resume",
-            json!({"sessionId": session, "config": {"mode": "auto"}}),
+            "thread/resume",
+            json!({"threadId": thread, "config": {"mode": "auto"}}),
         )
         .await
         .unwrap();
@@ -619,24 +617,24 @@ async fn a_resumed_session_goes_on_with_its_active_goal() {
     koda.stop().await;
 }
 
-/// A session outlives the client that opened it: another client attaches
+/// A thread outlives the client that opened it: another client attaches
 /// to it as it runs, as Codex subscribes a client that resumes a loaded
 /// thread. Once it has had no client and no turn for the unload delay it
 /// closes, as Codex unloads a thread, and opening it again starts it anew.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_outlives_its_client_until_it_is_idle() {
+async fn a_thread_outlives_its_client_until_it_is_idle() {
     let server = model(vec![]).await;
     // The unload delay is the time the second client has to attach after
     // the first leaves; 300 ms wasn't always enough on a busy Linux runner
     // (CI, 2026-11-27).
     let koda = Server::start(config(&server), Duration::from_secs(2)).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
-    // `session/started` goes to every client connected when it is sent,
-    // which can be after `session/start` is answered. The first client waits
+    let thread = first.start_thread().await;
+    // `thread/started` goes to every client connected when it is sent,
+    // which can be after `thread/start` is answered. The first client waits
     // for it, so the second isn't connected yet to hear it and take it for
-    // the session starting again (macOS runner, 2026-11-28).
-    first.until_method("session/started").await;
+    // the thread starting again (macOS runner, 2026-11-28).
+    first.until_method("thread/started").await;
     // Connected before the first leaves, so only its one request has to
     // reach the server within the unload delay, not a new connection too.
     let mut second = Client::ready(&koda).await;
@@ -644,28 +642,28 @@ async fn a_session_outlives_its_client_until_it_is_idle() {
 
     // Still open: attaching gives it as it runs, without starting it again.
     let attached = second
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(attached["session"]["id"], session.as_str());
-    assert_eq!(attached["session"]["model"], "stub", "{attached}");
-    assert!(attached["session"]["tools"].is_array(), "{attached}");
+    assert_eq!(attached["thread"]["id"], thread.as_str());
+    assert_eq!(attached["thread"]["model"], "stub", "{attached}");
+    assert!(attached["thread"]["tools"].is_array(), "{attached}");
     assert!(
         second
             .seen()
             .iter()
-            .all(|l| l["method"] != "session/started"),
+            .all(|l| l["method"] != "thread/started"),
         "attached, not started again"
     );
 
-    // `session/unsubscribe` leaves it to the idle rule.
+    // `thread/unsubscribe` leaves it to the idle rule.
     let left = second
-        .request("session/unsubscribe", json!({"sessionId": session}))
+        .request("thread/unsubscribe", json!({"threadId": thread}))
         .await
         .unwrap();
     assert_eq!(left["status"], "unsubscribed");
     let again = second
-        .request("session/unsubscribe", json!({"sessionId": session}))
+        .request("thread/unsubscribe", json!({"threadId": thread}))
         .await
         .unwrap();
     assert_eq!(again["status"], "notLoaded");
@@ -674,35 +672,35 @@ async fn a_session_outlives_its_client_until_it_is_idle() {
     // client is told when it closes, so wait for that, not for a time.
     second
         .until(|l| {
-            l["method"] == "session/status/changed"
-                && session_of(l) == Some(session.as_str())
+            l["method"] == "thread/status/changed"
+                && thread_of(l) == Some(thread.as_str())
                 && l["params"]["status"]["type"] == "notLoaded"
         })
         .await;
     let reopened = second
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(reopened["session"]["id"], session.as_str());
-    // Started anew: `session/started` is said, before or after the answer,
+    assert_eq!(reopened["thread"]["id"], thread.as_str());
+    // Started anew: `thread/started` is said, before or after the answer,
     // as the two travel apart.
     second
-        .until(|l| l["method"] == "session/started" && session_of(l) == Some(session.as_str()))
+        .until(|l| l["method"] == "thread/started" && thread_of(l) == Some(thread.as_str()))
         .await;
     koda.stop().await;
 }
 
-/// `session_unload_delay_secs` in the config file sets how long a session
+/// `thread_unload_delay_secs` in the config file sets how long a thread
 /// with no client and nothing running stays open, as Codex's
-/// `thread_unload_delay_secs` does: an always-on machine keeps its sessions,
+/// `thread_unload_delay_secs` does: an always-on machine keeps its threads,
 /// and their background work, far longer than the default minute.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
+async fn the_config_file_sets_how_long_an_idle_thread_stays_open() {
     let server = model(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config").join("config.toml");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "session_unload_delay_secs = 1\n").unwrap();
+    std::fs::write(&file, "thread_unload_delay_secs = 1\n").unwrap();
     let koda = Server::start_in_with(
         dir.path(),
         config(&server),
@@ -715,10 +713,10 @@ async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
     )
     .await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
-    client.until_method("session/started").await;
+    let thread = client.start_thread().await;
+    client.until_method("thread/started").await;
     let left = client
-        .request("session/unsubscribe", json!({"sessionId": session}))
+        .request("thread/unsubscribe", json!({"threadId": thread}))
         .await
         .unwrap();
     assert_eq!(left["status"], "unsubscribed");
@@ -726,8 +724,8 @@ async fn the_config_file_sets_how_long_an_idle_session_stays_open() {
     // gives up well before that.
     client
         .until(|l| {
-            l["method"] == "session/status/changed"
-                && session_of(l) == Some(session.as_str())
+            l["method"] == "thread/status/changed"
+                && thread_of(l) == Some(thread.as_str())
                 && l["params"]["status"]["type"] == "notLoaded"
         })
         .await;
@@ -773,9 +771,9 @@ fn background_agent(prompt: &str) -> ResponseTemplate {
     )
 }
 
-/// What `session/list` says session `id` is doing.
+/// What `thread/list` says thread `id` is doing.
 async fn status_of(client: &mut Client, id: &str) -> Value {
-    let listed = client.request("session/list", json!({})).await.unwrap();
+    let listed = client.request("thread/list", json!({})).await.unwrap();
     listed["data"]
         .as_array()
         .unwrap()
@@ -785,15 +783,15 @@ async fn status_of(client: &mut Client, id: &str) -> Value {
         .unwrap_or_else(|| panic!("{id} isn't listed: {listed}"))
 }
 
-/// A session whose client has gone stays open while a background agent
+/// A thread whose client has gone stays open while a background agent
 /// it started runs, as Codex keeps a thread whose agent is running (its
 /// eviction answers `Busy`), and closes once the agent is done and the
-/// unload delay has passed after that. Up to 0.8.9's #2035 the session
+/// unload delay has passed after that. Up to 0.8.9's #2035 the thread
 /// closed after the delay, which since #2035 stops its background agents:
-/// switching sessions in the app stopped an agent the user had left
+/// switching threads in the app stopped an agent the user had left
 /// running, its finish never told to the model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_stays_open_while_its_background_agent_runs() {
+async fn a_thread_stays_open_while_its_background_agent_runs() {
     const AGENT_THINKS: Duration = Duration::from_secs(3);
     const UNLOAD: Duration = Duration::from_millis(300);
     let server = model_with_agent(
@@ -803,19 +801,19 @@ async fn a_session_stays_open_while_its_background_agent_runs() {
     .await;
     let koda = Server::start(config(&server), UNLOAD).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "audit it"}]}),
         )
         .await
         .unwrap();
     client
-        .until(|l| l["method"] == "turn/completed" && session_of(l) == Some(session.as_str()))
+        .until(|l| l["method"] == "turn/completed" && thread_of(l) == Some(thread.as_str()))
         .await;
     let left = client
-        .request("session/unsubscribe", json!({"sessionId": session}))
+        .request("thread/unsubscribe", json!({"threadId": thread}))
         .await
         .unwrap();
     assert_eq!(left["status"], "unsubscribed");
@@ -823,15 +821,15 @@ async fn a_session_stays_open_while_its_background_agent_runs() {
 
     // Well past the unload delay, the agent's model still thinking: open.
     tokio::time::sleep(UNLOAD * 4).await;
-    let status = status_of(&mut client, &session).await;
+    let status = status_of(&mut client, &thread).await;
     assert_ne!(status["type"], "notLoaded", "closed under its agent");
 
     // Once the agent is done, its finish is told to the model in a turn of
-    // the session's own, and then the session closes.
+    // the thread's own, and then the thread closes.
     client
         .until(|l| {
-            l["method"] == "session/status/changed"
-                && session_of(l) == Some(session.as_str())
+            l["method"] == "thread/status/changed"
+                && thread_of(l) == Some(thread.as_str())
                 && l["params"]["status"]["type"] == "notLoaded"
         })
         .await;
@@ -848,7 +846,7 @@ async fn a_session_stays_open_while_its_background_agent_runs() {
     koda.stop().await;
 }
 
-/// An approval a background agent asks while its session has no client
+/// An approval a background agent asks while its thread has no client
 /// waits for one, as Codex keeps a thread waiting on an approval loaded: a
 /// client that comes back after the unload delay is sent it and answers it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -861,11 +859,11 @@ async fn a_background_agent_s_approval_waits_past_the_unload_delay() {
     .await;
     let koda = Server::start(config(&server), UNLOAD).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "report"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "report"}]}),
         )
         .await
         .unwrap();
@@ -876,14 +874,14 @@ async fn a_background_agent_s_approval_waits_past_the_unload_delay() {
     tokio::time::sleep(UNLOAD * 4).await;
     let mut second = Client::ready(&koda).await;
     second
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
     let resent = second.until_method("item/toolCall/requestApproval").await;
     assert_eq!(resent.last().unwrap()["id"], request_id);
     assert!(
-        resent.iter().all(|l| l["method"] != "session/started"),
-        "the session closed and was started again"
+        resent.iter().all(|l| l["method"] != "thread/started"),
+        "the thread closed and was started again"
     );
     second
         .answer(&request_id, json!({"decision": "accept"}))
@@ -908,9 +906,9 @@ async fn a_background_agent_s_approval_waits_past_the_unload_delay() {
 
 // ── Background work told as it changes ────────────────────────────────
 
-/// Whether `line` is session `session`'s `session/backgroundTerminals/changed`.
-fn background_changed(line: &Value, session: &str) -> bool {
-    line["method"] == "session/backgroundTerminals/changed" && session_of(line) == Some(session)
+/// Whether `line` is thread `thread`'s `thread/backgroundTerminals/changed`.
+fn background_changed(line: &Value, thread: &str) -> bool {
+    line["method"] == "thread/backgroundTerminals/changed" && thread_of(line) == Some(thread)
 }
 
 /// The agents a `changed` lists (absent when none).
@@ -939,16 +937,16 @@ async fn a_client_hears_its_background_agent_start_and_end() {
     let gate = server.gate("Audit the code.").await;
     let koda = Server::start(config_at(gate.url()), Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "audit it"}]}),
         )
         .await
         .unwrap();
     let started = client
-        .until(|l| background_changed(l, &session) && !listed_agents(l).is_empty())
+        .until(|l| background_changed(l, &thread) && !listed_agents(l).is_empty())
         .await;
     assert!(
         started.iter().all(|l| l["method"] != "turn/completed"),
@@ -962,17 +960,17 @@ async fn a_client_hears_its_background_agent_start_and_end() {
 
     gate.release();
     let ended = client
-        .until(|l| background_changed(l, &session) && listed_agents(l).is_empty())
+        .until(|l| background_changed(l, &thread) && listed_agents(l).is_empty())
         .await;
     let ending = ended
         .iter()
-        .find(|l| l["method"] == "session/backgroundTerminals/agentEnded")
+        .find(|l| l["method"] == "thread/backgroundTerminals/agentEnded")
         .unwrap_or_else(|| panic!("no agentEnded before the agent left the list: {ended:?}"));
-    assert_eq!(ending["params"]["sessionId"], session);
+    assert_eq!(ending["params"]["threadId"], thread);
     assert_eq!(ending["params"]["agentId"], agent["agentId"]);
     assert_eq!(ending["params"]["agentName"], "task");
     assert_eq!(ending["params"]["status"], "completed");
-    assert_eq!(ending["params"]["agentSessionId"], agent["sessionId"]);
+    assert_eq!(ending["params"]["agentThreadId"], agent["threadId"]);
     koda.stop().await;
 }
 
@@ -989,25 +987,25 @@ async fn a_background_agent_that_fails_ends_failed() {
     .await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "audit it"}]}),
         )
         .await
         .unwrap();
     let seen = client
         .until(|l| {
-            l["method"] == "session/backgroundTerminals/agentEnded"
-                && session_of(l) == Some(session.as_str())
+            l["method"] == "thread/backgroundTerminals/agentEnded"
+                && thread_of(l) == Some(thread.as_str())
         })
         .await;
     assert_eq!(seen.last().unwrap()["params"]["status"], "failed");
     koda.stop().await;
 }
 
-/// A second client that joins the session while its agent runs is sent
+/// A second client that joins the thread while its agent runs is sent
 /// the list right after its answer, as Claude Code sends its live set to a
 /// host that initializes again: it learns what runs without waiting for
 /// the next change.
@@ -1021,25 +1019,25 @@ async fn a_client_that_joins_is_sent_what_runs() {
     let gate = server.gate("Audit the code.").await;
     let koda = Server::start(config_at(gate.url()), Duration::from_secs(60)).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "audit it"}]}),
         )
         .await
         .unwrap();
     let listed = first
-        .until(|l| background_changed(l, &session) && !listed_agents(l).is_empty())
+        .until(|l| background_changed(l, &thread) && !listed_agents(l).is_empty())
         .await;
     let agent = listed_agents(listed.last().unwrap()).remove(0);
 
     let mut second = Client::ready(&koda).await;
     let joined = second
-        .send_request("session/resume", json!({"sessionId": session}))
+        .send_request("thread/resume", json!({"threadId": thread}))
         .await;
     second.response(joined).await.unwrap();
-    let snapshot = second.until(|l| background_changed(l, &session)).await;
+    let snapshot = second.until(|l| background_changed(l, &thread)).await;
     assert_eq!(
         listed_agents(snapshot.last().unwrap())[0]["agentId"],
         agent["agentId"],
@@ -1050,8 +1048,8 @@ async fn a_client_that_joins_is_sent_what_runs() {
 }
 
 /// A client that leaves while a sub-agent works and comes back is sent
-/// what runs; reading the sub-agent's session gives its turn so far, the
-/// call still waiting on an approval included, as reading an open session
+/// what runs; reading the sub-agent's thread gives its turn so far, the
+/// call still waiting on an approval included, as reading an open thread
 /// does; and the rest comes live, nothing twice. Codex's TUI backfills a
 /// child thread the same way, with `thread/read`. Before, the read had
 /// only what the store had, without the open call.
@@ -1064,18 +1062,18 @@ async fn a_client_that_comes_back_reads_a_running_agent_s_turn_so_far() {
     .await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "report"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "report"}]}),
         )
         .await
         .unwrap();
     // Its clients have heard it waits on the approval.
     first
         .until(|l| {
-            background_changed(l, &session)
+            background_changed(l, &thread)
                 && listed_agents(l)
                     .first()
                     .is_some_and(|a| a["waitingForApproval"] == true)
@@ -1085,14 +1083,14 @@ async fn a_client_that_comes_back_reads_a_running_agent_s_turn_so_far() {
 
     let mut second = Client::ready(&koda).await;
     second
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    let snapshot = second.until(|l| background_changed(l, &session)).await;
+    let snapshot = second.until(|l| background_changed(l, &thread)).await;
     let agent = listed_agents(snapshot.last().unwrap()).remove(0);
-    let child = agent["sessionId"]
+    let child = agent["threadId"]
         .as_str()
-        .expect("the agent has a session")
+        .expect("the agent has a thread")
         .to_string();
     assert_eq!(agent["waitingForApproval"], true);
     let asked = second.until_method("item/toolCall/requestApproval").await;
@@ -1100,12 +1098,12 @@ async fn a_client_that_comes_back_reads_a_running_agent_s_turn_so_far() {
 
     let read = second
         .request(
-            "session/read",
-            json!({"sessionId": child, "includeTurns": true}),
+            "thread/read",
+            json!({"threadId": child, "includeTurns": true}),
         )
         .await
         .unwrap();
-    let turn = read["session"]["turns"]
+    let turn = read["thread"]["turns"]
         .as_array()
         .unwrap()
         .last()
@@ -1125,11 +1123,11 @@ async fn a_client_that_comes_back_reads_a_running_agent_s_turn_so_far() {
         .answer(&request_id, json!({"decision": "accept"}))
         .await;
     let rest = second
-        .until(|l| background_changed(l, &session) && listed_agents(l).is_empty())
+        .until(|l| background_changed(l, &thread) && listed_agents(l).is_empty())
         .await;
     let of_child = |method: &str| -> Vec<Value> {
         rest.iter()
-            .filter(|l| l["method"] == method && session_of(l) == Some(child.as_str()))
+            .filter(|l| l["method"] == method && thread_of(l) == Some(child.as_str()))
             .map(|l| l["params"]["item"].clone())
             .collect()
     };
@@ -1155,11 +1153,11 @@ async fn a_client_that_comes_back_reads_a_running_agent_s_turn_so_far() {
     koda.stop().await;
 }
 
-/// `session/resume` of a sub-agent's session while the session that runs
+/// `thread/resume` of a sub-agent's thread while the thread that runs
 /// it is open is refused: it would open a second engine on the same
 /// history, and its messages would go to the parent's clients.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn resuming_a_sub_agent_s_session_its_parent_runs_is_refused() {
+async fn resuming_a_sub_agent_s_thread_its_parent_runs_is_refused() {
     let server = model_with_agent(
         vec![background_agent("Write the report."), text("Started.")],
         vec![write_file("w1", "report.txt"), text("Written.")],
@@ -1167,33 +1165,33 @@ async fn resuming_a_sub_agent_s_session_its_parent_runs_is_refused() {
     .await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "report"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "report"}]}),
         )
         .await
         .unwrap();
     let listed = client
         .until(|l| {
-            background_changed(l, &session)
+            background_changed(l, &thread)
                 && listed_agents(l)
                     .first()
-                    .is_some_and(|a| a["sessionId"].is_string())
+                    .is_some_and(|a| a["threadId"].is_string())
         })
         .await;
-    let child = listed_agents(listed.last().unwrap())[0]["sessionId"]
+    let child = listed_agents(listed.last().unwrap())[0]["threadId"]
         .as_str()
         .unwrap()
         .to_string();
     let refused = client
-        .request("session/resume", json!({"sessionId": child}))
+        .request("thread/resume", json!({"threadId": child}))
         .await
-        .expect_err("a running sub-agent's session opened as a session of its own");
+        .expect_err("a running sub-agent's thread opened as a thread of its own");
     let message = refused["message"].as_str().unwrap();
     assert!(
-        message.contains("sub-agent") && message.contains(&session),
+        message.contains("sub-agent") && message.contains(&thread),
         "{message}"
     );
     koda.stop().await;
@@ -1333,18 +1331,18 @@ async fn the_socket_is_private_to_its_owner() {
 }
 
 /// An approval left waiting when its client goes is sent to a client that
-/// attaches to the session, as Codex replays a pending request; a second
+/// attaches to the thread, as Codex replays a pending request; a second
 /// client attached hears that the first answered it.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_waits_for_a_client_that_attaches() {
     let server = model(vec![write_file("w1", "a.txt"), text("Written.")]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
@@ -1353,18 +1351,18 @@ async fn an_approval_waits_for_a_client_that_attaches() {
     drop(first);
 
     // Two clients attach; each is sent the waiting approval after the
-    // session.
+    // thread.
     let mut second = Client::ready(&koda).await;
     let attached = second
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(attached["session"]["id"], session.as_str());
+    assert_eq!(attached["thread"]["id"], thread.as_str());
     let resent = second.until_method("item/toolCall/requestApproval").await;
     assert_eq!(resent.last().unwrap()["id"], request_id);
     let mut third = Client::ready(&koda).await;
     third
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
     third.until_method("item/toolCall/requestApproval").await;
@@ -1400,17 +1398,17 @@ fn is_broadcast(line: &Value) -> bool {
     matches!(
         line["method"].as_str(),
         Some(
-            "session/started"
-                | "session/name/updated"
-                | "session/deleted"
-                | "session/archived"
-                | "session/unarchived"
-                | "session/status/changed"
+            "thread/started"
+                | "thread/name/updated"
+                | "thread/deleted"
+                | "thread/archived"
+                | "thread/unarchived"
+                | "thread/status/changed"
         )
     )
 }
 
-/// A client that joins a session mid-turn is told the turn as it stands,
+/// A client that joins a thread mid-turn is told the turn as it stands,
 /// with the tool call still open in it, then the approval it waits on, then
 /// everything after, each once, as Codex merges a thread's active turn into
 /// `thread/resume`'s answer.
@@ -1419,18 +1417,18 @@ async fn a_client_that_joins_mid_turn_gets_the_turn_as_it_stands() {
     let server = model(vec![write_file("w1", "a.txt"), text("Written.")]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
     let asked = first.until_method("item/toolCall/requestApproval").await;
     let request_id = asked.last().unwrap()["id"].clone();
 
-    // The first client stays: the session is open and its turn running.
+    // The first client stays: the thread is open and its turn running.
     let mut second = Client::connect(&koda).await;
     let init = second
         .send_request(
@@ -1440,10 +1438,10 @@ async fn a_client_that_joins_mid_turn_gets_the_turn_as_it_stands() {
         .await;
     second.response(init).await.unwrap();
     let join = second
-        .send_request("session/resume", json!({"sessionId": session}))
+        .send_request("thread/resume", json!({"threadId": thread}))
         .await;
-    // Nothing of the session reaches it before the answer but what goes to
-    // every client: a session's start, name, deletion and status. The status
+    // Nothing of the thread reaches it before the answer but what goes to
+    // every client: a thread's start, name, deletion and status. The status
     // change for the waiting approval can race the join, and did on CI.
     let mut before = Vec::new();
     let joined = loop {
@@ -1456,11 +1454,11 @@ async fn a_client_that_joins_mid_turn_gets_the_turn_as_it_stands() {
     assert!(
         before
             .iter()
-            .all(|l| session_of(l) != Some(session.as_str()) || is_broadcast(l)),
+            .all(|l| thread_of(l) != Some(thread.as_str()) || is_broadcast(l)),
         "{before:?}"
     );
 
-    let turns = joined["session"]["turns"].as_array().unwrap();
+    let turns = joined["thread"]["turns"].as_array().unwrap();
     let turn = turns.last().unwrap();
     assert_eq!(turn["status"], "inProgress", "{turn}");
     let items = turn["items"].as_array().unwrap();
@@ -1470,15 +1468,15 @@ async fn a_client_that_joins_mid_turn_gets_the_turn_as_it_stands() {
     assert_eq!(call["status"], "inProgress", "{call}");
     assert_eq!(call["id"], "w1");
     assert!(call["completedAtMs"].is_null(), "{call}");
-    assert_eq!(joined["session"]["model"], "stub", "as it runs: {joined}");
+    assert_eq!(joined["thread"]["model"], "stub", "as it runs: {joined}");
     assert_eq!(
-        joined["session"]["status"],
+        joined["thread"]["status"],
         json!({"type": "active", "activeFlags": ["waitingOnApproval"]}),
         "{joined}"
     );
 
-    // What its turns run with, as `session/settings/updated` says it.
-    let settings = &joined["session"]["settings"];
+    // What its turns run with, as `thread/settings/updated` says it.
+    let settings = &joined["thread"]["settings"];
     assert_eq!(settings["model"], "stub", "{joined}");
     assert_eq!(settings["mode"], "auto", "{joined}");
 
@@ -1489,7 +1487,7 @@ async fn a_client_that_joins_mid_turn_gets_the_turn_as_it_stands() {
     assert_eq!(resent.last().unwrap()["id"], request_id);
     let usage = resent
         .iter()
-        .find(|l| l["method"] == "session/tokenUsage/updated")
+        .find(|l| l["method"] == "thread/tokenUsage/updated")
         .expect("the token counts follow the answer");
     assert_eq!(usage["params"]["turnId"], turn["id"], "{usage}");
     assert!(
@@ -1515,20 +1513,20 @@ async fn a_client_that_joins_mid_turn_gets_the_turn_as_it_stands() {
     koda.stop().await;
 }
 
-/// A client that only reads an open session mid-turn gets the running turn
-/// as a joiner would, its open tool call included, from `session/read` and
-/// `session/turns/list` alike, as Codex's `thread/read` merges a thread's
+/// A client that only reads an open thread mid-turn gets the running turn
+/// as a joiner would, its open tool call included, from `thread/read` and
+/// `thread/turns/list` alike, as Codex's `thread/read` merges a thread's
 /// active turn.
 #[tokio::test(flavor = "multi_thread")]
-async fn reading_a_session_mid_turn_has_its_open_items() {
+async fn reading_a_thread_mid_turn_has_its_open_items() {
     let server = model(vec![write_file("w1", "a.txt"), text("Written.")]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
@@ -1538,17 +1536,17 @@ async fn reading_a_session_mid_turn_has_its_open_items() {
     let mut reader = Client::ready(&koda).await;
     let read = reader
         .request(
-            "session/read",
-            json!({"sessionId": session, "includeTurns": true}),
+            "thread/read",
+            json!({"threadId": thread, "includeTurns": true}),
         )
         .await
         .unwrap();
     let listed = reader
-        .request("session/turns/list", json!({"sessionId": session}))
+        .request("thread/turns/list", json!({"threadId": thread}))
         .await
         .unwrap();
     for turn in [
-        read["session"]["turns"].as_array().unwrap().last().unwrap(),
+        read["thread"]["turns"].as_array().unwrap().last().unwrap(),
         &listed["data"][0],
     ] {
         assert_eq!(turn["status"], "inProgress", "{turn}");
@@ -1564,7 +1562,7 @@ async fn reading_a_session_mid_turn_has_its_open_items() {
         .await;
     first.until_method("turn/completed").await;
     let listed = reader
-        .request("session/turns/list", json!({"sessionId": session}))
+        .request("thread/turns/list", json!({"threadId": thread}))
         .await
         .unwrap();
     let turn = &listed["data"][0];
@@ -1573,24 +1571,24 @@ async fn reading_a_session_mid_turn_has_its_open_items() {
     koda.stop().await;
 }
 
-/// Every client hears what a session is doing as it changes, the ones that
+/// Every client hears what a thread is doing as it changes, the ones that
 /// never opened it too, and a list says it, as Codex's `thread/status/changed`
 /// and `Thread.status` do.
 #[tokio::test(flavor = "multi_thread")]
-async fn every_client_hears_what_a_session_is_doing() {
+async fn every_client_hears_what_a_thread_is_doing() {
     let server = model(vec![write_file("w1", "a.txt"), text("Written.")]).await;
     let koda = Server::start(config(&server), Duration::from_millis(300)).await;
     let mut owner = Client::ready(&koda).await;
     let mut watcher = Client::ready(&koda).await;
-    let session = owner.start_session().await;
+    let thread = owner.start_thread().await;
     let status_of = |listed: &Value| listed["data"][0]["status"].clone();
-    let listed = watcher.request("session/list", json!({})).await.unwrap();
+    let listed = watcher.request("thread/list", json!({})).await.unwrap();
     assert_eq!(status_of(&listed), json!({"type": "idle"}), "{listed}");
 
     owner
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
@@ -1601,12 +1599,12 @@ async fn every_client_hears_what_a_session_is_doing() {
     let waiting = json!({"type": "active", "activeFlags": ["waitingOnApproval"]});
     let mut seen = Vec::new();
     while seen.last() != Some(&waiting) {
-        let heard = watcher.until_method("session/status/changed").await;
+        let heard = watcher.until_method("thread/status/changed").await;
         let last = heard.last().unwrap();
-        assert_eq!(session_of(last), Some(session.as_str()), "{last}");
+        assert_eq!(thread_of(last), Some(thread.as_str()), "{last}");
         seen.push(last["params"]["status"].clone());
     }
-    let listed = watcher.request("session/list", json!({})).await.unwrap();
+    let listed = watcher.request("thread/list", json!({})).await.unwrap();
     assert_eq!(status_of(&listed), waiting, "{listed}");
 
     owner
@@ -1617,7 +1615,7 @@ async fn every_client_hears_what_a_session_is_doing() {
     // Answered, the turn runs on and ends; with no client it then closes.
     let gone = json!({"type": "notLoaded"});
     while seen.last() != Some(&gone) {
-        let heard = watcher.until_method("session/status/changed").await;
+        let heard = watcher.until_method("thread/status/changed").await;
         seen.push(heard.last().unwrap()["params"]["status"].clone());
     }
     assert_eq!(
@@ -1630,28 +1628,28 @@ async fn every_client_hears_what_a_session_is_doing() {
             gone,
         ]
     );
-    let listed = watcher.request("session/list", json!({})).await.unwrap();
+    let listed = watcher.request("thread/list", json!({})).await.unwrap();
     assert_eq!(status_of(&listed), json!({"type": "notLoaded"}), "{listed}");
     koda.stop().await;
 }
 
-/// A session's requests take effect in the order they were sent, as Codex
+/// A thread's requests take effect in the order they were sent, as Codex
 /// queues a thread's: of several updates sent without waiting, each is said
-/// in the order sent, and the last is what the session ends with.
+/// in the order sent, and the last is what the thread ends with.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sessions_requests_take_effect_in_the_order_sent() {
+async fn a_threads_requests_take_effect_in_the_order_sent() {
     let server = model(vec![]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     let modes = ["plan", "auto", "plan", "auto", "plan", "auto", "plan"];
     let mut sent = Vec::new();
     for mode in modes {
         sent.push(
             client
                 .send_request(
-                    "session/settings/update",
-                    json!({"sessionId": session, "mode": mode}),
+                    "thread/settings/update",
+                    json!({"threadId": thread, "mode": mode}),
                 )
                 .await,
         );
@@ -1666,17 +1664,17 @@ async fn a_sessions_requests_take_effect_in_the_order_sent() {
     let updates = |heard: &[Value]| {
         heard
             .iter()
-            .filter(|l| l["method"] == "session/settings/updated")
+            .filter(|l| l["method"] == "thread/settings/updated")
             .count()
     };
     while updates(&heard) < modes.len() {
-        heard.extend(client.until_method("session/settings/updated").await);
+        heard.extend(client.until_method("thread/settings/updated").await);
     }
     let said: Vec<String> = heard
         .iter()
-        .filter(|l| l["method"] == "session/settings/updated")
+        .filter(|l| l["method"] == "thread/settings/updated")
         .map(|l| {
-            l["params"]["sessionSettings"]["mode"]
+            l["params"]["threadSettings"]["mode"]
                 .as_str()
                 .unwrap()
                 .to_string()
@@ -1687,27 +1685,27 @@ async fn a_sessions_requests_take_effect_in_the_order_sent() {
 }
 
 /// Changing the mode with `turn/start` is a change of settings like any
-/// other: the session's clients hear it.
+/// other: the thread's clients hear it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mode_change_on_turn_start_is_said() {
     let server = model(vec![text("ok")]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "hi"}], "mode": "plan"}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "hi"}], "mode": "plan"}),
         )
         .await
         .unwrap();
     let heard = client.until_method("turn/completed").await;
     let updated = heard
         .iter()
-        .find(|l| l["method"] == "session/settings/updated")
+        .find(|l| l["method"] == "thread/settings/updated")
         .expect("the new mode is said");
     assert_eq!(
-        updated["params"]["sessionSettings"]["mode"], "plan",
+        updated["params"]["threadSettings"]["mode"], "plan",
         "{updated}"
     );
     koda.stop().await;
@@ -1725,11 +1723,11 @@ async fn an_approval_nobody_answers_is_refused_after_the_wait() {
     )
     .await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
@@ -1775,11 +1773,11 @@ fn read_file(id: &str, path: &str) -> ResponseTemplate {
         .set_body_string(body)
 }
 
-/// An open session says where its folder's repository stands, as Codex's
+/// An open thread says where its folder's repository stands, as Codex's
 /// `Thread.gitInfo`: to the client that opened it and to one that attaches
 /// to it later. A folder outside a repository has none.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_open_session_says_which_branch_it_is_on() {
+async fn an_open_thread_says_which_branch_it_is_on() {
     let server = model(vec![]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let folders = tempfile::tempdir().unwrap();
@@ -1802,10 +1800,10 @@ async fn an_open_session_says_which_branch_it_is_on() {
 
     let mut client = Client::ready(&koda).await;
     let started = client
-        .request("session/start", json!({"cwd": repo.display().to_string()}))
+        .request("thread/start", json!({"cwd": repo.display().to_string()}))
         .await
         .unwrap();
-    let git_info = &started["session"]["gitInfo"];
+    let git_info = &started["thread"]["gitInfo"];
     assert_eq!(git_info["branch"], "feature", "{started}");
     assert_eq!(
         git_info["sha"].as_str().map(str::len),
@@ -1813,22 +1811,22 @@ async fn an_open_session_says_which_branch_it_is_on() {
         "{started}"
     );
     assert!(git_info.get("originUrl").is_none(), "no origin: {started}");
-    let session = started["session"]["id"].as_str().unwrap().to_string();
-    client.until_method("session/started").await;
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
+    client.until_method("thread/started").await;
 
-    // A second client attaching to it, as the app does to a TUI's session.
+    // A second client attaching to it, as the app does to a TUI's thread.
     let mut second = Client::ready(&koda).await;
     let attached = second
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(attached["session"]["gitInfo"], *git_info, "{attached}");
+    assert_eq!(attached["thread"]["gitInfo"], *git_info, "{attached}");
 
     let outside = client
-        .request("session/start", json!({"cwd": plain.display().to_string()}))
+        .request("thread/start", json!({"cwd": plain.display().to_string()}))
         .await
         .unwrap();
-    assert!(outside["session"].get("gitInfo").is_none(), "{outside}");
+    assert!(outside["thread"].get("gitInfo").is_none(), "{outside}");
 }
 
 /// `gitDiffToRemote` gives everything the working tree changed, a new file
@@ -1904,11 +1902,11 @@ async fn the_working_tree_diff_has_what_any_command_changed() {
     );
 }
 
-/// One server for every project: `session/start` takes the session's
+/// One server for every project: `thread/start` takes the thread's
 /// folder (`cwd`) and its own config values (`config`), as Codex's
-/// `thread/start` does, and `session/fork` takes them for the copy.
+/// `thread/start` does, and `thread/fork` takes them for the copy.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_works_in_its_own_folder_with_its_own_config() {
+async fn a_thread_works_in_its_own_folder_with_its_own_config() {
     let server = model(vec![read_file("r1", "notes.txt"), text("Read it.")]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let folders = tempfile::tempdir().unwrap();
@@ -1923,18 +1921,18 @@ async fn a_session_works_in_its_own_folder_with_its_own_config() {
     let mut client = Client::ready(&koda).await;
     let started = client
         .request(
-            "session/start",
+            "thread/start",
             json!({"cwd": beta.display().to_string(), "config": {"mode": "plan"}}),
         )
         .await
         .unwrap();
-    assert_eq!(started["session"]["cwd"], beta.display().to_string());
-    assert_eq!(started["session"]["mode"], "plan", "its own config");
-    let session = started["session"]["id"].as_str().unwrap().to_string();
+    assert_eq!(started["thread"]["cwd"], beta.display().to_string());
+    assert_eq!(started["thread"]["mode"], "plan", "its own config");
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "read the notes"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "read the notes"}]}),
         )
         .await
         .unwrap();
@@ -1948,12 +1946,12 @@ async fn a_session_works_in_its_own_folder_with_its_own_config() {
     // A fork opens where it's told, and belongs there.
     let forked = client
         .request(
-            "session/fork",
-            json!({"sessionId": session, "cwd": alpha.display().to_string()}),
+            "thread/fork",
+            json!({"threadId": thread, "cwd": alpha.display().to_string()}),
         )
         .await
         .unwrap();
-    assert_eq!(forked["session"]["cwd"], alpha.display().to_string());
+    assert_eq!(forked["thread"]["cwd"], alpha.display().to_string());
 
     // A folder that isn't one, and config Koda doesn't take, are refused.
     for (params, says) in [
@@ -1969,7 +1967,7 @@ async fn a_session_works_in_its_own_folder_with_its_own_config() {
         ),
         (json!({"config": {"mode": null}}), "mode"),
     ] {
-        let refused = client.request("session/start", params.clone()).await;
+        let refused = client.request("thread/start", params.clone()).await;
         assert!(
             refused
                 .as_ref()
@@ -1982,7 +1980,7 @@ async fn a_session_works_in_its_own_folder_with_its_own_config() {
 
 /// The client end: [`koda_server::socket::connect`] gives what a host in
 /// the process gives, so a client runs a turn over the socket, answers an
-/// approval, and hangs up leaving the session on the server.
+/// approval, and hangs up leaving the thread on the server.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_runs_a_turn_over_the_socket() {
     use koda_server::events::Outgoing;
@@ -2004,13 +2002,13 @@ async fn a_client_runs_a_turn_over_the_socket() {
         .unwrap();
     assert_eq!(info.server_info.name, "koda");
     let started = handle
-        .request::<methods::SessionStart>(Default::default())
+        .request::<methods::ThreadStart>(Default::default())
         .await
         .unwrap();
-    let session = started.session.id.clone();
+    let thread = started.thread.id.clone();
     handle
         .request::<methods::TurnStart>(koda_server::protocol::turn::TurnStartParams {
-            session_id: session.clone(),
+            thread_id: thread.clone(),
             input: vec![koda_server::protocol::turn::UserInput::text("write it")],
             client_user_message_id: None,
             mode: None,
@@ -2053,14 +2051,14 @@ async fn a_client_runs_a_turn_over_the_socket() {
         "hi"
     );
 
-    // Hanging up leaves the session on the server: another client attaches.
+    // Hanging up leaves the thread on the server: another client attaches.
     handle.shutdown(connected.host).await;
     let mut other = Client::ready(&koda).await;
     let attached = other
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(attached["session"]["id"], session.as_str());
+    assert_eq!(attached["thread"]["id"], thread.as_str());
     koda.stop().await;
 }
 
@@ -2073,7 +2071,7 @@ async fn serve_stop_stops_the_server_unless_asked_only_when_idle() {
     let mut koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut asking = Client::ready(&koda).await;
     let mut other = Client::ready(&koda).await;
-    let session = other.start_session().await;
+    let thread = other.start_thread().await;
 
     let busy = asking
         .request("serve/stop", json!({"ifIdle": true}))
@@ -2081,15 +2079,15 @@ async fn serve_stop_stops_the_server_unless_asked_only_when_idle() {
         .unwrap();
     assert_eq!(busy["stopped"], false, "{busy}");
     assert!(
-        busy["reason"].as_str().unwrap().contains(&session),
-        "a session with a client is in use: {busy}"
+        busy["reason"].as_str().unwrap().contains(&thread),
+        "a thread with a client is in use: {busy}"
     );
-    // Its client gone, the session stays open but idle: stored, so losing
+    // Its client gone, the thread stays open but idle: stored, so losing
     // nothing. Another client still counts, from its `initialize` answer.
     let mut third = Client::ready(&koda).await;
     drop(other);
     // Asked only if idle, the server says no and changes nothing, so asking
-    // again is a wait: here until it has seen the session's client leave.
+    // again is a wait: here until it has seen the thread's client leave.
     let deadline = Instant::now() + WAIT;
     loop {
         let still = asking
@@ -2102,7 +2100,7 @@ async fn serve_stop_stops_the_server_unless_asked_only_when_idle() {
         }
         assert!(
             Instant::now() < deadline,
-            "the session is still held: {still}"
+            "the thread is still held: {still}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -2137,7 +2135,7 @@ async fn a_newer_koda_replaces_a_server_whose_clients_are_idle() {
     let server = model(vec![]).await;
     let mut koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut other = Client::ready(&koda).await;
-    other.start_session().await;
+    other.start_thread().await;
     let mut newer = Client::ready(&koda).await;
 
     let answer = newer
@@ -2193,11 +2191,11 @@ async fn a_managed_server_comes_back_after_an_update_and_not_after_a_stop() {
         let (last, before) = asks.split_last().unwrap();
         if !before.is_empty() {
             // A turn that waits for an approval nobody gives: working.
-            let session = client.start_session().await;
+            let thread = client.start_thread().await;
             client
                 .request(
                     "turn/start",
-                    json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+                    json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
                 )
                 .await
                 .unwrap();
@@ -2220,7 +2218,7 @@ async fn a_managed_server_comes_back_after_an_update_and_not_after_a_stop() {
 }
 
 /// A running turn holds it back: asked only if idle, the server says how
-/// many sessions are working and changes nothing; asked to wait, it
+/// many threads are working and changes nothing; asked to wait, it
 /// refuses new turns with Codex's draining error, tells every client, and
 /// stops once the turn ends.
 #[tokio::test(flavor = "multi_thread")]
@@ -2228,11 +2226,11 @@ async fn a_newer_koda_waits_for_running_turns_when_asked() {
     let server = model(vec![write_file("w1", "a.txt"), text("Written.")]).await;
     let mut koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut other = Client::ready(&koda).await;
-    let session = other.start_session().await;
+    let thread = other.start_thread().await;
     other
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
@@ -2248,11 +2246,11 @@ async fn a_newer_koda_waits_for_running_turns_when_asked() {
     assert_eq!(busy["working"], 1, "{busy}");
     assert!(busy.get("draining").is_none(), "{busy}");
     // Nothing changed: new turns still start elsewhere.
-    let second = other.start_session().await;
+    let second = other.start_thread().await;
     other
         .request(
-            "session/settings/update",
-            json!({"sessionId": second, "mode": "plan"}),
+            "thread/settings/update",
+            json!({"threadId": second, "mode": "plan"}),
         )
         .await
         .unwrap();
@@ -2274,7 +2272,7 @@ async fn a_newer_koda_waits_for_running_turns_when_asked() {
     let refused = other
         .request(
             "turn/start",
-            json!({"sessionId": second, "input": [{"type": "text", "text": "anything"}]}),
+            json!({"threadId": second, "input": [{"type": "text", "text": "anything"}]}),
         )
         .await
         .unwrap_err();
@@ -2312,19 +2310,19 @@ async fn a_newer_koda_waits_for_running_turns_when_asked() {
 /// calls to the model from the main agent's, for a gate that holds them.
 const TASK_AGENT: &str = "You are a task worker";
 
-/// A session of `client`'s whose turn has started a background agent
+/// A thread of `client`'s whose turn has started a background agent
 /// (`task`), once the agent's first call has reached the model at `server`.
 async fn with_background_agent(client: &mut Client, server: &FakeLlmServer) -> String {
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "audit it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "audit it"}]}),
         )
         .await
         .unwrap();
     client
-        .until(|l| l["method"] == "turn/completed" && session_of(l) == Some(session.as_str()))
+        .until(|l| l["method"] == "turn/completed" && thread_of(l) == Some(thread.as_str()))
         .await;
     let deadline = Instant::now() + WAIT;
     while !chat_requests(server)
@@ -2338,13 +2336,13 @@ async fn with_background_agent(client: &mut Client, server: &FakeLlmServer) -> S
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    session
+    thread
 }
 
 /// A background agent running holds the server back for a newer Koda as a
-/// running turn does, as Claude Code's supervisor leaves a working session
-/// alone when it moves sessions to an update: asked only if idle, the
-/// server counts its session as working; asked to wait, it waits for the
+/// running turn does, as Claude Code's supervisor leaves a working thread
+/// alone when it moves threads to an update: asked only if idle, the
+/// server counts its thread as working; asked to wait, it waits for the
 /// agent, whose finish is told to the model before the server goes. Up to
 /// #2040 an agent counted for nothing here, and making way cut it off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2413,11 +2411,11 @@ async fn a_goal_is_judged_only_once_its_background_agent_is_done() {
     config.goal_judge = koda_config::GoalJudge::Evaluator;
     let koda = Server::start(config, Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
-            "session/goal/set",
-            json!({"sessionId": session, "objective": "Audit the code"}),
+            "thread/goal/set",
+            json!({"threadId": thread, "objective": "Audit the code"}),
         )
         .await
         .unwrap();
@@ -2425,7 +2423,7 @@ async fn a_goal_is_judged_only_once_its_background_agent_is_done() {
     gate.release();
     let done = client
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] != "active"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] != "active"
         })
         .await;
     let goal = &done.last().unwrap()["params"]["goal"];
@@ -2451,24 +2449,24 @@ async fn a_goal_is_judged_only_once_its_background_agent_is_done() {
 /// command does; and once the user stops the agent, which nothing tells the
 /// model, the goal goes on and says so, as Claude Code goes on when
 /// background work stops without reporting. The agent is stopped from the
-/// background list, or in its own session, as its row in the TUI does.
+/// background list, or in its own thread, as its row in the TUI does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_goal_held_by_an_agent_gets_a_check_in_and_goes_on_once_it_is_stopped() {
     tokio::join!(
-        a_goals_agent_is_stopped(|session, agent| {
+        a_goals_agent_is_stopped(|thread, agent| {
             let id = &agent["agentId"];
-            let params = json!({"sessionId": session, "processId": id});
-            ("session/backgroundTerminals/terminate", params)
+            let params = json!({"threadId": thread, "processId": id});
+            ("thread/backgroundTerminals/terminate", params)
         }),
         a_goals_agent_is_stopped(|_, agent| {
-            let params = json!({"sessionId": agent["sessionId"], "turnId": ""});
+            let params = json!({"threadId": agent["threadId"], "turnId": ""});
             ("turn/interrupt", params)
         }),
     );
 }
 
 /// The scenario above, the agent stopped with the request `stop` gives for
-/// the session and the agent as listed.
+/// the thread and the agent as listed.
 async fn a_goals_agent_is_stopped(stop: impl Fn(&str, &Value) -> (&'static str, Value)) {
     let server = model_with_agent(
         vec![
@@ -2490,11 +2488,11 @@ async fn a_goals_agent_is_stopped(stop: impl Fn(&str, &Value) -> (&'static str, 
     config.goal_checkin = Some(Duration::from_millis(200));
     let koda = Server::start(config, Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     client
         .request(
-            "session/goal/set",
-            json!({"sessionId": session, "objective": "Audit the code"}),
+            "thread/goal/set",
+            json!({"threadId": thread, "objective": "Audit the code"}),
         )
         .await
         .unwrap();
@@ -2510,16 +2508,16 @@ async fn a_goals_agent_is_stopped(stop: impl Fn(&str, &Value) -> (&'static str, 
 
     let listed = client
         .request(
-            "session/backgroundTerminals/list",
-            json!({"sessionId": session}),
+            "thread/backgroundTerminals/list",
+            json!({"threadId": thread}),
         )
         .await
         .unwrap();
-    let (method, params) = stop(&session, &listed["agents"][0]);
+    let (method, params) = stop(&thread, &listed["agents"][0]);
     client.request(method, params).await.unwrap();
     client
         .until(|l| {
-            l["method"] == "session/goal/updated" && l["params"]["goal"]["status"] == "complete"
+            l["method"] == "thread/goal/updated" && l["params"]["goal"]["status"] == "complete"
         })
         .await;
     let told = chat_requests(&server)
@@ -2565,16 +2563,16 @@ async fn a_stop_is_told_to_the_goal_that_waited_and_no_other() {
     .await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     let set = |params: Value| {
         let mut params = params;
-        params["sessionId"] = json!(session);
-        ("session/goal/set", params)
+        params["threadId"] = json!(thread);
+        ("thread/goal/set", params)
     };
     let clean = || {
         (
-            "session/backgroundTerminals/clean",
-            json!({"sessionId": session}),
+            "thread/backgroundTerminals/clean",
+            json!({"threadId": thread}),
         )
     };
     let (method, params) = set(json!({"objective": "Run it"}));
@@ -2590,7 +2588,7 @@ async fn a_stop_is_told_to_the_goal_that_waited_and_no_other() {
     client.until_method("turn/completed").await;
 
     let input = json!([{"type": "text", "text": "start it again"}]);
-    let turn = json!({"sessionId": session, "input": input});
+    let turn = json!({"threadId": thread, "input": input});
     client.request("turn/start", turn).await.unwrap();
     client.until_method("turn/completed").await;
     // As `/goal` sets one after a goal that was reached.
@@ -2714,10 +2712,10 @@ async fn a_grace_past_five_minutes_stops_koda_serve_starting() {
 /// carried over to the new server is told.
 const CONTINUATION: &str = "The server restarted and interrupted the previous turn.";
 
-/// A server on `dir`'s store, whose session started a background command
+/// A server on `dir`'s store, whose thread started a background command
 /// and a background agent, made way for a newer Koda at once: both were
 /// cut off. The agent's first call reached `server` and was never
-/// answered. The gate it was held at is returned released: the session
+/// answered. The gate it was held at is returned released: the thread
 /// keeps its model's address, which the next server's calls go to.
 async fn cut_off_by_an_update(
     dir: &Path,
@@ -2780,9 +2778,9 @@ async fn main_request_with(server: &FakeLlmServer, needle: &str) -> Value {
 }
 
 /// A background agent cut off by an update goes on in the new server, as
-/// Claude Code carries background agents over to a session's next process
+/// Claude Code carries background agents over to a thread's next process
 /// and Codex's daemon continues a turn its restart interrupted: the new
-/// server opens its session as it starts, with no client, and the agent
+/// server opens its thread as it starts, with no client, and the agent
 /// continues its own conversation told Codex's words; its finish is told
 /// to the model as any background agent's, along with the background
 /// command that the update stopped. Up to #2040 the agent was simply gone.
@@ -2813,10 +2811,10 @@ async fn a_background_agent_cut_off_by_an_update_goes_on_in_the_new_server() {
     koda.stop().await;
 }
 
-/// An agent that ran in another mode than its session opens in now isn't
+/// An agent that ran in another mode than its thread opens in now isn't
 /// continued, as Codex's recovery won't run an interrupted turn under a
 /// changed permission profile; the model is told instead, as of a finished
-/// agent. Here the session's stored mode changed to Plan meanwhile.
+/// agent. Here the thread's stored mode changed to Plan meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_background_agent_whose_mode_changed_is_not_continued() {
     let dir = tempfile::tempdir().unwrap();
@@ -2824,15 +2822,15 @@ async fn a_background_agent_whose_mode_changed_is_not_continued() {
     let _gate = cut_off_by_an_update(dir.path(), &server).await;
 
     {
-        use koda_state::session_store::SessionStore;
+        use koda_state::thread_store::ThreadStore;
         let db = koda_state::db::Database::init(&dir.path().join("config"))
             .await
             .unwrap();
-        let sessions = db.list_sessions(10, &dir.path().join("project")).await;
-        let sessions = sessions.unwrap();
-        let mut main = sessions.iter().filter(|s| s.parent_session_id.is_none());
-        let session = main.next().unwrap();
-        db.set_session_mode(&session.id, "plan").await.unwrap();
+        let threads = db.list_threads(10, &dir.path().join("project")).await;
+        let threads = threads.unwrap();
+        let mut main = threads.iter().filter(|s| s.parent_thread_id.is_none());
+        let thread = main.next().unwrap();
+        db.set_thread_mode(&thread.id, "plan").await.unwrap();
     }
     let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
     let told = main_request_with(&server, "wasn't continued").await;
@@ -2849,18 +2847,18 @@ async fn a_background_agent_whose_mode_changed_is_not_continued() {
 }
 
 /// Told to stop now, the server stops the running turn: stored, it reads
-/// as interrupted when the session is opened again.
+/// as interrupted when the thread is opened again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_newer_koda_can_stop_running_turns() {
     let dir = tempfile::tempdir().unwrap();
     let server = model(vec![write_file("w1", "a.txt"), text("Written.")]).await;
     let mut koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
     let mut other = Client::ready(&koda).await;
-    let session = other.start_session().await;
+    let thread = other.start_thread().await;
     other
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
@@ -2885,55 +2883,55 @@ async fn a_newer_koda_can_stop_running_turns() {
     let mut reader = Client::ready(&koda).await;
     let read = reader
         .request(
-            "session/read",
-            json!({"sessionId": session, "includeTurns": true}),
+            "thread/read",
+            json!({"threadId": thread, "includeTurns": true}),
         )
         .await
         .unwrap();
     assert_eq!(
-        read["session"]["turns"][0]["status"], "interrupted",
+        read["thread"]["turns"][0]["status"], "interrupted",
         "{read}"
     );
     koda.stop().await;
 }
 
-/// A client that hangs up while its `session/start` is being answered
-/// doesn't stay the session's subscriber: another client opens the session,
+/// A client that hangs up while its `thread/start` is being answered
+/// doesn't stay the thread's subscriber: another client opens the thread,
 /// and once that one leaves it is idle, so the server may stop.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_leaves_while_opening_a_session_doesnt_keep_it() {
+async fn a_client_that_leaves_while_opening_a_thread_doesnt_keep_it() {
     let server = model(vec![]).await;
     let mut koda = Server::start(config(&server), Duration::from_millis(300)).await;
-    // Hears what every client hears: when the session opens and closes.
+    // Hears what every client hears: when the thread opens and closes.
     let mut watcher = Client::ready(&koda).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     let closed = |l: &Value| {
-        l["method"] == "session/status/changed"
-            && session_of(l) == Some(session.as_str())
+        l["method"] == "thread/status/changed"
+            && thread_of(l) == Some(thread.as_str())
             && l["params"]["status"]["type"] == "notLoaded"
     };
     drop(first);
     watcher.until(closed).await;
 
-    // It opens the stored session and hangs up before the answer. The
-    // session opens with nobody, and closes by the idle rule.
+    // It opens the stored thread and hangs up before the answer. The
+    // thread opens with nobody, and closes by the idle rule.
     let mut leaver = Client::ready(&koda).await;
     leaver
-        .send_request("session/resume", json!({"sessionId": session}))
+        .send_request("thread/resume", json!({"threadId": thread}))
         .await;
     drop(leaver);
     watcher
-        .until(|l| l["method"] == "session/started" && session_of(l) == Some(session.as_str()))
+        .until(|l| l["method"] == "thread/started" && thread_of(l) == Some(thread.as_str()))
         .await;
     watcher.until(closed).await;
 
     let mut next = Client::ready(&koda).await;
     let opened = next
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
-        .unwrap_or_else(|e| panic!("the session can't be opened again: {e}"));
-    assert_eq!(opened["session"]["id"], session.as_str());
+        .unwrap_or_else(|e| panic!("the thread can't be opened again: {e}"));
+    assert_eq!(opened["thread"]["id"], thread.as_str());
     drop(next);
 
     // Asked only if idle, it says no while something holds it and changes
@@ -2957,77 +2955,77 @@ async fn a_client_that_leaves_while_opening_a_session_doesnt_keep_it() {
         .unwrap();
 }
 
-/// A session records who started it, by the name its connection gave, and
+/// A thread records who started it, by the name its connection gave, and
 /// a fork what it was forked from and that it isn't one to keep.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_records_the_client_that_started_it() {
-    use koda_state::session_store::SessionStore;
+async fn a_thread_records_the_client_that_started_it() {
+    use koda_state::thread_store::ThreadStore;
     let server = model(vec![]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     let fork = client
         .request(
-            "session/fork",
-            json!({"sessionId": session, "ephemeral": true}),
+            "thread/fork",
+            json!({"threadId": thread, "ephemeral": true}),
         )
         .await
-        .unwrap()["session"]["id"]
+        .unwrap()["thread"]["id"]
         .as_str()
         .unwrap()
         .to_string();
 
     let home = koda._dir.as_ref().unwrap().path().join("config");
     let db = koda_state::db::Database::init(&home).await.unwrap();
-    let started = db.get_session(&session).await.unwrap().unwrap();
+    let started = db.get_thread(&thread).await.unwrap().unwrap();
     assert_eq!(started.source.as_deref(), Some("appServer"));
     assert_eq!(started.originator.as_deref(), Some("socket-test"));
     assert!(!started.ephemeral);
-    let forked = db.get_session(&fork).await.unwrap().unwrap();
-    assert_eq!(forked.forked_from_id.as_deref(), Some(session.as_str()));
+    let forked = db.get_thread(&fork).await.unwrap().unwrap();
+    assert_eq!(forked.forked_from_id.as_deref(), Some(thread.as_str()));
     assert_eq!(forked.originator.as_deref(), Some("socket-test"));
     assert!(forked.ephemeral);
     koda.stop().await;
 }
 
-/// A client that lists sessions hears of a rename and a delete another
-/// client makes, of a session it never opened.
+/// A client that lists threads hears of a rename and a delete another
+/// client makes, of a thread it never opened.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_client_hears_a_rename_and_a_delete() {
     let server = model(vec![]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut owner = Client::ready(&koda).await;
     let mut watcher = Client::ready(&koda).await;
-    let session = owner.start_session().await;
+    let thread = owner.start_thread().await;
 
     owner
         .request(
-            "session/name/set",
-            json!({"sessionId": session, "name": "renamed"}),
+            "thread/name/set",
+            json!({"threadId": thread, "name": "renamed"}),
         )
         .await
         .unwrap();
-    let renamed = watcher.until_method("session/name/updated").await;
+    let renamed = watcher.until_method("thread/name/updated").await;
     let last = renamed.last().unwrap();
-    assert_eq!(session_of(last), Some(session.as_str()), "{last}");
+    assert_eq!(thread_of(last), Some(thread.as_str()), "{last}");
 
     owner
-        .request("session/delete", json!({"sessionId": session}))
+        .request("thread/delete", json!({"threadId": thread}))
         .await
         .unwrap();
-    let deleted = watcher.until_method("session/deleted").await;
-    assert_eq!(session_of(deleted.last().unwrap()), Some(session.as_str()));
+    let deleted = watcher.until_method("thread/deleted").await;
+    assert_eq!(thread_of(deleted.last().unwrap()), Some(thread.as_str()));
     koda.stop().await;
 }
 
-/// The ids `session/list` gives for `params`.
+/// The ids `thread/list` gives for `params`.
 async fn listed_ids(client: &mut Client, params: Value) -> Vec<String> {
-    let listed = client.request("session/list", params).await.unwrap();
+    let listed = client.request("thread/list", params).await.unwrap();
     listed["data"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|session| session["id"].as_str().unwrap().to_string())
+        .map(|thread| thread["id"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -3039,44 +3037,44 @@ fn refusal(error: Value) -> (i64, String) {
     )
 }
 
-/// `session/archive`, as Codex's `thread/archive`: a session a client has
-/// open is closed in the host, with the sessions of its sub-agents, and
-/// every connection hears `session/archived` for each, subscribed or not.
+/// `thread/archive`, as Codex's `thread/archive`: a thread a client has
+/// open is closed in the host, with the threads of its sub-agents, and
+/// every connection hears `thread/archived` for each, subscribed or not.
 /// It is left out of lists unless archived ones are asked for, still reads
 /// and forks, and can't be resumed, in Codex's words, until
-/// `session/unarchive`, which answers with the session, tells every
-/// connection, and doesn't open it: the next `session/resume` does.
+/// `thread/unarchive`, which answers with the thread, tells every
+/// connection, and doesn't open it: the next `thread/resume` does.
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,
     reason = "one scenario told in order: archive, list, read, fork, unarchive, resume"
 )]
-async fn an_archived_session_is_closed_and_put_away_until_it_is_unarchived() {
-    use koda_state::session_store::{SessionOrigin, SessionStore, source};
+async fn an_archived_thread_is_closed_and_put_away_until_it_is_unarchived() {
+    use koda_state::thread_store::{ThreadOrigin, ThreadStore, source};
     let server = model(vec![text("Kept.")]).await;
     let dir = tempfile::tempdir().unwrap();
     let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
     let mut owner = Client::ready(&koda).await;
     let mut watcher = Client::ready(&koda).await;
-    let session = owner.start_session().await;
+    let thread = owner.start_thread().await;
     owner
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "keep this"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "keep this"}]}),
         )
         .await
         .unwrap();
     owner.until_method("turn/completed").await;
-    // The session of a sub-agent it ran, as core records one.
+    // The thread of a sub-agent it ran, as core records one.
     let child = koda_state::db::Database::init(&dir.path().join("config"))
         .await
         .unwrap()
-        .create_session_from(
+        .create_thread_from(
             "explore",
             &dir.path().join("project"),
-            &SessionOrigin {
+            &ThreadOrigin {
                 source: Some(source::SUB_AGENT.into()),
-                parent_session_id: Some(session.clone()),
+                parent_thread_id: Some(thread.clone()),
                 ..Default::default()
             },
         )
@@ -3086,23 +3084,23 @@ async fn an_archived_session_is_closed_and_put_away_until_it_is_unarchived() {
 
     // A client that isn't subscribed archives it.
     let answer = watcher
-        .request("session/archive", json!({"sessionId": session}))
+        .request("thread/archive", json!({"threadId": thread}))
         .await
         .unwrap();
     assert_eq!(answer, json!({}));
     for client in [&mut owner, &mut watcher] {
-        let mut heard = client.until_method("session/archived").await;
-        heard.extend(client.until_method("session/archived").await);
+        let mut heard = client.until_method("thread/archived").await;
+        heard.extend(client.until_method("thread/archived").await);
         let archived: Vec<&Value> = heard
             .iter()
-            .filter(|l| l["method"] == "session/archived")
-            .map(|l| &l["params"]["sessionId"])
+            .filter(|l| l["method"] == "thread/archived")
+            .map(|l| &l["params"]["threadId"])
             .collect();
-        assert_eq!(archived, [session.as_str(), child.as_str()]);
+        assert_eq!(archived, [thread.as_str(), child.as_str()]);
         // It was closed first: not loaded, as every client hears.
         let closed = heard.iter().any(|l| {
-            l["method"] == "session/status/changed"
-                && l["params"] == json!({"sessionId": session, "status": {"type": "notLoaded"}})
+            l["method"] == "thread/status/changed"
+                && l["params"] == json!({"threadId": thread, "status": {"type": "notLoaded"}})
         });
         assert!(closed, "{heard:?}");
     }
@@ -3110,12 +3108,12 @@ async fn an_archived_session_is_closed_and_put_away_until_it_is_unarchived() {
         owner
             .request(
                 "turn/start",
-                json!({"sessionId": session, "input": [{"type": "text", "text": "more"}]}),
+                json!({"threadId": thread, "input": [{"type": "text", "text": "more"}]}),
             )
             .await
             .unwrap_err(),
     );
-    assert!(message.contains("no open session"), "{code}: {message}");
+    assert!(message.contains("no open thread"), "{code}: {message}");
 
     // Listed only when archived ones are asked for.
     assert!(listed_ids(&mut watcher, json!({})).await.is_empty());
@@ -3126,93 +3124,93 @@ async fn an_archived_session_is_closed_and_put_away_until_it_is_unarchived() {
     );
     assert_eq!(
         listed_ids(&mut watcher, json!({"archived": true})).await,
-        std::slice::from_ref(&session)
+        std::slice::from_ref(&thread)
     );
 
     // Still read, and forked; not resumed, and not archived twice.
     let read = watcher
         .request(
-            "session/read",
-            json!({"sessionId": session, "includeTurns": true}),
+            "thread/read",
+            json!({"threadId": thread, "includeTurns": true}),
         )
         .await
         .unwrap();
-    assert_eq!(read["session"]["turns"].as_array().unwrap().len(), 1);
-    assert_eq!(read["session"]["status"], json!({"type": "notLoaded"}));
+    assert_eq!(read["thread"]["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(read["thread"]["status"], json!({"type": "notLoaded"}));
     let fork = watcher
-        .request("session/fork", json!({"sessionId": session}))
+        .request("thread/fork", json!({"threadId": thread}))
         .await
         .unwrap();
-    let fork = fork["session"]["id"].as_str().unwrap().to_string();
+    let fork = fork["thread"]["id"].as_str().unwrap().to_string();
     assert_eq!(
         listed_ids(&mut watcher, json!({})).await,
         std::slice::from_ref(&fork)
     );
     for (method, wanted) in [
         (
-            "session/resume",
+            "thread/resume",
             format!(
-                "session {session} is archived. Run `koda unarchive {session}` to unarchive it \
+                "thread {thread} is archived. Run `koda unarchive {thread}` to unarchive it \
                  first."
             ),
         ),
-        ("session/archive", format!("session {session} is archived")),
+        ("thread/archive", format!("thread {thread} is archived")),
     ] {
         let refused = owner
-            .request(method, json!({"sessionId": session}))
+            .request(method, json!({"threadId": thread}))
             .await
             .unwrap_err();
         assert_eq!(refusal(refused), (invalid_request, wanted), "{method}");
     }
 
-    // Unarchived: answered with the session, said to everyone, not opened.
+    // Unarchived: answered with the thread, said to everyone, not opened.
     let restored = owner
-        .request("session/unarchive", json!({"sessionId": session}))
+        .request("thread/unarchive", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(restored["session"]["id"], session.as_str(), "{restored}");
+    assert_eq!(restored["thread"]["id"], thread.as_str(), "{restored}");
     assert_eq!(
-        restored["session"]["status"],
+        restored["thread"]["status"],
         json!({"type": "notLoaded"}),
         "{restored}"
     );
-    assert_eq!(restored["session"]["preview"], "keep this", "{restored}");
+    assert_eq!(restored["thread"]["preview"], "keep this", "{restored}");
     for client in [&mut owner, &mut watcher] {
-        let mut heard = client.until_method("session/unarchived").await;
-        heard.extend(client.until_method("session/unarchived").await);
+        let mut heard = client.until_method("thread/unarchived").await;
+        heard.extend(client.until_method("thread/unarchived").await);
         let restored: Vec<&Value> = heard
             .iter()
-            .filter(|l| l["method"] == "session/unarchived")
-            .map(|l| &l["params"]["sessionId"])
+            .filter(|l| l["method"] == "thread/unarchived")
+            .map(|l| &l["params"]["threadId"])
             .collect();
-        assert_eq!(restored, [session.as_str(), child.as_str()]);
+        assert_eq!(restored, [thread.as_str(), child.as_str()]);
     }
     for (method, id, wanted) in [
         (
-            "session/unarchive",
-            session.as_str(),
-            format!("session {session} is not archived"),
+            "thread/unarchive",
+            thread.as_str(),
+            format!("thread {thread} is not archived"),
         ),
         (
-            "session/unarchive",
+            "thread/unarchive",
             fork.as_str(),
-            format!("session {fork} is not archived"),
+            format!("thread {fork} is not archived"),
         ),
         (
-            "session/archive",
-            "no-such-session",
-            "no session \"no-such-session\"".to_string(),
+            "thread/archive",
+            "no-such-thread",
+            "no thread \"no-such-thread\"".to_string(),
         ),
     ] {
         let refused = owner
-            .request(method, json!({"sessionId": id}))
+            .request(method, json!({"threadId": id}))
             .await
             .unwrap_err();
         assert_eq!(refusal(refused), (invalid_request, wanted), "{method} {id}");
     }
     assert_eq!(
         listed_ids(&mut watcher, json!({"sortKey": "created_at"})).await,
-        [fork, session.clone()]
+        [fork, thread.clone()]
     );
     assert!(
         listed_ids(&mut watcher, json!({"archived": true}))
@@ -3222,14 +3220,14 @@ async fn an_archived_session_is_closed_and_put_away_until_it_is_unarchived() {
 
     // And it opens again, with its turn, for a turn of its own.
     let resumed = watcher
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(resumed["session"]["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed["thread"]["turns"].as_array().unwrap().len(), 1);
     watcher
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "and on"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "and on"}]}),
         )
         .await
         .unwrap();
@@ -3241,10 +3239,10 @@ async fn an_archived_session_is_closed_and_put_away_until_it_is_unarchived() {
     koda.stop().await;
 }
 
-/// Archiving doesn't wait for a session to be idle, as Codex's
+/// Archiving doesn't wait for a thread to be idle, as Codex's
 /// `thread/archive` shuts a running thread down: the turn stops, the
 /// approval it was waiting on is withdrawn for its clients, and only then
-/// is the session said to be archived. The turn is stored as interrupted.
+/// is the thread said to be archived. The turn is stored as interrupted.
 #[tokio::test(flavor = "multi_thread")]
 async fn archiving_stops_a_running_turn_and_withdraws_its_request() {
     let server = model(vec![write_file("w1", "a.txt"), text("Written.")]).await;
@@ -3252,11 +3250,11 @@ async fn archiving_stops_a_running_turn_and_withdraws_its_request() {
     let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
     let mut owner = Client::ready(&koda).await;
     let mut other = Client::ready(&koda).await;
-    let session = owner.start_session().await;
+    let thread = owner.start_thread().await;
     owner
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "write it"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "write it"}]}),
         )
         .await
         .unwrap();
@@ -3264,15 +3262,15 @@ async fn archiving_stops_a_running_turn_and_withdraws_its_request() {
     let request_id = asked.last().unwrap()["id"].clone();
 
     other
-        .request("session/archive", json!({"sessionId": session}))
+        .request("thread/archive", json!({"threadId": thread}))
         .await
         .unwrap();
-    let heard = owner.until_method("session/archived").await;
+    let heard = owner.until_method("thread/archived").await;
     let of = |method: &str| {
         heard
             .iter()
             .find(|l| l["method"] == method)
-            .unwrap_or_else(|| panic!("no {method} before session/archived: {heard:?}"))
+            .unwrap_or_else(|| panic!("no {method} before thread/archived: {heard:?}"))
     };
     assert_eq!(
         of("serverRequest/resolved")["params"]["requestId"],
@@ -3289,26 +3287,26 @@ async fn archiving_stops_a_running_turn_and_withdraws_its_request() {
 
     let read = other
         .request(
-            "session/read",
-            json!({"sessionId": session, "includeTurns": true}),
+            "thread/read",
+            json!({"threadId": thread, "includeTurns": true}),
         )
         .await
         .unwrap();
     assert_eq!(
-        read["session"]["turns"][0]["status"], "interrupted",
+        read["thread"]["turns"][0]["status"], "interrupted",
         "{read}"
     );
     koda.stop().await;
 }
 
-/// A session closed with `method` while its turn is in a call that won't
+/// A thread closed with `method` while its turn is in a call that won't
 /// stop: its client hears the turn end, interrupted, before it hears the
-/// session is no longer open, and before `notice`. Koda waits four seconds
+/// thread is no longer open, and before `notice`. Koda waits four seconds
 /// for the turn, then says its end for it and stops its task, as Codex
 /// aborts a task that outlives its grace and still sends `TurnAborted`.
-/// Before, the session was said to be closed first, with its turn still
+/// Before, the thread was said to be closed first, with its turn still
 /// in progress, and the turn's end came a second later.
-async fn closing_a_session_ends_a_turn_that_wont_stop(
+async fn closing_a_thread_ends_a_turn_that_wont_stop(
     method: &str,
     notice: &str,
 ) -> (Server, Client, String, tempfile::TempDir) {
@@ -3324,11 +3322,11 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
     let writes = StuckWrites::in_project(&dir.path().join("project"));
     let mut owner = Client::ready(&koda).await;
     let mut other = Client::ready(&koda).await;
-    let session = owner.start_session().await;
+    let thread = owner.start_thread().await;
     owner
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "edit"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "edit"}]}),
         )
         .await
         .unwrap();
@@ -3336,17 +3334,17 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
     writes.until_begun().await;
 
     other
-        .request(method, json!({"sessionId": session}))
+        .request(method, json!({"threadId": thread}))
         .await
         .unwrap();
     let heard = owner.until_method(notice).await;
     let at = |what: &dyn Fn(&Value) -> bool| heard.iter().position(what);
-    let own = |l: &Value| session_of(l) == Some(&session);
+    let own = |l: &Value| thread_of(l) == Some(&thread);
     let ended_at = at(&|l| own(l) && l["method"] == "turn/completed")
         .unwrap_or_else(|| panic!("no turn/completed before {notice}: {heard:?}"));
     let closed_at = at(&|l| {
         own(l)
-            && l["method"] == "session/status/changed"
+            && l["method"] == "thread/status/changed"
             && l["params"]["status"]["type"] == "notLoaded"
     })
     .unwrap_or_else(|| panic!("never said to be closed: {heard:?}"));
@@ -3369,7 +3367,7 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
             .any(|l| l["method"] == "item/completed" && l["params"]["item"]["id"] == "c1"),
         "{heard:?}"
     );
-    (koda, other, session, dir)
+    (koda, other, thread, dir)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3378,18 +3376,18 @@ async fn archiving_ends_a_turn_that_wont_stop_before_it_says_archived() {
         koda_sandbox::skip_test("a write that gets stuck needs the kernel sandbox");
         return;
     }
-    let (koda, mut other, session, _files) =
-        closing_a_session_ends_a_turn_that_wont_stop("session/archive", "session/archived").await;
+    let (koda, mut other, thread, _files) =
+        closing_a_thread_ends_a_turn_that_wont_stop("thread/archive", "thread/archived").await;
     // Stored as it was said.
     let read = other
         .request(
-            "session/read",
-            json!({"sessionId": session, "includeTurns": true}),
+            "thread/read",
+            json!({"threadId": thread, "includeTurns": true}),
         )
         .await
         .unwrap();
     assert_eq!(
-        read["session"]["turns"][0]["status"], "interrupted",
+        read["thread"]["turns"][0]["status"], "interrupted",
         "{read}"
     );
     koda.stop().await;
@@ -3401,37 +3399,34 @@ async fn deleting_ends_a_turn_that_wont_stop_before_it_says_deleted() {
         koda_sandbox::skip_test("a write that gets stuck needs the kernel sandbox");
         return;
     }
-    let (koda, _other, _session, _files) =
-        closing_a_session_ends_a_turn_that_wont_stop("session/delete", "session/deleted").await;
+    let (koda, _other, _thread, _files) =
+        closing_a_thread_ends_a_turn_that_wont_stop("thread/delete", "thread/deleted").await;
     koda.stop().await;
 }
 
-/// `session/list` covers every folder unless told one, leaves out what a
-/// person didn't start unless asked, and pages from the last session.
+/// `thread/list` covers every folder unless told one, leaves out what a
+/// person didn't start unless asked, and pages from the last thread.
 #[tokio::test(flavor = "multi_thread")]
-async fn sessions_are_listed_across_folders_by_kind() {
+async fn threads_are_listed_across_folders_by_kind() {
     let server = model(vec![]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let dir = koda._dir.as_ref().unwrap().path().to_path_buf();
     let other = dir.join("other");
     std::fs::create_dir_all(&other).unwrap();
     let mut client = Client::ready(&koda).await;
-    let here = client.start_session().await;
+    let here = client.start_thread().await;
     let started = client
-        .request("session/start", json!({"cwd": other}))
+        .request("thread/start", json!({"cwd": other}))
         .await
         .unwrap();
-    let there = started["session"]["id"].as_str().unwrap().to_string();
-    // A folder is listed by the `cwd` its sessions report: links aren't
+    let there = started["thread"]["id"].as_str().unwrap().to_string();
+    // A folder is listed by the `cwd` its threads report: links aren't
     // followed.
-    let other = started["session"]["cwd"].as_str().unwrap().to_string();
+    let other = started["thread"]["cwd"].as_str().unwrap().to_string();
     let side = client
-        .request(
-            "session/fork",
-            json!({"sessionId": here, "ephemeral": true}),
-        )
+        .request("thread/fork", json!({"threadId": here, "ephemeral": true}))
         .await
-        .unwrap()["session"]["id"]
+        .unwrap()["thread"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -3444,24 +3439,24 @@ async fn sessions_are_listed_across_folders_by_kind() {
             .map(|s| s["id"].as_str().unwrap().to_string())
             .collect()
     };
-    let all = client.request("session/list", json!({})).await.unwrap();
+    let all = client.request("thread/list", json!({})).await.unwrap();
     let listed = ids(&all);
     assert!(listed.contains(&here) && listed.contains(&there), "{all}");
     assert!(
         !listed.contains(&side),
-        "an ephemeral session isn't listed: {all}"
+        "an ephemeral thread isn't listed: {all}"
     );
     assert_eq!(all["data"][0]["source"], "appServer", "{all}");
     assert_eq!(all["data"][0]["model"], "stub", "{all}");
 
     let one_folder = client
-        .request("session/list", json!({"cwd": other}))
+        .request("thread/list", json!({"cwd": other}))
         .await
         .unwrap();
     assert_eq!(ids(&one_folder), std::slice::from_ref(&there));
     let both = client
         .request(
-            "session/list",
+            "thread/list",
             json!({"cwd": [other, all["data"][1]["cwd"]]}),
         )
         .await
@@ -3470,31 +3465,31 @@ async fn sessions_are_listed_across_folders_by_kind() {
 
     // Nothing here came from `koda exec`.
     let exec = client
-        .request("session/list", json!({"sourceKinds": ["exec"]}))
+        .request("thread/list", json!({"sourceKinds": ["exec"]}))
         .await
         .unwrap();
     assert!(ids(&exec).is_empty(), "{exec}");
 
     // One per page, oldest first: the second page goes on from the first.
     let page = json!({"limit": 1, "sortDirection": "asc", "sortKey": "created_at"});
-    let first = client.request("session/list", page.clone()).await.unwrap();
+    let first = client.request("thread/list", page.clone()).await.unwrap();
     assert_eq!(ids(&first).len(), 1);
     let mut next = page;
     next["cursor"] = first["nextCursor"].clone();
-    let second = client.request("session/list", next).await.unwrap();
+    let second = client.request("thread/list", next).await.unwrap();
     assert_eq!(ids(&second).len(), 1);
     assert_ne!(ids(&first), ids(&second));
     assert!(second["nextCursor"].is_null(), "{second}");
     koda.stop().await;
 }
 
-// ── session/search ──────────────────────────────────────────────────────
+// ── thread/search ──────────────────────────────────────────────────────
 
-/// Run a turn in `session` with `input` to its end: its id, and what the
+/// Run a turn in `thread` with `input` to its end: its id, and what the
 /// client was sent of it.
-async fn run_turn(client: &mut Client, session: &str, input: Value) -> (String, Vec<Value>) {
+async fn run_turn(client: &mut Client, thread: &str, input: Value) -> (String, Vec<Value>) {
     let started = client
-        .request("turn/start", json!({"sessionId": session, "input": input}))
+        .request("turn/start", json!({"threadId": thread, "input": input}))
         .await
         .unwrap();
     let turn = started["turn"]["id"].as_str().unwrap().to_string();
@@ -3502,26 +3497,26 @@ async fn run_turn(client: &mut Client, session: &str, input: Value) -> (String, 
 }
 
 /// [`run_turn`] with a typed prompt.
-async fn say(client: &mut Client, session: &str, prompt: &str) -> (String, Vec<Value>) {
-    run_turn(client, session, json!([{"type": "text", "text": prompt}])).await
+async fn say(client: &mut Client, thread: &str, prompt: &str) -> (String, Vec<Value>) {
+    run_turn(client, thread, json!([{"type": "text", "text": prompt}])).await
 }
 
-/// What `session/search` found for `params`: each session's id.
+/// What `thread/search` found for `params`: each thread's id.
 fn found_ids(found: &Value) -> Vec<String> {
     found["data"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|result| result["session"]["id"].as_str().unwrap().to_string())
+        .map(|result| result["thread"]["id"].as_str().unwrap().to_string())
         .collect()
 }
 
-/// `session/search` finds what the user typed, what the model answered and
-/// what a tool was called with, in either case, once per session at the
+/// `thread/search` finds what the user typed, what the model answered and
+/// what a tool was called with, in either case, once per thread at the
 /// first place it was said; a tool's output only when asked; and never the
 /// contents of a file attached to a prompt.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_search_finds_what_a_session_said_and_where() {
+async fn a_search_finds_what_a_thread_said_and_where() {
     let server = model(vec![
         text("The Heliotrope setting lives in config.toml."),
         text("Shown: heliotrope, again."),
@@ -3535,7 +3530,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
     std::fs::write(project.join("notes.txt"), "a periwinkle note\n").unwrap();
     let mut client = Client::ready(&koda).await;
 
-    let talk = client.start_session().await;
+    let talk = client.start_thread().await;
     let (first_turn, first) = say(&mut client, &talk, "Where is the heliotrope configured?").await;
     let item_of = |lines: &[Value], kind: &str| {
         lines
@@ -3552,7 +3547,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
     );
     say(&mut client, &talk, "show the heliotrope again").await;
 
-    let work = client.start_session().await;
+    let work = client.start_thread().await;
     run_turn(
         &mut client,
         &work,
@@ -3562,7 +3557,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
         ]),
     )
     .await;
-    // The model was sent the attached file, so it is in the session's
+    // The model was sent the attached file, so it is in the thread's
     // stored messages.
     let sent = chat_requests(&server).await;
     assert!(
@@ -3571,16 +3566,16 @@ async fn a_search_finds_what_a_session_said_and_where() {
         "{sent:?}"
     );
 
-    // One result for the session, at the first of its three mentions.
+    // One result for the thread, at the first of its three mentions.
     let found = client
-        .request("session/search", json!({"searchTerm": "  HELIOTROPE "}))
+        .request("thread/search", json!({"searchTerm": "  HELIOTROPE "}))
         .await
         .unwrap();
     assert_eq!(found["data"].as_array().unwrap().len(), 1, "{found}");
     let result = &found["data"][0];
-    assert_eq!(result["session"]["id"], talk.as_str(), "{found}");
+    assert_eq!(result["thread"]["id"], talk.as_str(), "{found}");
     assert_eq!(
-        result["session"]["preview"],
+        result["thread"]["preview"],
         "Where is the heliotrope configured?"
     );
     assert_eq!(result["matched"], "user", "{found}");
@@ -3591,7 +3586,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
 
     let found = client
         .request(
-            "session/search",
+            "thread/search",
             json!({"searchTerm": "lives in CONFIG.toml"}),
         )
         .await
@@ -3606,7 +3601,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
 
     // A tool's call is searched; what it returned, only when asked.
     let found = client
-        .request("session/search", json!({"searchTerm": "log.txt"}))
+        .request("thread/search", json!({"searchTerm": "log.txt"}))
         .await
         .unwrap();
     assert_eq!(found_ids(&found), std::slice::from_ref(&work), "{found}");
@@ -3614,7 +3609,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
     assert_eq!(found["data"][0]["itemId"], "call-read", "{found}");
     assert_eq!(found["data"][0]["snippet"], "Read file_path log.txt");
     let found = client
-        .request("session/search", json!({"searchTerm": "vermilion"}))
+        .request("thread/search", json!({"searchTerm": "vermilion"}))
         .await
         .unwrap();
     assert_eq!(
@@ -3624,7 +3619,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
     );
     let found = client
         .request(
-            "session/search",
+            "thread/search",
             json!({"searchTerm": "vermilion", "includeToolOutput": true}),
         )
         .await
@@ -3643,7 +3638,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
     // The attached file is no part of what the user typed.
     let found = client
         .request(
-            "session/search",
+            "thread/search",
             json!({"searchTerm": "periwinkle", "includeToolOutput": true}),
         )
         .await
@@ -3654,7 +3649,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
     for term in ["", "  \n"] {
         let (code, message) = refusal(
             client
-                .request("session/search", json!({"searchTerm": term}))
+                .request("thread/search", json!({"searchTerm": term}))
                 .await
                 .unwrap_err(),
         );
@@ -3664,7 +3659,7 @@ async fn a_search_finds_what_a_session_said_and_where() {
     let (code, message) = refusal(
         client
             .request(
-                "session/search",
+                "thread/search",
                 json!({"searchTerm": "heliotrope", "cursor": "nope"}),
             )
             .await
@@ -3672,20 +3667,20 @@ async fn a_search_finds_what_a_session_said_and_where() {
     );
     assert_eq!(code, -32600, "{message}");
     assert!(
-        message.contains("not a cursor from session/search"),
+        message.contains("not a cursor from thread/search"),
         "{message}"
     );
     koda.stop().await;
 }
 
-/// `session/search` covers the sessions `session/list` would: every folder
-/// unless told one, a person's sessions unless asked for a sub-agent's, an
-/// archived session only when asked, an ephemeral one never. It pages from
-/// its last session, in the list's order. A session from before turn
+/// `thread/search` covers the threads `thread/list` would: every folder
+/// unless told one, a person's threads unless asked for a sub-agent's, an
+/// archived thread only when asked, an ephemeral one never. It pages from
+/// its last thread, in the list's order. A thread from before turn
 /// records is found in its messages.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_search_covers_the_sessions_a_list_would() {
-    use koda_state::session_store::{Role, SessionOrigin, SessionStore, source};
+async fn a_search_covers_the_threads_a_list_would() {
+    use koda_state::thread_store::{Role, ThreadOrigin, ThreadStore, source};
     let server = model(vec![text("One."), text("Two."), text("Three.")]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let dir = koda._dir.as_ref().unwrap().path().to_path_buf();
@@ -3693,62 +3688,59 @@ async fn a_search_covers_the_sessions_a_list_would() {
     std::fs::create_dir_all(&other).unwrap();
     let mut client = Client::ready(&koda).await;
 
-    let here = client.start_session().await;
+    let here = client.start_thread().await;
     say(&mut client, &here, "the quokka, here").await;
     let started = client
-        .request("session/start", json!({"cwd": other}))
+        .request("thread/start", json!({"cwd": other}))
         .await
         .unwrap();
-    let there = started["session"]["id"].as_str().unwrap().to_string();
-    let other = started["session"]["cwd"].as_str().unwrap().to_string();
+    let there = started["thread"]["id"].as_str().unwrap().to_string();
+    let other = started["thread"]["cwd"].as_str().unwrap().to_string();
     say(&mut client, &there, "the quokka, there").await;
-    let put_away = client.start_session().await;
+    let put_away = client.start_thread().await;
     say(&mut client, &put_away, "the quokka, put away").await;
     client
-        .request("session/archive", json!({"sessionId": put_away}))
+        .request("thread/archive", json!({"threadId": put_away}))
         .await
         .unwrap();
     // A side conversation with all `here` said.
     let side = client
-        .request(
-            "session/fork",
-            json!({"sessionId": here, "ephemeral": true}),
-        )
+        .request("thread/fork", json!({"threadId": here, "ephemeral": true}))
         .await
         .unwrap();
     assert_eq!(
-        side["session"]["turns"].as_array().unwrap().len(),
+        side["thread"]["turns"].as_array().unwrap().len(),
         1,
         "{side}"
     );
 
-    // A sub-agent's session and one from before turn records, as core
+    // A sub-agent's thread and one from before turn records, as core
     // stored them: messages, and no turns.
     let db = koda_state::db::Database::init(&dir.join("config"))
         .await
         .unwrap();
     let project = dir.join("project");
     let child = db
-        .create_session_from(
+        .create_thread_from(
             "explore",
             &project,
-            &SessionOrigin {
+            &ThreadOrigin {
                 source: Some(source::SUB_AGENT.into()),
-                parent_session_id: Some(here.clone()),
+                parent_thread_id: Some(here.clone()),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-    let older = db.create_session("default", &project).await.unwrap();
-    for (session, prompt) in [
+    let older = db.create_thread("default", &project).await.unwrap();
+    for (thread, prompt) in [
         (&child, "find the quokka"),
         (&older, "an older Quokka question"),
     ] {
-        db.insert_message(session, &Role::User, Some(prompt), None, None, None)
+        db.insert_message(thread, &Role::User, Some(prompt), None, None, None)
             .await
             .unwrap();
-        db.insert_message(session, &Role::Assistant, Some("Found."), None, None, None)
+        db.insert_message(thread, &Role::Assistant, Some("Found."), None, None, None)
             .await
             .unwrap();
     }
@@ -3762,7 +3754,7 @@ async fn a_search_covers_the_sessions_a_list_would() {
         params
     };
     let found = client
-        .request("session/search", search(json!({})))
+        .request("thread/search", search(json!({})))
         .await
         .unwrap();
     assert_eq!(
@@ -3770,15 +3762,15 @@ async fn a_search_covers_the_sessions_a_list_would() {
         [here.clone(), there.clone(), older.clone()],
         "{found}"
     );
-    // The older session's turn is the one rebuilt from its messages.
+    // The older thread's turn is the one rebuilt from its messages.
     let rebuilt = client
         .request(
-            "session/read",
-            json!({"sessionId": older, "includeTurns": true}),
+            "thread/read",
+            json!({"threadId": older, "includeTurns": true}),
         )
         .await
         .unwrap();
-    let rebuilt = &rebuilt["session"]["turns"][0];
+    let rebuilt = &rebuilt["thread"]["turns"][0];
     assert_eq!(found["data"][2]["matched"], "user", "{found}");
     assert_eq!(found["data"][2]["turnId"], rebuilt["id"], "{found}");
     assert_eq!(
@@ -3788,20 +3780,20 @@ async fn a_search_covers_the_sessions_a_list_would() {
     assert_eq!(found["data"][2]["snippet"], "an older Quokka question");
 
     let archived = client
-        .request("session/search", search(json!({"archived": true})))
+        .request("thread/search", search(json!({"archived": true})))
         .await
         .unwrap();
     assert_eq!(found_ids(&archived), [put_away], "{archived}");
     let sub_agents = client
         .request(
-            "session/search",
+            "thread/search",
             search(json!({"sourceKinds": ["subAgent"]})),
         )
         .await
         .unwrap();
     assert_eq!(found_ids(&sub_agents), [child], "{sub_agents}");
     let one_folder = client
-        .request("session/search", search(json!({"cwd": other})))
+        .request("thread/search", search(json!({"cwd": other})))
         .await
         .unwrap();
     assert_eq!(
@@ -3818,7 +3810,7 @@ async fn a_search_covers_the_sessions_a_list_would() {
         if !cursor.is_null() {
             page["cursor"] = cursor;
         }
-        let found = client.request("session/search", page).await.unwrap();
+        let found = client.request("thread/search", page).await.unwrap();
         assert_eq!(found["data"].as_array().unwrap().len(), 1, "{found}");
         paged.extend(found_ids(&found));
         cursor = found["nextCursor"].clone();
@@ -3829,7 +3821,7 @@ async fn a_search_covers_the_sessions_a_list_would() {
     }
     assert_eq!(paged, [here, there.clone(), older]);
 
-    // `session/list` takes a term too, for a session's name and first
+    // `thread/list` takes a term too, for a thread's name and first
     // prompt, not what was answered in it.
     let listed = listed_ids(&mut client, json!({"searchTerm": " QUOKKA, THERE "})).await;
     assert_eq!(listed, [there]);
@@ -3874,15 +3866,15 @@ async fn a_server_with_an_idle_exit_stops_once_idle() {
 
 /// A client that stops reading (a TUI suspended with `Ctrl+Z`) is let go
 /// once its messages pile up, as Codex drops a slow socket client, instead
-/// of the server keeping them all; its session stays open for the next
+/// of the server keeping them all; its thread stays open for the next
 /// client.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_client_that_stops_reading_is_let_go_and_its_session_goes_on() {
+async fn a_client_that_stops_reading_is_let_go_and_its_thread_goes_on() {
     const ASKED: usize = 30_000;
     let server = model(vec![]).await;
     let koda = Server::start(config(&server), Duration::from_secs(60)).await;
     let mut stuck = Client::ready(&koda).await;
-    let session = stuck.start_session().await;
+    let thread = stuck.start_thread().await;
 
     // It asks and asks, and reads none of the answers.
     for id in 0..ASKED {
@@ -3914,18 +3906,15 @@ async fn a_client_that_stops_reading_is_let_go_and_its_session_goes_on() {
     }
     assert!(answers < ASKED, "{answers} answers: the client was kept");
 
-    // Its session is still open: the next client attaches to it.
+    // Its thread is still open: the next client attaches to it.
     let mut other = Client::ready(&koda).await;
     let attached = other
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    assert_eq!(attached["session"]["id"], session.as_str());
+    assert_eq!(attached["thread"]["id"], thread.as_str());
     assert!(
-        other
-            .seen()
-            .iter()
-            .all(|l| l["method"] != "session/started"),
+        other.seen().iter().all(|l| l["method"] != "thread/started"),
         "attached, not started again"
     );
     koda.stop().await;
@@ -3959,7 +3948,7 @@ async fn a_message_over_the_limit_ends_its_connection() {
     assert_eq!(big.read().await, None, "the connection ends");
 
     let mut other = Client::ready(&koda).await;
-    other.start_session().await;
+    other.start_thread().await;
     koda.stop().await;
 }
 
@@ -3970,7 +3959,7 @@ async fn a_message_over_the_limit_ends_its_connection() {
 /// `thread/resume`. The other join test joins at an approval, with no text
 /// open. A second client whose join races the rest of the stream ends
 /// with the same text: the join is answered in its place among the
-/// session's messages, so what streamed before it is in the answer and
+/// thread's messages, so what streamed before it is in the answer and
 /// what streamed after is heard.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_joins_while_the_reply_streams_gets_the_text_so_far_then_the_rest() {
@@ -3985,11 +3974,11 @@ async fn a_client_that_joins_while_the_reply_streams_gets_the_text_so_far_then_t
     .await;
     let koda = Server::start(config_at(model.url.clone()), Duration::from_secs(60)).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "what is it?"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "what is it?"}]}),
         )
         .await
         .unwrap();
@@ -4007,17 +3996,17 @@ async fn a_client_that_joins_while_the_reply_streams_gets_the_text_so_far_then_t
 
     let mut joiner = Client::ready(&koda).await;
     let joined = joiner
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
     assert!(
         joiner
             .seen()
             .iter()
-            .all(|l| session_of(l) != Some(session.as_str()) || is_broadcast(l)),
+            .all(|l| thread_of(l) != Some(thread.as_str()) || is_broadcast(l)),
         "nothing of the turn before the answer"
     );
-    let turn = joined["session"]["turns"]
+    let turn = joined["thread"]["turns"]
         .as_array()
         .unwrap()
         .last()
@@ -4036,7 +4025,7 @@ async fn a_client_that_joins_while_the_reply_streams_gets_the_text_so_far_then_t
     // This one's join races the rest of the reply.
     let mut racer = Client::ready(&koda).await;
     let join = racer
-        .send_request("session/resume", json!({"sessionId": session}))
+        .send_request("thread/resume", json!({"threadId": thread}))
         .await;
     model.release();
     let raced = racer.response(join).await.unwrap();
@@ -4045,11 +4034,7 @@ async fn a_client_that_joins_while_the_reply_streams_gets_the_text_so_far_then_t
         "",
         "no delta before the answer"
     );
-    let raced_turn = raced["session"]["turns"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap();
+    let raced_turn = raced["thread"]["turns"].as_array().unwrap().last().unwrap();
     let raced_text = raced_turn["items"]
         .as_array()
         .unwrap()
@@ -4100,7 +4085,7 @@ async fn a_client_that_joins_while_the_reply_streams_gets_the_text_so_far_then_t
 /// streams, as a Codex thread runs on without subscribers: it finishes with
 /// nobody connected, and a client that connects afterwards finds the whole
 /// reply and the turn completed, not interrupted or cut off where the
-/// client left. The session is closed and opened again first, so the turn
+/// client left. The thread is closed and opened again first, so the turn
 /// comes from what was stored, not from memory.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_whose_client_leaves_mid_stream_finishes_for_the_next_client() {
@@ -4110,11 +4095,11 @@ async fn a_turn_whose_client_leaves_mid_stream_finishes_for_the_next_client() {
     let koda = Server::start(config_at(model.url.clone()), Duration::from_millis(300)).await;
     let mut watcher = Client::ready(&koda).await;
     let mut first = Client::ready(&koda).await;
-    let session = first.start_session().await;
+    let thread = first.start_thread().await;
     first
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "go on"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "go on"}]}),
         )
         .await
         .unwrap();
@@ -4125,12 +4110,12 @@ async fn a_turn_whose_client_leaves_mid_stream_finishes_for_the_next_client() {
     watcher.request("state/read", json!({})).await.unwrap();
     model.release();
 
-    // With no client, the turn ends, and the session then closes.
+    // With no client, the turn ends, and the thread then closes.
     let mut statuses = Vec::new();
     while statuses.last() != Some(&json!({"type": "notLoaded"})) {
-        let heard = watcher.until_method("session/status/changed").await;
+        let heard = watcher.until_method("thread/status/changed").await;
         let last = heard.last().unwrap();
-        assert_eq!(session_of(last), Some(session.as_str()), "{last}");
+        assert_eq!(thread_of(last), Some(thread.as_str()), "{last}");
         statuses.push(last["params"]["status"].clone());
     }
     assert_eq!(
@@ -4141,14 +4126,14 @@ async fn a_turn_whose_client_leaves_mid_stream_finishes_for_the_next_client() {
 
     let mut next = Client::ready(&koda).await;
     let opened = next
-        .request("session/resume", json!({"sessionId": session}))
+        .request("thread/resume", json!({"threadId": thread}))
         .await
         .unwrap();
-    // Opened from the store: `session/started` is said, before or after
+    // Opened from the store: `thread/started` is said, before or after
     // the answer, as the two travel apart.
-    next.until(|l| l["method"] == "session/started" && session_of(l) == Some(session.as_str()))
+    next.until(|l| l["method"] == "thread/started" && thread_of(l) == Some(thread.as_str()))
         .await;
-    let turns = opened["session"]["turns"].as_array().unwrap();
+    let turns = opened["thread"]["turns"].as_array().unwrap();
     assert_eq!(turns.len(), 1, "{opened}");
     assert_eq!(turns[0]["status"], "completed", "{opened}");
     let items = turns[0]["items"].as_array().unwrap();
@@ -4444,7 +4429,7 @@ async fn a_connections_commands_stop_when_it_closes() {
 
 /// Claude Code's prompt suggestions: after a user's turn, one more request
 /// on the turn's own conversation, the question after it and no tool to
-/// call, and `session/promptSuggestion` after `turn/completed`.
+/// call, and `thread/promptSuggestion` after `turn/completed`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_users_turn_ends_with_a_suggested_next_prompt() {
     let server = model(vec![text("Fixed the bug."), text("\"Run the tests\"")]).await;
@@ -4452,19 +4437,19 @@ async fn a_users_turn_ends_with_a_suggested_next_prompt() {
     settings.prompt_suggestions = true;
     let koda = Server::start(settings, Duration::from_secs(60)).await;
     let mut client = Client::ready(&koda).await;
-    let session = client.start_session().await;
+    let thread = client.start_thread().await;
     let started = client
         .request(
             "turn/start",
-            json!({"sessionId": session, "input": [{"type": "text", "text": "fix the bug"}]}),
+            json!({"threadId": thread, "input": [{"type": "text", "text": "fix the bug"}]}),
         )
         .await
         .unwrap();
     let turn = started["turn"]["id"].clone();
     client.until_method("turn/completed").await;
-    let heard = client.until_method("session/promptSuggestion").await;
+    let heard = client.until_method("thread/promptSuggestion").await;
     let note = &heard.last().unwrap()["params"];
-    assert_eq!(note["sessionId"], session.as_str());
+    assert_eq!(note["threadId"], thread.as_str());
     assert_eq!(note["turnId"], turn);
     assert_eq!(note["suggestion"], "Run the tests");
 

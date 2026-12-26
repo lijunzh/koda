@@ -1,16 +1,16 @@
-// What the user has seen of each session, for the dot on a session in the
+// What the user has seen of each thread, for the dot on a thread in the
 // list and the "New" line in its conversation, as Claude Code's desktop app
 // marks what came since the last visit (and Codex its unread threads).
 //
-// A session is being looked at while a pane shows it and the window has the
+// A thread is being looked at while a pane shows it and the window has the
 // keyboard. One that finishes a turn otherwise gets the dot, until it is
 // looked at. What was last seen is kept in the page's storage, so it holds
-// over a restart: a session that was written since it was last seen gets its
-// dot as the list loads. A session never opened here has none, since nobody
+// over a restart: a thread that was written since it was last seen gets its
+// dot as the list loads. A thread never opened here has none, since nobody
 // left it: it may have been read in the terminal.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { RpcMessage } from './bridge';
-import type { ListedSession } from './sessions';
+import type { ListedThread } from './threads';
 import { type TurnView, turnRows, type View } from './transcript';
 
 interface Seen {
@@ -21,7 +21,7 @@ interface Seen {
 }
 
 const KEY = 'koda.seen';
-/** Sessions remembered: the most recently seen. */
+/** Threads remembered: the most recently seen. */
 const MAX_KEPT = 300;
 /** The server's times are whole seconds, and a reply is written a moment after it shows. */
 const SLACK_SECS = 2;
@@ -60,10 +60,10 @@ export class SeenStore {
     return () => void this.watchers.delete(watcher);
   };
 
-  /** The sessions with something new: the same set until it changes. */
+  /** The threads with something new: the same set until it changes. */
   unreadNow = (): ReadonlySet<string> => this.unread;
 
-  /** The last item seen of session `id`. */
+  /** The last item seen of thread `id`. */
   itemOf(id: string): string | null {
     return this.seen.get(id)?.item ?? null;
   }
@@ -73,7 +73,7 @@ export class SeenStore {
     this.saw([id], item);
   }
 
-  /** The sessions on screen now: those that left it were seen until now. */
+  /** The threads on screen now: those that left it were seen until now. */
   setViewing(ids: readonly string[]) {
     const next = new Set(ids);
     if (this.looking) this.saw([...this.viewing, ...next]);
@@ -86,17 +86,17 @@ export class SeenStore {
     this.looking = looking;
   }
 
-  /** A page of the session list came. */
-  hearList(sessions: Iterable<ListedSession>) {
+  /** A page of the thread list came. */
+  hearList(threads: Iterable<ListedThread>) {
     const fresh: string[] = [];
-    for (const session of sessions) {
-      if (session.status?.type === 'active') {
-        this.active.add(session.id);
+    for (const thread of threads) {
+      if (thread.status?.type === 'active') {
+        this.active.add(thread.id);
         continue;
       }
-      this.active.delete(session.id);
-      const seen = this.seen.get(session.id);
-      if (seen && session.updatedAt > seen.at + SLACK_SECS && !this.isSeen(session.id)) fresh.push(session.id);
+      this.active.delete(thread.id);
+      const seen = this.seen.get(thread.id);
+      if (seen && thread.updatedAt > seen.at + SLACK_SECS && !this.isSeen(thread.id)) fresh.push(thread.id);
     }
     this.setUnread(new Set([...this.unread, ...fresh]));
   }
@@ -104,15 +104,15 @@ export class SeenStore {
   hear(batch: readonly RpcMessage[]) {
     const unread = new Set(this.unread);
     for (const message of batch) {
-      const params = message.params as { sessionId?: string; status?: { type?: string } } | undefined;
-      const id = params?.sessionId;
+      const params = message.params as { threadId?: string; status?: { type?: string } } | undefined;
+      const id = params?.threadId;
       if (!id) continue;
-      if (message.method === 'session/deleted' || message.method === 'session/archived') {
+      if (message.method === 'thread/deleted' || message.method === 'thread/archived') {
         unread.delete(id);
         this.active.delete(id);
         if (this.seen.delete(id)) this.save();
       }
-      if (message.method !== 'session/status/changed') continue;
+      if (message.method !== 'thread/status/changed') continue;
       if (params.status?.type === 'active') {
         this.active.add(id);
       } else if (this.active.delete(id)) {
@@ -169,7 +169,7 @@ let store: SeenStore | null = null;
 /** The page's store. */
 export const seenStore = () => (store ??= new SeenStore(window.localStorage));
 
-/** The sessions that show the dot. */
+/** The threads that show the dot. */
 export function useUnread(): ReadonlySet<string> {
   return useSyncExternalStore(seenStore().watch, seenStore().unreadNow);
 }
@@ -231,8 +231,8 @@ export function firstNewRow(turns: readonly TurnView[], view: View, seen: string
 }
 
 /**
- * The item the "New" line goes after in session `id`, or null: set as the
- * session comes into view with a reply the user hasn't seen, and gone with
+ * The item the "New" line goes after in thread `id`, or null: set as the
+ * thread comes into view with a reply the user hasn't seen, and gone with
  * the next prompt or the next visit.
  */
 export function useNewSince(id: string, turns: readonly TurnView[] | null): string | null {

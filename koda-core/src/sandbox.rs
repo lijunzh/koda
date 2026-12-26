@@ -127,7 +127,7 @@ pub(crate) fn is_fully_denied(path: &Path) -> bool {
 /// per-mode policies through this entry point.
 ///
 /// The `proxy_port` argument is the loopback port of the in-process HTTP
-/// CONNECT proxy spawned by [`crate::session::KodaSession`] (Phase 3b of
+/// CONNECT proxy spawned by [`crate::thread::KodaThread`] (Phase 3b of
 /// #934). When `Some`, the canonical env-var bouquet
 /// (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, lowercase variants) is
 /// attached to the Command so well-behaved HTTP clients (curl, gh, npm,
@@ -233,9 +233,9 @@ pub fn build_with_loopback(
     }
 
     // 3d.2: append the SOCKS5 bouquet (ALL_PROXY + lowercase) when the
-    // session has a SOCKS5 proxy spawned. Independent of `proxy_port` —
-    // a session can have either, both, or neither, though in practice
-    // [`crate::session::KodaSession`] spawns them as a pair.
+    // thread has a SOCKS5 proxy spawned. Independent of `proxy_port` —
+    // a thread can have either, both, or neither, though in practice
+    // [`crate::thread::KodaThread`] spawns them as a pair.
     if let Some(port) = socks5_port {
         for (k, v) in koda_sandbox::socks5_env_vars(port) {
             cmd.env(k, v);
@@ -382,7 +382,7 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
 }
 
 /// What a command in `root` mustn't write in `.koda`: the agent definitions
-/// and skills, which decide what the next session runs.
+/// and skills, which decide what the next thread runs.
 ///
 /// Both backends write-protect them already, but before the policy's own
 /// rules, so the `allow_write` on the project above reopens them, as it
@@ -420,7 +420,7 @@ fn koda_folder_denies(root: &Path) -> Vec<std::path::PathBuf> {
 }
 
 /// `policy` with the user's notes vault writable, its `.git` aside: an Auto
-/// command's sandbox once the person allowed the vault for the session
+/// command's sandbox once the person allowed the vault for the thread
 /// ([`crate::trust::notes_vault_key`]), as Codex adds a granted root to the
 /// sandbox's writable roots. The vault is resolved through symlinks, as the
 /// project root is, and its `.git` stays read-only as the project's does.
@@ -551,7 +551,7 @@ pub fn compose_child_policy(
     project_root: &Path,
 ) -> SandboxPolicy {
     let mut child = policy_for_agent(sub_trust, project_root);
-    // Local ports are the session's setting, not the agent's: a sub-agent
+    // Local ports are the thread's setting, not the agent's: a sub-agent
     // has its parent's, as it has the parent's config.
     child.net.allow_local_binding = parent.net.allow_local_binding;
     // `compose` keeps what the parent may write. In Plan that is read-only
@@ -607,7 +607,7 @@ mod tests {
         )
     }
 
-    // ── The notes vault after a session grant ─────────────────────────────
+    // ── The notes vault after a thread grant ─────────────────────────────
 
     /// The grant adds the vault, resolved through links, to what commands
     /// may write and keeps its `.git` read-only, after what the policy
@@ -1764,7 +1764,7 @@ print(\"connected\")'";
         assert!(dir.path().join("safe.txt").exists());
     }
 
-    /// In a session on the folder that holds repositories, a command works in
+    /// In a thread on the folder that holds repositories, a command works in
     /// them but plants nothing that git runs outside the sandbox: no hook and
     /// no setting that names a program, not by moving things about either.
     /// Only the project's own `.git` was closed.
@@ -2416,14 +2416,14 @@ print(\"connected\")'"
         }
     }
 
-    /// In a real session's sandbox, not just `strict_default`'s, a command
+    /// In a real thread's sandbox, not just `strict_default`'s, a command
     /// can't add or change agent definitions or skills: the policy's own
     /// `allow_write` on the project would otherwise reopen the profile's
     /// earlier deny, as it once reopened `.git/config` (SEC-001). The rest of
     /// `.koda` and the project stay writable.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_session_command_cannot_write_agents_or_skills() {
+    async fn a_thread_command_cannot_write_agents_or_skills() {
         if !is_available() {
             koda_sandbox::skip_test(format_args!("no sandbox backend"));
             return;
@@ -2461,7 +2461,7 @@ print(\"connected\")'"
     /// `.koda/skills` before each command instead.
     #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_session_command_cannot_make_a_missing_koda_folder() {
+    async fn a_thread_command_cannot_make_a_missing_koda_folder() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("real/agents")).unwrap();
@@ -2733,11 +2733,11 @@ print(\"connected\")'"
         );
     }
 
-    /// Local ports are the session's setting: a sub-agent keeps its
-    /// parent's, which no other session can change. It used to read a
-    /// process-wide value the last session opened had set.
+    /// Local ports are the thread's setting: a sub-agent keeps its
+    /// parent's, which no other thread can change. It used to read a
+    /// process-wide value the last thread opened had set.
     #[test]
-    fn a_sub_agent_keeps_its_sessions_local_binding() {
+    fn a_sub_agent_keeps_its_threads_local_binding() {
         let dir = tempfile::tempdir().unwrap();
         for allow in [true, false] {
             let mut parent = policy_for_agent(crate::trust::TrustMode::Auto, dir.path());

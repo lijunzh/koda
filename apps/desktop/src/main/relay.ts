@@ -1,5 +1,5 @@
 // What the page may ask Koda's server for. The server treats every client as
-// the user (as Codex's does): `session/start` can name an MCP server's
+// the user (as Codex's does): `thread/start` can name an MCP server's
 // command, `baseUrl` sends the stored key to that address, and the answer to
 // an approval runs a command. So the main process checks each request from
 // the page rather than passing it on, and anything not listed is refused.
@@ -10,27 +10,27 @@
 /** Methods the page may call with any parameters. */
 const PAGE_METHODS: ReadonlySet<string> = new Set([
   'state/read',
-  'session/list',
-  'session/read',
-  'session/turns/list',
-  'session/name/set',
+  'thread/list',
+  'thread/read',
+  'thread/turns/list',
+  'thread/name/set',
   // Archiving is undone with unarchive, so the page may ask for both
   // (archiving below, without discarding a worktree's changes); a delete,
   // which isn't, is the main process's to confirm.
-  'session/unarchive',
-  'session/goal/get',
-  'session/goal/set',
-  'session/goal/clear',
-  'session/compact/start',
-  'session/revert',
+  'thread/unarchive',
+  'thread/goal/get',
+  'thread/goal/set',
+  'thread/goal/clear',
+  'thread/compact/start',
+  'thread/revert',
   // Allows one command, once, that the server offered: as an approval's yes.
-  'session/heldBack/answer',
-  'session/unsubscribe',
-  'session/backgroundTerminals/list',
-  'session/backgroundTerminals/read',
-  'session/backgroundTerminals/clean',
-  'session/backgroundTerminals/terminate',
-  'session/context/read',
+  'thread/heldBack/answer',
+  'thread/unsubscribe',
+  'thread/backgroundTerminals/list',
+  'thread/backgroundTerminals/read',
+  'thread/backgroundTerminals/clean',
+  'thread/backgroundTerminals/terminate',
+  'thread/context/read',
   'turn/interrupt',
   'modelProvider/list',
   // Whether WebSearch has a key: a yes or no, never the key. Setting and
@@ -48,25 +48,25 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
 /** Methods the page may call when its parameters pass a check. */
 const CHECKED: Record<string, (params: Record<string, unknown>) => string | null> = {
   // Discarding a worktree's uncommitted changes can't be undone: the main
-  // process asks first (`archiveSession` in `main/sessions.ts`).
-  'session/archive': (params) =>
+  // process asks first (`archiveThread` in `main/threads.ts`).
+  'thread/archive': (params) =>
     params.discardWorktreeChanges === undefined ? null : "discarding a worktree's changes is the main process's to confirm",
   // `baseUrl` would send the provider's stored key to that address.
   'model/list': (params) => (params.baseUrl === undefined ? null : 'model/list takes no baseUrl from the page'),
-  // Opening a session by its id alone: the server opens it in the folder it
+  // Opening a thread by its id alone: the server opens it in the folder it
   // was started in. A `cwd` would move where its commands may write, and
   // `config`, `baseUrl` or `approvalPolicy` would change what it runs with.
-  'session/resume': (params) => {
-    const extra = Object.keys(params).filter((key) => key !== 'sessionId');
-    if (extra.length) return `session/resume takes only sessionId from the page, not ${extra.join(', ')}`;
-    return typeof params.sessionId === 'string' ? null : 'session/resume needs a sessionId';
+  'thread/resume': (params) => {
+    const extra = Object.keys(params).filter((key) => key !== 'threadId');
+    if (extra.length) return `thread/resume takes only threadId from the page, not ${extra.join(', ')}`;
+    return typeof params.threadId === 'string' ? null : 'thread/resume needs a threadId';
   },
 };
 
 /**
  * Why a prompt from the page can't go: only typed text for now. Images,
  * mentioned files and skills come with checks of their own (a mentioned
- * file must be in the session's folder).
+ * file must be in the thread's folder).
  */
 /** The paths the main process handed the page to attach (`attachments.ts`). */
 interface Attachable {
@@ -89,7 +89,7 @@ function promptRefusal(
 ): string | null {
   const extra = Object.keys(params).filter((key) => !keys.includes(key));
   if (extra.length) return `${method} takes ${keys.join(', ')} from the page, not ${extra.join(', ')}`;
-  if (typeof params.sessionId !== 'string') return `${method} needs a sessionId`;
+  if (typeof params.threadId !== 'string') return `${method} needs a threadId`;
   const input = params.input;
   if (!Array.isArray(input) || input.length === 0) return `${method} needs input`;
   for (const part of input) {
@@ -117,14 +117,14 @@ function promptRefusal(
   return null;
 }
 
-// A session's model and effort may change from the page, and its mode may
+// A thread's model and effort may change from the page, and its mode may
 // go down to Plan; raising it to Auto lets Koda edit and run commands
 // without asking, so that goes through the main process, which asks first
-// (`setMode` in sessions.ts).
-CHECKED['session/settings/update'] = (params) => {
-  const extra = Object.keys(params).filter((key) => !['sessionId', 'model', 'effort', 'mode'].includes(key));
-  if (extra.length) return `session/settings/update takes sessionId, model, effort and mode, not ${extra.join(', ')}`;
-  if (typeof params.sessionId !== 'string') return 'session/settings/update needs a sessionId';
+// (`setMode` in threads.ts).
+CHECKED['thread/settings/update'] = (params) => {
+  const extra = Object.keys(params).filter((key) => !['threadId', 'model', 'effort', 'mode'].includes(key));
+  if (extra.length) return `thread/settings/update takes threadId, model, effort and mode, not ${extra.join(', ')}`;
+  if (typeof params.threadId !== 'string') return 'thread/settings/update needs a threadId';
   if (params.mode !== undefined && params.mode !== null && params.mode !== 'plan') {
     return 'the page may only change the mode to plan; Auto is confirmed by the app';
   }
@@ -132,32 +132,32 @@ CHECKED['session/settings/update'] = (params) => {
 };
 
 // A fork is a copy in the same folder with the same settings: the page names
-// the session, and nothing else.
-CHECKED['session/fork'] = (params) => {
-  const extra = Object.keys(params).filter((key) => key !== 'sessionId');
-  if (extra.length) return `session/fork takes only sessionId from the page, not ${extra.join(', ')}`;
-  return typeof params.sessionId === 'string' ? null : 'session/fork needs a sessionId';
+// the thread, and nothing else.
+CHECKED['thread/fork'] = (params) => {
+  const extra = Object.keys(params).filter((key) => key !== 'threadId');
+  if (extra.length) return `thread/fork takes only threadId from the page, not ${extra.join(', ')}`;
+  return typeof params.threadId === 'string' ? null : 'thread/fork needs a threadId';
 };
 
-// Searching what was said in the stored sessions: the page sends the text,
+// Searching what was said in the stored threads: the page sends the text,
 // whether to look in the archive instead, and how many to return, in which
-// order. It reads no more than `session/read` gives the page already; a
+// order. It reads no more than `thread/read` gives the page already; a
 // search of tool output, or one narrowed some other way, isn't the page's
 // to ask for until it has a use for it.
-CHECKED['session/search'] = (params) => {
+CHECKED['thread/search'] = (params) => {
   const keys = ['searchTerm', 'archived', 'limit', 'sortKey'];
   const extra = Object.keys(params).filter((key) => !keys.includes(key));
-  if (extra.length) return `session/search takes ${keys.join(', ')} from the page, not ${extra.join(', ')}`;
-  return typeof params.searchTerm === 'string' ? null : 'session/search needs a searchTerm';
+  if (extra.length) return `thread/search takes ${keys.join(', ')} from the page, not ${extra.join(', ')}`;
+  return typeof params.searchTerm === 'string' ? null : 'thread/search needs a searchTerm';
 };
 
 /** The prompt checks, which need what the page may attach. */
 const PROMPTS: Record<string, (params: Record<string, unknown>, attachable: Attachable) => string | null> = {
   // No `mode`: a turn can't raise its own trust; nor an `outputSchema`.
   'turn/start': (params, attachable) =>
-    promptRefusal('turn/start', params, ['sessionId', 'input', 'clientUserMessageId'], attachable),
+    promptRefusal('turn/start', params, ['threadId', 'input', 'clientUserMessageId'], attachable),
   'turn/steer': (params, attachable) =>
-    promptRefusal('turn/steer', params, ['sessionId', 'expectedTurnId', 'input', 'clientUserMessageId'], attachable),
+    promptRefusal('turn/steer', params, ['threadId', 'expectedTurnId', 'input', 'clientUserMessageId'], attachable),
 };
 
 /** Every method the relay knows: for the test that each still exists in the protocol. */

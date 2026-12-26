@@ -45,13 +45,13 @@ describe('Connection', () => {
     conn.close();
   });
 
-  it('keeps what the server says right after initialize, and what belongs to no session', async () => {
+  it('keeps what the server says right after initialize, and what belongs to no thread', async () => {
     // As Koda's server does: the config warning follows the answer at once.
     const server = await scripted((m, write) => {
       if (m.method !== 'initialize') return;
       write({ jsonrpc: '2.0', id: m.id, result: { serverInfo: { name: 'koda', version: VERSION } } });
       write({ jsonrpc: '2.0', method: 'configWarning', params: { summary: 'Unknown key `modle`' } });
-      write({ jsonrpc: '2.0', method: 'warning', params: { sessionId: 's1', message: "a session's own" } });
+      write({ jsonrpc: '2.0', method: 'warning', params: { threadId: 's1', message: "a thread's own" } });
     });
     const { conn } = connection([{ status: 'started', socketPath: server.socket }]);
     const heard: string[] = [];
@@ -151,7 +151,7 @@ describe('Connection', () => {
   it('refuses requests while not connected', async () => {
     const { conn } = connection([{ status: 'failed', message: 'x' }]);
     await conn.open();
-    await expect(conn.request('session/list', {})).rejects.toThrow(/not connected/);
+    await expect(conn.request('thread/list', {})).rejects.toThrow(/not connected/);
     expect(conn.openRequest(1)).toBeUndefined();
   });
 });

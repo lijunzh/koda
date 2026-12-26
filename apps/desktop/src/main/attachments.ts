@@ -8,7 +8,7 @@
 // process handed it here: picked in the system's dialog, dropped on the
 // window (the preload reads a dropped file's path, which the page can't make
 // up), pasted and saved by the main process, or found by a search of the
-// session's folder, or sent in a transcript (`vouchImagesIn`). `relay.ts`
+// thread's folder, or sent in a transcript (`vouchImagesIn`). `relay.ts`
 // refuses a prompt that names any other.
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -25,7 +25,7 @@ export interface Attachment {
 
 /** A file the search found, ready to attach. */
 export interface FoundFile extends Attachment {
-  /** Its path below the session's folder, what `@` puts in the text. */
+  /** Its path below the thread's folder, what `@` puts in the text. */
   relative: string;
   /** The positions in `relative` that match the query, for highlighting. */
   indices: number[];
@@ -126,7 +126,7 @@ export async function pastedImage(deps: AttachmentDeps, vouched: Vouched, sent: 
 
 /**
  * Vouches the images a user message in a server answer or notification
- * carries, so a session restored after a restart can show their thumbnails.
+ * carries, so a thread restored after a restart can show their thumbnails.
  * The server read them from the transcript; the page never names them.
  */
 export function vouchImagesIn(vouched: Vouched, value: unknown): void {
@@ -157,23 +157,23 @@ export async function thumbnail(deps: AttachmentDeps, vouched: Vouched, sent: un
   return deps.thumbnail(sent);
 }
 
-/** The folder a search for `@` looks in: an open session's, or a new one's. */
+/** The folder a search for `@` looks in: an open thread's, or a new one's. */
 async function searchRoot(deps: AttachmentDeps, sent: Record<string, unknown>, known: ReadonlySet<string>): Promise<string> {
-  const { sessionId, folder } = sent;
-  if (typeof sessionId === 'string' && sessionId) {
-    const answer = (await deps.request('session/read', { sessionId })) as { session?: { cwd?: unknown } } | null;
-    const cwd = answer?.session?.cwd;
+  const { threadId, folder } = sent;
+  if (typeof threadId === 'string' && threadId) {
+    const answer = (await deps.request('thread/read', { threadId })) as { thread?: { cwd?: unknown } } | null;
+    const cwd = answer?.thread?.cwd;
     if (typeof cwd === 'string' && path.isAbsolute(cwd)) return cwd;
-    throw new Error('refused: the session has no folder');
+    throw new Error('refused: the thread has no folder');
   }
-  // A new session's folder: one the user picked, or one that has a session,
-  // as `startSession` takes.
+  // A new thread's folder: one the user picked, or one that has a thread,
+  // as `startThread` takes.
   if (typeof folder === 'string' && path.isAbsolute(folder)) {
     if (known.has(folder)) return folder;
-    const listed = (await deps.request('session/list', { cwd: folder, limit: 1 })) as { data?: unknown[] };
+    const listed = (await deps.request('thread/list', { cwd: folder, limit: 1 })) as { data?: unknown[] };
     if (listed.data?.length) return folder;
   }
-  throw new Error('refused: a session, or a folder the user picked');
+  throw new Error('refused: a thread, or a folder the user picked');
 }
 
 interface SearchAnswer {
@@ -181,7 +181,7 @@ interface SearchAnswer {
 }
 
 /**
- * Files and folders below the session's folder whose paths match `query`,
+ * Files and folders below the thread's folder whose paths match `query`,
  * best first, as `@` lists them. The server's `fuzzyFileSearch`, which
  * Codex's `@` uses; one search per prompt box, so a newer one cancels the last.
  */

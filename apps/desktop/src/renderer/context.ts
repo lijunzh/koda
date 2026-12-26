@@ -1,5 +1,5 @@
-// The Context card's rows: what fills the session's context window, by
-// category, from `session/context/read`, laid out as Claude Code's desktop
+// The Context card's rows: what fills the thread's context window, by
+// category, from `thread/context/read`, laid out as Claude Code's desktop
 // app lays out its Context card.
 import type { ContextBreakdown, ContextCategories } from '../protocol/types.gen';
 
@@ -82,7 +82,7 @@ export function contextRows(context: ContextBreakdown): ContextRow[] {
   return rows;
 }
 
-/** A memory file's path as its row shows it: within the session's folder, from there; else its folder and name. */
+/** A memory file's path as its row shows it: within the thread's folder, from there; else its folder and name. */
 export function shownPath(path: string, folder: string | null): string {
   if (folder && path.startsWith(`${folder}/`)) return path.slice(folder.length + 1);
   const parts = path.split('/').filter(Boolean);
@@ -123,7 +123,7 @@ export function untilAutoCompact(
 }
 
 /**
- * When the session last compacted, in milliseconds, as Claude Code's
+ * When the thread last compacted, in milliseconds, as Claude Code's
  * "Compacted 4 hours ago": the last compaction item's end, else its start,
  * else its turn's start; null when it never has. One that failed or was
  * skipped changed nothing, and one still running hasn't yet, so neither

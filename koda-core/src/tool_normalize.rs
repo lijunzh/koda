@@ -39,9 +39,9 @@ const CANONICAL: &[&str] = &[
     "ListSkills",
     "Read",
     "ReadMcpResource",
-    "ReadSession",
+    "ReadThread",
     "RecallContext",
-    "SearchSessions",
+    "SearchThreads",
     "SpawnAgent",
     "TodoWrite",
     "UpdateGoal",
@@ -144,9 +144,9 @@ static ALIASES: LazyLock<HashMap<String, &'static str>> = LazyLock::new(|| {
     m.insert("recall_context".into(), "RecallContext");
     m.insert("recall".into(), "RecallContext");
 
-    // Other sessions
-    m.insert("search_sessions".into(), "SearchSessions");
-    m.insert("read_session".into(), "ReadSession");
+    // Other threads
+    m.insert("search_threads".into(), "SearchThreads");
+    m.insert("read_thread".into(), "ReadThread");
 
     // Pre-#1325 Phase 5b also mapped `list_background_tasks` /
     // `list_bg_tasks` / `cancel_task` / `wait_task` / `wait_for_task`

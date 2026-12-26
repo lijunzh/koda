@@ -38,7 +38,7 @@ compiler. No test needs an API key or a model: they script a mock provider or a
 stub server (`koda-test-utils`).
 
 - **One test file:** `cargo nextest run -p koda-core -E
-  'test(/^suite::session_test::/)'`. The integration tests of `koda-core` and
+  'test(/^suite::thread_test::/)'`. The integration tests of `koda-core` and
   of `koda-cli` are one binary each, with a module per file in `tests/suite/`.
 - **`koda-core` or `koda-server` alone:** run `cargo build -p koda-sandbox
   --bins` first. `Write` and `Edit` go through a helper program it builds.

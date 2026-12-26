@@ -1,4 +1,4 @@
-//! A sub-agent has the session's MCP servers, as Codex's and Claude Code's
+//! A sub-agent has the thread's MCP servers, as Codex's and Claude Code's
 //! sub-agents do: their tools are offered to it, with the servers'
 //! instructions in its system prompt, as a turn's are.
 
@@ -57,14 +57,14 @@ fn server_without_tools() -> McpServerConfig {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sub_agent_is_offered_the_sessions_mcp_tools() {
+async fn a_sub_agent_is_offered_the_threads_mcp_tools() {
     let _lock = ENV_MUTEX.lock().await;
     let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
     server
         .mount_script_json(&serde_json::json!([{ "text": "Nothing to look up." }]).to_string())
         .await;
-    // The sub-agent takes the session's provider; a project agent file
+    // The sub-agent takes the thread's provider; a project agent file
     // can't name its own.
     env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
@@ -110,7 +110,7 @@ async fn a_sub_agent_is_offered_the_sessions_mcp_tools() {
         .await
         .iter()
         // Its model calls: an agent on its own model first asks the
-        // provider about it, as the main session does.
+        // provider about it, as the main thread does.
         .filter(|r| r.url.path().ends_with("/chat/completions"))
         .map(|r| serde_json::from_slice(&r.body).unwrap())
         .collect();

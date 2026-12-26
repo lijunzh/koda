@@ -2,7 +2,7 @@
 //!
 //! `McpManager` is the single entry point for the rest of koda-core.
 //! It starts servers in the background, discovers tools, and routes tool
-//! calls to the right server. Each session has its own.
+//! calls to the right server. Each thread has its own.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use super::tool_bridge::{McpToolAnnotations, parse_mcp_tool_name};
 use koda_command::ToolEffect;
 use koda_providers::ToolDefinition;
 
-/// A session's MCP manager, shared by its turns and the host that reports on
+/// A thread's MCP manager, shared by its turns and the host that reports on
 /// it.
 pub type SharedMcpManager = Arc<tokio::sync::RwLock<McpManager>>;
 
@@ -52,7 +52,7 @@ pub enum McpStartupStatus {
 /// Owns the set of `McpClient` instances and provides a unified interface
 /// for tool discovery and execution. Servers start in the background, as
 /// Codex's do ([`Self::start_server`]): a turn waits for those still
-/// starting ([`Self::wait_for_startup`]), and opening a session waits only
+/// starting ([`Self::wait_for_startup`]), and opening a thread waits only
 /// for the required ones.
 pub struct McpManager {
     /// Connected (or attempted) clients, keyed by server name. A server
@@ -274,7 +274,7 @@ impl McpManager {
     }
 
     /// Wait for the required servers, then say which failed: `name: why`
-    /// for each. Codex's session start waits for these the same way.
+    /// for each. Codex's thread start waits for these the same way.
     pub async fn required_failures(this: &SharedMcpManager) -> Vec<String> {
         let required: Vec<String> = {
             let manager = this.read().await;
@@ -448,7 +448,7 @@ impl McpManager {
         client.read_resource(uri).await
     }
 
-    /// Whether the session has any MCP server, started or not.
+    /// Whether the thread has any MCP server, started or not.
     pub fn has_servers(&self) -> bool {
         !self.clients.is_empty()
     }
@@ -485,7 +485,7 @@ impl McpManager {
         client.list_resource_templates().await
     }
 
-    /// Whether `name` is one of the session's servers, connected.
+    /// Whether `name` is one of the thread's servers, connected.
     pub fn is_connected(&self, name: &str) -> bool {
         self.clients
             .get(name)
@@ -493,7 +493,7 @@ impl McpManager {
     }
 
     /// Why `name` can't be used, for the model: what is wrong with a server
-    /// the session has, or that it has none of that name.
+    /// the thread has, or that it has none of that name.
     pub fn why_not_connected(&self, name: &str) -> String {
         let Some(client) = self.clients.get(name) else {
             let connected = self.connected_servers();

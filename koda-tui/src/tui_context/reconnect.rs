@@ -1,7 +1,7 @@
 //! Getting back to the shared server after the connection to it is lost,
 //! as Codex's TUI does: try on its schedule for two minutes (see
 //! [`koda_client::reconnect`]), each try a fresh connection, `initialize`
-//! and the session opened again, so the server resends the approvals it is
+//! and the thread opened again, so the server resends the approvals it is
 //! waiting on. Koda's own server is started again when nothing answers, as
 //! at start-up. If the server kept running, a turn still running there is
 //! followed again; if it restarted, that turn ended with it.
@@ -10,19 +10,19 @@ use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt;
 use koda_client::InProcessClient;
 use koda_client::protocol::methods;
-use koda_client::protocol::session::{SessionResumeParams, SessionResumeResponse};
+use koda_client::protocol::thread::{ThreadResumeParams, ThreadResumeResponse};
 use koda_client::protocol::turn::TurnStatus;
 use koda_client::reconnect::{BUDGET, Failure, GaveUp, reconnect, worth_retrying};
 
 use super::TuiContext;
 use crate::tui_output::{dim_msg, err_msg, warn_msg};
 
-/// A try that reached the server and opened the session again.
-type Reconnected = (InProcessClient, Option<String>, SessionResumeResponse);
+/// A try that reached the server and opened the thread again.
+type Reconnected = (InProcessClient, Option<String>, ThreadResumeResponse);
 
 impl TuiContext {
     /// Reconnect to the shared server, saying so; Ctrl+C or Ctrl+D while it
-    /// tries quits. Returns the session's turn still running on the server,
+    /// tries quits. Returns the thread's turn still running on the server,
     /// for the caller to follow.
     pub(crate) async fn reconnect(&mut self) -> Option<String> {
         self.mode_dropped = false;
@@ -31,7 +31,7 @@ impl TuiContext {
             self.offline = true;
             err_msg(
                 &mut self.scroll_buffer,
-                updated_away(&version, &self.session.id),
+                updated_away(&version, &self.thread.id),
             );
             return None;
         }
@@ -42,8 +42,8 @@ impl TuiContext {
                 &mut self.scroll_buffer,
                 format!(
                     "Koda's host stopped. /quit leaves, and `koda --resume {}` picks this \
-                     session up later.",
-                    self.session.id
+                     thread up later.",
+                    self.thread.id
                 ),
             );
             return None;
@@ -63,16 +63,16 @@ impl TuiContext {
 
         let backend = self.backend.clone();
         let root = self.project_root.clone();
-        let session_id = self.session.id.clone();
+        let thread_id = self.thread.id.clone();
         let attempt = || {
             let backend = backend.clone();
             let root = root.clone();
-            let session_id = session_id.clone();
+            let thread_id = thread_id.clone();
             async move {
                 let (client, note) = crate::backend::reconnect_once(&backend, &root).await?;
                 let started = client
-                    .request::<methods::SessionResume>(SessionResumeParams {
-                        session_id,
+                    .request::<methods::ThreadResume>(ThreadResumeParams {
+                        thread_id,
                         cwd: Some(root.display().to_string()),
                         ..Default::default()
                     })
@@ -109,8 +109,7 @@ impl TuiContext {
                 self.client = client;
                 self.offline = false;
                 self.file_search.reconnected(self.client.request_handle());
-                self.session_search
-                    .reconnected(self.client.request_handle());
+                self.thread_search.reconnected(self.client.request_handle());
                 self.mcp_stale = true;
                 // What runs in the background may have changed unheard
                 // (a new server has its own): listed again once.
@@ -119,7 +118,7 @@ impl TuiContext {
                     self.back_in_main_after_reconnect(left).await;
                 }
                 // The input box starts as the config says, as Codex builds
-                // the session's composer anew on a reconnect, and drops the
+                // the thread's composer anew on a reconnect, and drops the
                 // agents' views it kept.
                 super::start_vim_mode(&mut self.textarea);
                 self.agent_vim.clear();
@@ -142,8 +141,8 @@ impl TuiContext {
                     &mut self.scroll_buffer,
                     format!(
                         "Couldn't reconnect to Koda's server: {why}. Your next prompt tries \
-                         again; /quit leaves, and `koda --resume {}` picks this session up later.",
-                        self.session.id
+                         again; /quit leaves, and `koda --resume {}` picks this thread up later.",
+                        self.thread.id
                     ),
                 );
                 None
@@ -152,7 +151,7 @@ impl TuiContext {
     }
 }
 
-/// What the TUI left as the connection went: the sub-agent whose session it
+/// What the TUI left as the connection went: the sub-agent whose thread it
 /// showed, or the side conversation's fork to delete once reconnected.
 pub(crate) struct LeftSide {
     agent: Option<String>,
@@ -160,24 +159,24 @@ pub(crate) struct LeftSide {
 }
 
 impl TuiContext {
-    /// Out of a side conversation or a sub-agent's session as the connection
-    /// goes, as leaving it does ([`Self::step_out_of_side`]): the session to
+    /// Out of a side conversation or a sub-agent's thread as the connection
+    /// goes, as leaving it does ([`Self::step_out_of_side`]): the thread to
     /// get back is the main one, where its turn and its approvals are. What
     /// was on its way there or back went with the connection too.
     pub(crate) fn leave_side_for_reconnect(&mut self) -> Option<LeftSide> {
         let (side, fork) = self.step_out_of_side()?;
-        // The main session's settings and mode as the TUI left them, while
+        // The main thread's settings and mode as the TUI left them, while
         // the reconnect is tried and if it fails; a reconnect takes the
         // server's.
         self.adopt(side.main_settings.clone());
         self.mode = side.main_mode;
-        // An archived main session stays closed, as leaving the side
+        // An archived main thread stays closed, as leaving the side
         // conversation leaves it.
-        self.host_session = if side.main_archived {
-            self.archived_in = self.session.id.clone();
+        self.host_thread = if side.main_archived {
+            self.archived_in = self.thread.id.clone();
             String::new()
         } else {
-            self.session.id.clone()
+            self.thread.id.clone()
         };
         self.leave_side_requested = false;
         self.side_from_turn = None;
@@ -190,9 +189,9 @@ impl TuiContext {
 
     /// Reconnected after [`Self::leave_side_for_reconnect`]: the side
     /// conversation's fork is deleted, as leaving it deletes it, and the
-    /// main session is drawn again. A sub-agent's session stays, as leaving
-    /// it keeps it: the server deletes any session it is told to, and the
-    /// main session's records point at the agent's.
+    /// main thread is drawn again. A sub-agent's thread stays, as leaving
+    /// it keeps it: the server deletes any thread it is told to, and the
+    /// main thread's records point at the agent's.
     pub(crate) async fn back_in_main_after_reconnect(&mut self, left: LeftSide) {
         if let Some(fork) = left.fork {
             self.delete_fork(fork).await;
@@ -200,25 +199,25 @@ impl TuiContext {
         self.redraw_main().await;
         let said = match left.agent {
             Some(name) => format!(
-                "The connection dropped while {name}'s session was open. Back in the main \
-                 session; {name}'s session is still there."
+                "The connection dropped while {name}'s thread was open. Back in the main \
+                 thread; {name}'s thread is still there."
             ),
-            None => "The side conversation ended with the connection. Back in the main session."
+            None => "The side conversation ended with the connection. Back in the main thread."
                 .to_string(),
         };
         dim_msg(&mut self.scroll_buffer, said);
     }
 
-    /// The session as the server reopened it after a reconnect: what it
+    /// The thread as the server reopened it after a reconnect: what it
     /// runs with, as Codex's TUI takes it on reconnecting, so a mode switched
     /// here while the connection was down, which never reached the server,
     /// gives way to the one it runs in. Returns its turn still running, for
     /// the caller to follow.
     pub(crate) fn resumed_after_reconnect(
         &mut self,
-        started: &SessionResumeResponse,
+        started: &ThreadResumeResponse,
     ) -> Option<String> {
-        if let Some(settings) = started.session.settings.clone() {
+        if let Some(settings) = started.thread.settings.clone() {
             // A switch made here that the server never applied and doesn't
             // have: said in Codex's words for an unconfirmed permission
             // change, and the prompt waits. Another window's switch is taken
@@ -228,7 +227,7 @@ impl TuiContext {
                 warn_msg(
                     &mut self.scroll_buffer,
                     format!(
-                        "Koda's server didn't confirm the mode you switched to; it runs this session \
+                        "Koda's server didn't confirm the mode you switched to; it runs this thread \
                          in {}. Check the mode before sending.",
                         crate::mode::label(settings.mode).to_uppercase()
                     ),
@@ -237,7 +236,7 @@ impl TuiContext {
             self.adopt(*settings);
         }
         let running = started
-            .session
+            .thread
             .turns
             .last()
             .filter(|turn| turn.status == TurnStatus::InProgress)
@@ -266,7 +265,7 @@ impl TuiContext {
             "now".to_string()
         } else {
             format!(
-                "once {} working session(s) finish (a turn, or background agents or commands, \
+                "once {} working thread(s) finish (a turn, or background agents or commands, \
                  which get a minute); new turns are refused until then",
                 update.working
             )
@@ -278,7 +277,7 @@ impl TuiContext {
                  runs {} and can't go on after that: /quit, then `koda --resume {}`.",
                 update.version,
                 env!("CARGO_PKG_VERSION"),
-                self.session.id
+                self.thread.id
             ),
         );
         self.updated_to = Some(update.version.clone());
@@ -287,10 +286,10 @@ impl TuiContext {
 }
 
 /// What a window says once its server has stopped for `version`.
-fn updated_away(version: &str, session: &str) -> String {
+fn updated_away(version: &str, thread: &str) -> String {
     format!(
         "Koda's server stopped for the update to {version}, which this window ({}) can't \
-         use. /quit, then `koda --resume {session}` goes on with this session.",
+         use. /quit, then `koda --resume {thread}` goes on with this thread.",
         env!("CARGO_PKG_VERSION")
     )
 }

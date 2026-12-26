@@ -1,13 +1,13 @@
 //! Where Koda's `tracing` output goes, as Codex's TUI sets it up:
 //!
 //! - **The log database** (`<config>/db/logs_1.db`), always: every line,
-//!   filed under the session it was logged in, kept within Codex's limits.
+//!   filed under the thread it was logged in, kept within Codex's limits.
 //!   `koda-logs` reads it.
 //! - **A log file**, only when `log_dir` is set in `config.toml`, as Codex
 //!   writes `codex-tui.log` only then: `<log_dir>/koda.log`, appended to,
 //!   owner-only, filtered by `RUST_LOG` (every Koda crate at `info` without
 //!   it). It is the complete record of a long run, which the database's
-//!   per-session limits aren't.
+//!   per-thread limits aren't.
 
 use koda_state::log_db::{LogStore, default_filter};
 use std::path::{Path, PathBuf};

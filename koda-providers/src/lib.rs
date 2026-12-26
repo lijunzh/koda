@@ -471,7 +471,7 @@ pub enum StreamChunk {
     ///
     /// Distinct from `Done` (clean finish) and user-initiated cancellation
     /// (Ctrl+C). The partial response MUST be discarded — it is incomplete
-    /// and storing it would corrupt the session history on resume.
+    /// and storing it would corrupt the thread history on resume.
     NetworkError(String),
 }
 
@@ -814,10 +814,10 @@ mod tests {
     // ── create_provider routing (#1264 P9) ───────────────────────
     //
     // `create_provider` is the central provider-construction switchboard:
-    // it's called from at least 8 sites (`session::update_provider`,
+    // it's called from at least 8 sites (`thread::update_provider`,
     // `tui_commands` for `/model`, `tui_context::menus` for the provider
     // picker, `headless`, `server`, `sub_agent_dispatch`, `tui_context`
-    // session bootstrap). A `match` arm regression here silently
+    // thread bootstrap). A `match` arm regression here silently
     // misroutes a whole provider family at runtime, surfacing as
     // "my Anthropic key doesn't work" reports that are actually
     // "the request went to OpenAI-compat with the wrong base URL."

@@ -17,7 +17,7 @@ describe('the model menu\'s models', () => {
     expect(menuModels([opus], 'claude-opus').current).toBe(opus);
   });
 
-  it('keeps a session on the model it runs once its alias names a newer one, which can be picked', () => {
+  it('keeps a thread on the model it runs once its alias names a newer one, which can be picked', () => {
     const { choices, current } = menuModels([newer], 'claude-opus-5-6', 'claude-opus');
     expect(current).toEqual({ id: 'claude-opus-5-6', supportedReasoningEfforts: ['low', 'high'] });
     // Last, so the others keep their number keys.
@@ -67,7 +67,7 @@ describe('the models under "More models"', () => {
     expect(labels([])).toEqual(HOW_TO);
   });
 
-  it('leaves that out once one runs, also when the session is on it', () => {
+  it('leaves that out once one runs, also when the thread is on it', () => {
     expect(labels([{ provider: provider('ollama', false), models: [{ id: 'qwen' }] }])).toEqual(['ollama', 'qwen']);
     expect(labels([], true)).toEqual([]);
   });

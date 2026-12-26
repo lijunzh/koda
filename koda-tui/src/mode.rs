@@ -1,4 +1,4 @@
-//! The session's mode as the TUI keeps it: the protocol's [`TrustMode`],
+//! The thread's mode as the TUI keeps it: the protocol's [`TrustMode`],
 //! as the host reports it, as Codex's TUI keeps its thread's policy as the
 //! server sent it.
 

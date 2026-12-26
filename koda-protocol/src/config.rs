@@ -2,8 +2,8 @@
 //! `config/batchWrite`, as Codex's TUI and app-server use them. The host
 //! keeps it in `~/.config/koda/config.toml`, which a person can read and
 //! edit too; writes keep their comments. It holds the model choice a new
-//! session starts with, each provider's endpoint, and the MCP servers
-//! sessions start ([`crate::mcp`]).
+//! thread starts with, each provider's endpoint, and the MCP servers
+//! threads start ([`crate::mcp`]).
 
 use std::collections::BTreeMap;
 
@@ -48,7 +48,7 @@ pub struct ConfigReadParams {
 }
 
 /// The answer to `config/read`: the settings, where each came from, and,
-/// when asked, the layers. A key nothing sets is absent, and a new session
+/// when asked, the layers. A key nothing sets is absent, and a new thread
 /// then uses the host's own.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +76,7 @@ pub enum ConfigLayerSource {
     },
     /// `-c key=value` on the command line that started the host, for this
     /// run only.
-    SessionFlags,
+    ThreadFlags,
 }
 
 /// A layer and its version.
@@ -105,18 +105,18 @@ pub struct ConfigLayer {
 /// Koda's settings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct KodaConfigValues {
-    /// The model a new session starts with: an alias such as `claude-opus`,
+    /// The model a new thread starts with: an alias such as `claude-opus`,
     /// which follows its line, or an id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The model `/review` runs on, as Codex's `review_model`; the
-    /// session's own when unset.
+    /// thread's own when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_model: Option<String>,
     /// The provider's id, such as `anthropic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
-    /// The reasoning effort a new session asks for.
+    /// The reasoning effort a new thread asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_reasoning_effort: Option<String>,
     /// The context window to assume, in tokens, for a server that doesn't
@@ -145,7 +145,7 @@ pub struct KodaConfigValues {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_mentions: Option<bool>,
     /// Whether a user's turn ends with a suggested next prompt
-    /// (`session/promptSuggestion`), as Claude Code's prompt suggestions;
+    /// (`thread/promptSuggestion`), as Claude Code's prompt suggestions;
     /// on when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions: Option<bool>,
@@ -161,18 +161,18 @@ pub struct KodaConfigValues {
     /// replacing Koda's table for it; unset for the table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_input_modalities: Option<Vec<String>>,
-    /// The mode a new session starts in.
+    /// The mode a new thread starts in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<crate::state::TrustMode>,
-    /// The agent new sessions run: a built-in, or one from an agent file.
+    /// The agent new threads run: a built-in, or one from an agent file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// The user's notes vault, as the file has it (`~/notes` or an
-    /// absolute path): sessions are told to search it, and writing there
-    /// asks first, with "this session" covering the whole vault.
+    /// absolute path): threads are told to search it, and writing there
+    /// asks first, with "this thread" covering the whole vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes_vault: Option<String>,
-    /// Instructions added to every session's system prompt, as Codex's
+    /// Instructions added to every thread's system prompt, as Codex's
     /// `developer_instructions`. A side conversation's client adds Codex's
     /// side instructions after these (`side::side_developer_instructions`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,7 +180,7 @@ pub struct KodaConfigValues {
     /// Settings per provider, by provider id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_providers: BTreeMap<String, ModelProviderConfigValue>,
-    /// The MCP servers every new session starts, by name.
+    /// The MCP servers every new thread starts, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp_servers: BTreeMap<String, crate::mcp::McpServerConfigValue>,
     /// The TUI's own settings.
@@ -247,7 +247,7 @@ impl SandboxConfigValue {
 /// One provider's settings: `[model_providers.<id>]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelProviderConfigValue {
-    /// The provider's endpoint, used whenever a session runs on it and
+    /// The provider's endpoint, used whenever a thread runs on it and
     /// names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,

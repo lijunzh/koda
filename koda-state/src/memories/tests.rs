@@ -1,6 +1,6 @@
 use super::*;
 use crate::db::Database;
-use crate::session_store::{Role, SessionOrigin, SessionStore as _, source};
+use crate::thread_store::{Role, ThreadOrigin, ThreadStore as _, source};
 use tempfile::TempDir;
 
 /// Codex's lease and retry delay, an hour each.
@@ -12,18 +12,18 @@ async fn setup() -> (Database, TempDir) {
     (db, tmp)
 }
 
-fn from(source: &str) -> SessionOrigin {
-    SessionOrigin {
+fn from(source: &str) -> ThreadOrigin {
+    ThreadOrigin {
         source: Some(source.to_string()),
         ..Default::default()
     }
 }
 
-/// A session from `origin` that someone spoke in, last updated `ago`
+/// A thread from `origin` that someone spoke in, last updated `ago`
 /// before now (SQLite's modifier, such as `-7 hours`).
-async fn session(db: &Database, tmp: &TempDir, origin: &SessionOrigin, ago: &str) -> String {
+async fn thread(db: &Database, tmp: &TempDir, origin: &ThreadOrigin, ago: &str) -> String {
     let id = db
-        .create_session_from("default", tmp.path(), origin)
+        .create_thread_from("default", tmp.path(), origin)
         .await
         .unwrap();
     db.insert_message(&id, &Role::User, Some("fix the test"), None, None, None)
@@ -33,7 +33,7 @@ async fn session(db: &Database, tmp: &TempDir, origin: &SessionOrigin, ago: &str
     id
 }
 
-/// Set session `id`'s updated time to `ago` before now.
+/// Set thread `id`'s updated time to `ago` before now.
 async fn touch(db: &Database, id: &str, ago: &str) {
     sqlx::query("UPDATE sessions SET last_accessed_at = datetime('now', ?) WHERE id = ?")
         .bind(ago)
@@ -44,7 +44,7 @@ async fn touch(db: &Database, id: &str, ago: &str) {
 }
 
 async fn updated(db: &Database, id: &str) -> i64 {
-    db.get_session(id).await.unwrap().unwrap().updated_unix
+    db.get_thread(id).await.unwrap().unwrap().updated_unix
 }
 
 /// Codex's defaults: two a pass, ten days back, six hours idle.
@@ -72,11 +72,11 @@ async fn claimed_ids(
     claims
         .unwrap()
         .into_iter()
-        .map(|claim| claim.session_id)
+        .map(|claim| claim.thread_id)
         .collect()
 }
 
-/// One column of session `id`'s job row, or `None` without a row.
+/// One column of thread `id`'s job row, or `None` without a row.
 async fn job<T>(db: &Database, id: &str, column: &str) -> Option<T>
 where
     T: for<'r> sqlx::Decode<'r, sqlx::Sqlite> + sqlx::Type<sqlx::Sqlite> + Send + Unpin,
@@ -92,7 +92,7 @@ where
     row.map(|(value,)| value)
 }
 
-/// Change session `id`'s job row with `set`, an SQL assignment.
+/// Change thread `id`'s job row with `set`, an SQL assignment.
 async fn set_job(db: &Database, id: &str, set: &str) {
     let sql = format!("UPDATE jobs SET {set} WHERE kind = ? AND job_key = ?");
     let changed = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -118,16 +118,16 @@ async fn claim_token(db: &Database, id: &str, at: i64) -> String {
     }
 }
 
-/// Only a person's own, kept, idle, recent session is claimed: each way a
-/// session falls outside that leaves it alone, and so does being the
-/// session that started the pass.
+/// Only a person's own, kept, idle, recent thread is claimed: each way a
+/// thread falls outside that leaves it alone, and so does being the
+/// thread that started the pass.
 #[tokio::test]
-async fn only_a_persons_idle_recent_session_is_claimed() {
+async fn only_a_persons_idle_recent_thread_is_claimed() {
     let (db, tmp) = setup().await;
     let cli = from(source::CLI);
-    let due = session(&db, &tmp, &cli, "-7 hours").await;
-    let app = session(&db, &tmp, &from(source::APP_SERVER), "-8 hours").await;
-    let current = session(&db, &tmp, &cli, "-9 hours").await;
+    let due = thread(&db, &tmp, &cli, "-7 hours").await;
+    let app = thread(&db, &tmp, &from(source::APP_SERVER), "-8 hours").await;
+    let current = thread(&db, &tmp, &cli, "-9 hours").await;
 
     let mut left = Vec::new();
     for (why, origin, ago) in [
@@ -137,10 +137,10 @@ async fn only_a_persons_idle_recent_session_is_claimed() {
             from(source::SUB_AGENT),
             "-7 hours",
         ),
-        ("no source recorded", SessionOrigin::default(), "-7 hours"),
+        ("no source recorded", ThreadOrigin::default(), "-7 hours"),
         (
             "ephemeral",
-            SessionOrigin {
+            ThreadOrigin {
                 ephemeral: true,
                 ..cli.clone()
             },
@@ -148,8 +148,8 @@ async fn only_a_persons_idle_recent_session_is_claimed() {
         ),
         (
             "a sub-agent's by parent",
-            SessionOrigin {
-                parent_session_id: Some(due.clone()),
+            ThreadOrigin {
+                parent_thread_id: Some(due.clone()),
                 ..cli.clone()
             },
             "-7 hours",
@@ -158,14 +158,14 @@ async fn only_a_persons_idle_recent_session_is_claimed() {
         ("used just under six hours ago", cli.clone(), "-359 minutes"),
         ("eleven days old", cli.clone(), "-11 days"),
     ] {
-        left.push((why, session(&db, &tmp, &origin, ago).await));
+        left.push((why, thread(&db, &tmp, &origin, ago).await));
     }
-    let archived = session(&db, &tmp, &cli, "-7 hours").await;
-    db.archive_session(&archived).await.unwrap();
+    let archived = thread(&db, &tmp, &cli, "-7 hours").await;
+    db.archive_thread(&archived).await.unwrap();
     left.push(("archived", archived));
     // Nobody spoke in it: no preview.
     let silent = db
-        .create_session_from("default", tmp.path(), &cli)
+        .create_thread_from("default", tmp.path(), &cli)
         .await
         .unwrap();
     touch(&db, &silent, "-7 hours").await;
@@ -187,28 +187,28 @@ async fn only_a_persons_idle_recent_session_is_claimed() {
         Some("worker")
     );
 
-    // With no session to leave out, the one that started the last pass
+    // With no thread to leave out, the one that started the last pass
     // is due like any other.
     assert_eq!(claimed_ids(&db, None, params).await, [current]);
 }
 
-/// A pass claims the newest sessions up to its number, and no more jobs
+/// A pass claims the newest threads up to its number, and no more jobs
 /// run at once than that, whoever claims; the next pass takes the rest
 /// once those are done.
 #[tokio::test]
 async fn a_pass_claims_its_number_newest_first() {
     let (db, tmp) = setup().await;
     let cli = from(source::CLI);
-    let oldest = session(&db, &tmp, &cli, "-3 days").await;
-    let newest = session(&db, &tmp, &cli, "-7 hours").await;
-    let middle = session(&db, &tmp, &cli, "-1 days").await;
+    let oldest = thread(&db, &tmp, &cli, "-3 days").await;
+    let newest = thread(&db, &tmp, &cli, "-7 hours").await;
+    let middle = thread(&db, &tmp, &cli, "-1 days").await;
 
     let first = db
         .memories()
         .claim_stage1_jobs(None, "a", defaults())
         .await
         .unwrap();
-    let ids: Vec<&str> = first.iter().map(|c| c.session_id.as_str()).collect();
+    let ids: Vec<&str> = first.iter().map(|c| c.thread_id.as_str()).collect();
     assert_eq!(ids, [newest.as_str(), middle.as_str()]);
     // Another Koda's pass finds two running: it may start none.
     assert!(claimed_ids(&db, None, defaults()).await.is_empty());
@@ -218,7 +218,7 @@ async fn a_pass_claims_its_number_newest_first() {
         let stored = db
             .memories()
             .mark_stage1_job_succeeded(
-                &claim.session_id,
+                &claim.thread_id,
                 &claim.ownership_token,
                 claim.source_updated_at,
                 "summary",
@@ -237,7 +237,7 @@ async fn a_pass_claims_its_number_newest_first() {
 #[tokio::test]
 async fn a_second_claimant_waits_for_the_lease_to_run_out() {
     let (db, tmp) = setup().await;
-    let id = session(&db, &tmp, &from(source::CLI), "-7 hours").await;
+    let id = thread(&db, &tmp, &from(source::CLI), "-7 hours").await;
     let at = updated(&db, &id).await;
 
     let first = claim_token(&db, &id, at).await;
@@ -271,8 +271,8 @@ async fn a_second_claimant_waits_for_the_lease_to_run_out() {
     let output = db.memories().stage1_output(&id).await.unwrap().unwrap();
     assert_eq!(
         (
-            output.session_summary.as_str(),
-            output.session_slug.as_deref(),
+            output.thread_summary.as_str(),
+            output.thread_slug.as_deref(),
             output.source_updated_at,
             output.usage_count,
             output.last_usage,
@@ -285,7 +285,7 @@ async fn a_second_claimant_waits_for_the_lease_to_run_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn of_two_claims_at_once_one_wins() {
     let (db, tmp) = setup().await;
-    let id = session(&db, &tmp, &from(source::CLI), "-7 hours").await;
+    let id = thread(&db, &tmp, &from(source::CLI), "-7 hours").await;
     let at = updated(&db, &id).await;
     // A second connection pool on the same file, as another process has.
     let other = Database::open(&tmp.path().join("test.db")).await.unwrap();
@@ -302,12 +302,12 @@ async fn of_two_claims_at_once_one_wins() {
 }
 
 /// A failure waits out its retry delay and uses up one of three tries;
-/// after the third the session is left alone until it changes, and then
+/// after the third the thread is left alone until it changes, and then
 /// its tries start again.
 #[tokio::test]
 async fn a_failed_job_is_retried_three_times_then_waits_for_a_change() {
     let (db, tmp) = setup().await;
-    let id = session(&db, &tmp, &from(source::CLI), "-7 hours").await;
+    let id = thread(&db, &tmp, &from(source::CLI), "-7 hours").await;
     let at = updated(&db, &id).await;
 
     for tries_left in [2, 1, 0] {
@@ -348,7 +348,7 @@ async fn a_failed_job_is_retried_three_times_then_waits_for_a_change() {
     );
     assert!(claimed_ids(&db, None, defaults()).await.is_empty());
 
-    // The session is used again: a new input, and three tries with it,
+    // The thread is used again: a new input, and three tries with it,
     // without waiting for the retry time.
     let token = claim_token(&db, &id, at + 60).await;
     assert_eq!(job::<i64>(&db, &id, "retry_remaining").await, Some(3));
@@ -366,13 +366,13 @@ async fn a_failed_job_is_retried_three_times_then_waits_for_a_change() {
     );
 }
 
-/// A success is the job's watermark: the session isn't claimed again
+/// A success is the job's watermark: the thread isn't claimed again
 /// until it has changed, and then its row is replaced. A job that found
 /// nothing is done the same way, and takes an earlier row with it.
 #[tokio::test]
-async fn a_done_session_is_extracted_again_only_once_it_changes() {
+async fn a_done_thread_is_extracted_again_only_once_it_changes() {
     let (db, tmp) = setup().await;
-    let id = session(&db, &tmp, &from(source::CLI), "-2 days").await;
+    let id = thread(&db, &tmp, &from(source::CLI), "-2 days").await;
     let first = updated(&db, &id).await;
     let params = Stage1ClaimParams {
         min_idle_hours: 0,
@@ -419,8 +419,8 @@ async fn a_done_session_is_extracted_again_only_once_it_changes() {
     let output = db.memories().stage1_output(&id).await.unwrap().unwrap();
     assert_eq!(
         (
-            output.session_summary.as_str(),
-            output.session_slug,
+            output.thread_summary.as_str(),
+            output.thread_slug,
             output.source_updated_at
         ),
         ("second", None, second)
@@ -445,7 +445,7 @@ async fn a_done_session_is_extracted_again_only_once_it_changes() {
     );
     assert!(claimed_ids(&db, None, params).await.is_empty());
 
-    // A row stored from a newer state of the session is as good as a
+    // A row stored from a newer state of the thread is as good as a
     // watermark: a job row lost with it changes nothing.
     touch(&db, &id, "-30 minutes").await;
     let fourth = updated(&db, &id).await;
@@ -470,7 +470,7 @@ async fn a_done_session_is_extracted_again_only_once_it_changes() {
 #[tokio::test]
 async fn a_released_job_is_claimed_again_at_once() {
     let (db, tmp) = setup().await;
-    let id = session(&db, &tmp, &from(source::CLI), "-7 hours").await;
+    let id = thread(&db, &tmp, &from(source::CLI), "-7 hours").await;
     let at = updated(&db, &id).await;
     let token = claim_token(&db, &id, at).await;
     assert!(
@@ -495,15 +495,15 @@ async fn a_released_job_is_claimed_again_at_once() {
     assert_eq!(job::<i64>(&db, &id, "retry_remaining").await, Some(2));
 }
 
-/// Deleting a session takes what was extracted from it and its job, so a
+/// Deleting a thread takes what was extracted from it and its job, so a
 /// claim still running on it stores nothing. Archiving keeps what was
-/// extracted, and the session is not extracted from again.
+/// extracted, and the thread is not extracted from again.
 #[tokio::test]
-async fn deleting_a_session_takes_its_memory_and_archiving_keeps_it() {
+async fn deleting_a_thread_takes_its_memory_and_archiving_keeps_it() {
     let (db, tmp) = setup().await;
     let cli = from(source::CLI);
     let extracted = async |ago: &str| {
-        let id = session(&db, &tmp, &cli, ago).await;
+        let id = thread(&db, &tmp, &cli, ago).await;
         let at = updated(&db, &id).await;
         let token = claim_token(&db, &id, at).await;
         let stored = db
@@ -519,25 +519,25 @@ async fn deleting_a_session_takes_its_memory_and_archiving_keeps_it() {
 
     let deleted = extracted("-7 hours").await;
     let kept = extracted("-7 hours").await;
-    assert!(db.delete_session(&deleted).await.unwrap());
+    assert!(db.delete_thread(&deleted).await.unwrap());
     assert_eq!(rows(&deleted).await, (false, false));
-    assert_eq!(rows(&kept).await, (true, true), "another session's stay");
+    assert_eq!(rows(&kept).await, (true, true), "another thread's stay");
 
     // Deleted while a pass has it claimed again after a resume.
     let doomed = extracted("-2 days").await;
     touch(&db, &doomed, "-7 hours").await;
     let at = updated(&db, &doomed).await;
     let running = claim_token(&db, &doomed, at).await;
-    assert!(db.delete_session(&doomed).await.unwrap());
+    assert!(db.delete_thread(&doomed).await.unwrap());
     assert_eq!(rows(&doomed).await, (false, false));
     let stored = db
         .memories()
         .mark_stage1_job_succeeded(&doomed, &running, at, "leak", None);
-    assert!(!stored.await.unwrap(), "the claim went with the session");
+    assert!(!stored.await.unwrap(), "the claim went with the thread");
     assert_eq!(rows(&doomed).await, (false, false));
 
     let archived = extracted("-2 days").await;
-    db.archive_session(&archived).await.unwrap();
+    db.archive_thread(&archived).await.unwrap();
     assert_eq!(rows(&archived).await, (true, true));
     touch(&db, &archived, "-7 hours").await;
     assert_eq!(
@@ -547,7 +547,7 @@ async fn deleting_a_session_takes_its_memory_and_archiving_keeps_it() {
 }
 
 /// Rows not used for the given days go, the stalest first and no more
-/// than asked; a row used since stays, and a pruned session isn't
+/// than asked; a row used since stays, and a pruned thread isn't
 /// extracted again.
 #[tokio::test]
 async fn unused_rows_are_pruned_and_not_extracted_again() {
@@ -555,7 +555,7 @@ async fn unused_rows_are_pruned_and_not_extracted_again() {
     let cli = from(source::CLI);
     let mut ids = Vec::new();
     for ago in ["-50 days", "-40 days", "-35 days", "-5 days"] {
-        let id = session(&db, &tmp, &cli, ago).await;
+        let id = thread(&db, &tmp, &cli, ago).await;
         let at = updated(&db, &id).await;
         let token = claim_token(&db, &id, at).await;
         let stored = db
@@ -615,7 +615,7 @@ async fn unused_rows_are_pruned_and_not_extracted_again() {
     assert!(claimed_ids(&db, None, params).await.is_empty());
 }
 
-/// Session `id` deleted from the sessions' database alone, as if Koda had
+/// Thread `id` deleted from the threads' database alone, as if Koda had
 /// stopped before the cleanup that follows the deletion.
 async fn delete_without_cleanup(db: &Database, id: &str) {
     for sql in [
@@ -626,13 +626,13 @@ async fn delete_without_cleanup(db: &Database, id: &str) {
     }
 }
 
-/// The store's file is made when a pass first has a session to claim,
+/// The store's file is made when a pass first has a thread to claim,
 /// and not before: not by a pass with nothing to claim, by a read, by a
-/// cleanup, or by deleting a session. Once made it is the
-/// owner's only, at its own schema version, and the sessions' database
+/// cleanup, or by deleting a thread. Once made it is the
+/// owner's only, at its own schema version, and the threads' database
 /// has neither its tables nor a new version.
 #[tokio::test]
-async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
+async fn the_file_is_made_only_when_a_pass_has_a_thread_to_claim() {
     let (db, tmp) = setup().await;
     let store = db.memories();
     let path = tmp.path().join("memories_1.db");
@@ -640,9 +640,9 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
     let cli = from(source::CLI);
 
     assert!(claimed_ids(&db, None, defaults()).await.is_empty());
-    let exec = session(&db, &tmp, &from(source::EXEC), "-7 hours").await;
-    let fresh = session(&db, &tmp, &cli, "-1 hours").await;
-    let doomed = session(&db, &tmp, &cli, "-1 hours").await;
+    let exec = thread(&db, &tmp, &from(source::EXEC), "-7 hours").await;
+    let fresh = thread(&db, &tmp, &cli, "-1 hours").await;
+    let doomed = thread(&db, &tmp, &cli, "-1 hours").await;
     assert!(claimed_ids(&db, None, defaults()).await.is_empty());
     assert_eq!(store.stage1_output(&fresh).await.unwrap(), None);
     assert_eq!(store.stage1_job(&fresh).await.unwrap(), None);
@@ -653,13 +653,13 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
             .unwrap(),
         0
     );
-    assert_eq!(store.forget_stale_sessions().await.unwrap(), 0);
-    store.forget_sessions(&[fresh.as_str()]).await.unwrap();
-    assert!(db.delete_session(&exec).await.unwrap());
-    assert!(db.delete_session(&doomed).await.unwrap());
+    assert_eq!(store.forget_stale_threads().await.unwrap(), 0);
+    store.forget_threads(&[fresh.as_str()]).await.unwrap();
+    assert!(db.delete_thread(&exec).await.unwrap());
+    assert!(db.delete_thread(&doomed).await.unwrap());
     assert!(!path.exists(), "nothing needed the file");
 
-    let due = session(&db, &tmp, &cli, "-7 hours").await;
+    let due = thread(&db, &tmp, &cli, "-7 hours").await;
     assert_eq!(claimed_ids(&db, None, defaults()).await, [due.as_str()]);
     assert!(path.exists());
     #[cfg(unix)]
@@ -685,12 +685,12 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
         tables.len()
     };
     assert_eq!(tables(pool).await, 2);
-    assert_eq!(tables(db.pool()).await, 0, "not in the sessions' database");
-    let (sessions_version,): (i64,) = sqlx::query_as("PRAGMA user_version")
+    assert_eq!(tables(db.pool()).await, 0, "not in the threads' database");
+    let (threads_version,): (i64,) = sqlx::query_as("PRAGMA user_version")
         .fetch_one(db.pool())
         .await
         .unwrap();
-    assert_eq!(sessions_version, 7, "the sessions' schema is as it was");
+    assert_eq!(threads_version, 7, "the threads' schema is as it was");
 
     // Another Koda opening the same folder finds the file and its rows.
     let other = Database::open(&tmp.path().join("test.db")).await.unwrap();
@@ -698,9 +698,9 @@ async fn the_file_is_made_only_when_a_pass_has_a_session_to_claim() {
     assert_eq!((job.status.as_str(), job.retry_remaining), ("running", 3));
 }
 
-/// What a crash between a session's deletion and its cleanup leaves
-/// behind goes with the next sweep: the rows of a session that is gone, a
-/// job still running among them. A kept session's rows stay, and so do an
+/// What a crash between a thread's deletion and its cleanup leaves
+/// behind goes with the next sweep: the rows of a thread that is gone, a
+/// job still running among them. A kept thread's rows stay, and so do an
 /// archived one's.
 #[tokio::test]
 async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
@@ -708,7 +708,7 @@ async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
     let store = db.memories();
     let cli = from(source::CLI);
     let extracted = async || {
-        let id = session(&db, &tmp, &cli, "-7 hours").await;
+        let id = thread(&db, &tmp, &cli, "-7 hours").await;
         let at = updated(&db, &id).await;
         let token = claim_token(&db, &id, at).await;
         let stored = store.mark_stage1_job_succeeded(&id, &token, at, "summary", None);
@@ -722,8 +722,8 @@ async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
     let deleted = extracted().await;
     let kept = extracted().await;
     let archived = extracted().await;
-    db.archive_session(&archived).await.unwrap();
-    let running = session(&db, &tmp, &cli, "-7 hours").await;
+    db.archive_thread(&archived).await.unwrap();
+    let running = thread(&db, &tmp, &cli, "-7 hours").await;
     claim_token(&db, &running, updated(&db, &running).await).await;
 
     delete_without_cleanup(&db, &deleted).await;
@@ -731,33 +731,33 @@ async fn rows_left_by_a_crash_before_the_cleanup_are_swept() {
     assert_eq!(rows(&deleted).await, (true, true), "left behind");
     assert_eq!(rows(&running).await, (false, true), "left behind");
 
-    assert_eq!(store.forget_stale_sessions().await.unwrap(), 2);
+    assert_eq!(store.forget_stale_threads().await.unwrap(), 2);
     for id in [&deleted, &running] {
         assert_eq!(rows(id).await, (false, false));
     }
     assert_eq!(rows(&kept).await, (true, true));
     assert_eq!(rows(&archived).await, (true, true));
-    assert_eq!(store.forget_stale_sessions().await.unwrap(), 0);
+    assert_eq!(store.forget_stale_threads().await.unwrap(), 0);
 }
 
-/// A result is stored only for a session that is still there, whatever
-/// became of its cleanup: the session's own row is read as the result is
-/// stored, and the job goes with a dropped result. A deleted session is
+/// A result is stored only for a thread that is still there, whatever
+/// became of its cleanup: the thread's own row is read as the result is
+/// stored, and the job goes with a dropped result. A deleted thread is
 /// not claimed either, and a claim on one leaves no job. Archiving
 /// meanwhile keeps the result.
 #[tokio::test]
-async fn a_result_for_a_session_gone_meanwhile_is_dropped() {
+async fn a_result_for_a_thread_gone_meanwhile_is_dropped() {
     let (db, tmp) = setup().await;
     let store = db.memories();
     let cli = from(source::CLI);
     for (what, kept) in [("deleted", false), ("archived", true)] {
-        let id = session(&db, &tmp, &cli, "-7 hours").await;
+        let id = thread(&db, &tmp, &cli, "-7 hours").await;
         let at = updated(&db, &id).await;
         let token = claim_token(&db, &id, at).await;
         match what {
             "deleted" => delete_without_cleanup(&db, &id).await,
             _ => {
-                db.archive_session(&id).await.unwrap();
+                db.archive_thread(&id).await.unwrap();
             }
         }
         let stored = store.mark_stage1_job_succeeded(&id, &token, at, "summary", None);
@@ -783,15 +783,15 @@ async fn a_result_for_a_session_gone_meanwhile_is_dropped() {
     }
 }
 
-/// Rewinding a session takes turns out of it, so it counts as changed:
+/// Rewinding a thread takes turns out of it, so it counts as changed:
 /// its updated time moves, the summary that described the removed turns
-/// goes at once, and the session is due again once it has been idle.
+/// goes at once, and the thread is due again once it has been idle.
 #[tokio::test]
-async fn a_rewound_session_loses_its_summary_and_is_extracted_again() {
-    use crate::session_store::{REWIND_KIND, TurnRecord};
+async fn a_rewound_thread_loses_its_summary_and_is_extracted_again() {
+    use crate::thread_store::{REWIND_KIND, TurnRecord};
     let (db, tmp) = setup().await;
     let store = db.memories();
-    let id = session(&db, &tmp, &from(source::CLI), "-2 days").await;
+    let id = thread(&db, &tmp, &from(source::CLI), "-2 days").await;
     // A second turn, with where the messages stood as it started.
     let boundary = db.message_boundary(&id).await.unwrap();
     let rewind = TurnRecord {
@@ -829,7 +829,7 @@ async fn a_rewound_session_loses_its_summary_and_is_extracted_again() {
     let after = updated(&db, &id).await;
     assert!(
         after > before,
-        "the session counts as updated: {before} {after}"
+        "the thread counts as updated: {before} {after}"
     );
     assert_eq!(store.stage1_output(&id).await.unwrap(), None);
     assert_eq!(store.stage1_job(&id).await.unwrap(), None);
@@ -839,7 +839,7 @@ async fn a_rewound_session_loses_its_summary_and_is_extracted_again() {
     assert_eq!(claimed_ids(&db, None, defaults()).await, [id.as_str()]);
 }
 
-/// A claim of one session at a time still counts against the number that
+/// A claim of one thread at a time still counts against the number that
 /// may run at once.
 #[tokio::test]
 async fn a_claim_of_one_counts_against_the_running_cap() {
@@ -847,7 +847,7 @@ async fn a_claim_of_one_counts_against_the_running_cap() {
     let cli = from(source::CLI);
     let mut ids = Vec::new();
     for ago in ["-7 hours", "-8 hours", "-9 hours"] {
-        ids.push(session(&db, &tmp, &cli, ago).await);
+        ids.push(thread(&db, &tmp, &cli, ago).await);
     }
     let one = Stage1ClaimParams {
         max_claimed: 1,

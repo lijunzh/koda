@@ -71,7 +71,7 @@ export const TasksIcon = () => (
     <path d="m8 6.2 1.8 1.8L8 9.8 6.2 8z" />
   </Icon>
 );
-/** Make the side panel take the session's width: arrows to two corners. */
+/** Make the side panel take the thread's width: arrows to two corners. */
 export const ExpandIcon = () => (
   <Icon>
     <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
@@ -259,7 +259,7 @@ export const StopIcon = ({ size = 16 }: { size?: number }) => (
     <rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor" stroke="none" />
   </Icon>
 );
-/** Three dots in a row: more actions. 12 pixels across, as Claude's on a session. */
+/** Three dots in a row: more actions. 12 pixels across, as Claude's on a thread. */
 export const MoreIcon = () => (
   <Icon>
     <circle cx="3.5" cy="8" r="0.75" fill="currentColor" stroke="none" />

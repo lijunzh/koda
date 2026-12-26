@@ -1,19 +1,19 @@
 // Search's content results, from the query and the server's answers.
 import { describe, expect, it } from 'vitest';
-import type { Session, SessionSearchResponse } from '../src/protocol/types.gen';
+import type { Thread, ThreadSearchResponse } from '../src/protocol/types.gen';
 import { answered, asking, emptyLine, failed, IDLE, marked, searchTerm, unshown } from '../src/renderer/search';
 
-function session(id: string, extra: Partial<Session> = {}): Session {
-  return { id, createdAt: 1, updatedAt: 1, ephemeral: false, preview: '', turns: [], ...extra } as Session;
+function thread(id: string, extra: Partial<Thread> = {}): Thread {
+  return { id, createdAt: 1, updatedAt: 1, ephemeral: false, preview: '', turns: [], ...extra } as Thread;
 }
-const result = (id: string, snippet: string, extra: Partial<Session> = {}) => ({
-  session: session(id, extra),
+const result = (id: string, snippet: string, extra: Partial<Thread> = {}) => ({
+  thread: thread(id, extra),
   snippet,
   turnId: 't',
   itemId: `item-${id}`,
   matched: 'assistant' as const,
 });
-const response = (...data: SessionSearchResponse['data']): SessionSearchResponse => ({ data });
+const response = (...data: ThreadSearchResponse['data']): ThreadSearchResponse => ({ data });
 
 describe('content search', () => {
   it('searches from two characters on, without the spaces around them', () => {
@@ -41,7 +41,7 @@ describe('content search', () => {
     expect(state.error).toBeNull();
     state = answered(state, second, response(result('a', 'the retry budget')));
     expect(state.waiting).toBe(false);
-    expect(state.found).toEqual([{ session: session('a'), snippet: 'the retry budget', itemId: 'item-a' }]);
+    expect(state.found).toEqual([{ thread: thread('a'), snippet: 'the retry budget', itemId: 'item-a' }]);
     // The same text in the archive is another search.
     expect(answered(asking({ term: 'retry', archived: true }), second, response(result('a', 'x'))).found).toEqual([]);
     // A query too short for a search shows none of the last one.
@@ -54,7 +54,7 @@ describe('content search', () => {
     expect(failed(asking(asked), asked, 'server gone')).toEqual({ asked, waiting: false, found: [], error: 'server gone' });
   });
 
-  it('lists the sessions a person started, and not one already shown as a title match', () => {
+  it('lists the threads a person started, and not one already shown as a title match', () => {
     const asked = { term: 'retry', archived: false };
     const state = answered(
       asking(asked),
@@ -64,12 +64,12 @@ describe('content search', () => {
         itemId: undefined,
       }),
     );
-    expect(state.found.map((f) => [f.session.id, f.itemId])).toEqual([
+    expect(state.found.map((f) => [f.thread.id, f.itemId])).toEqual([
       ['a', 'item-a'],
       ['b', 'item-b'],
       ['legacy', null],
     ]);
-    expect(unshown(state.found, new Set(['a'])).map((f) => f.session.id)).toEqual(['b', 'legacy']);
+    expect(unshown(state.found, new Set(['a'])).map((f) => f.thread.id)).toEqual(['b', 'legacy']);
   });
 
   it('says the list is empty in the words for why', () => {
@@ -78,13 +78,13 @@ describe('content search', () => {
     const none = answered(waiting, asked, response());
     const broken = failed(waiting, asked, 'server gone');
     const cases: Array<[string, string | null, number, number, typeof IDLE, string | null]> = [
-      ['no sessions at all', null, 0, 0, IDLE, 'No sessions yet.'],
-      ['a short query with no title match', 'r', 0, 0, IDLE, 'No session matches.'],
+      ['no threads at all', null, 0, 0, IDLE, 'No threads yet.'],
+      ['a short query with no title match', 'r', 0, 0, IDLE, 'No thread matches.'],
       ['a search still waiting', 'retry', 0, 0, waiting, null],
       ['nothing by title or in conversations', 'retry', 0, 0, none, 'No conversation mentions it.'],
       ['title matches only', 'retry', 2, 0, none, null],
       ['content results only', 'retry', 0, 1, none, null],
-      ['a failed search with no title match', 'retry', 0, 0, broken, 'No session matches.'],
+      ['a failed search with no title match', 'retry', 0, 0, broken, 'No thread matches.'],
     ];
     for (const [what, query, titles, results, state, line] of cases) {
       expect(emptyLine(query, titles, results, state), what).toBe(line);
@@ -118,7 +118,7 @@ describe('content search', () => {
       ['the code of duty, the duty code', 'duty_code', ['duty code']],
       // Not in order anywhere: each of its words, wherever it is.
       ['the uploader has a retry helper; retry twice', 'retry helper uploader', ['uploader', 'retry', 'helper', 'retry']],
-      // One of its words alone, as when they are spread over a session.
+      // One of its words alone, as when they are spread over a thread.
       ['... who is on duty today ...', 'duty write', ['duty']],
       // A piece of one character is no word; a word inside another is one mark.
       ['a plan b, a compiler', 'c compiler a', ['compiler']],

@@ -1,8 +1,8 @@
 // The Files pane's reads and writes, as Claude Code's desktop app has a
-// file tree and editor beside the session. Koda's server does them with
+// file tree and editor beside the thread. Koda's server does them with
 // Codex's `fs/*`, as the user; the main process lets the page name only a
-// session and a path inside its folder, which it checks after following
-// links, so the page can't reach a file outside the folder the session
+// thread and a path inside its folder, which it checks after following
+// links, so the page can't reach a file outside the folder the thread
 // works in.
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -44,10 +44,10 @@ export async function refuseDangling(full: string): Promise<void> {
   if (await lstat(full).then(() => true, () => false)) throw new Error('refused: a link whose file is missing');
 }
 
-/** The absolute path of `rel` in the session's folder, after following links; refused outside it. */
+/** The absolute path of `rel` in the thread's folder, after following links; refused outside it. */
 export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
   const s = sent as Record<string, unknown> | null;
-  const folder = await folderFor(deps, { sessionId: s?.sessionId, folder: 'project' });
+  const folder = await folderFor(deps, { threadId: s?.threadId, folder: 'project' });
   const real = deps.realpath ?? realpath;
   const root = await real(folder);
   const rel = relative(s?.[field] ?? '');
@@ -62,7 +62,7 @@ export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'di
   return { folder: root, full: resolved, rel };
 }
 
-/** A folder's entries in the session's folder: folders first, then files, each by name. */
+/** A folder's entries in the thread's folder: folders first, then files, each by name. */
 export async function listFolder(deps: FilesDeps, sent: unknown): Promise<FileEntry[]> {
   const { full, rel } = await inside(deps, sent, 'dir', true);
   const answer = (await deps.request('fs/readDirectory', { path: full })) as {
@@ -74,7 +74,7 @@ export async function listFolder(deps: FilesDeps, sent: unknown): Promise<FileEn
     .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1));
 }
 
-/** A file in the session's folder, as text when it is. */
+/** A file in the thread's folder, as text when it is. */
 export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<OpenedFile> {
   const { full, rel } = await inside(deps, sent, 'path', true);
   return readText(deps, full, rel);
@@ -92,7 +92,7 @@ export async function readText(deps: Pick<FilesDeps, 'request'>, full: string, r
 }
 
 /**
- * Save a file in the session's folder. With `base`, the text the edits were
+ * Save a file in the thread's folder. With `base`, the text the edits were
  * made against, only while the file still has it: false, and nothing
  * written, when the model or a command changed it meanwhile (or it went),
  * so the pane can ask, as Claude Code's warns that the file changed on disk.
@@ -122,7 +122,7 @@ export async function saveText(deps: Pick<FilesDeps, 'request'>, full: string, t
 /**
  * The Files pane's watches, as Codex's `fs/watch`: a folder shown in the tree
  * or the file open, so the pane shows what the model or a command changed.
- * The page names a session and a path inside its folder; the server's
+ * The page names a thread and a path inside its folder; the server's
  * `fs/changed` comes to the page with the watch's id, which this makes. The
  * page may unwatch only an id made here.
  */

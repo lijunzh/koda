@@ -4,7 +4,7 @@
 //! Codex's `--oss` connects to LM Studio or Ollama, which run as services,
 //! and downloads its default model through them. `llama-server` isn't a
 //! service, so for `llama-cpp` (the default local provider) Koda starts it
-//! with the model, waits until it answers, points the session at it, and
+//! with the model, waits until it answers, points the thread at it, and
 //! stops it when Koda exits. `lm-studio` and `ollama` only connect.
 //!
 //! **The model** is picked by the machine's memory: Qwen3.8-Flash-Next on a
@@ -102,7 +102,7 @@ impl LocalProvider {
         }
     }
 
-    /// The provider id the session uses.
+    /// The provider id the thread uses.
     pub fn provider_id(self) -> &'static str {
         match self {
             Self::LlamaCpp => "llama-cpp",
@@ -686,7 +686,7 @@ pub fn leave_active() {
 static SIGNALS_TAKEN: AtomicBool = AtomicBool::new(false);
 
 /// From here on the caller ends Koda on SIGHUP and SIGTERM, once it has
-/// stopped its session and left the server ([`leave_active`],
+/// stopped its thread and left the server ([`leave_active`],
 /// [`Server::release`]): the server's own watch, which exits at once, stands
 /// down.
 pub fn signals_taken() {

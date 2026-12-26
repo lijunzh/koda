@@ -91,8 +91,8 @@ pub fn is_koda_config(path: &Path) -> bool {
 }
 
 /// Whether `path`, taken as resolved, is one of the user's credentials that a
-/// session on `root` holds, or in one: the sandbox keeps commands from changing
-/// it there. In a session on the credential's own folder it is the project.
+/// thread on `root` holds, or in one: the sandbox keeps commands from changing
+/// it there. In a thread on the credential's own folder it is the project.
 pub fn is_credential_in(path: &Path, root: &Path) -> bool {
     resolve_home_dir().is_some_and(|home| {
         crate::defaults::credentials_below(&home, root)
@@ -206,7 +206,7 @@ mod tests {
             Path::new("/home/me/project/koda/config.toml"),
             config
         ));
-        // A session's own checkout among Koda's worktrees is its to write.
+        // A thread's own checkout among Koda's worktrees is its to write.
         assert!(!in_koda_folder(
             Path::new("/home/me/.config/koda/worktrees/repo/wt-1/src/a.rs"),
             config

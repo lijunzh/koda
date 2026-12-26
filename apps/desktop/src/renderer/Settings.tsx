@@ -72,7 +72,7 @@ function BrowserSettings() {
   return (
     <Setting
       label="Keep cookies"
-      description="Save cookies, local storage, and login sessions for Browser tabs across app restarts. Shared uses the same data for every session in a project. Per session gives each session its own copy, so sessions never see each other’s logins. Changing it deletes what the earlier setting saved."
+      description="Save cookies, local storage, and login sessions for Browser tabs across app restarts. Shared uses the same data for every thread in a project. Per thread gives each thread its own copy, so threads never see each other’s logins. Changing it deletes what the earlier setting saved."
     >
       {keep && <Choice label="Keep cookies" value={keep} choices={[...KEEP_COOKIES]} onPick={setKeep} />}
     </Setting>
@@ -140,7 +140,7 @@ function PromptSuggestions() {
     <>
       <Setting
         label="Prompt suggestions"
-        description="After Koda replies, suggest your next prompt as gray text in the empty prompt box; Tab or → takes it. Each suggestion is one short extra request to the model. Sessions use the change when they next start or resume."
+        description="After Koda replies, suggest your next prompt as gray text in the empty prompt box; Tab or → takes it. Each suggestion is one short extra request to the model. Threads use the change when they next start or resume."
       >
         <Switch label="Prompt suggestions" on={on ?? true} onToggle={(next) => run(() => window.koda.setPromptSuggestions(next))} />
       </Setting>
@@ -170,7 +170,7 @@ function NotesVault() {
     <>
       <Setting
         label="Notes vault"
-        description="A folder of your notes, such as an Obsidian vault. Koda searches it before asking about something you wrote down, and asks before writing there; “for this session” then covers the whole vault. New sessions use the change."
+        description="A folder of your notes, such as an Obsidian vault. Koda searches it before asking about something you wrote down, and asks before writing there; “for this thread” then covers the whole vault. New threads use the change."
       >
         <div className="setting-actions">
           <code data-testid="notes-vault">{vault === undefined ? '…' : (vault ?? 'Not set')}</code>
@@ -253,7 +253,7 @@ function NetworkHosts() {
     <>
       <Setting
         label="Allowed and refused hosts"
-        description="Sandboxed commands reach an allowed host without asking, and never reach a refused one. “Yes, always” on a request to reach one adds it here. Remove one to be asked again; sessions that are open keep it until they end."
+        description="Sandboxed commands reach an allowed host without asking, and never reach a refused one. “Yes, always” on a request to reach one adds it here. Remove one to be asked again; threads that are open keep it until they end."
       >
         {hosts === undefined ? (
           <span className="meta">…</span>
@@ -304,7 +304,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
             {SECTIONS.map((s) => (
               <button
                 key={s.id}
-                className={s.id === section ? 'session selected' : 'session'}
+                className={s.id === section ? 'thread selected' : 'thread'}
                 aria-current={s.id === section ? 'true' : undefined}
                 onClick={() => setSection(s.id)}
               >

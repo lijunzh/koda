@@ -10,7 +10,7 @@
 //! - **Only a server of this version is used** ([`crate::version`]). A
 //!   newer one means Koda was updated since this client started: it isn't
 //!   used or touched. An older one is replaced (`serve/stop` with
-//!   `forUpdate`): at once when no session in it is working (a turn, a
+//!   `forUpdate`): at once when no thread in it is working (a turn, a
 //!   waiting request, or background agents or commands running), whatever
 //!   clients are connected; otherwise only once the caller says what to do
 //!   with that work ([`RunningTurns`](crate::ensure::RunningTurns)), which it asks its user, as Codex's TUI
@@ -104,14 +104,14 @@ impl Status {
 /// Why the server isn't ready.
 #[derive(Debug)]
 pub enum NotReady {
-    /// An older server has `working` sessions (a turn running, a request
+    /// An older server has `working` threads (a turn running, a request
     /// waiting, or background agents or commands running), and nothing
     /// was said about them; `draining`, it already waits for them (another
     /// client asked), and only waiting is left.
     Busy {
         /// Its version.
         version: String,
-        /// Sessions with a turn running, a request waiting, or background
+        /// Threads with a turn running, a request waiting, or background
         /// agents or commands running.
         working: u32,
         /// Whether it already waits for them before stopping.
@@ -174,13 +174,13 @@ impl NotReady {
                 draining: false,
             } => format!(
                 "Koda's server {version}, older than this koda ({ours}), has {working} working \
-                 session(s) (a turn, or background agents or commands, running): wait for \
+                 thread(s) (a turn, or background agents or commands, running): wait for \
                  them, or stop them, to replace it"
             ),
             Self::Busy {
                 version, working, ..
             } => format!(
-                "Koda's server {version} restarts once its {working} working session(s) \
+                "Koda's server {version} restarts once its {working} working thread(s) \
                  finish (background agents and commands get a minute)"
             ),
             Self::Newer { version } => format!(

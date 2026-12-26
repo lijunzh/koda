@@ -1,7 +1,7 @@
 //! Where a writing sub-agent's work ends up.
 //!
 //! Each test runs a real sub-agent in a real git repo. A sub-agent writes in
-//! the project and, where the main agent would ask, asks in the main session;
+//! the project and, where the main agent would ask, asks in the main thread;
 //! only an agent that asks for one (`isolation: worktree`) gets a worktree.
 //!
 //! Run with:
@@ -76,7 +76,7 @@ fn write_agent_denying(
     isolation: Option<&str>,
     denied: &[&str],
 ) {
-    // The sub-agent takes the session\'s provider; a project agent file
+    // The sub-agent takes the thread\'s provider; a project agent file
     // can\'t name its own.
     env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
@@ -119,7 +119,7 @@ fn escalated_write() -> serde_json::Value {
 }
 
 /// A plain command that creates [`WRITTEN`] outside the sandbox, with a
-/// prefix ("touch") that "allow for session" covers.
+/// prefix ("touch") that "allow for thread" covers.
 fn escalated_touch() -> serde_json::Value {
     serde_json::json!({
         "tool": "Bash",
@@ -223,7 +223,7 @@ async fn in_auto_outside_git_the_edit_still_lands_in_the_project() {
 }
 
 /// What asks for the main agent asks for a sub-agent too, in the main
-/// session (Claude Code): leaving the sandbox. An approved command lands in
+/// thread (Claude Code): leaving the sandbox. An approved command lands in
 /// the project.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sub_agent_asks_and_an_approved_command_lands_in_the_project() {
@@ -286,10 +286,10 @@ async fn with_nobody_to_ask_the_command_is_refused() {
     assert!(second.contains("nobody could be asked"), "{second}");
 }
 
-/// "Allow for session" given to a sub-agent covers the main agent's same
-/// call, and the reverse: one set for the session, as in Claude Code.
+/// "Allow for thread" given to a sub-agent covers the main agent's same
+/// call, and the reverse: one set for the thread, as in Claude Code.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sub_agents_allow_for_session_is_the_sessions() {
+async fn a_sub_agents_allow_for_session_is_the_threads() {
     let _lock = ENV_MUTEX.lock().await;
     let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;

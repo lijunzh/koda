@@ -2,11 +2,11 @@
 // "Keep cookies" setting does (read from its bundle, 2026-12-01; its
 // `launchPreviewStorage`, filed under security):
 //
-// - **Until quit** (`none`, the default): one session in memory, so cookies,
+// - **Until quit** (`none`, the default): one thread in memory, so cookies,
 //   storage and the cache go when the app quits.
-// - **Shared** (`shared`): one saved browser for every session in a project.
-// - **Per session** (`session`): each session its own saved browser, so
-//   sessions never see each other's sign-ins. Claude keeps 32 of them; the
+// - **Shared** (`shared`): one saved browser for every thread in a project.
+// - **Per thread** (`thread`): each thread its own saved browser, so
+//   threads never see each other's sign-ins. Claude keeps 32 of them; the
 //   oldest go first.
 //
 // A saved browser is an Electron `persist:` partition: cookies, local
@@ -16,22 +16,22 @@
 // browsing data" deletes the page's own.
 import { createHash } from 'node:crypto';
 
-export type KeepCookies = 'none' | 'shared' | 'session';
+export type KeepCookies = 'none' | 'shared' | 'thread';
 
-export const KEEP_COOKIES: readonly KeepCookies[] = ['none', 'shared', 'session'];
+export const KEEP_COOKIES: readonly KeepCookies[] = ['none', 'shared', 'thread'];
 
-/** How many per-session browsers are kept, as Claude keeps 32. */
-export const SESSION_BROWSERS_KEPT = 32;
+/** How many per-thread browsers are kept, as Claude keeps 32. */
+export const THREAD_BROWSERS_KEPT = 32;
 
-/** The pages' session while nothing is saved: in memory. */
+/** The pages' thread while nothing is saved: in memory. */
 export const MEMORY_PARTITION = 'koda-browser';
 
 const PROJECT = 'koda-browser-project-';
-const SESSION = 'koda-browser-session-';
+const THREAD = 'koda-browser-session-';
 
-/** Whose page it is: the session's id and its project folder. */
+/** Whose page it is: the thread's id and its project folder. */
 export interface Owner {
-  sessionId: string;
+  threadId: string;
   folder: string | null;
 }
 
@@ -47,13 +47,13 @@ export interface Imported {
 /** What `browser-storage.json` keeps. */
 export interface Stored {
   keepCookies: KeepCookies;
-  /** Sessions with a saved browser, the least recently used first. */
-  sessions: string[];
+  /** Threads with a saved browser, the least recently used first. */
+  threads: string[];
   /** Imported sites, by partition. */
   imported: Record<string, Imported[]>;
 }
 
-export const DEFAULT_STORED: Stored = { keepCookies: 'none', sessions: [], imported: {} };
+export const DEFAULT_STORED: Stored = { keepCookies: 'none', threads: [], imported: {} };
 
 /** How long an import lasts, as Claude's: 30 days, then its local storage goes too. */
 export const IMPORT_DAYS = 30;
@@ -61,15 +61,15 @@ export const IMPORT_DAYS = 30;
 /** The owner a page sends, checked; anything else is refused. */
 export function owner(sent: unknown): Owner {
   const o = (sent ?? {}) as Record<string, unknown>;
-  if (typeof o.sessionId !== 'string' || !/^[\w-]{1,128}$/.test(o.sessionId)) throw new Error('refused: a browser belongs to a session');
-  if (o.folder !== null && typeof o.folder !== 'string') throw new Error('refused: a session folder');
-  return { sessionId: o.sessionId, folder: o.folder };
+  if (typeof o.threadId !== 'string' || !/^[\w-]{1,128}$/.test(o.threadId)) throw new Error('refused: a browser belongs to a thread');
+  if (o.folder !== null && typeof o.folder !== 'string') throw new Error('refused: a thread folder');
+  return { threadId: o.threadId, folder: o.folder };
 }
 
 /** The setting sent, checked. */
 export function keepCookies(sent: unknown): KeepCookies {
   if (typeof sent === 'string' && (KEEP_COOKIES as readonly string[]).includes(sent)) return sent as KeepCookies;
-  throw new Error('refused: Keep cookies is none, shared or session');
+  throw new Error('refused: Keep cookies is none, shared or thread');
 }
 
 /** The stored file's text, read; what can't be read is the default. */
@@ -77,7 +77,7 @@ export function parseStored(text: string | null): Stored {
   try {
     const o = JSON.parse(text ?? '') as Record<string, unknown>;
     const keep = KEEP_COOKIES.includes(o.keepCookies as KeepCookies) ? (o.keepCookies as KeepCookies) : 'none';
-    const sessions = Array.isArray(o.sessions) ? o.sessions.filter((s): s is string => typeof s === 'string' && /^[\w-]{1,128}$/.test(s)) : [];
+    const threads = Array.isArray(o.threads) ? o.threads.filter((s): s is string => typeof s === 'string' && /^[\w-]{1,128}$/.test(s)) : [];
     const imported: Record<string, Imported[]> = {};
     for (const [partition, list] of Object.entries((o.imported ?? {}) as Record<string, unknown>)) {
       if (partition !== MEMORY_PARTITION && !/^persist:koda-browser-(project|session)-[\w-]{1,128}$/.test(partition)) continue;
@@ -91,7 +91,7 @@ export function parseStored(text: string | null): Stored {
       );
       if (ok.length > 0) imported[partition] = ok.map(({ site, at, origins }) => ({ site, at, origins }));
     }
-    return { keepCookies: keep, sessions, imported };
+    return { keepCookies: keep, threads, imported };
   } catch {
     return { ...DEFAULT_STORED, imported: {} };
   }
@@ -111,8 +111,8 @@ export function expired(i: Imported, now: Date): boolean {
 
 /** The partition `owner`'s pages use under `keep`. */
 export function partitionFor(keep: KeepCookies, who: Owner): string {
-  if (keep === 'session') return `persist:${SESSION}${who.sessionId.toLowerCase()}`;
-  // A session with no folder has no project to share with: in memory.
+  if (keep === 'thread') return `persist:${THREAD}${who.threadId.toLowerCase()}`;
+  // A thread with no folder has no project to share with: in memory.
   if (keep === 'shared' && who.folder) return `persist:${PROJECT}${createHash('sha256').update(who.folder).digest('hex').slice(0, 16)}`;
   return MEMORY_PARTITION;
 }
@@ -124,21 +124,21 @@ export function savedFolder(partition: string): string | null {
 
 /**
  * Whether the saved browser in folder `name` is one of Koda's that `keep`
- * doesn't use: the projects' unless Shared, the sessions' unless Per
- * session, so a change deletes what the earlier setting saved.
+ * doesn't use: the projects' unless Shared, the threads' unless Per
+ * thread, so a change deletes what the earlier setting saved.
  */
 export function unused(name: string, keep: KeepCookies): boolean {
   if (name.startsWith(PROJECT)) return keep !== 'shared';
-  if (name.startsWith(SESSION)) return keep !== 'session';
+  if (name.startsWith(THREAD)) return keep !== 'thread';
   return false;
 }
 
 /**
- * `sessions` with `id` used now, the most recent last, and the sessions
+ * `threads` with `id` used now, the most recent last, and the threads
  * whose browsers go because more than `kept` have one.
  */
-export function used(sessions: readonly string[], id: string, kept = SESSION_BROWSERS_KEPT): { sessions: string[]; dropped: string[] } {
-  const next = [...sessions.filter((s) => s !== id), id];
+export function used(threads: readonly string[], id: string, kept = THREAD_BROWSERS_KEPT): { threads: string[]; dropped: string[] } {
+  const next = [...threads.filter((s) => s !== id), id];
   const over = Math.max(0, next.length - kept);
-  return { sessions: next.slice(over), dropped: next.slice(0, over) };
+  return { threads: next.slice(over), dropped: next.slice(0, over) };
 }

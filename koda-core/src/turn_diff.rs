@@ -50,7 +50,7 @@ impl TurnDiff {
         Self::default()
     }
 
-    /// Records an applied edit to `path` (relative to the session's
+    /// Records an applied edit to `path` (relative to the thread's
     /// folder, `/`-separated): its content `before` (`None` if it didn't
     /// exist) and `after` (`None` if it was deleted).
     pub fn record(&mut self, path: &str, before: Option<&str>, after: Option<&str>) {

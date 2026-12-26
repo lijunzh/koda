@@ -9,25 +9,25 @@ const schema = JSON.parse(
 ) as { methods: Record<string, unknown> };
 
 describe('relay', () => {
-  it('lets the page read sessions and drive a running turn', () => {
-    expect(refusal('session/list', {})).toBeNull();
-    expect(refusal('session/list', undefined)).toBeNull();
-    expect(refusal('turn/interrupt', { sessionId: 's' })).toBeNull();
+  it('lets the page read threads and drive a running turn', () => {
+    expect(refusal('thread/list', {})).toBeNull();
+    expect(refusal('thread/list', undefined)).toBeNull();
+    expect(refusal('turn/interrupt', { threadId: 's' })).toBeNull();
     // The Context card: a read.
-    expect(refusal('session/context/read', { sessionId: 's' })).toBeNull();
+    expect(refusal('thread/context/read', { threadId: 's' })).toBeNull();
   });
 
-  it('lets the page archive a session and bring it back: both are undone by the other', () => {
-    expect(refusal('session/archive', { sessionId: 's' })).toBeNull();
+  it('lets the page archive a thread and bring it back: both are undone by the other', () => {
+    expect(refusal('thread/archive', { threadId: 's' })).toBeNull();
     // Discarding a worktree's changes is the main process's to confirm.
-    expect(refusal('session/archive', { sessionId: 's', discardWorktreeChanges: true })).not.toBeNull();
-    expect(refusal('session/unarchive', { sessionId: 's' })).toBeNull();
+    expect(refusal('thread/archive', { threadId: 's', discardWorktreeChanges: true })).not.toBeNull();
+    expect(refusal('thread/unarchive', { threadId: 's' })).toBeNull();
     // The `/mcp` dialog's Reconnect and Sign out.
     expect(refusal('config/mcpServer/reload', {})).toBeNull();
     expect(refusal('mcpServer/oauth/logout', { name: 'linear' })).toBeNull();
     // Sign-in goes through the main process, which opens the page itself.
     expect(refusal('mcpServer/oauth/login', { name: 'linear' })).not.toBeNull();
-    expect(refusal('session/delete', { sessionId: 's' })).toMatch(/isn't open to the page/);
+    expect(refusal('thread/delete', { threadId: 's' })).toMatch(/isn't open to the page/);
   });
 
   it("keeps the server's settings, keys and lifetime away from the page", () => {
@@ -37,7 +37,7 @@ describe('relay', () => {
       'modelProvider/apiKey/set',
       'webSearch/apiKey/set',
       'mcpServer/oauth/login',
-      'session/delete',
+      'thread/delete',
       'feedback/save',
       'serve/stop',
       'initialize',
@@ -48,7 +48,7 @@ describe('relay', () => {
 
   it('refuses what later steps add with their checks', () => {
     // Each needs a check of its parameters first (a folder, a mode, a config).
-    for (const method of ['session/start']) {
+    for (const method of ['thread/start']) {
       expect(refusal(method, {}), method).not.toBeNull();
     }
   });
@@ -66,45 +66,45 @@ describe('relay', () => {
     }
   });
 
-  it("opens a session by its id alone: its folder and what it runs with are not the page's to choose", () => {
-    expect(refusal('session/resume', { sessionId: 's1' })).toBeNull();
-    expect(refusal('session/resume', {})).toMatch(/sessionId/);
-    expect(refusal('session/resume', { sessionId: 's1', cwd: '/' })).toMatch(/cwd/);
-    expect(refusal('session/resume', { sessionId: 's1', config: { mode: 'auto' } })).toMatch(/config/);
-    expect(refusal('session/resume', { sessionId: 's1', baseUrl: 'https://x' })).toMatch(/baseUrl/);
+  it("opens a thread by its id alone: its folder and what it runs with are not the page's to choose", () => {
+    expect(refusal('thread/resume', { threadId: 's1' })).toBeNull();
+    expect(refusal('thread/resume', {})).toMatch(/threadId/);
+    expect(refusal('thread/resume', { threadId: 's1', cwd: '/' })).toMatch(/cwd/);
+    expect(refusal('thread/resume', { threadId: 's1', config: { mode: 'auto' } })).toMatch(/config/);
+    expect(refusal('thread/resume', { threadId: 's1', baseUrl: 'https://x' })).toMatch(/baseUrl/);
   });
 
-  it('searches what was said in sessions, by a term, in the list or the archive', () => {
-    expect(refusal('session/search', { searchTerm: 'retry budget' })).toBeNull();
-    expect(refusal('session/search', { searchTerm: 'retry', archived: true, limit: 25, sortKey: 'updated_at' })).toBeNull();
-    expect(refusal('session/search', {})).toMatch(/needs a searchTerm/);
-    expect(refusal('session/search', { searchTerm: 7 })).toMatch(/needs a searchTerm/);
-    expect(refusal('session/search', { searchTerm: 'retry', includeToolOutput: true })).toMatch(/not includeToolOutput/);
-    expect(refusal('session/search', { searchTerm: 'retry', cwd: '/' })).toMatch(/not cwd/);
+  it('searches what was said in threads, by a term, in the list or the archive', () => {
+    expect(refusal('thread/search', { searchTerm: 'retry budget' })).toBeNull();
+    expect(refusal('thread/search', { searchTerm: 'retry', archived: true, limit: 25, sortKey: 'updated_at' })).toBeNull();
+    expect(refusal('thread/search', {})).toMatch(/needs a searchTerm/);
+    expect(refusal('thread/search', { searchTerm: 7 })).toMatch(/needs a searchTerm/);
+    expect(refusal('thread/search', { searchTerm: 'retry', includeToolOutput: true })).toMatch(/not includeToolOutput/);
+    expect(refusal('thread/search', { searchTerm: 'retry', cwd: '/' })).toMatch(/not cwd/);
   });
 
-  it('sends a typed prompt, and nothing that would raise the turn or reach outside the session', () => {
+  it('sends a typed prompt, and nothing that would raise the turn or reach outside the thread', () => {
     const text = [{ type: 'text', text: 'hello' }];
-    expect(refusal('turn/start', { sessionId: 's', input: text })).toBeNull();
-    expect(refusal('turn/steer', { sessionId: 's', expectedTurnId: 't', input: text })).toBeNull();
-    expect(refusal('turn/start', { sessionId: 's', input: text, mode: 'auto' })).toMatch(/mode/);
-    expect(refusal('turn/start', { sessionId: 's', input: text, outputSchema: {} })).toMatch(/outputSchema/);
-    expect(refusal('turn/start', { sessionId: 's', input: [] })).toMatch(/input/);
-    expect(refusal('turn/start', { sessionId: 's', input: [{ type: 'mention', path: '/etc/passwd', name: 'p' }] })).toMatch(
+    expect(refusal('turn/start', { threadId: 's', input: text })).toBeNull();
+    expect(refusal('turn/steer', { threadId: 's', expectedTurnId: 't', input: text })).toBeNull();
+    expect(refusal('turn/start', { threadId: 's', input: text, mode: 'auto' })).toMatch(/mode/);
+    expect(refusal('turn/start', { threadId: 's', input: text, outputSchema: {} })).toMatch(/outputSchema/);
+    expect(refusal('turn/start', { threadId: 's', input: [] })).toMatch(/input/);
+    expect(refusal('turn/start', { threadId: 's', input: [{ type: 'mention', path: '/etc/passwd', name: 'p' }] })).toMatch(
       /only files the app picked/,
     );
-    expect(refusal('turn/start', { input: text })).toMatch(/sessionId/);
+    expect(refusal('turn/start', { input: text })).toMatch(/threadId/);
   });
 
   it('attaches only files the main process handed the page', () => {
     const vouched = new Set(['/w/koda/src/main.rs', '/tmp/koda-app-pasted/pasted-1.png']);
     const attachable = { has: (p: unknown) => typeof p === 'string' && vouched.has(p) };
-    const start = (...input: unknown[]) => refusal('turn/start', { sessionId: 's', input }, attachable);
+    const start = (...input: unknown[]) => refusal('turn/start', { threadId: 's', input }, attachable);
     const text = { type: 'text', text: 'look' };
     expect(start(text, { type: 'mention', name: 'main.rs', path: '/w/koda/src/main.rs' })).toBeNull();
     expect(start(text, { type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png' })).toBeNull();
     expect(
-      refusal('turn/steer', { sessionId: 's', expectedTurnId: 't', input: [{ type: 'mention', name: 'm', path: '/w/koda/src/main.rs' }] }, attachable),
+      refusal('turn/steer', { threadId: 's', expectedTurnId: 't', input: [{ type: 'mention', name: 'm', path: '/w/koda/src/main.rs' }] }, attachable),
     ).toBeNull();
     // Anything else the page names, however it is spelled.
     expect(start(text, { type: 'mention', name: 'id', path: '/Users/me/.ssh/id_ed25519' })).toMatch(/only files the app/);
@@ -123,15 +123,15 @@ describe('relay', () => {
     expect(start({ type: 'mention', path: '/w/koda/src/main.rs' })).toMatch(/name and path/);
     expect(start({ type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png', detail: 'high' })).toMatch(/path/);
     // With nothing vouched for, as before attachments: text only.
-    expect(refusal('turn/start', { sessionId: 's', input: [{ type: 'mention', name: 'm', path: '/w/koda/src/main.rs' }] })).toMatch(
+    expect(refusal('turn/start', { threadId: 's', input: [{ type: 'mention', name: 'm', path: '/w/koda/src/main.rs' }] })).toMatch(
       /only files the app/,
     );
   });
 
   it('refuses what is not a method and params that are not an object', () => {
     expect(refusal(42, {})).not.toBeNull();
-    expect(refusal('session/list', [])).not.toBeNull();
-    expect(refusal('session/list', 'x')).not.toBeNull();
+    expect(refusal('thread/list', [])).not.toBeNull();
+    expect(refusal('thread/list', 'x')).not.toBeNull();
   });
 
   it("names only methods Koda's protocol has", () => {

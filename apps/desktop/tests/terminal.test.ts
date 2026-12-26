@@ -1,6 +1,6 @@
 // The Terminal's shells from the main process: in the sandbox by default,
 // outside it only once the user confirms; typing only into terminals this
-// window opened; a session archived or deleted takes its shells with it.
+// window opened; a thread archived or deleted takes its shells with it.
 import { describe, expect, it } from 'vitest';
 import { type TerminalDeps, Terminals } from '../src/main/terminal';
 import { loadTerminalPrefs, outputFor } from '../src/renderer/TerminalPane';
@@ -12,7 +12,7 @@ function deps(confirm: boolean) {
   const d: TerminalDeps = {
     request: (method, params) => {
       asked.push({ method, params: params as Record<string, unknown> });
-      if (method === 'session/read') return Promise.resolve({ session: { cwd: '/work/project' } });
+      if (method === 'thread/read') return Promise.resolve({ thread: { cwd: '/work/project' } });
       if (method === 'command/exec') return new Promise((resolve) => (finish = resolve));
       return Promise.resolve({});
     },
@@ -27,10 +27,10 @@ function deps(confirm: boolean) {
 }
 
 describe('terminals', () => {
-  it('runs a login shell in the session folder, in the sandbox, with no time limit', async () => {
+  it('runs a login shell in the thread folder, in the sandbox, with no time limit', async () => {
     const { d, asked, exits, finish } = deps(false);
     const terminals = new Terminals();
-    const opened = await terminals.start(d, { sessionId: 's', size: { rows: 30, cols: 100 } });
+    const opened = await terminals.start(d, { threadId: 's', size: { rows: 30, cols: 100 } });
     expect(opened).toEqual({ processId: 'terminal-1', folder: '/work/project', sandboxed: true });
     const exec = asked.find((a) => a.method === 'command/exec')!.params;
     expect(exec).toMatchObject({
@@ -53,10 +53,10 @@ describe('terminals', () => {
 
   it('opens one outside the sandbox only when the user confirms', async () => {
     const declined = deps(false);
-    expect(await new Terminals().start(declined.d, { sessionId: 's', unsandboxed: true })).toBeNull();
+    expect(await new Terminals().start(declined.d, { threadId: 's', unsandboxed: true })).toBeNull();
     expect(declined.asked.some((a) => a.method === 'command/exec')).toBe(false);
     const confirmed = deps(true);
-    const opened = await new Terminals().start(confirmed.d, { sessionId: 's', unsandboxed: true });
+    const opened = await new Terminals().start(confirmed.d, { threadId: 's', unsandboxed: true });
     expect(opened?.sandboxed).toBe(false);
     expect(confirmed.asked.find((a) => a.method === 'command/exec')!.params.sandboxPolicy).toEqual({ type: 'dangerFullAccess' });
   });
@@ -71,8 +71,8 @@ describe('terminals', () => {
   it('stops every shell when the page that opened them is gone', async () => {
     const { d, asked } = deps(false);
     const terminals = new Terminals();
-    await terminals.start(d, { sessionId: 's' });
-    await terminals.start(d, { sessionId: 's' });
+    await terminals.start(d, { threadId: 's' });
+    await terminals.start(d, { threadId: 's' });
     await terminals.closeAll(d);
     expect(asked.filter((a) => a.method === 'command/exec/terminate').map((a) => a.params)).toEqual([
       { processId: 'terminal-1' },
@@ -81,13 +81,13 @@ describe('terminals', () => {
     await expect(terminals.write(d, { processId: 'terminal-1', data: 'x' })).rejects.toThrow(/refused/);
   });
 
-  it('stops a session’s shells when it is archived or deleted, and only its', async () => {
+  it('stops a thread’s shells when it is archived or deleted, and only its', async () => {
     const { d, asked } = deps(false);
     const terminals = new Terminals();
-    await terminals.start(d, { sessionId: 'a' });
-    await terminals.start(d, { sessionId: 'b' });
-    await terminals.start(d, { sessionId: 'a' });
-    await terminals.closeSession(d, 'a');
+    await terminals.start(d, { threadId: 'a' });
+    await terminals.start(d, { threadId: 'b' });
+    await terminals.start(d, { threadId: 'a' });
+    await terminals.closeThread(d, 'a');
     expect(asked.filter((a) => a.method === 'command/exec/terminate').map((a) => a.params)).toEqual([
       { processId: 'terminal-1' },
       { processId: 'terminal-3' },

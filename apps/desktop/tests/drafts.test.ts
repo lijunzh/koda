@@ -1,26 +1,26 @@
-// Sessions' prompt boxes, kept while they're off screen: each session's draft
-// and queue are its own, a queue goes to its own session when that session's
-// turn ends off screen, and a deleted or archived session's box goes.
+// Threads' prompt boxes, kept while they're off screen: each thread's draft
+// and queue are its own, a queue goes to its own thread when that thread's
+// turn ends off screen, and a deleted or archived thread's box goes.
 import { describe, expect, it } from 'vitest';
 import type { Turn, UserInput } from '../src/protocol/types.gen';
 import type { RpcMessage } from '../src/renderer/bridge';
 import { draftOf, dropDraft, EMPTY_DRAFT, editDraft, heldLabel, hearForDrafts, type QueueDeps, queuedId, showDraft, withBack } from '../src/renderer/drafts';
 
 const text = (t: string): UserInput[] => [{ type: 'text', text: t, textElements: [] } as unknown as UserInput];
-const idle = (sessionId: string): RpcMessage => ({ jsonrpc: '2.0', method: 'session/status/changed', params: { sessionId, status: { type: 'idle' } } });
+const idle = (threadId: string): RpcMessage => ({ jsonrpc: '2.0', method: 'thread/status/changed', params: { threadId, status: { type: 'idle' } } });
 
-function queue(sessionId: string, ...prompts: string[]) {
-  editDraft(sessionId, (d) => ({ ...d, queued: [...d.queued, ...prompts.map((p) => ({ id: queuedId(), text: p, input: text(p) }))] }));
+function queue(threadId: string, ...prompts: string[]) {
+  editDraft(threadId, (d) => ({ ...d, queued: [...d.queued, ...prompts.map((p) => ({ id: queuedId(), text: p, input: text(p) }))] }));
 }
 
-/** A server whose sessions' last turns end as `ended` says; what was started is kept. */
+/** A server whose threads' last turns end as `ended` says; what was started is kept. */
 function server(ended: Record<string, Turn['status']>, refuse = false) {
-  const started: Array<{ sessionId: string; input: UserInput[] }> = [];
+  const started: Array<{ threadId: string; input: UserInput[] }> = [];
   const deps: QueueDeps = {
-    turns: async (sessionId) => [{ id: 't1', status: ended[sessionId] ?? 'completed', items: [] } as unknown as Turn],
-    start: async (sessionId, input) => {
-      if (refuse) throw new Error('session not open');
-      started.push({ sessionId, input });
+    turns: async (threadId) => [{ id: 't1', status: ended[threadId] ?? 'completed', items: [] } as unknown as Turn],
+    start: async (threadId, input) => {
+      if (refuse) throw new Error('thread not open');
+      started.push({ threadId, input });
       return {};
     },
     read: async () => '',
@@ -31,7 +31,7 @@ function server(ended: Record<string, Turn['status']>, refuse = false) {
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('kept prompt boxes', () => {
-  it('keeps each session’s draft, attachments and queue apart, and none for a box left empty', () => {
+  it('keeps each thread’s draft, attachments and queue apart, and none for a box left empty', () => {
     editDraft('a', (d) => ({ ...d, text: 'half typed', attachments: [{ path: '/tmp/x.png', name: 'x.png', kind: 'image' }] }));
     queue('a', 'then run the tests');
     editDraft('b', (d) => ({ ...d, text: 'other' }));
@@ -44,13 +44,13 @@ describe('kept prompt boxes', () => {
     dropDraft('a');
   });
 
-  it('sends a queued prompt, with what it held, to its own session when that session’s turn completes off screen', async () => {
+  it('sends a queued prompt, with what it held, to its own thread when that thread’s turn completes off screen', async () => {
     queue('a', 'then run the tests', 'and commit');
     queue('b', 'b only');
     const { deps, started } = server({});
     hearForDrafts([idle('a')], deps);
     await settled();
-    expect(started).toEqual([{ sessionId: 'a', input: text('then run the tests') }]);
+    expect(started).toEqual([{ threadId: 'a', input: text('then run the tests') }]);
     expect(draftOf('a').queued.map((q) => q.text)).toEqual(['and commit']);
     expect(draftOf('b').queued.map((q) => q.text)).toEqual(['b only']);
     dropDraft('a');
@@ -66,7 +66,7 @@ describe('kept prompt boxes', () => {
     expect(started.map((s) => s.input.map((p) => (p as { text: string }).text))).toEqual([['a.txt:2\n> a line to follow', 'Why?', 'go']]);
   });
 
-  it('leaves a session on screen to its prompt box', async () => {
+  it('leaves a thread on screen to its prompt box', async () => {
     queue('a', 'later');
     const shown = showDraft('a');
     const { deps, started } = server({});
@@ -76,7 +76,7 @@ describe('kept prompt boxes', () => {
     shown();
     hearForDrafts([idle('a')], deps);
     await settled();
-    expect(started.map((s) => s.sessionId)).toEqual(['a']);
+    expect(started.map((s) => s.threadId)).toEqual(['a']);
   });
 
   it('gives the queue back to the box when the turn was stopped, and keeps it with why when it can’t start', async () => {
@@ -91,7 +91,7 @@ describe('kept prompt boxes', () => {
     hearForDrafts([idle('a')], server({}, true).deps);
     await settled();
     expect(draftOf('a').queued.map((q) => q.text)).toEqual(['later']);
-    expect(draftOf('a').error).toBe('session not open');
+    expect(draftOf('a').error).toBe('thread not open');
     dropDraft('a');
   });
 
@@ -116,11 +116,11 @@ describe('kept prompt boxes', () => {
     expect(heldLabel({ text: '', attachments })).toBe('a.png');
   });
 
-  it('drops a deleted or archived session’s box', () => {
-    for (const method of ['session/deleted', 'session/archived']) {
+  it('drops a deleted or archived thread’s box', () => {
+    for (const method of ['thread/deleted', 'thread/archived']) {
       editDraft('gone', (d) => ({ ...d, text: 'draft' }));
       queue('gone', 'queued');
-      hearForDrafts([{ jsonrpc: '2.0', method, params: { sessionId: 'gone' } }], server({}).deps);
+      hearForDrafts([{ jsonrpc: '2.0', method, params: { threadId: 'gone' } }], server({}).deps);
       expect(draftOf('gone').queued, method).toEqual([]);
       expect(draftOf('gone').text, method).toBe('');
     }

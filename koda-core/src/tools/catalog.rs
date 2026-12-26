@@ -5,9 +5,9 @@
 //! Pre-#1265, [`crate::tools::ToolRegistry`] was a 1662-LOC god-object
 //! that owned everything tool-related: built-in definitions, the
 //! filesystem trait object, the undo stack, the file-read cache, the
-//! database/session handles, the skill registry, output caps, the
+//! database/thread handles, the skill registry, output caps, the
 //! background-process registry, trust mode, sandbox policy, the MCP
-//! manager handle, and per-session proxy ports — *plus* every tool's
+//! manager handle, and per-thread proxy ports — *plus* every tool's
 //! execution body in a single 400-line `match`.
 //!
 //! That mass smelled bad in three concrete ways:
@@ -17,7 +17,7 @@
 //!    "what tools exist?") had to construct a full registry with FS,
 //!    proxy, MCP, and undo state they'd never touch.
 //! 2. **Over-broad lock surface.** Several `RwLock<...>` slots
-//!    (`mcp_manager`, `proxy_port`, `socks5_port`, `db`, `session_id`)
+//!    (`mcp_manager`, `proxy_port`, `socks5_port`, `db`, `thread_id`)
 //!    coexisted on the same struct so a contention bug in one field's
 //!    consumer was impossible to scope to that consumer.
 //! 3. **Test fixtures had to mock everything.** Wiring tests for "is
@@ -61,14 +61,14 @@ use std::sync::{Arc, RwLock};
 
 use super::{
     DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, file_tools, glob_tool, goal,
-    grep, monitor, recall, session_archive, shell, skill_tools, spawn_agent, todo, web_fetch,
+    grep, monitor, recall, shell, skill_tools, spawn_agent, thread_archive, todo, web_fetch,
     web_search, wrap_up, write_stdin,
 };
 
 /// The read-only metadata side of [`crate::tools::ToolRegistry`].
 ///
 /// Owns the built-in tool definition map and the MCP manager slot.
-/// Does **not** own filesystem state, caches, session/DB
+/// Does **not** own filesystem state, caches, thread/DB
 /// handles, or proxy ports — those stay on `ToolRegistry` because
 /// they're either mutable per-turn or only meaningful during
 /// execution.
@@ -114,7 +114,7 @@ pub struct ToolCatalog {
     tools: HashMap<&'static str, DynTool>,
 
     /// Hot-pluggable MCP manager handle. `None` until
-    /// [`Self::set_mcp_manager`] is called by `KodaSession::new`
+    /// [`Self::set_mcp_manager`] is called by `KodaThread::new`
     /// after MCP servers have connected. The outer `RwLock` allows
     /// late attachment without `&mut self`; the inner
     /// `tokio::sync::RwLock` is the manager's own concurrency
@@ -191,8 +191,8 @@ impl ToolCatalog {
         // that with `definition()` instead of `definitions()`.
         let recall_def = recall::definition();
         definitions.insert(recall_def.name.clone(), recall_def);
-        // Other sessions' conversations.
-        for def in session_archive::definitions() {
+        // Other threads' conversations.
+        for def in thread_archive::definitions() {
             definitions.insert(def.name.clone(), def);
         }
         // Typing into a background command's terminal.
@@ -214,7 +214,7 @@ impl ToolCatalog {
         // duplicated `is_mutating_tool` / `extract_file_path` lists.
         //
         // Each `boxed(...)` cost is a single allocation at construction
-        // time — negligible compared to the rest of session start-up.
+        // time — negligible compared to the rest of thread start-up.
         let mut tools: HashMap<&'static str, DynTool> = HashMap::new();
         for tool in [
             boxed(file_tools::ReadTool),
@@ -238,8 +238,8 @@ impl ToolCatalog {
             boxed(goal::CreateGoalTool),
             boxed(goal::UpdateGoalTool),
             boxed(recall::RecallContextTool),
-            boxed(session_archive::SearchSessionsTool),
-            boxed(session_archive::ReadSessionTool),
+            boxed(thread_archive::SearchThreadsTool),
+            boxed(thread_archive::ReadThreadTool),
             // PR-8: meta cohort. `InvokeAgent` and `AskUser` are
             // intercepted upstream of the registry; their trait
             // impls preserve the pre-#1265 "should not be reached"
@@ -270,7 +270,7 @@ impl ToolCatalog {
         }
     }
 
-    /// Attach an MCP connection manager. Called once per session,
+    /// Attach an MCP connection manager. Called once per thread,
     /// after MCP servers have connected and discovered their tools.
     ///
     /// Lock-poisoning policy: if the inner `RwLock` is poisoned we
@@ -449,7 +449,7 @@ impl ToolCatalog {
     /// the same allow/deny semantics as [`Self::get_definitions`].
     ///
     /// Servers connect after the agent is built, and `/mcp` can add or drop
-    /// them mid-session, so callers take this per turn rather than caching
+    /// them mid-thread, so callers take this per turn rather than caching
     /// it with the built-ins. Not for a request: this skips a manager that
     /// is busy, and a request waits for it with [`mcp_request`].
     pub fn mcp_definitions(&self, allowed: &[String], denied: &[String]) -> Vec<ToolDefinition> {
@@ -503,7 +503,7 @@ pub async fn mcp_request(
     // With a server configured, the resource tools are deferred too. Sent
     // up front they joined the tool list with the first server, and the
     // search tool appeared only once a server had connected; either way a
-    // server connecting mid-session changed the start of the request and
+    // server connecting mid-thread changed the start of the request and
     // lost the prompt cache for the conversation. Deferred, they keep the
     // search tool in the list from the first turn, and a server that
     // connects later only adds deferred tools, which the API keeps out of
@@ -587,7 +587,7 @@ pub(crate) fn entry_names(entry: &str, name: &str) -> bool {
 
 /// Whether an entry of `allowed_tools` gives the tool `name`: one it names,
 /// but not `InvokeAgent` for `InvokeAgent(explore)`. In Claude Code that names
-/// the agents a session may start, a limit Koda doesn't have, and the whole
+/// the agents a thread may start, a limit Koda doesn't have, and the whole
 /// tool would start any.
 fn entry_allows(entry: &str, name: &str) -> bool {
     entry_names(entry, name) && (!starts_agents(name) || entry.trim() == name)
@@ -629,7 +629,7 @@ pub(crate) struct NoTools {
     pub unrecognized: Vec<String>,
     /// A tool no sub-agent gets.
     pub withheld: Vec<String>,
-    /// An MCP tool or server this session doesn't have.
+    /// An MCP tool or server this thread doesn't have.
     pub absent: Vec<String>,
 }
 
@@ -691,7 +691,7 @@ fn may_name_mcp_tools(entry: &str) -> bool {
 /// deny rule too ("matches no tool · check for typos"), but not about a name
 /// with `_` or `*`, which Koda does: it has no patterns but those for all of a
 /// server's tools (`entry_names`). An MCP tool's full name isn't judged,
-/// since its server may be missing from this session only.
+/// since its server may be missing from this thread only.
 pub fn denied_names_warning(config: &crate::config::KodaConfig) -> Option<String> {
     let known = ToolCatalog::default_static().all_builtin_tool_names();
     let wrong: Vec<String> = config
@@ -789,8 +789,8 @@ mod tests {
             "ListSkills",
             "ActivateSkill",
             "RecallContext",
-            "SearchSessions",
-            "ReadSession",
+            "SearchThreads",
+            "ReadThread",
         ] {
             assert!(
                 names.contains(&expected.to_string()),
@@ -1010,7 +1010,7 @@ mod tests {
     async fn an_allowlist_that_names_no_tool_says_what_is_wrong() {
         let names =
             |list: &[&str]| -> Vec<String> { list.iter().map(|name| name.to_string()).collect() };
-        // Unrecognized, withheld from sub-agents, absent from the session.
+        // Unrecognized, withheld from sub-agents, absent from the thread.
         type Wrong = [&'static [&'static str]; 3];
         let cases: [(&[&str], &[&str], Option<Wrong>); 11] = [
             (&[], &[], None),

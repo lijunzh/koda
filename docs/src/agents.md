@@ -2,7 +2,7 @@
 
 An agent is a persona with its own instructions, tools and settings. When you, a skill or
 the project's instructions ask for it, the model hands work to one as a **sub-agent,**
-which has its own context and returns only its answer. You can also run a whole session as
+which has its own context and returns only its answer. You can also run a whole thread as
 one, with `koda --agent <name>`. `/agents` lists them.
 
 | Built-in agent | What it is for |
@@ -39,11 +39,11 @@ project's agent wins over yours of the same name, and yours over a built-in one.
 | `isolation` | `"worktree"`: work in a git worktree of its own and leave the result on a branch |
 | `max_iterations` | How many steps it may take (200). At the limit its answer comes back marked partial |
 | `skip_memory` | `true`: leave out the project's and your [instructions](./memory.md) |
-| `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the session's. `model` can be an [alias](./providers.md#model-aliases) of the agent's provider |
+| `model`, `reasoning_effort`, `max_tokens`, `temperature`, `thinking_budget`, `max_context_tokens` | Model settings. Unset, it uses the thread's. `model` can be an [alias](./providers.md#model-aliases) of the agent's provider |
 | `provider`, `base_url` | Its own provider, by its name in the [`--provider` column](./providers.md). With a name Koda doesn't know the agent doesn't start. Without `base_url` it goes to the address `config.toml` has for that provider, else to the provider's own. For another OpenAI-compatible server, give `base_url`, `model` and the provider it is like, such as `llama-cpp`. Without a provider, Koda [goes by the address](./providers.md#any-openai-compatible-server). Only in your own agents folder: in a project's file these are ignored, and `model` with them, since they decide where your API key goes. Examples: [Mixing local and remote models](./mixing-models.md) |
 
-**`trust` doesn't set the mode of `koda --agent`.** A session you run as an agent has the
-session's mode, Auto unless you say otherwise. For a read-only one, add `--mode plan`.
+**`trust` doesn't set the mode of `koda --agent`.** A thread you run as an agent has the
+thread's mode, Auto unless you say otherwise. For a read-only one, add `--mode plan`.
 But an agent whose file has no `trust` lacks `Write` and `Edit` there too, unless
 `allowed_tools` names them.
 
@@ -75,7 +75,7 @@ An entry in either list is a tool's exact name, and it stands for the whole tool
   if it can tell. An MCP tool's name isn't checked: its server may not be connected.
 - **What is in brackets doesn't narrow it.** `Bash(git push *)` is all of `Bash`,
   whether you allow it or deny it. Only `InvokeAgent(explore)` in `allowed_tools` gives
-  nothing: Koda can't limit which agents a session starts.
+  nothing: Koda can't limit which agents a thread starts.
 - **Denying `Bash` takes `Monitor` too,** which also runs commands. The agent then can't
   search either, unless `allowed_tools` names `Grep`, `Glob` or `List`, or
   `shell_search` is off. Denying `InvokeAgent` takes `SpawnAgent`, the same tool by
@@ -90,19 +90,19 @@ An agent with none of a server's tools isn't given the server's instructions eit
 
 **A sub-agent whose `allowed_tools` names no tool it can have doesn't start,** and the
 main agent is told which entries are wrong. If its own `disallowed_tools` takes away all
-it allows, it runs without tools. So does a session you run as such an agent.
+it allows, it runs without tools. So does a thread you run as such an agent.
 
 ## What a sub-agent may do
 
 - **The same rules hold as for the main agent.** What would [ask
-  you](./approval.md#what-asks-in-auto) asks in your session, naming the agent. `Esc`
-  there refuses that one call, and the agent goes on. A yes for the session covers
+  you](./approval.md#what-asks-in-auto) asks in your thread, naming the agent. `Esc`
+  there refuses that one call, and the agent goes on. A yes for the thread covers
   the main agent too, and the reverse.
-- **It never has more than its session.** In a Plan session every sub-agent only
+- **It never has more than its thread.** In a Plan thread every sub-agent only
   reads, whatever its file says. If you switch to Plan while one runs in the
   background, its next call is held to Plan; switching back restores its own mode.
 - **It can't** start sub-agents of its own, ask you questions, watch a command with
-  `Monitor`, or use the tools for goals and other sessions.
+  `Monitor`, or use the tools for goals and other threads.
 - **It works in the project,** beside the main agent, unless it has a worktree. A
   worktree is a fresh checkout of `HEAD`, without your uncommitted changes. When the
   agent is done, Koda commits what it left, removes the worktree and tells you the

@@ -4,7 +4,7 @@
 //! All file operations happen in isolated temp directories.
 
 use koda_core::engine::EngineEvent;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::{Env, MockProvider, MockResponse};
 
 // ── Core pipeline tests ───────────────────────────────────────
@@ -29,11 +29,7 @@ async fn test_text_response_streams_and_persists() {
         "expected TextDone"
     );
 
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("Hello, world!"),
         "DB should contain response: {last}"
@@ -70,11 +66,7 @@ async fn test_tool_call_executes_and_returns() {
         "expected TextDone after tool execution"
     );
 
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("Done!"),
         "DB should contain final response: {last}"
@@ -140,7 +132,7 @@ async fn test_write_tool_creates_file_in_sandbox() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_session_history_persists_across_turns() {
+async fn test_thread_history_persists_across_turns() {
     let env = Env::new().await;
 
     // Turn 1
@@ -153,7 +145,7 @@ async fn test_session_history_persists_across_turns() {
     let provider2 = MockProvider::new(vec![MockResponse::Text("second answer".into())]);
     env.run_inference(&provider2).await;
 
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     let contents: Vec<String> = messages.iter().filter_map(|m| m.content.clone()).collect();
 
     assert!(contents.iter().any(|c| c.contains("first question")));

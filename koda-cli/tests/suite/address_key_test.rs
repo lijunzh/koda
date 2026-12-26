@@ -90,10 +90,10 @@ async fn an_unknown_address_gets_no_key_unless_its_provider_is_named() {
     let id = said
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .find_map(|line| Some(line["params"]["session"]["id"].as_str()?.to_string()))
-        .expect("no session in the output");
+        .find_map(|line| Some(line["params"]["thread"]["id"].as_str()?.to_string()))
+        .expect("no thread in the output");
 
-    // That session goes on where it ran, not at another address.
+    // That thread goes on where it ran, not at another address.
     let other = "http://other.invalid/v1";
     let args = ["resume", "--last", "hi", "--base-url", other];
     let (ok, said) = exec(&server, home, &args).await;

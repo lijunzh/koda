@@ -44,18 +44,18 @@ pub(crate) struct TurnRequest<'a> {
     pub settings: &'a crate::config::ModelSettings,
 }
 
-/// Judge the session's active goal after a turn, and act on the verdict.
+/// Judge the thread's active goal after a turn, and act on the verdict.
 /// Nothing happens when the goal isn't active or the call is cancelled. A
 /// call that fails, or that the provider declines, says so, and the goal
 /// goes on as after "not yet".
 pub(crate) async fn judge_turn(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     request: TurnRequest<'_>,
     sink: &dyn EngineSink,
     cancel: &CancellationToken,
 ) {
-    let goal = match db.get_goal(session_id).await {
+    let goal = match db.get_goal(thread_id).await {
         Ok(Some(goal)) if goal.status == GoalStatus::Active => goal,
         Ok(_) => return,
         Err(e) => {
@@ -102,7 +102,7 @@ pub(crate) async fn judge_turn(
         expected_goal_id: Some(goal.goal_id.clone()),
         ..Default::default()
     };
-    match db.update_goal(session_id, update).await {
+    match db.update_goal(thread_id, update).await {
         Ok(Some(goal)) => sink.emit(EngineEvent::GoalUpdated { goal }),
         Ok(None) => {}
         Err(e) => tracing::warn!("couldn't record the goal check: {e:#}"),

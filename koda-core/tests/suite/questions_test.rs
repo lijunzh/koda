@@ -5,7 +5,7 @@
 use koda_core::approval_flow::AskingAgent;
 use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink, ToolOutcome};
 use koda_core::providers::{LlmProvider, ToolCall};
-use koda_core::session::KodaSession;
+use koda_core::thread::KodaThread;
 use koda_core::tools::{ToolCatalog, ToolRegistry};
 use koda_core::trust::TrustMode;
 use koda_test_utils::{Env, MockProvider, MockResponse};
@@ -116,8 +116,8 @@ fn no_sandbox() -> bool {
 
 /// What the model read as the result of the call `id`.
 async fn result_of(env: &Env, id: &str) -> String {
-    use koda_state::session_store::SessionStore;
-    let history = env.db.load_all_messages(&env.session_id).await.unwrap();
+    use koda_state::thread_store::ThreadStore;
+    let history = env.db.load_all_messages(&env.thread_id).await.unwrap();
     let results: Vec<_> = history
         .iter()
         .filter(|m| m.tool_call_id.as_deref() == Some(id))
@@ -139,8 +139,8 @@ async fn run(reply: MockResponse, stops: bool) -> (Vec<Asked>, Vec<String>, Env)
         semantic_memory: Default::default(),
         interactive: false,
     });
-    let mut session = KodaSession::new(
-        env.session_id.clone(),
+    let mut thread = KodaThread::new(
+        env.thread_id.clone(),
         agent,
         env.db.clone(),
         &env.config,
@@ -148,7 +148,7 @@ async fn run(reply: MockResponse, stops: bool) -> (Vec<Asked>, Vec<String>, Env)
     )
     .await;
     let provider = MockProvider::new(vec![reply, MockResponse::Text("done".into())]);
-    session.provider = Box::new(provider) as Box<dyn LlmProvider>;
+    thread.provider = Box::new(provider) as Box<dyn LlmProvider>;
     env.insert_user_message("go").await;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
     let user = User {
@@ -158,7 +158,7 @@ async fn run(reply: MockResponse, stops: bool) -> (Vec<Asked>, Vec<String>, Env)
         asked: Mutex::new(Vec::new()),
         started: Mutex::new(Vec::new()),
     };
-    let turn = session.run_turn(&env.config, None, &user, &mut cmd_rx, None);
+    let turn = thread.run_turn(&env.config, None, &user, &mut cmd_rx, None);
     tokio::time::timeout(WAIT, turn)
         .await
         .expect("the turn did not end")
@@ -261,7 +261,7 @@ async fn a_sub_agents_question_among_other_calls_is_refused() {
         env.tools.set_asking_agent(AskingAgent {
             name: "writer".into(),
             id: None,
-            session_id: None,
+            thread_id: None,
             waiting: None,
         });
         env.insert_user_message("go").await;

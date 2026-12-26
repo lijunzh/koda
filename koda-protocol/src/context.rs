@@ -1,8 +1,8 @@
-//! `session/context/read`: what fills a session's context window, by
+//! `thread/context/read`: what fills a thread's context window, by
 //! category, as Claude Code's `/context` and its desktop app's Context card
 //! show it. Codex has no equivalent: it reports a thread's token counts and
 //! window (`thread/tokenUsage/updated`), which Koda sends too, as
-//! `session/tokenUsage/updated`.
+//! `thread/tokenUsage/updated`.
 //!
 //! The categories are Koda's estimates of the request it builds, at about
 //! 3.5 characters a token: Koda has no tokenizer, and a provider counts
@@ -14,23 +14,23 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// `session/context/read`.
+/// `thread/context/read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionContextReadParams {
-    /// An open session.
-    pub session_id: String,
+pub struct ThreadContextReadParams {
+    /// An open thread.
+    pub thread_id: String,
 }
 
-/// The answer to `session/context/read`.
+/// The answer to `thread/context/read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionContextReadResponse {
-    /// The session's context as it stands.
+pub struct ThreadContextReadResponse {
+    /// The thread's context as it stands.
     pub context: ContextBreakdown,
 }
 
-/// What fills a context window. Idle, it is the request the session's next
+/// What fills a context window. Idle, it is the request the thread's next
 /// turn would send; during a turn, the one its latest model call sent, plus
 /// what that call's reply added since.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -47,7 +47,7 @@ pub struct ContextBreakdown {
     pub mcp_tools: Vec<ContextItem>,
     /// The instruction files the request carries, in its order.
     pub memory_files: Vec<ContextItem>,
-    /// The input tokens the provider counted on the session's latest model
+    /// The input tokens the provider counted on the thread's latest model
     /// call whose request was measured, if there is one: what the
     /// estimates are scaled to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,8 +74,8 @@ pub struct ContextCategories {
     pub memory_files: u64,
     /// What connected MCP servers ask the model to know.
     pub mcp_server_instructions: u64,
-    /// What the session's model calls replied after the rest was measured,
-    /// as the provider counted it. Zero when the session is idle, whose
+    /// What the thread's model calls replied after the rest was measured,
+    /// as the provider counted it. Zero when the thread is idle, whose
     /// request is measured afresh.
     pub since_last_update: u64,
     /// Room kept free: Koda compacts the conversation before a request

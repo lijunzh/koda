@@ -19,7 +19,7 @@ afterEach(async () => {
   model = undefined;
 });
 
-/** A new session in a project with `notes.txt`, its model scripted with `replies`, and `prompt` sent. */
+/** A new thread in a project with `notes.txt`, its model scripted with `replies`, and `prompt` sent. */
 async function turn(replies: Reply[], prompt: string) {
   const home = scratch();
   homes.push(home);
@@ -30,11 +30,11 @@ async function turn(replies: Reply[], prompt: string) {
   writeFileSync(path.join(project, 'notes.txt'), 'keep me\n');
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   const box = page.getByRole('textbox', { name: 'Prompt' });
   await box.fill(prompt);
   await box.press('Enter');
@@ -55,7 +55,7 @@ describe.skipIf(!koda)('requests', () => {
     await page.keyboard.press('Meta+Enter');
     expect(await card.count()).toBe(1);
     expect(await page.getByTestId('working').textContent()).toContain('Waiting for your approval');
-    // The list's mark comes with the server's notice of the session's status, on its own.
+    // The list's mark comes with the server's notice of the thread's status, on its own.
     await expect.poll(() => page.getByRole('navigation').textContent(), { timeout: 30_000 }).toContain('needs you');
     expect(existsSync(notes)).toBe(true);
 
@@ -68,7 +68,7 @@ describe.skipIf(!koda)('requests', () => {
   it('shows a waiting approval again after the connection drops, and the pane goes on', async () => {
     const { page, notes } = await turn([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Removed it.' }], 'Remove the notes');
     await page.getByTestId('request').waitFor({ timeout: 30_000 });
-    // The connection drops; the server, and the session's turn waiting on
+    // The connection drops; the server, and the thread's turn waiting on
     // the approval, go on.
     await open!.app.evaluate(() => {
       const g = globalThis as unknown as {
@@ -82,7 +82,7 @@ describe.skipIf(!koda)('requests', () => {
     await expect
       .poll(() => open!.app.evaluate(() => (globalThis as unknown as { states: string[] }).states.join(' ')), { timeout: 30_000 })
       .toMatch(/reconnecting.* connected$/);
-    // The pane joined its session again: the approval is back, and answering
+    // The pane joined its thread again: the approval is back, and answering
     // it lets the turn finish in view.
     const card = page.getByTestId('request');
     await card.waitFor({ timeout: 30_000 });
@@ -163,12 +163,12 @@ describe.skipIf(!koda)('requests', () => {
     writeFileSync(path.join(project, 'notes.txt'), 'keep me\n');
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
     const ask = async (prompt: string) => {
-      await page.getByRole('button', { name: 'New session' }).click();
+      await page.getByRole('button', { name: 'New thread' }).click();
       await expect.poll(() => page.getByTestId('agent-message').count()).toBe(0);
       const box = page.getByRole('textbox', { name: 'Prompt' });
       await box.fill(prompt);
@@ -255,7 +255,7 @@ describe.skipIf(!koda)('requests', () => {
         // The sub-agent.
         { tool: 'Bash', args: { command: 'rm -f notes.txt' } },
         { text: 'Left it.' },
-        // The session again.
+        // The thread again.
         { text: 'The notes stay.' },
       ],
       'Ask a sub-agent to clean up',

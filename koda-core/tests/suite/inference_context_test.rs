@@ -3,7 +3,7 @@
 //!
 //! Regression test for #874: the heuristic (chars/3.5 + 10/message) was the
 //! only signal driving the status-bar %, causing it to underreport by up to
-//! 2× for code/JSON-heavy sessions.
+//! 2× for code/JSON-heavy threads.
 
 use koda_core::engine::EngineEvent;
 use koda_test_utils::{Env, MockProvider, MockResponse};

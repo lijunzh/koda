@@ -1,12 +1,12 @@
 //! KodaAgent — shared, immutable agent resources.
 //!
-//! Holds everything that's constant across turns within a session:
+//! Holds everything that's constant across turns within a thread:
 //! tools, system prompt, project root. Shareable via `Arc`
 //! for parallel sub-agents.
 //!
 //! Note: `KodaConfig` is NOT stored here because the REPL allows
-//! switching models and providers mid-session. Config lives on the
-//! caller side and is passed to `KodaSession` per-turn.
+//! switching models and providers mid-thread. Config lives on the
+//! caller side and is passed to `KodaThread` per-turn.
 //!
 //! ## Built-in agents
 //!
@@ -14,7 +14,7 @@
 //!
 //! | Agent | Purpose | Trust |
 //! |---|---|---|
-//! | **default** | The main agent, with all tools | the session's mode |
+//! | **default** | The main agent, with all tools | the thread's mode |
 //! | **task** | General-purpose worker for delegated tasks | auto |
 //! | **explore** | Read-only code search | plan |
 //!
@@ -44,7 +44,7 @@ use std::path::PathBuf;
 
 /// Shared agent resources. Immutable after construction.
 ///
-/// Create once, share via `Arc<KodaAgent>` across sessions and sub-agents.
+/// Create once, share via `Arc<KodaAgent>` across threads and sub-agents.
 pub struct KodaAgent {
     /// Project root directory.
     pub project_root: PathBuf,
@@ -64,24 +64,24 @@ pub struct KodaAgent {
     /// in `new()`. Each turn reloads it, so changes apply next turn; this
     /// copy is used only when that reload fails.
     pub semantic_memory: memory::Memory,
-    /// Whether a person answers this session's questions: the prompt's
+    /// Whether a person answers this thread's questions: the prompt's
     /// quick reference, kept for [`Self::rebuild_system_prompt`].
     pub interactive: bool,
 }
 
-/// Told to a headless session in Plan (`koda exec --mode plan`) so it
+/// Told to a headless thread in Plan (`koda exec --mode plan`) so it
 /// knows before its first call that only reading will work, as Claude
 /// Code's plan mode tells its model.
-const PLAN_MODE_NOTE: &str = "## Read-only session\n\n\
-     This session is read-only (plan mode). You can read files, search, run commands that \
+const PLAN_MODE_NOTE: &str = "## Read-only thread\n\n\
+     This thread is read-only (plan mode). You can read files, search, run commands that \
      only read (they have no network), and use tools that only read. Anything that would change a file, run another \
      command or act somewhere else is refused. Don't try it: do what you can by reading, and \
      say in your answer what you would change or do.\n";
 
-/// Told to a session a person answers while it is in Plan, as Codex's
+/// Told to a thread a person answers while it is in Plan, as Codex's
 /// plan mode tells its model: explore, ask, then propose a plan in a
 /// `<proposed_plan>` block, which the TUI offers to implement.
-const PLAN_MODE_INTERACTIVE_NOTE: &str = "## Read-only session (plan mode)\n\n\
+const PLAN_MODE_INTERACTIVE_NOTE: &str = "## Read-only thread (plan mode)\n\n\
      You are in plan mode until the user leaves it. Plan the work with the user; don't do it. \
      You can read files, search, run commands that only read (they have no network) and \
      use tools that only read. Anything that would change a file, run another command or act somewhere else is refused. Don't try \
@@ -132,7 +132,7 @@ fn system_prompt_for(
 impl KodaAgent {
     /// Build a new agent from config and project root.
     ///
-    /// `interactive` is whether a person answers the session's questions,
+    /// `interactive` is whether a person answers the thread's questions,
     /// which adds the prompt's quick reference
     /// ([`crate::prompt::build_system_prompt`]).
     pub async fn new(
@@ -148,8 +148,8 @@ impl KodaAgent {
         );
         tools.set_local_binding(config.allow_local_binding);
         tools.max_goal_token_budget = config.max_goal_token_budget;
-        // The session's `WebSearch` budget, as Claude Code's: it refills in
-        // a session a person attends and not in one nobody does.
+        // The thread's `WebSearch` budget, as Claude Code's: it refills in
+        // a thread a person attends and not in one nobody does.
         let refills = config
             .web_search_refills_per_hour
             .unwrap_or(if interactive {
@@ -159,7 +159,7 @@ impl KodaAgent {
             });
         let tools = tools.with_web_search_budget(std::sync::Arc::new(
             crate::tools::web_search::WebSearchBudget::new(
-                config.max_web_searches_per_session,
+                config.max_web_searches_per_thread,
                 refills,
             ),
         ));
@@ -172,7 +172,7 @@ impl KodaAgent {
             tool_defs.retain(|d| d.name != crate::tools::wrap_up::NAME);
         }
 
-        // The session's folder, not the environment's: a server given its
+        // The thread's folder, not the environment's: a server given its
         // own folder reads the instruction file there, as Codex reads
         // `AGENTS.md` from its `codex_home`.
         let semantic_memory = memory::load_in(&project_root, config.koda_home.as_deref())?;
@@ -224,7 +224,7 @@ impl KodaAgent {
     }
 
     /// The system prompt for a turn on `model`. One agent serves every turn
-    /// of a session, and of sessions sharing it, while the model can change
+    /// of a thread, and of threads sharing it, while the model can change
     /// (`/model`, or a saved choice the host restores after the agent was
     /// built), so the environment section names the turn's own.
     pub fn system_prompt_for_model(&self, model: &str) -> String {
@@ -240,7 +240,7 @@ impl KodaAgent {
 
     /// What a turn in `mode` tells its model about the mode: in Plan, the
     /// note saying what that means, as Codex tells its model when its plan
-    /// mode starts. A session a person answers is told to plan with them
+    /// mode starts. A thread a person answers is told to plan with them
     /// and to propose the plan in a `<proposed_plan>` block; a headless one
     /// only that it can't change anything.
     ///
@@ -328,7 +328,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn only_a_session_someone_attends_offers_wrap_up() {
+    async fn only_a_thread_someone_attends_offers_wrap_up() {
         use crate::config::{KodaConfig, ProviderType};
         let dir = tempfile::tempdir().unwrap();
         let config = KodaConfig::default_for_testing(ProviderType::Anthropic);
@@ -356,7 +356,7 @@ mod tests {
         assert!(
             refusal(&attended).contains(
                 "limit: 200 WebSearch calls shared by every agent in \
-                 this session; the budget refills at about 100 calls per hour"
+                 this thread; the budget refills at about 100 calls per hour"
             ),
             "{}",
             refusal(&attended)
@@ -370,7 +370,7 @@ mod tests {
             refusal(&headless)
         );
 
-        config.max_web_searches_per_session = 5;
+        config.max_web_searches_per_thread = 5;
         config.web_search_refills_per_hour = Some(7);
         let set = KodaAgent::new(&config, dir.path().into(), false)
             .await
@@ -378,7 +378,7 @@ mod tests {
         assert!(
             refusal(&set).contains(
                 "limit: 5 WebSearch calls shared by every agent in this \
-                 session; the budget refills at about 7 calls per hour"
+                 thread; the budget refills at about 7 calls per hour"
             ),
             "{}",
             refusal(&set)

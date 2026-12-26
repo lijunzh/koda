@@ -1,5 +1,5 @@
 // The Files pane, as Claude Code's desktop app has one (as of
-// 2026-11-29): the session's folder as a tree at the right,
+// 2026-11-29): the thread's folder as a tree at the right,
 // with "Filter, or ? to search" over it, and the file picked open beside
 // it ("Open files appear here" until one is). Its "⋯" has Claude's Go to
 // file or search (Cmd+P), Show file tree (Shift+Cmd+Y), Collapse all
@@ -7,7 +7,7 @@
 //
 // The editor is CodeMirror, as Claude's is, with code in colour
 // (`CodeEditor`). Saving goes
-// through the main process, inside the session's folder only, to Koda's
+// through the main process, inside the thread's folder only, to Koda's
 // server (`fs/writeFile`, as Codex's). The folders shown and the file open
 // are watched (`fs/watch`, as Codex's), so what the model or a command
 // changes shows at once: a folder lists again, and the open file reloads
@@ -17,13 +17,13 @@
 // (a save goes only while the file is what the edits were made against).
 // Opening another file saves what auto save holds first.
 //
-// The open file, its edits and the folders open are the session's, kept
-// while another session is on screen (`kept.ts`), as Claude Code's panes
-// are each session's own: the pane drawn again shows them as they were,
+// The open file, its edits and the folders open are the thread's, kept
+// while another thread is on screen (`kept.ts`), as Claude Code's panes
+// are each thread's own: the pane drawn again shows them as they were,
 // and a save waiting on auto save goes once, whether or not a pane is drawn.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { draftOf } from './drafts';
-import { keptBySession } from './kept';
+import { keptByThread } from './kept';
 import { onPaneEnd } from './sidePanels';
 import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
@@ -75,10 +75,10 @@ export function filterTree(children: ReadonlyMap<string, Item[]>, text: string):
 }
 
 /**
- * Calls `onChange` when `path` ('' is the session's folder) changes on disk:
+ * Calls `onChange` when `path` ('' is the thread's folder) changes on disk:
  * a folder's entries, or the file. One per path watched; renders nothing.
  */
-export function Watch({ sessionId, path, onChange }: { sessionId: string; path: string; onChange(): void }) {
+export function Watch({ threadId, path, onChange }: { threadId: string; path: string; onChange(): void }) {
   const latest = useRef(onChange);
   latest.current = onChange;
   // The server ends a connection's watches with it: watch again after a
@@ -95,7 +95,7 @@ export function Watch({ sessionId, path, onChange }: { sessionId: string; path: 
       );
       if (ours) latest.current();
     });
-    window.koda.filesWatch({ sessionId, path }).then(
+    window.koda.filesWatch({ threadId, path }).then(
       (id) => {
         if (gone) void window.koda.filesUnwatch(id).catch(() => {});
         else watchId = id;
@@ -107,7 +107,7 @@ export function Watch({ sessionId, path, onChange }: { sessionId: string; path: 
       stop();
       if (watchId) void window.koda.filesUnwatch(watchId).catch(() => {});
     };
-  }, [sessionId, path, reconnects]);
+  }, [threadId, path, reconnects]);
   return null;
 }
 
@@ -116,7 +116,7 @@ const SAVE_AFTER_MS = 800;
 
 type OpenFile = { path: string; text: string; readOnly: 'binary' | 'tooLarge' | null };
 
-/** A session's Files pane, kept while it isn't drawn. */
+/** A thread's Files pane, kept while it isn't drawn. */
 export interface FilesView {
   file: OpenFile | null;
   /** The file's text on disk as last read or saved: what edits not saved are against. */
@@ -128,37 +128,37 @@ export interface FilesView {
 }
 
 const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, expanded: new Set() };
-export const keptFiles = keptBySession<FilesView>(NO_VIEW);
-/** Each session's auto save, waiting: one per session, so a pane drawn again doesn't save twice. */
+export const keptFiles = keptByThread<FilesView>(NO_VIEW);
+/** Each thread's auto save, waiting: one per thread, so a pane drawn again doesn't save twice. */
 const saving = new Map<string, { timer: ReturnType<typeof setTimeout>; path: string; text: string }>();
-/** Each session's save being written. */
+/** Each thread's save being written. */
 const writing = new Map<string, Promise<boolean>>();
 
-function cancelSave(sessionId: string) {
-  const held = saving.get(sessionId);
+function cancelSave(threadId: string) {
+  const held = saving.get(threadId);
   if (held) clearTimeout(held.timer);
-  saving.delete(sessionId);
+  saving.delete(threadId);
 }
 
 /**
- * The text on disk of `path` in session `sessionId`'s folder, which is what
+ * The text on disk of `path` in thread `threadId`'s folder, which is what
  * Koda reads: edits that auto save holds are written first. Its lines end as
  * the editor's do.
  */
-export async function fileText(sessionId: string, path: string): Promise<string> {
-  if (keptFiles.get(sessionId).file?.path === path) await flushSave(sessionId, loadFilesPrefs(localStorage).autoSave);
-  const { text } = await window.koda.fileRead({ sessionId, path });
+export async function fileText(threadId: string, path: string): Promise<string> {
+  if (keptFiles.get(threadId).file?.path === path) await flushSave(threadId, loadFilesPrefs(localStorage).autoSave);
+  const { text } = await window.koda.fileRead({ threadId, path });
   return text.replace(/\r\n?/g, '\n');
 }
 
 /** Auto save: `text` goes to `path` once typing rests, unless more comes first. */
-export function saveLater(sessionId: string, path: string, text: string): void {
-  cancelSave(sessionId);
+export function saveLater(threadId: string, path: string, text: string): void {
+  cancelSave(threadId);
   const timer = setTimeout(() => {
-    saving.delete(sessionId);
-    void saveFile(sessionId, path, text);
+    saving.delete(threadId);
+    void saveFile(threadId, path, text);
   }, SAVE_AFTER_MS);
-  saving.set(sessionId, { timer, path, text });
+  saving.set(threadId, { timer, path, text });
 }
 
 /**
@@ -168,37 +168,37 @@ export function saveLater(sessionId: string, path: string, text: string): void {
  * write failed): the file stays open, with the warning or the error. With
  * auto save off, edits not saved go as before (Cmd+S saves them).
  */
-export async function flushSave(sessionId: string, autoSave: boolean): Promise<boolean> {
-  cancelSave(sessionId);
-  await writing.get(sessionId);
-  const v = keptFiles.get(sessionId);
+export async function flushSave(threadId: string, autoSave: boolean): Promise<boolean> {
+  cancelSave(threadId);
+  await writing.get(threadId);
+  const v = keptFiles.get(threadId);
   if (!autoSave || !v.file || v.file.readOnly || v.saved === 'saved') return true;
   if (v.stale) return false;
-  return saveFile(sessionId, v.file.path, v.file.text);
+  return saveFile(threadId, v.file.path, v.file.text);
 }
 
 const unquoted = (e: Error) => e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '');
 
 /**
- * Save `text` to `path` in session `sessionId`'s folder, if the file there is
+ * Save `text` to `path` in thread `threadId`'s folder, if the file there is
  * still the text the edits were made against: else the pane warns that it
  * changed on disk, and no save goes until the user chooses. `over` is the
- * warning's Save, over what is there. What the session's pane shows says so
+ * warning's Save, over what is there. What the thread's pane shows says so
  * if the file is still the one open there; edits made while it saved stay
  * unsaved, for the save after. Whether it was written.
  */
-export function saveFile(sessionId: string, path: string, text: string, { over = false } = {}): Promise<boolean> {
+export function saveFile(threadId: string, path: string, text: string, { over = false } = {}): Promise<boolean> {
   const write = (async () => {
     const mine = (change: (v: FilesView) => FilesView) =>
-      keptFiles.set(sessionId, (v) => (v.file?.path === path ? change(v) : v));
-    const shown = keptFiles.get(sessionId);
+      keptFiles.set(threadId, (v) => (v.file?.path === path ? change(v) : v));
+    const shown = keptFiles.get(threadId);
     const open = shown.file?.path === path;
     if (open && shown.stale && !over) return false;
     // A tab closed with a save waiting: it goes, as before.
     const base = open && !over && shown.base !== null ? { base: shown.base } : {};
     mine((v) => ({ ...v, saved: 'saving' }));
     try {
-      if (!(await window.koda.fileWrite({ sessionId, path, text, ...base }))) {
+      if (!(await window.koda.fileWrite({ threadId, path, text, ...base }))) {
         mine((v) => ({ ...v, stale: true, saved: 'unsaved' }));
         return false;
       }
@@ -210,32 +210,32 @@ export function saveFile(sessionId: string, path: string, text: string, { over =
       return false;
     }
   })();
-  writing.set(sessionId, write);
-  void write.finally(() => writing.get(sessionId) === write && writing.delete(sessionId));
+  writing.set(threadId, write);
+  void write.finally(() => writing.get(threadId) === write && writing.delete(threadId));
   return write;
 }
 
 onPaneEnd('files', {
   // Closing the tab lets the open file go; a save already waiting still goes.
   closed: (id) => keptFiles.drop(id),
-  // The session went: nothing more is written into its folder.
+  // The thread went: nothing more is written into its folder.
   forgotten: cancelSave,
 });
 
 interface Props {
-  sessionId: string;
-  /** A file to open, by its path in the session's folder; `at` tells two asks apart. */
+  threadId: string;
+  /** A file to open, by its path in the thread's folder; `at` tells two asks apart. */
   openPath?: { path: string; at: number } | null;
-  /** Whether its lines can be commented on: the session has a prompt box to send from. */
+  /** Whether its lines can be commented on: the thread has a prompt box to send from. */
   comments?: boolean;
 }
 
-export function FilesPane({ sessionId, openPath, comments }: Props) {
+export function FilesPane({ threadId, openPath, comments }: Props) {
   const [prefs, setPrefs] = useState<FilesPrefs>(() => loadFilesPrefs(localStorage));
-  // Each folder's entries, by its path ('' is the session's folder), as loaded.
+  // Each folder's entries, by its path ('' is the thread's folder), as loaded.
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
-  // The open file, its edits and the folders open: the session's (`kept.ts`).
-  const [view, setView] = keptFiles.use(sessionId);
+  // The open file, its edits and the folders open: the thread's (`kept.ts`).
+  const [view, setView] = keptFiles.use(threadId);
   const { file, saved, stale, expanded } = view;
   const setExpanded = (change: (now: ReadonlySet<string>) => ReadonlySet<string>) =>
     setView((v) => ({ ...v, expanded: change(v.expanded) }));
@@ -257,11 +257,11 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
 
   const load = useCallback(
     (dir: string) =>
-      window.koda.filesList({ sessionId, dir }).then(
+      window.koda.filesList({ threadId, dir }).then(
         (items) => setChildren((now) => new Map(now).set(dir, items)),
         (e: Error) => setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '')),
       ),
-    [sessionId],
+    [threadId],
   );
 
   // The folder's top and the folders open, and again when the window comes
@@ -270,11 +270,11 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
   // says so if the disk changed while no pane watched it.
   useEffect(() => {
     void load('');
-    const now = keptFiles.get(sessionId);
+    const now = keptFiles.get(threadId);
     for (const dir of now.expanded) void load(dir);
     const path = now.file?.path;
     if (!path || now.file!.readOnly) return;
-    void window.koda.fileRead({ sessionId, path }).then(
+    void window.koda.fileRead({ threadId, path }).then(
       (opened) =>
         setView((v) => {
           if (v.file?.path !== path) return v;
@@ -283,7 +283,7 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
         }),
       () => {},
     );
-    // Once a drawing: `setView` is the session's.
+    // Once a drawing: `setView` is the thread's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
   useEffect(() => {
@@ -307,18 +307,18 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
       return;
     }
     let current = true;
-    void window.koda.searchFiles({ sessionId, query }).then(
+    void window.koda.searchFiles({ threadId, query }).then(
       (files) => current && setFound(files),
       () => current && setFound([]),
     );
     return () => {
       current = false;
     };
-  }, [filter, sessionId]);
+  }, [filter, threadId]);
 
   const save = useCallback(
-    (path: string, text: string, over = false) => saveFile(sessionId, path, text, { over }),
-    [sessionId],
+    (path: string, text: string, over = false) => saveFile(threadId, path, text, { over }),
+    [threadId],
   );
 
   // Asked from elsewhere, as the Environment card's Instructions.
@@ -326,10 +326,10 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
   useEffect(() => {
     // A comment opened from the prompt box may have brought the pane up: its
     // file is the one to show, not what was asked for before.
-    const commented = drawn.current ? null : draftOf(sessionId).commenting;
+    const commented = drawn.current ? null : draftOf(threadId).commenting;
     drawn.current = true;
     if (openPath && !(commented && 'path' in commented)) void open(openPath.path);
-    // `open` reads only the session, the path and auto save.
+    // `open` reads only the thread, the path and auto save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPath]);
 
@@ -339,9 +339,9 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
   // Returns whether it opened.
   const open = async (path: string, { discard = false } = {}) => {
     setError(null);
-    if (discard) cancelSave(sessionId);
-    else if (!(await flushSave(sessionId, prefs.autoSave))) return false;
-    return window.koda.fileRead({ sessionId, path }).then(
+    if (discard) cancelSave(threadId);
+    else if (!(await flushSave(threadId, prefs.autoSave))) return false;
+    return window.koda.fileRead({ threadId, path }).then(
       (opened) => {
         setView((v) => ({ ...v, file: opened, base: opened.text, saved: 'saved', stale: false }));
         return true;
@@ -360,7 +360,7 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
   const fileChanged = () => {
     if (!file) return;
     const path = file.path;
-    void window.koda.fileRead({ sessionId, path }).then(
+    void window.koda.fileRead({ threadId, path }).then(
       (opened) => {
         setView((v) => {
           if (v.file?.path !== path) return v;
@@ -378,8 +378,8 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
     const path = file.path;
     setView((v) => (v.file?.path === path ? { ...v, file: { ...v.file, text }, saved: 'unsaved' } : v));
     // While the pane warns, the edits wait for the user's choice.
-    if (prefs.autoSave && !stale) saveLater(sessionId, path, text);
-    else cancelSave(sessionId);
+    if (prefs.autoSave && !stale) saveLater(threadId, path, text);
+    else cancelSave(threadId);
   };
 
   const toggle = (dir: string) => {
@@ -413,7 +413,7 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
       }
       if (e.key.toLowerCase() === 's' && file && !file.readOnly) {
         e.preventDefault();
-        cancelSave(sessionId);
+        cancelSave(threadId);
         void save(file.path, file.text);
       }
     };
@@ -487,12 +487,12 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
 
   return (
     <div className="files-pane" data-testid="files-pane" ref={pane}>
-      {comments && <OpenCommented box={sessionId} path={file?.path ?? null} open={(path) => open(path)} />}
-      <Watch sessionId={sessionId} path="" onChange={() => void load('')} />
+      {comments && <OpenCommented box={threadId} path={file?.path ?? null} open={(path) => open(path)} />}
+      <Watch threadId={threadId} path="" onChange={() => void load('')} />
       {[...expanded].map((dir) => (
-        <Watch key={dir} sessionId={sessionId} path={dir} onChange={() => void load(dir)} />
+        <Watch key={dir} threadId={threadId} path={dir} onChange={() => void load(dir)} />
       ))}
-      {file && <Watch key={`file:${file.path}`} sessionId={sessionId} path={file.path} onChange={fileChanged} />}
+      {file && <Watch key={`file:${file.path}`} threadId={threadId} path={file.path} onChange={fileChanged} />}
       {/* Claude's Files toolbar: the open file at its left, Collapse all,
           the tree and "⋯" at its right. */}
       <div className="files-toolbar">
@@ -567,7 +567,7 @@ export function FilesPane({ sessionId, openPath, comments }: Props) {
                 wrap={prefs.wrap}
                 tabSize={prefs.tabSize}
                 onChange={edit}
-                commentBox={comments ? sessionId : null}
+                commentBox={comments ? threadId : null}
               />
             )}
           </>

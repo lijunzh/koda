@@ -1,5 +1,5 @@
 //! The log database: `<config>/db/logs_1.db`, Codex's `logs` table and
-//! limits with `session_id` where Codex has `thread_id`.
+//! limits with `thread_id` where Codex has `thread_id`.
 
 use super::{LogEntry, LogQuery, LogRow};
 use crate::busy_retry::{PoolWriteExt as _, WriteQueryExt as _};
@@ -12,10 +12,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Log content kept per session, and per process for lines outside any
-/// session, as Codex keeps per thread: 10 MiB and 1,000 rows, newest first.
+/// Log content kept per thread, and per process for lines outside any
+/// thread, as Codex keeps per thread: 10 MiB and 1,000 rows, newest first.
 pub const PARTITION_BYTES: i64 = 10 * 1024 * 1024;
-/// Rows kept per session, and per process outside any session.
+/// Rows kept per thread, and per process outside any thread.
 pub const PARTITION_ROWS: i64 = 1_000;
 /// How long a line is kept: 10 days, as Codex.
 pub const RETENTION_SECS: i64 = 10 * 24 * 60 * 60;
@@ -75,9 +75,9 @@ impl LogStore {
         Ok(Self { pool })
     }
 
-    /// Store `entries`, then trim each session (or, outside sessions, each
+    /// Store `entries`, then trim each thread (or, outside threads, each
     /// process) they touched to its limits, in the same transaction, so no
-    /// reader sees a session over them.
+    /// reader sees a thread over them.
     pub async fn insert(&self, entries: &[LogEntry]) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
@@ -98,24 +98,24 @@ impl LogStore {
                     .push_bind(&entry.module_path)
                     .push_bind(&entry.file)
                     .push_bind(entry.line)
-                    .push_bind(&entry.session_id)
+                    .push_bind(&entry.thread_id)
                     .push_bind(&entry.process_uuid)
                     .push_bind(entry.estimated_bytes());
             });
             insert.build().execute(&mut *tx).await?;
         }
 
-        let sessions: BTreeSet<&str> = entries
+        let threads: BTreeSet<&str> = entries
             .iter()
-            .filter_map(|e| e.session_id.as_deref())
+            .filter_map(|e| e.thread_id.as_deref())
             .collect();
-        trim(&mut tx, Partition::Session, &sessions).await?;
+        trim(&mut tx, Partition::Thread, &threads).await?;
         let processes: BTreeSet<&str> = entries
             .iter()
-            .filter(|e| e.session_id.is_none())
+            .filter(|e| e.thread_id.is_none())
             .filter_map(|e| e.process_uuid.as_deref())
             .collect();
-        trim(&mut tx, Partition::Sessionless, &processes).await?;
+        trim(&mut tx, Partition::Threadless, &processes).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -198,24 +198,24 @@ impl LogStore {
 /// How lines are grouped for their limits.
 #[derive(Clone, Copy)]
 enum Partition {
-    /// By `session_id`.
-    Session,
-    /// Lines with no session, by `process_uuid`.
-    Sessionless,
+    /// By `thread_id`.
+    Thread,
+    /// Lines with no thread, by `process_uuid`.
+    Threadless,
 }
 
 impl Partition {
     fn column(self) -> &'static str {
         match self {
-            Self::Session => "session_id",
-            Self::Sessionless => "process_uuid",
+            Self::Thread => "thread_id",
+            Self::Threadless => "process_uuid",
         }
     }
 
     fn scope(self) -> &'static str {
         match self {
-            Self::Session => "",
-            Self::Sessionless => "session_id IS NULL AND ",
+            Self::Thread => "",
+            Self::Threadless => "session_id IS NULL AND ",
         }
     }
 }
@@ -308,17 +308,17 @@ fn filters(select: &mut QueryBuilder<Sqlite>, query: &LogQuery) {
         }
         select.push(")");
     }
-    if !query.session_ids.is_empty() || query.sessionless {
+    if !query.thread_ids.is_empty() || query.threadless {
         select.push(" AND (");
         let mut first = true;
-        for id in &query.session_ids {
+        for id in &query.thread_ids {
             if !first {
                 select.push(" OR ");
             }
-            select.push("session_id = ").push_bind(id.clone());
+            select.push("thread_id = ").push_bind(id.clone());
             first = false;
         }
-        if query.sessionless {
+        if query.threadless {
             if !first {
                 select.push(" OR ");
             }
@@ -346,7 +346,7 @@ fn filters(select: &mut QueryBuilder<Sqlite>, query: &LogQuery) {
 mod tests {
     use super::*;
 
-    fn entry(session: Option<&str>, ts: i64, body: &str) -> LogEntry {
+    fn entry(thread: Option<&str>, ts: i64, body: &str) -> LogEntry {
         LogEntry {
             ts,
             ts_nanos: 0,
@@ -356,7 +356,7 @@ mod tests {
             module_path: None,
             file: None,
             line: None,
-            session_id: session.map(str::to_string),
+            thread_id: thread.map(str::to_string),
             process_uuid: Some("pid:1:a".into()),
         }
     }
@@ -368,7 +368,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn lines_are_read_back_by_session_and_filter() {
+    async fn lines_are_read_back_by_thread_and_filter() {
         let (dir, store) = store().await;
         assert!(dir.path().join("db/logs_1.db").exists());
         let mut warn = entry(Some("s1"), 2, "model call purpose=turn");
@@ -380,7 +380,7 @@ mod tests {
 
         let s1 = store
             .query(&LogQuery {
-                session_ids: vec!["s1".into()],
+                thread_ids: vec!["s1".into()],
                 ..LogQuery::default()
             })
             .await
@@ -404,8 +404,8 @@ mod tests {
         assert_eq!(found.len(), 1);
         let with_startup = store
             .query(&LogQuery {
-                session_ids: vec!["s1".into()],
-                sessionless: true,
+                thread_ids: vec!["s1".into()],
+                threadless: true,
                 after_id: Some(s1[0].id),
                 ..LogQuery::default()
             })
@@ -418,10 +418,10 @@ mod tests {
         assert_eq!(bodies, ["model call purpose=turn", "startup"]);
     }
 
-    /// A session keeps its newest 1,000 lines; another session and lines
-    /// outside sessions aren't touched by its trimming.
+    /// A thread keeps its newest 1,000 lines; another thread and lines
+    /// outside threads aren't touched by its trimming.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_session_keeps_its_newest_rows() {
+    async fn a_thread_keeps_its_newest_rows() {
         let (_dir, store) = store().await;
         store
             .insert(&[entry(Some("other"), 0, "kept")])
@@ -433,7 +433,7 @@ mod tests {
         store.insert(&many).await.unwrap();
         let s1 = store
             .query(&LogQuery {
-                session_ids: vec!["s1".into()],
+                thread_ids: vec!["s1".into()],
                 ..LogQuery::default()
             })
             .await
@@ -442,7 +442,7 @@ mod tests {
         assert_eq!(s1[0].body.as_deref(), Some("line 5"));
         let other = store
             .query(&LogQuery {
-                session_ids: vec!["other".into()],
+                thread_ids: vec!["other".into()],
                 ..LogQuery::default()
             })
             .await
@@ -450,16 +450,16 @@ mod tests {
         assert_eq!(other.len(), 1);
     }
 
-    /// A session over 10 MiB loses its oldest lines, by bytes.
+    /// A thread over 10 MiB loses its oldest lines, by bytes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_session_keeps_its_newest_bytes() {
+    async fn a_thread_keeps_its_newest_bytes() {
         let (_dir, store) = store().await;
         let big = "x".repeat(4 * 1024 * 1024);
         let rows: Vec<_> = (0..4).map(|i| entry(Some("s1"), i, &big)).collect();
         store.insert(&rows).await.unwrap();
         let kept = store
             .query(&LogQuery {
-                session_ids: vec!["s1".into()],
+                thread_ids: vec!["s1".into()],
                 ..LogQuery::default()
             })
             .await

@@ -13,10 +13,10 @@ use serde_json::Value;
 /// A tool call's `output` when Plan mode refused it, with status
 /// `declined`: what the model reads in place of the tool's result. It says
 /// why and what to do instead, and nothing about switching modes: a
-/// headless run can't, and in a session a person answers, leaving Plan is
+/// headless run can't, and in a thread a person answers, leaving Plan is
 /// theirs to do.
 /// Clients read its `[plan mode]` start as "refused by the mode".
-pub const PLAN_BLOCKED_MESSAGE: &str = "[plan mode] Not run: this session is read-only, so \
+pub const PLAN_BLOCKED_MESSAGE: &str = "[plan mode] Not run: this thread is read-only, so \
      only tools that read are allowed. Don't retry it or try another way to make the change; \
      say in your answer what you would do instead.";
 
@@ -130,12 +130,12 @@ pub enum Item {
         /// completion.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         progress: Vec<String>,
-        /// The sessions of the sub-agents the call ran, as Codex's
+        /// The threads of the sub-agents the call ran, as Codex's
         /// `collabAgentToolCall` item's `receiverThreadIds`: an
         /// `InvokeAgent` call's, set once it completes. While it runs, the
-        /// sub-agent's turn in its session has the call's id.
+        /// sub-agent's turn in its thread has the call's id.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        receiver_session_ids: Vec<String>,
+        receiver_thread_ids: Vec<String>,
     },
     /// A review (`review/start`) began: the reviewer's tool calls follow in
     /// the turn, but not its own text. Codex's.
@@ -303,7 +303,7 @@ pub enum CompactionTrigger {
     Overflow,
     /// The estimate was past the window, so history was dropped unsummarized.
     Window,
-    /// The client asked for it with `session/compact/start`.
+    /// The client asked for it with `thread/compact/start`.
     Manual,
     /// The turn's final reply left the context past the after-turn
     /// threshold; it ran before `turn/completed`.
@@ -328,8 +328,8 @@ pub enum CompactionStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemStartedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The item as it starts.
@@ -342,8 +342,8 @@ pub struct ItemStartedNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemCompletedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The item, complete.
@@ -352,7 +352,7 @@ pub struct ItemCompletedNotification {
     pub completed_at_ms: i64,
 }
 
-/// An item of a stored turn, as `session/resume` and `session/read`
+/// An item of a stored turn, as `thread/resume` and `thread/read`
 /// return it: what `item/completed` sent, flat, with its times beside its
 /// own fields, as Codex's `ThreadItem` keeps it ("the payload stays flat
 /// on the wire"), and its parent.
@@ -363,7 +363,7 @@ pub struct TurnItem {
     #[serde(flatten)]
     pub item: Item,
     /// When it started, in Unix milliseconds; absent when not recorded, as
-    /// in sessions stored before Koda recorded it.
+    /// in threads stored before Koda recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at_ms: Option<i64>,
     /// When it completed, in Unix milliseconds; absent when not recorded.
@@ -377,8 +377,8 @@ pub struct TurnItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallProgressNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The tool call.
@@ -391,8 +391,8 @@ pub struct ToolCallProgressNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TextDeltaNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The item it belongs to.
@@ -407,8 +407,8 @@ pub struct TextDeltaNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallOutputDeltaNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The tool call.
@@ -433,8 +433,8 @@ pub enum OutputStream {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallApprovalParams {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The tool call.
@@ -488,20 +488,20 @@ pub struct ToolCallApprovalParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_commands: Option<Vec<String>>,
     /// The repository `acceptForRepository` keeps the `sessionCommands` for,
-    /// by its folder: later sessions don't ask there either. Absent when
+    /// by its folder: later threads don't ask there either. Absent when
     /// that answer isn't offered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     /// What `acceptForSession` covers for an edit in the user's notes vault:
     /// the vault's folder, every later Write and Edit under which (outside
-    /// its `.git`) runs without asking for the rest of the session. Codex's
+    /// its `.git`) runs without asking for the rest of the thread. Codex's
     /// `grantRoot` on a file change's approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_root: Option<String>,
     /// Set when the command asks to reach a host that isn't on the egress
     /// proxy's allow-list, as Codex's `networkApprovalContext`: the
     /// request is about the host, not the command. `acceptForSession` then
-    /// allows the host for the session.
+    /// allows the host for the thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_approval_context: Option<NetworkApprovalContext>,
     /// What "don't ask again" may save for the host, as Codex's
@@ -600,9 +600,9 @@ pub struct ApprovalAgent {
     /// A background agent's id; absent for one a turn is waiting on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// The sub-agent's own session, where its turn runs.
+    /// The sub-agent's own thread, where its turn runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    pub thread_id: Option<String>,
 }
 
 /// The answer to `item/toolCall/requestApproval`.
@@ -627,7 +627,7 @@ pub struct ToolCallApprovalResponse {
 pub enum ApprovalDecision {
     /// Run it.
     Accept,
-    /// Run it, and the same command or file again this session; only when
+    /// Run it, and the same command or file again this thread; only when
     /// the request says `allowForSession`.
     AcceptForSession,
     /// Run it, and never ask again for its `sessionCommands` in the
@@ -677,7 +677,7 @@ pub enum ToolKind {
     Think,
     /// Fetches from the network.
     Fetch,
-    /// Changes the session's mode.
+    /// Changes the thread's mode.
     SwitchMode,
     /// Anything else: sub-agents, MCP tools, skills.
     Other,
@@ -689,11 +689,11 @@ impl ToolKind {
     /// server's) is `Other`, as ACP's MCP bridges send it.
     pub fn of(name: &str) -> Self {
         match name {
-            "Read" | "List" | "ListAgents" | "ListSkills" | "ActivateSkill" | "ReadSession" => {
+            "Read" | "List" | "ListAgents" | "ListSkills" | "ActivateSkill" | "ReadThread" => {
                 Self::Read
             }
             "Edit" | "Write" => Self::Edit,
-            "Grep" | "Glob" | "RecallContext" | "SearchSessions" | "WebSearch" => Self::Search,
+            "Grep" | "Glob" | "RecallContext" | "SearchThreads" | "WebSearch" => Self::Search,
             "Bash" | "WriteStdin" | "Monitor" => Self::Execute,
             "TodoWrite" | "AskUser" | "WrapUp" => Self::Think,
             "WebFetch" => Self::Fetch,
@@ -720,8 +720,8 @@ pub enum ToolEffect {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInputParams {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The `AskUser` call.

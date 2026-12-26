@@ -1,5 +1,5 @@
-//! `/memory`: the instruction files the session's prompt carries, from
-//! `session/start`'s `instructionSources`, as Claude Code's `/memory` shows
+//! `/memory`: the instruction files the thread's prompt carries, from
+//! `thread/start`'s `instructionSources`, as Claude Code's `/memory` shows
 //! its memory files.
 
 use ratatui::text::{Line, Span};
@@ -14,7 +14,7 @@ impl TuiContext {
         tui_output::blank(buffer);
         tui_output::emit_line(buffer, Line::styled("  Memory", BOLD));
         tui_output::blank(buffer);
-        let sources = &self.session.instruction_sources;
+        let sources = &self.thread.instruction_sources;
         if sources.is_empty() {
             tui_output::dim_msg(
                 buffer,

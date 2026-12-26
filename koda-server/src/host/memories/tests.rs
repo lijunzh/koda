@@ -1,12 +1,12 @@
 use super::*;
 use crate::events::Outgoing;
-use crate::host::session_archive::tests::{Bench, cli, says, user};
+use crate::host::thread_archive::tests::{Bench, cli, says, user};
 use koda_core::config::ProviderType;
 use koda_core::memory::redact::REDACTED;
 use koda_protocol::ServerNotification;
-use koda_protocol::session::SessionStartParams;
+use koda_protocol::thread::ThreadStartParams;
 use koda_state::memories::Stage1ClaimParams;
-use koda_state::session_store::{Role, SessionOrigin};
+use koda_state::thread_store::{Role, ThreadOrigin};
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, text};
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ const EXTRACTS: &str = "You are one step of Koda's memory system";
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_extraction_declined_partway_is_an_error() {
     use koda_test_utils::mock::{MockProvider, MockResponse};
-    let whole = json!({"session_summary": "partial", "session_slug": "p"}).to_string();
+    let whole = json!({"thread_summary": "partial", "thread_slug": "p"}).to_string();
     let extraction = Extraction {
         provider: Box::new(MockProvider::new(vec![MockResponse::Declined {
             partial_text: whole,
@@ -53,7 +53,7 @@ async fn an_extraction_declined_partway_is_an_error() {
 
 /// A model's answer to an extraction request.
 fn summary(summary: &str, slug: &str) -> ResponseTemplate {
-    text(&json!({"session_summary": summary, "session_slug": slug}).to_string())
+    text(&json!({"thread_summary": summary, "thread_slug": slug}).to_string())
 }
 
 /// A model server: a turn's request is answered "Done.", and each
@@ -85,7 +85,7 @@ async fn extractions(server: &FakeLlmServer) -> Vec<Value> {
     requests.into_iter().filter(asks).collect()
 }
 
-/// An extraction `request`'s user message: the session's rows, wrapped,
+/// An extraction `request`'s user message: the thread's rows, wrapped,
 /// with what is said around them.
 fn rows_sent(request: &Value) -> &str {
     request["messages"][1]["content"].as_str().unwrap()
@@ -133,21 +133,21 @@ async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
     }
 }
 
-/// Start a turn in open session `id`; its turn's id.
+/// Start a turn in open thread `id`; its turn's id.
 async fn start_turn(bench: &Bench, id: &str, prompt: &str) -> String {
-    let params = json!({"sessionId": id, "input": [{"type": "text", "text": prompt}]});
+    let params = json!({"threadId": id, "input": [{"type": "text", "text": prompt}]});
     let started = bench.request("turn/start", params).await;
     let started = started.unwrap_or_else(|e| panic!("turn/start: {}", e.message));
     started["turn"]["id"].as_str().unwrap().to_string()
 }
 
-/// Wait for session `id`'s running turn to end, completed.
+/// Wait for thread `id`'s running turn to end, completed.
 async fn turn_ended(bench: &mut Bench, id: &str) {
     let ended = async {
         loop {
             let message = bench.events.recv().await.expect("the host is running");
             if let Outgoing::Notification(ServerNotification::TurnCompleted(done)) = message
-                && done.session_id == id
+                && done.thread_id == id
             {
                 return done.turn;
             }
@@ -167,14 +167,14 @@ async fn turn(bench: &mut Bench, id: &str, prompt: &str) {
     turn_ended(bench, id).await;
 }
 
-/// Wait until open session `id` has told the host its last turn ended,
+/// Wait until open thread `id` has told the host its last turn ended,
 /// and that it is idle. The turn's end is said to clients first, so the
-/// end alone doesn't show it; two reads of the session do, each answered
-/// by the session's own task.
+/// end alone doesn't show it; two reads of the thread do, each answered
+/// by the thread's own task.
 async fn settled(bench: &Bench, id: &str) {
     for _ in 0..2 {
-        let read = json!({"sessionId": id, "includeTurns": true});
-        bench.request("session/read", read).await.unwrap();
+        let read = json!({"threadId": id, "includeTurns": true});
+        bench.request("thread/read", read).await.unwrap();
     }
 }
 
@@ -183,7 +183,7 @@ async fn pass_over(bench: &Bench) {
     until("the pass ends", async || !bench.host.memories.is_running()).await;
 }
 
-/// Turn memories on, with `more` settings, for sessions opened from now.
+/// Turn memories on, with `more` settings, for threads opened from now.
 fn memories_on(bench: &Bench, more: &str) {
     let config = format!("[memories]\ngenerate_memories = true\n{more}");
     std::fs::write(bench.root.join("config.toml"), config).unwrap();
@@ -200,7 +200,7 @@ fn config(provider: ProviderType, endpoint: &str) -> KodaConfig {
     config
 }
 
-/// Set session `id`'s updated time to `ago` before now (SQLite's
+/// Set thread `id`'s updated time to `ago` before now (SQLite's
 /// modifier, such as `-7 hours`).
 async fn touch(bench: &Bench, id: &str, ago: &str) {
     sqlx::query("UPDATE sessions SET last_accessed_at = datetime('now', ?) WHERE id = ?")
@@ -211,12 +211,12 @@ async fn touch(bench: &Bench, id: &str, ago: &str) {
         .unwrap();
 }
 
-/// A stored session from `origin` in which the user said `said` and the
+/// A stored thread from `origin` in which the user said `said` and the
 /// assistant answered, last used `ago` before now.
-async fn past(bench: &Bench, origin: SessionOrigin, said: &str, ago: &str) -> String {
+async fn past(bench: &Bench, origin: ThreadOrigin, said: &str, ago: &str) -> String {
     let turns = [("t1", vec![user("u1", said), says("m1", "Looking into it.")])];
-    let id = bench.session(origin, &turns).await;
-    // Its first prompt, as a turn stores it: the session's preview.
+    let id = bench.thread(origin, &turns).await;
+    // Its first prompt, as a turn stores it: the thread's preview.
     bench
         .db
         .insert_message(&id, &Role::User, Some(said), None, None, None)
@@ -226,7 +226,7 @@ async fn past(bench: &Bench, origin: SessionOrigin, said: &str, ago: &str) -> St
     id
 }
 
-/// Session `id`'s job: its status, the tries it has left and its last
+/// Thread `id`'s job: its status, the tries it has left and its last
 /// error. `None` without a job.
 async fn job(bench: &Bench, id: &str) -> Option<(String, i64, Option<String>)> {
     let job = bench.db.memories().stage1_job(id).await.unwrap();
@@ -242,7 +242,7 @@ async fn stored(bench: &Bench, id: &str) -> Option<koda_state::memories::Stage1O
     bench.db.memories().stage1_output(id).await.unwrap()
 }
 
-/// Delete session `id` from the sessions' database alone, as if Koda had
+/// Delete thread `id` from the threads' database alone, as if Koda had
 /// stopped before the cleanup that follows a deletion.
 async fn delete_without_cleanup(bench: &Bench, id: &str) {
     for sql in [
@@ -255,8 +255,8 @@ async fn delete_without_cleanup(bench: &Bench, id: &str) {
     }
 }
 
-fn from(source: &str) -> SessionOrigin {
-    SessionOrigin {
+fn from(source: &str) -> ThreadOrigin {
+    ThreadOrigin {
         source: Some(source.to_string()),
         ..Default::default()
     }
@@ -265,7 +265,7 @@ fn from(source: &str) -> SessionOrigin {
 /// With memories off, which is how Koda starts, a user's turn starts no
 /// pass and asks the model for nothing but the turn, a pass asked for on
 /// demand does nothing, and nothing new is written to disk: not by a
-/// turn, and not by deleting a session.
+/// turn, and not by deleting a thread.
 /// Turned on, the turn's own request is the same, byte for byte, and the
 /// one new file is the memory store's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -275,8 +275,8 @@ async fn nothing_runs_while_memories_are_off() {
     let due = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
     let doomed = past(&bench, cli(), "delete me", "-7 hours").await;
     let root = bench.root.clone();
-    // Every file under Koda's folder but a session's writer lock, which
-    // comes and goes with the session.
+    // Every file under Koda's folder but a thread's writer lock, which
+    // comes and goes with the thread.
     let files = move || {
         let mut files = Vec::new();
         let mut folders = vec![root.clone()];
@@ -308,7 +308,7 @@ async fn nothing_runs_while_memories_are_off() {
     let stats = bench.host.extract_memories_now(&config, None).await;
     assert_eq!(stats, PassStats::default());
     assert_eq!(chat_requests(&server).await.len(), 1);
-    let delete = bench.request("session/delete", json!({"sessionId": doomed}));
+    let delete = bench.request("thread/delete", json!({"threadId": doomed}));
     delete.await.unwrap();
     assert_eq!(stored(&bench, &due).await, None);
     assert_eq!(job(&bench, &due).await, None);
@@ -357,11 +357,11 @@ async fn nothing_runs_while_memories_are_off() {
 }
 
 /// On a remote provider a user's turn starts a pass beside it, as Codex's
-/// does: while the turn is still waiting for its model, the two sessions
+/// does: while the turn is still waiting for its model, the two threads
 /// most recently used are extracted, each with one request that has no
 /// tools, low effort and the answer's schema, and their summaries stored.
-/// The session whose turn it is isn't extracted, and the next turn's pass
-/// takes the session left over.
+/// The thread whose turn it is isn't extracted, and the next turn's pass
+/// takes the thread left over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
     let mut bench = Bench::new().await;
@@ -383,9 +383,9 @@ async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
     )
     .await;
     let oldest = past(&bench, cli(), "oldest: rename the crate", "-3 days").await;
-    let session = bench.open_at("openai", &gate.url(), &bench.root).await;
+    let thread = bench.open_at("openai", &gate.url(), &bench.root).await;
 
-    start_turn(&bench, &session, "hold this turn").await;
+    start_turn(&bench, &thread, "hold this turn").await;
     until("both summaries are stored", async || {
         stored(&bench, &newest).await.is_some() && stored(&bench, &middle).await.is_some()
     })
@@ -393,10 +393,10 @@ async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
     pass_over(&bench).await;
     assert_eq!(bench.host.memories.passes(), 1);
     assert_eq!(stored(&bench, &oldest).await, None, "two a pass");
-    assert_eq!(job(&bench, &session).await, None, "not the session itself");
+    assert_eq!(job(&bench, &thread).await, None, "not the thread itself");
 
     let requests = extractions(&server).await;
-    assert_eq!(requests.len(), 2, "one request a session");
+    assert_eq!(requests.len(), 2, "one request a thread");
     for request in &requests {
         assert_eq!(request["model"], "test-model");
         assert_eq!(request["messages"].as_array().unwrap().len(), 2);
@@ -405,7 +405,7 @@ async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
         assert_eq!(request["messages"][1]["role"], "user");
         assert!(request.get("tools").is_none_or(|tools| tools == &json!([])));
         assert!(request.get("tool_choice").is_none(), "{request}");
-        // No effort was chosen for the session, so none is sent: an
+        // No effort was chosen for the thread, so none is sent: an
         // OpenAI-compatible server may refuse the parameter.
         assert!(request.get("reasoning_effort").is_none(), "{request}");
         assert_eq!(
@@ -413,29 +413,29 @@ async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
             extraction::output_schema()
         );
     }
-    // The rows go as untrusted content, under the folder the session ran in.
-    let by_session = |said: &str| {
+    // The rows go as untrusted content, under the folder the thread ran in.
+    let by_thread = |said: &str| {
         let sent = requests.iter().map(rows_sent);
         sent.into_iter()
             .find(|rows| rows.contains(said))
             .unwrap_or_else(|| panic!("no request for {said:?}"))
             .to_string()
     };
-    let rows = by_session("newest: fix the flaky test");
+    let rows = by_thread("newest: fix the flaky test");
     assert!(
         rows.contains(&format!(
-            "- folder the session ran in (a hint): {}\n",
+            "- folder the thread ran in (a hint): {}\n",
             bench.root.display()
         )),
         "{rows}"
     );
     assert!(
         rows.contains(koda_core::untrusted::NOTE)
-            && rows.contains("source=\"session\">>>\n[human user]\n\"newest: fix the flaky test\"\n[assistant final]\n\"Looking into it.\"\n\n<<<END_EXTERNAL_CONTENT"),
+            && rows.contains("source=\"thread\">>>\n[human user]\n\"newest: fix the flaky test\"\n[assistant final]\n\"Looking into it.\"\n\n<<<END_EXTERNAL_CONTENT"),
         "{rows}"
     );
 
-    // Which answer went to which session is the order the requests came in.
+    // Which answer went to which thread is the order the requests came in.
     let first_is_newest = rows_sent(&requests[0]).contains("newest:");
     let (first, second) = if first_is_newest {
         (&newest, &middle)
@@ -443,42 +443,42 @@ async fn a_users_turn_on_a_remote_provider_starts_a_pass_beside_it() {
         (&middle, &newest)
     };
     let one = stored(&bench, first).await.unwrap();
-    assert_eq!(one.session_summary, "First summary.");
-    assert_eq!(one.session_slug.as_deref(), Some("first"));
-    let updated = bench.db.get_session(first).await.unwrap().unwrap();
+    assert_eq!(one.thread_summary, "First summary.");
+    assert_eq!(one.thread_slug.as_deref(), Some("first"));
+    let updated = bench.db.get_thread(first).await.unwrap().unwrap();
     assert_eq!(one.source_updated_at, updated.updated_unix);
     assert_eq!((one.usage_count, one.last_usage), (None, None));
     let two = stored(&bench, second).await.unwrap();
-    assert_eq!(two.session_summary, "Second summary.");
-    assert_eq!(two.session_slug, None, "an empty slug is no slug");
+    assert_eq!(two.thread_summary, "Second summary.");
+    assert_eq!(two.thread_slug, None, "an empty slug is no slug");
     assert_eq!(
         job(&bench, first).await,
         Some(("done".to_string(), 3, None))
     );
 
     gate.release();
-    turn_ended(&mut bench, &session).await;
+    turn_ended(&mut bench, &thread).await;
 
     // The next turn's pass takes the one left; the one after finds none.
-    turn(&mut bench, &session, "and another").await;
+    turn(&mut bench, &thread, "and another").await;
     until("the third summary is stored", async || {
         stored(&bench, &oldest).await.is_some()
     })
     .await;
     pass_over(&bench).await;
-    turn(&mut bench, &session, "and a last").await;
+    turn(&mut bench, &thread, "and a last").await;
     pass_over(&bench).await;
     assert_eq!(bench.host.memories.passes(), 3);
     assert_eq!(extractions(&server).await.len(), 3);
-    assert_eq!(job(&bench, &session).await, None);
+    assert_eq!(job(&bench, &thread).await, None);
 }
 
-/// Which sessions' turns start a pass: one a person attends, the
+/// Which threads' turns start a pass: one a person attends, the
 /// terminal UI's or another client's. Not a `koda exec` run's, an
-/// ephemeral session's or a sub-agent's.
+/// ephemeral thread's or a sub-agent's.
 #[test]
-fn only_a_session_a_person_attends_starts_a_pass() {
-    let stored = |origin: &SessionOrigin| koda_state::session_store::SessionInfo {
+fn only_a_thread_a_person_attends_starts_a_pass() {
+    let stored = |origin: &ThreadOrigin| koda_state::thread_store::ThreadInfo {
         id: "s".into(),
         agent_name: "default".into(),
         created_at: String::new(),
@@ -494,24 +494,24 @@ fn only_a_session_a_person_attends_starts_a_pass() {
         source: origin.source.clone(),
         originator: None,
         forked_from_id: None,
-        parent_session_id: origin.parent_session_id.clone(),
+        parent_thread_id: origin.parent_thread_id.clone(),
         ephemeral: origin.ephemeral,
         archived_unix: None,
         sequence: 0,
     };
-    let sub_agent = SessionOrigin {
-        parent_session_id: Some("parent".into()),
+    let sub_agent = ThreadOrigin {
+        parent_thread_id: Some("parent".into()),
         ..from(source::SUB_AGENT)
     };
     for (opened_by, stored_as, starts) in [
         (cli(), cli(), true),
         (from(source::APP_SERVER), from(source::APP_SERVER), true),
         (from(source::EXEC), from(source::EXEC), false),
-        // `koda exec resume` of a session the terminal UI started.
+        // `koda exec resume` of a thread the terminal UI started.
         (from(source::EXEC), cli(), false),
-        (SessionOrigin::default(), SessionOrigin::default(), false),
+        (ThreadOrigin::default(), ThreadOrigin::default(), false),
         (
-            SessionOrigin {
+            ThreadOrigin {
                 ephemeral: true,
                 ..cli()
             },
@@ -521,31 +521,31 @@ fn only_a_session_a_person_attends_starts_a_pass() {
         // A side conversation, resumed.
         (
             cli(),
-            SessionOrigin {
+            ThreadOrigin {
                 ephemeral: true,
                 ..cli()
             },
             false,
         ),
         (sub_agent.clone(), sub_agent.clone(), false),
-        // A sub-agent's session, opened from the terminal UI.
+        // A sub-agent's thread, opened from the terminal UI.
         (cli(), sub_agent.clone(), false),
     ] {
         assert_eq!(
-            crate::session::starts_memory_pass(&opened_by, &stored(&stored_as)),
+            crate::thread::starts_memory_pass(&opened_by, &stored(&stored_as)),
             starts,
             "opened by {opened_by:?}, stored as {stored_as:?}"
         );
     }
     // A turn keeps its request for a suggested next prompt only in a
-    // session a client of the server started: not the terminal UI's, a
+    // thread a client of the server started: not the terminal UI's, a
     // `koda exec` run's, an ephemeral one (a side chat) or a sub-agent's.
     for (opened_by, stored_as, suggests) in [
         (from(source::APP_SERVER), from(source::APP_SERVER), true),
         (cli(), cli(), false),
         (from(source::EXEC), from(source::EXEC), false),
         (
-            SessionOrigin {
+            ThreadOrigin {
                 ephemeral: true,
                 ..from(source::APP_SERVER)
             },
@@ -555,7 +555,7 @@ fn only_a_session_a_person_attends_starts_a_pass() {
         (from(source::APP_SERVER), sub_agent.clone(), false),
     ] {
         assert_eq!(
-            crate::session::suggests_prompts(&opened_by, &stored(&stored_as)),
+            crate::thread::suggests_prompts(&opened_by, &stored(&stored_as)),
             suggests,
             "opened by {opened_by:?}, stored as {stored_as:?}"
         );
@@ -563,8 +563,8 @@ fn only_a_session_a_person_attends_starts_a_pass() {
 }
 
 /// A `koda exec` run's turn starts no pass, and neither does an
-/// ephemeral session's or a sub-agent's session's, with memories on and a
-/// session due; the terminal UI's turn then does.
+/// ephemeral thread's or a sub-agent's thread's, with memories on and a
+/// thread due; the terminal UI's turn then does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_koda_exec_run_never_starts_a_pass() {
     let mut bench = Bench::new().await;
@@ -572,34 +572,34 @@ async fn a_koda_exec_run_never_starts_a_pass() {
     let server = model(Vec::new()).await;
     let due = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
     let (host, root, endpoint) = (Arc::clone(&bench.host), bench.root.clone(), server.url());
-    let open = async |resume: Option<String>, origin: SessionOrigin| {
-        let params = SessionStartParams {
+    let open = async |resume: Option<String>, origin: ThreadOrigin| {
+        let params = ThreadStartParams {
             model_provider: Some("openai".to_string()),
             base_url: Some(endpoint.clone()),
             model: Some("test-model".to_string()),
             cwd: Some(root.display().to_string()),
             ..Default::default()
         };
-        let started = host.start_session(resume, params, origin).await;
-        started.unwrap().session.id
+        let started = host.start_thread(resume, params, origin).await;
+        started.unwrap().thread.id
     };
 
     let exec = open(None, from(source::EXEC)).await;
-    let ephemeral = SessionOrigin {
+    let ephemeral = ThreadOrigin {
         ephemeral: true,
         ..cli()
     };
     let side = open(None, ephemeral).await;
-    let child = SessionOrigin {
-        parent_session_id: Some(bench.caller.clone()),
+    let child = ThreadOrigin {
+        parent_thread_id: Some(bench.caller.clone()),
         ..from(source::SUB_AGENT)
     };
-    let child = bench.session(child, &[]).await;
+    let child = bench.thread(child, &[]).await;
     let child = open(Some(child), cli()).await;
     for (what, id) in [
         ("koda exec", &exec),
-        ("an ephemeral session", &side),
-        ("a sub-agent's session", &child),
+        ("an ephemeral thread", &side),
+        ("a sub-agent's thread", &child),
     ] {
         turn(&mut bench, id, "hello").await;
         settled(&bench, id).await;
@@ -626,9 +626,9 @@ async fn a_steer_starts_no_pass() {
     memories_on(&bench, "");
     let server = model(Vec::new()).await;
     let gate = server.gate("hold this turn").await;
-    let session = bench.open_at("openai", &gate.url(), &bench.root).await;
+    let thread = bench.open_at("openai", &gate.url(), &bench.root).await;
 
-    let turn_id = start_turn(&bench, &session, "hold this turn").await;
+    let turn_id = start_turn(&bench, &thread, "hold this turn").await;
     // The turn is with its model: the pass its message asked for started.
     until("the turn's request is sent", async || {
         !chat_requests(&server).await.is_empty()
@@ -636,15 +636,15 @@ async fn a_steer_starts_no_pass() {
     .await;
     assert_eq!(bench.host.memories.passes(), 1);
     let steer = json!({
-        "sessionId": session,
+        "threadId": thread,
         "expectedTurnId": turn_id,
         "input": [{"type": "text", "text": "and mind the tests"}],
     });
     let steered = bench.request("turn/steer", steer).await;
     steered.unwrap_or_else(|e| panic!("turn/steer: {}", e.message));
     gate.release();
-    turn_ended(&mut bench, &session).await;
-    settled(&bench, &session).await;
+    turn_ended(&mut bench, &thread).await;
+    settled(&bench, &thread).await;
     let requests = chat_requests(&server).await;
     assert!(
         requests
@@ -665,14 +665,14 @@ async fn on_a_local_model_a_pass_waits_for_a_quiet_host() {
     let server = model(vec![summary("Fixed the flaky test.", "flaky-test")]).await;
     let gate = server.gate("hold this turn").await;
     let due = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
-    let session = bench.open_at("lm-studio", &gate.url(), &bench.root).await;
+    let thread = bench.open_at("lm-studio", &gate.url(), &bench.root).await;
     // An hour: nothing starts while the test looks.
     bench
         .host
         .memories
         .set_local_idle(Duration::from_secs(3_600));
 
-    start_turn(&bench, &session, "hold this turn").await;
+    start_turn(&bench, &thread, "hold this turn").await;
     // The turn is waiting for its model, and a pass is asked for.
     until("the turn's request is sent", async || {
         !chat_requests(&server).await.is_empty()
@@ -681,8 +681,8 @@ async fn on_a_local_model_a_pass_waits_for_a_quiet_host() {
     assert!(bench.host.memories.is_waiting());
     assert_eq!(bench.host.memories.passes(), 0, "not beside the turn");
     gate.release();
-    turn_ended(&mut bench, &session).await;
-    settled(&bench, &session).await;
+    turn_ended(&mut bench, &thread).await;
+    settled(&bench, &thread).await;
     assert!(bench.host.memories.is_waiting());
     assert_eq!(bench.host.memories.passes(), 0, "not before the quiet time");
     assert!(extractions(&server).await.is_empty());
@@ -693,7 +693,7 @@ async fn on_a_local_model_a_pass_waits_for_a_quiet_host() {
         .host
         .memories
         .set_local_idle(Duration::from_millis(50));
-    turn(&mut bench, &session, "and another").await;
+    turn(&mut bench, &thread, "and another").await;
     until("the summary is stored", async || {
         stored(&bench, &due).await.is_some()
     })
@@ -705,7 +705,7 @@ async fn on_a_local_model_a_pass_waits_for_a_quiet_host() {
     let requests = extractions(&server).await;
     assert_eq!(requests.len(), 1);
     assert_eq!(
-        stored(&bench, &due).await.unwrap().session_summary,
+        stored(&bench, &due).await.unwrap().thread_summary,
         "Fixed the flaky test."
     );
 }
@@ -726,13 +726,13 @@ async fn a_turn_stops_a_pass_on_a_local_model_and_the_job_is_tried_again() {
     // Holds the pass's request, not a turn's.
     let gate = server.gate(EXTRACTS).await;
     let due = past(&bench, cli(), "fix the flaky test", "-7 hours").await;
-    let session = bench.open_at("lm-studio", &gate.url(), &bench.root).await;
+    let thread = bench.open_at("lm-studio", &gate.url(), &bench.root).await;
     bench
         .host
         .memories
         .set_local_idle(Duration::from_millis(50));
 
-    turn(&mut bench, &session, "hello").await;
+    turn(&mut bench, &thread, "hello").await;
     until("the pass asks the model", async || {
         extractions(&server).await.len() == 1
     })
@@ -747,7 +747,7 @@ async fn a_turn_stops_a_pass_on_a_local_model_and_the_job_is_tried_again() {
         .host
         .memories
         .set_local_idle(Duration::from_secs(3_600));
-    turn(&mut bench, &session, "back again").await;
+    turn(&mut bench, &thread, "back again").await;
     pass_over(&bench).await;
     assert_eq!(
         job(&bench, &due).await,
@@ -758,13 +758,13 @@ async fn a_turn_stops_a_pass_on_a_local_model_and_the_job_is_tried_again() {
     assert!(bench.host.memories.is_waiting());
     assert_eq!(bench.host.memories.passes(), 1);
 
-    // The next quiet stretch: the same session, asked again.
+    // The next quiet stretch: the same thread, asked again.
     gate.release();
     bench
         .host
         .memories
         .set_local_idle(Duration::from_millis(50));
-    turn(&mut bench, &session, "and done").await;
+    turn(&mut bench, &thread, "and done").await;
     until("the summary is stored", async || {
         stored(&bench, &due).await.is_some()
     })
@@ -775,9 +775,9 @@ async fn a_turn_stops_a_pass_on_a_local_model_and_the_job_is_tried_again() {
     assert_eq!(job(&bench, &due).await, Some(("done".to_string(), 3, None)));
 }
 
-/// A pass asked for on demand takes a session used a minute ago, and
+/// A pass asked for on demand takes a thread used a minute ago, and
 /// runs on a local model without waiting for a quiet host. It still
-/// leaves out a `koda exec` run, an archived session and the session
+/// leaves out a `koda exec` run, an archived thread and the thread
 /// named as current.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pass_on_demand_skips_the_waits_and_keeps_the_other_gates() {
@@ -792,10 +792,10 @@ async fn a_pass_on_demand_skips_the_waits_and_keeps_the_other_gates() {
     )
     .await;
     let archived = past(&bench, cli(), "archived: old work", "-7 hours").await;
-    bench.db.archive_session(&archived).await.unwrap();
+    bench.db.archive_thread(&archived).await.unwrap();
     let current = past(&bench, cli(), "current: this one", "-7 hours").await;
     let mut config = config(ProviderType::LMStudio, &server.url());
-    config.memories.max_sessions_per_startup = 64;
+    config.memories.max_threads_per_startup = 64;
 
     // A scheduled pass would wait six hours for the fresh one.
     let scheduled = bench
@@ -831,11 +831,11 @@ async fn a_pass_on_demand_skips_the_waits_and_keeps_the_other_gates() {
     assert_eq!(bench.host.memories.passes(), 0, "not the host's own pass");
 }
 
-/// An empty answer stores nothing and settles the session until it
-/// changes. A session used again is extracted again and its row replaced;
+/// An empty answer stores nothing and settles the thread until it
+/// changes. A thread used again is extracted again and its row replaced;
 /// when the answer is then empty, the row it had goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_empty_answer_stores_nothing_and_a_resumed_session_is_extracted_again() {
+async fn an_empty_answer_stores_nothing_and_a_resumed_thread_is_extracted_again() {
     let bench = Bench::new().await;
     let server = model(vec![
         summary("", ""),
@@ -869,7 +869,7 @@ async fn an_empty_answer_stores_nothing_and_a_resumed_session_is_extracted_again
     touch(&bench, &id, "-2 days").await;
     assert_eq!(pass().await, kept);
     let first = stored(&bench, &id).await.unwrap();
-    assert_eq!(first.session_summary, "Fixed the flaky test.");
+    assert_eq!(first.thread_summary, "Fixed the flaky test.");
     assert_eq!(pass().await, PassStats::default());
 
     // Resumed yesterday, with more said.
@@ -879,8 +879,8 @@ async fn an_empty_answer_stores_nothing_and_a_resumed_session_is_extracted_again
     touch(&bench, &id, "-1 days").await;
     assert_eq!(pass().await, kept);
     let second = stored(&bench, &id).await.unwrap();
-    assert_eq!(second.session_summary, "Fixed it, then renamed the crate.");
-    assert_eq!(second.session_slug.as_deref(), Some("flaky-test-rename"));
+    assert_eq!(second.thread_summary, "Fixed it, then renamed the crate.");
+    assert_eq!(second.thread_slug.as_deref(), Some("flaky-test-rename"));
     assert!(second.source_updated_at > first.source_updated_at);
     let requests = extractions(&server).await;
     assert_eq!(requests.len(), 3);
@@ -894,7 +894,7 @@ async fn an_empty_answer_stores_nothing_and_a_resumed_session_is_extracted_again
     assert_eq!(extractions(&server).await.len(), 4);
 }
 
-/// Secrets in a session don't reach the extraction model, and a secret
+/// Secrets in a thread don't reach the extraction model, and a secret
 /// in its answer isn't stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secrets_are_redacted_on_the_way_in_and_on_the_way_out() {
@@ -934,7 +934,7 @@ async fn secrets_are_redacted_on_the_way_in_and_on_the_way_out() {
         "{rows}"
     );
     assert_eq!(
-        stored(&bench, &id).await.unwrap().session_summary,
+        stored(&bench, &id).await.unwrap().thread_summary,
         format!("Set OPENAI_API_KEY to {REDACTED} and ran the tests.")
     );
 }
@@ -956,7 +956,7 @@ async fn a_bad_answer_or_a_refused_request_fails_the_job() {
         ..Default::default()
     };
     let mut one = config.clone();
-    one.memories.max_sessions_per_startup = 1;
+    one.memories.max_threads_per_startup = 1;
 
     assert_eq!(bench.host.extract_memories_now(&one, None).await, failed);
     let (status, tries, why) = job(&bench, &bad_answer).await.unwrap();
@@ -979,12 +979,12 @@ async fn a_bad_answer_or_a_refused_request_fails_the_job() {
     assert_eq!(extractions(&server).await.len(), 2);
 }
 
-/// A session deleted while its request is with the model keeps nothing:
+/// A thread deleted while its request is with the model keeps nothing:
 /// the answer is dropped, and no job is left. That holds when the
-/// deletion's own cleanup never ran, since the session's row is read
+/// deletion's own cleanup never ran, since the thread's row is read
 /// again as the answer is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_answer_for_a_session_deleted_meanwhile_is_dropped() {
+async fn an_answer_for_a_thread_deleted_meanwhile_is_dropped() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let dropped = PassStats {
@@ -1007,7 +1007,7 @@ async fn an_answer_for_a_session_deleted_meanwhile_is_dropped() {
             match what {
                 "deleted, with no cleanup" => delete_without_cleanup(&bench, &id).await,
                 _ => {
-                    let delete = bench.request("session/delete", json!({"sessionId": id}));
+                    let delete = bench.request("thread/delete", json!({"threadId": id}));
                     delete.await.unwrap();
                 }
             }
@@ -1020,16 +1020,16 @@ async fn an_answer_for_a_session_deleted_meanwhile_is_dropped() {
     }
 }
 
-/// Deleting a session that was extracted takes its summary and its job;
+/// Deleting a thread that was extracted takes its summary and its job;
 /// an archived one keeps its summary. Rows that a crash left behind, the
-/// session deleted and its cleanup never run, go when the next pass
+/// thread deleted and its cleanup never run, go when the next pass
 /// starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_deleted_sessions_summary_goes_and_a_pass_sweeps_what_a_crash_left() {
+async fn a_deleted_threads_summary_goes_and_a_pass_sweeps_what_a_crash_left() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let mut config = config(ProviderType::OpenAI, &server.url());
-    config.memories.max_sessions_per_startup = 64;
+    config.memories.max_threads_per_startup = 64;
     let deleted = past(&bench, cli(), "rename the crate", "-7 hours").await;
     let archived = past(&bench, cli(), "old work", "-7 hours").await;
     let crashed = past(&bench, cli(), "the tax return", "-7 hours").await;
@@ -1037,9 +1037,9 @@ async fn a_deleted_sessions_summary_goes_and_a_pass_sweeps_what_a_crash_left() {
     let stats = bench.host.extract_memories_now(&config, None).await;
     assert_eq!(stats.stored, 4, "{stats:?}");
 
-    let delete = bench.request("session/delete", json!({"sessionId": deleted}));
+    let delete = bench.request("thread/delete", json!({"threadId": deleted}));
     delete.await.unwrap();
-    let archive = bench.request("session/archive", json!({"sessionId": archived}));
+    let archive = bench.request("thread/archive", json!({"threadId": archived}));
     archive.await.unwrap();
     assert_eq!(stored(&bench, &deleted).await, None);
     assert_eq!(job(&bench, &deleted).await, None);
@@ -1056,9 +1056,9 @@ async fn a_deleted_sessions_summary_goes_and_a_pass_sweeps_what_a_crash_left() {
 }
 
 /// Two passes at once, as two Kodas on one store run them, never ask
-/// about the same session twice.
+/// about the same thread twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_passes_at_once_extract_each_session_once() {
+async fn two_passes_at_once_extract_each_thread_once() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let config = config(ProviderType::OpenAI, &server.url());
@@ -1085,7 +1085,7 @@ async fn two_passes_at_once_extract_each_session_once() {
     }
 }
 
-/// What a session's items are to extraction: the user's words and an
+/// What a thread's items are to extraction: the user's words and an
 /// answered question are the user's, the assistant's text is a final
 /// answer unless it was a note on the way, a sub-agent's words are
 /// another agent's, and the rest are tool rows.
@@ -1113,7 +1113,7 @@ async fn rows_are_labelled_by_whose_words_they_are() {
         koda_core::tools::ask_user::NO_ANSWER,
     );
     let id = bench
-        .session(
+        .thread(
             cli(),
             &[(
                 "t1",
@@ -1142,7 +1142,7 @@ async fn rows_are_labelled_by_whose_words_they_are() {
             )],
         )
         .await;
-    let turns = bench.host.session_turns(&id).await.unwrap();
+    let turns = bench.host.thread_turns(&id).await.unwrap();
     let rows: Vec<(EvidenceKind, String)> = evidence(&turns)
         .into_iter()
         .map(|row| (row.kind, row.text))
@@ -1172,11 +1172,11 @@ async fn rows_are_labelled_by_whose_words_they_are() {
     assert_eq!(rows, expected);
 }
 
-/// A session larger than the model's window is cut to 70% of it, the
+/// A thread larger than the model's window is cut to 70% of it, the
 /// user's words kept and tool output dropped first. The window is the
-/// session's, pinned or not, when the session's model extracts; another
+/// thread's, pinned or not, when the thread's model extracts; another
 /// model named by `extract_model` has its own, not the one pinned for
-/// the session's.
+/// the thread's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_fits_the_extraction_models_window() {
     let bench = Bench::new().await;
@@ -1225,8 +1225,8 @@ async fn the_request_fits_the_extraction_models_window() {
     assert!(sent.contains("cat file19.log") && !sent.contains("cat file0.log"));
 
     // Another model: its own window, which here is Koda's table's, since
-    // the server reports none. The 4,000 tokens pinned for the session's
-    // model would have cut the session; this one takes it whole.
+    // the server reports none. The 4,000 tokens pinned for the thread's
+    // model would have cut the thread; this one takes it whole.
     let own = koda_core::model_context::context_window_for_model("small-model");
     assert!(
         own > 40_000,
@@ -1237,7 +1237,7 @@ async fn the_request_fits_the_extraction_models_window() {
     assert_eq!(small.token_limit, extraction::input_token_limit(own));
     assert_eq!(small.settings.model, "small-model");
     let same = extraction_for(&config, "test-model".to_string()).await;
-    assert_eq!(same.token_limit, 2_800, "the session's pinned window");
+    assert_eq!(same.token_limit, 2_800, "the thread's pinned window");
     touch(&bench, &id, "-6 hours").await;
     let stats = bench.host.extract_memories_now(&config, None).await;
     assert_eq!(stats.stored, 1, "{stats:?}");
@@ -1254,9 +1254,9 @@ async fn the_request_fits_the_extraction_models_window() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn low_effort_is_sent_only_where_a_turn_would_send_an_effort() {
     let effort = |provider, chosen: Option<&str>, model: &str| {
-        let mut session = config(provider, "http://127.0.0.1:9/v1");
-        session.model_settings.reasoning_effort = chosen.map(str::to_string);
-        extraction_effort(&session, model)
+        let mut thread = config(provider, "http://127.0.0.1:9/v1");
+        thread.model_settings.reasoning_effort = chosen.map(str::to_string);
+        extraction_effort(&thread, model)
     };
     let low = Some("low".to_string());
     for (provider, chosen, model, sent) in [
@@ -1268,8 +1268,8 @@ async fn low_effort_is_sent_only_where_a_turn_would_send_an_effort() {
             "another",
             low.clone(),
         ),
-        // Elsewhere, only to the session's model, and only when the
-        // session has an effort chosen for it.
+        // Elsewhere, only to the thread's model, and only when the
+        // thread has an effort chosen for it.
         (ProviderType::OpenAI, None, "test-model", None),
         (
             ProviderType::OpenAI,
@@ -1299,7 +1299,7 @@ async fn low_effort_is_sent_only_where_a_turn_would_send_an_effort() {
     past(&bench, cli(), "fix the flaky test", "-7 hours").await;
     past(&bench, cli(), "rename the crate", "-8 hours").await;
     let mut config = config(ProviderType::OpenAI, &server.url());
-    config.memories.max_sessions_per_startup = 1;
+    config.memories.max_threads_per_startup = 1;
     bench.host.extract_memories_now(&config, None).await;
     config.model_settings.reasoning_effort = Some("high".to_string());
     bench.host.extract_memories_now(&config, None).await;
@@ -1313,8 +1313,8 @@ async fn low_effort_is_sent_only_where_a_turn_would_send_an_effort() {
     assert_eq!(requests[1]["reasoning_effort"], "low");
 }
 
-/// An `extract_model` the session's provider can't run stops the pass
-/// before it claims anything, so no session loses a try to a setting.
+/// An `extract_model` the thread's provider can't run stops the pass
+/// before it claims anything, so no thread loses a try to a setting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_of_another_provider_stops_the_pass_before_it_claims() {
     let bench = Bench::new().await;
@@ -1328,7 +1328,7 @@ async fn a_model_of_another_provider_stops_the_pass_before_it_claims() {
     assert!(chat_requests(&server).await.is_empty());
 }
 
-/// Five sessions due on a local model, two a pass: once the host has been
+/// Five threads due on a local model, two a pass: once the host has been
 /// quiet long enough, pass follows pass until all five are done, and the
 /// pass that finds nothing due is the last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1341,13 +1341,13 @@ async fn a_quiet_host_goes_on_pass_after_pass_until_nothing_is_due() {
         let said = format!("task-{n}");
         ids.push(past(&bench, cli(), &said, &format!("-{} hours", 6 + n)).await);
     }
-    let session = bench.open_at("lm-studio", &server.url(), &bench.root).await;
+    let thread = bench.open_at("lm-studio", &server.url(), &bench.root).await;
     bench
         .host
         .memories
         .set_local_idle(Duration::from_millis(50));
 
-    turn(&mut bench, &session, "hello").await;
+    turn(&mut bench, &thread, "hello").await;
     until("every summary is stored", async || {
         let mut all = true;
         for id in &ids {
@@ -1361,7 +1361,7 @@ async fn a_quiet_host_goes_on_pass_after_pass_until_nothing_is_due() {
     assert_eq!(bench.host.memories.passes(), 4);
     assert!(!bench.host.memories.is_waiting());
     let requests = extractions(&server).await;
-    assert_eq!(requests.len(), 5, "each session once");
+    assert_eq!(requests.len(), 5, "each thread once");
     // One at a time, newest first.
     for (n, request) in requests.iter().enumerate() {
         assert!(
@@ -1371,7 +1371,7 @@ async fn a_quiet_host_goes_on_pass_after_pass_until_nothing_is_due() {
     }
 }
 
-/// A turn that starts in the middle of that stops it: the sessions the
+/// A turn that starts in the middle of that stops it: the threads the
 /// running pass had claimed are given back, the ones not reached are left
 /// alone, and the rest is taken up in the next quiet stretch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1379,21 +1379,21 @@ async fn a_turn_in_the_middle_stops_the_passes_and_the_rest_waits() {
     let mut bench = Bench::new().await;
     memories_on(&bench, "");
     let server = model(Vec::new()).await;
-    // Holds the third session's request, in the second pass.
+    // Holds the third thread's request, in the second pass.
     let gate = server.gate("task-3").await;
     let mut ids = Vec::new();
     for n in 1..=5 {
         let said = format!("task-{n}");
         ids.push(past(&bench, cli(), &said, &format!("-{} hours", 6 + n)).await);
     }
-    let session = bench.open_at("lm-studio", &gate.url(), &bench.root).await;
+    let thread = bench.open_at("lm-studio", &gate.url(), &bench.root).await;
     bench
         .host
         .memories
         .set_local_idle(Duration::from_millis(50));
 
-    turn(&mut bench, &session, "hello").await;
-    until("the second pass asks about the third session", async || {
+    turn(&mut bench, &thread, "hello").await;
+    until("the second pass asks about the third thread", async || {
         extractions(&server).await.len() == 3
     })
     .await;
@@ -1405,7 +1405,7 @@ async fn a_turn_in_the_middle_stops_the_passes_and_the_rest_waits() {
         .host
         .memories
         .set_local_idle(Duration::from_secs(3_600));
-    turn(&mut bench, &session, "back again").await;
+    turn(&mut bench, &thread, "back again").await;
     pass_over(&bench).await;
     assert_eq!(bench.host.memories.passes(), 2, "no pass after the turn");
     assert!(bench.host.memories.is_waiting());
@@ -1415,7 +1415,7 @@ async fn a_turn_in_the_middle_stops_the_passes_and_the_rest_waits() {
         pending,
         "asked about, given back"
     );
-    // A session is claimed as its turn comes, so the pass's second had
+    // A thread is claimed as its turn comes, so the pass's second had
     // no lease running while it waited behind the first.
     assert_eq!(job(&bench, &ids[3]).await, None, "not reached");
     assert_eq!(job(&bench, &ids[4]).await, None, "not reached");
@@ -1428,7 +1428,7 @@ async fn a_turn_in_the_middle_stops_the_passes_and_the_rest_waits() {
         .host
         .memories
         .set_local_idle(Duration::from_millis(50));
-    turn(&mut bench, &session, "and done").await;
+    turn(&mut bench, &thread, "and done").await;
     until("the rest is stored", async || {
         let mut all = true;
         for id in &ids[2..] {
@@ -1447,7 +1447,7 @@ async fn a_turn_in_the_middle_stops_the_passes_and_the_rest_waits() {
     );
 }
 
-/// A pass whose sessions all fail ends the run of passes: the sessions
+/// A pass whose threads all fail ends the run of passes: the threads
 /// left aren't claimed, and the model isn't asked again until the next
 /// quiet stretch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1465,14 +1465,14 @@ async fn a_pass_that_settles_nothing_is_not_followed_by_another() {
         let said = format!("task-{n}");
         ids.push(past(&bench, cli(), &said, &format!("-{} hours", 6 + n)).await);
     }
-    let session = bench.open_at("lm-studio", &server.url(), &bench.root).await;
+    let thread = bench.open_at("lm-studio", &server.url(), &bench.root).await;
     bench
         .host
         .memories
         .set_local_idle(Duration::from_millis(50));
 
-    turn(&mut bench, &session, "hello").await;
-    until("the second session's job has failed", async || {
+    turn(&mut bench, &thread, "hello").await;
+    until("the second thread's job has failed", async || {
         job(&bench, &ids[1])
             .await
             .is_some_and(|job| job.0 == "error")
@@ -1586,11 +1586,11 @@ async fn a_request_that_times_out_is_ended_not_left_running() {
     );
 }
 
-/// On a local model a session is claimed as its request is about to be
-/// made: while the pass's first session is with the model, its second
-/// has no job, so no lease runs down behind another session's request.
+/// On a local model a thread is claimed as its request is about to be
+/// made: while the pass's first thread is with the model, its second
+/// has no job, so no lease runs down behind another thread's request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn on_a_local_model_a_session_is_claimed_as_its_request_is_made() {
+async fn on_a_local_model_a_thread_is_claimed_as_its_request_is_made() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let gate = server.gate("task-1").await;
@@ -1601,7 +1601,7 @@ async fn on_a_local_model_a_session_is_claimed_as_its_request_is_made() {
 
     let pass = bench.host.extract_memories_now(&config, None);
     let look = async {
-        until("the first session's request is sent", async || {
+        until("the first thread's request is sent", async || {
             extractions(&server).await.len() == 1
         })
         .await;
@@ -1652,11 +1652,11 @@ async fn a_timer_that_fires_after_a_turn_started_starts_no_pass() {
     pass_over(&bench).await;
 }
 
-/// Once the request for a claimed session is ready, the session's row is
+/// Once the request for a claimed thread is ready, the thread's row is
 /// read again: one deleted since it was claimed is not sent to the model
 /// at all, and nothing of it is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_deleted_after_its_claim_is_not_sent() {
+async fn a_thread_deleted_after_its_claim_is_not_sent() {
     let bench = Bench::new().await;
     let server = model(Vec::new()).await;
     let id = past(&bench, cli(), "plan the household budget", "-7 hours").await;
@@ -1672,12 +1672,12 @@ async fn a_session_deleted_after_its_claim_is_not_sent() {
     };
     let store = bench.db.memories();
     let mut claims = store.claim_stage1_jobs(None, "test", params).await.unwrap();
-    let claim = claims.pop().expect("the session is claimed");
-    assert_eq!(claim.session_id, id);
+    let claim = claims.pop().expect("the thread is claimed");
+    assert_eq!(claim.thread_id, id);
     // Its row goes now, with the cleanup that would remove the claim not
     // run. Its turns are left, on one connection that doesn't check them
-    // against their session: a deletion that lands after the pass has
-    // read the session's turns finds them in the pass's hands the same way.
+    // against their thread: a deletion that lands after the pass has
+    // read the thread's turns finds them in the pass's hands the same way.
     let mut conn = bench.db.pool().acquire().await.unwrap();
     for sql in [
         "PRAGMA foreign_keys = OFF",
@@ -1692,7 +1692,7 @@ async fn a_session_deleted_after_its_claim_is_not_sent() {
     let extraction = extraction_for(&config, config.model.clone()).await;
     let outcome = bench
         .host
-        .extract_session(&extraction, claim, &CancellationToken::new())
+        .extract_thread(&extraction, claim, &CancellationToken::new())
         .await;
     assert_eq!(outcome, JobOutcome::Released);
     assert!(chat_requests(&server).await.is_empty(), "nothing was sent");
@@ -1750,7 +1750,7 @@ fn starting_a_pass_as_the_runtime_stops_does_not_deadlock() {
         .unwrap();
     let bench = runtime.block_on(Bench::new());
     let host = Arc::clone(&bench.host);
-    let session = bench.caller.clone();
+    let thread = bench.caller.clone();
     let handle = runtime.handle().clone();
     // Wait for the workers to stop. `shutdown_background` returns before
     // they close the runtime's task list, and a spawn in that gap is still
@@ -1762,7 +1762,7 @@ fn starting_a_pass_as_the_runtime_stops_does_not_deadlock() {
     std::thread::spawn(move || {
         let _runtime = handle.enter();
         let config = config(ProviderType::OpenAI, "http://127.0.0.1:9/v1");
-        host.memory_pass_asked(&session, &config);
+        host.memory_pass_asked(&thread, &config);
         let _ = done.send(host.memories.is_running());
     });
     let running = finished.recv_timeout(WAIT);

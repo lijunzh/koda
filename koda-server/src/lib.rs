@@ -1,5 +1,5 @@
 //! Koda's host: the server end of the client protocol. It owns the
-//! database, builds each session's agent, runs turns and answers the
+//! database, builds each thread's agent, runs turns and answers the
 //! requests a client sends, as Codex's `app-server` does.
 //!
 //! [`in_process`] runs it in the caller's process, the way
@@ -8,7 +8,7 @@
 //! share, `koda serve`; [`stdio::serve`] runs it for a client on the other end
 //! of a pipe, `koda serve --stdio`, as `codex app-server` serves stdio.
 //!
-//! [`events::EventProjector`] turns a session's engine events into the
+//! [`events::EventProjector`] turns a thread's engine events into the
 //! protocol's notifications; `koda exec --json` prints them.
 //!
 //! **Versioning:** published so that `cargo install koda-cli` builds. It
@@ -39,14 +39,14 @@ mod host;
 pub mod in_process;
 mod live_turn;
 mod mcp;
-mod session;
-mod session_search;
-mod session_text;
 mod settings;
 mod skills;
 #[cfg(unix)]
 pub mod socket;
 pub mod stdio;
+mod thread;
+mod thread_search;
+mod thread_text;
 pub mod tool_summary;
 
 use koda_state::db::Database;

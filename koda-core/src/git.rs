@@ -37,7 +37,7 @@ const MAX_DIFF_STAT_CHARS: usize = 2_000;
 /// Maximum recent commits to include.
 const MAX_RECENT_COMMITS: usize = 5;
 
-/// The session's git context, taken once and kept.
+/// The thread's git context, taken once and kept.
 ///
 /// The system prompt sits at the front of every request, so anything that
 /// changes in it invalidates the provider's prompt cache for the whole
@@ -114,7 +114,7 @@ pub fn git_context(project_root: &Path) -> Option<String> {
 
     let branch = branch.trim();
     let mut parts = vec![format!(
-        "[Git snapshot from session start; run git for current state: branch={branch}"
+        "[Git snapshot from thread start; run git for current state: branch={branch}"
     )];
 
     // The branch work usually merges into, as Claude Code's snapshot names
@@ -237,7 +237,7 @@ mod tests {
         assert!(ctx.is_some());
         let ctx = ctx.unwrap();
         assert!(ctx.contains("branch="));
-        assert!(ctx.contains("snapshot from session start"));
+        assert!(ctx.contains("snapshot from thread start"));
         assert!(ctx.contains("recent commits:"));
     }
 

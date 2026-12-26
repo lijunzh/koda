@@ -1,5 +1,5 @@
-//! A session's turns as a client saw them, for `session/resume`,
-//! `session/read` and `session/turns/list` ([`page`]), as Codex's
+//! A thread's turns as a client saw them, for `thread/resume`,
+//! `thread/read` and `thread/turns/list` ([`page`]), as Codex's
 //! `thread/resume`, `thread/read` and `thread/turns/list` return a
 //! thread's turns.
 //!
@@ -8,7 +8,7 @@
 //! read replays those records, so a resumed turn is the one the client saw,
 //! as Codex replays its rollout file and Claude Code its transcript.
 //!
-//! Sessions from before 6h have no records. Their turns are rebuilt from the
+//! Threads from before 6h have no records. Their turns are rebuilt from the
 //! messages the model read ([`rebuild`]), which keep less; the first time
 //! the host opens one, the rebuilt turns are stored as its records
 //! ([`turns_for_resume`]), and its new turns follow them.
@@ -20,7 +20,7 @@ use koda_protocol::ServerNotification;
 use koda_protocol::item::{Item, ToolCallStatus, TurnItem};
 use koda_protocol::turn::{Turn, TurnStatus};
 use koda_state::db::Database;
-use koda_state::session_store::{Message, Role, SessionStore, TurnRecord, session_event_kind};
+use koda_state::thread_store::{Message, Role, ThreadStore, TurnRecord, thread_event_kind};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
@@ -34,13 +34,13 @@ fn checked<T, E: std::fmt::Display>(read: std::result::Result<T, E>) -> Result<T
 }
 
 /// A record of the turn itself, as it started or ended: a [`Turn`].
-const TURN: &str = koda_state::session_store::TURN_KIND;
+const TURN: &str = koda_state::thread_store::TURN_KIND;
 /// A record of a completed item: a [`TurnItem`].
-const ITEM: &str = koda_state::session_store::ITEM_KIND;
+const ITEM: &str = koda_state::thread_store::ITEM_KIND;
 
 // ── Writing ─────────────────────────────────────────────────────────────
 
-/// Stores one session's turns as the host sends them, in order, on a task
+/// Stores one thread's turns as the host sends them, in order, on a task
 /// of its own so the engine never waits on the database.
 pub(crate) struct HistoryWriter {
     db: Database,
@@ -56,16 +56,16 @@ enum Write {
 }
 
 impl HistoryWriter {
-    /// A writer for session `session_id`.
-    pub(crate) fn spawn(db: Database, session_id: String) -> Self {
+    /// A writer for thread `thread_id`.
+    pub(crate) fn spawn(db: Database, thread_id: String) -> Self {
         let (writes, mut queue) = mpsc::unbounded_channel();
         let store = db.clone();
         tokio::spawn(async move {
             while let Some(write) = queue.recv().await {
                 match write {
                     Write::Records(records) => {
-                        if let Err(e) = db.append_turn_records(&session_id, &records).await {
-                            tracing::warn!(session_id, "couldn't store the session's turns: {e:#}");
+                        if let Err(e) = db.append_turn_records(&thread_id, &records).await {
+                            tracing::warn!(thread_id, "couldn't store the thread's turns: {e:#}");
                         }
                     }
                     Write::Flush(done) => {
@@ -81,13 +81,13 @@ impl HistoryWriter {
         }
     }
 
-    /// A writer for another session in the same database: a sub-agent's,
+    /// A writer for another thread in the same database: a sub-agent's,
     /// whose turns its parent's sink sends.
-    pub(crate) fn for_session(&self, session_id: &str) -> Self {
-        Self::spawn(self.db.clone(), session_id.to_string())
+    pub(crate) fn for_thread(&self, thread_id: &str) -> Self {
+        Self::spawn(self.db.clone(), thread_id.to_string())
     }
 
-    /// Store what `out` adds to the session's turns.
+    /// Store what `out` adds to the thread's turns.
     pub(crate) fn record(&self, out: &[Outgoing]) {
         let mut started = self
             .started
@@ -168,16 +168,16 @@ pub(crate) fn page(
     turns: Vec<Turn>,
     cursor: Option<&str>,
     limit: Option<u32>,
-    direction: koda_protocol::session::SortDirection,
+    direction: koda_protocol::thread::SortDirection,
 ) -> std::result::Result<
-    koda_protocol::session::SessionTurnsListResponse,
+    koda_protocol::thread::ThreadTurnsListResponse,
     koda_protocol::rpc::ErrorObject,
 > {
-    use koda_protocol::session::{SessionTurnsListResponse, SortDirection};
+    use koda_protocol::thread::{SortDirection, ThreadTurnsListResponse};
     let anchor = cursor
         .map(|cursor| {
             serde_json::from_str::<TurnCursor>(cursor)
-                .map_err(|_| crate::session::invalid(format!("invalid cursor: {cursor}")))
+                .map_err(|_| crate::thread::invalid(format!("invalid cursor: {cursor}")))
         })
         .transpose()?;
     let size = limit
@@ -189,7 +189,7 @@ pub(crate) fn page(
                 .iter()
                 .position(|turn| turn.id == anchor.turn_id)
                 .ok_or_else(|| {
-                    crate::session::invalid("invalid cursor: its turn is no longer there")
+                    crate::thread::invalid("invalid cursor: its turn is no longer there")
                 })?,
         ),
         None => None,
@@ -221,7 +221,7 @@ pub(crate) fn page(
     } else {
         None
     };
-    Ok(SessionTurnsListResponse {
+    Ok(ThreadTurnsListResponse {
         data: keyed.into_iter().map(|(_, turn)| turn).collect(),
         next_cursor,
         backwards_cursor,
@@ -230,32 +230,32 @@ pub(crate) fn page(
 
 // ── Reading ─────────────────────────────────────────────────────────────
 
-/// The turns of session `session_id`, oldest first. A turn still in
+/// The turns of thread `thread_id`, oldest first. A turn still in
 /// progress in its records ended without the host seeing it end, unless
-/// `running` says the session is open and the turn is going on.
+/// `running` says the thread is open and the turn is going on.
 pub(crate) async fn turns(
-    db: &dyn SessionStore,
-    session_id: &str,
+    db: &dyn ThreadStore,
+    thread_id: &str,
     running: bool,
 ) -> Result<Vec<Turn>> {
-    let records = turn_records(db, session_id).await?;
+    let records = turn_records(db, thread_id).await?;
     if records.is_empty() {
-        return rebuild(db, session_id).await;
+        return rebuild(db, thread_id).await;
     }
     Ok(replay(&records, running))
 }
 
-/// [`turns`] for a session the host is opening again: a session without
+/// [`turns`] for a thread the host is opening again: a thread without
 /// records gets its rebuilt turns stored first, so the turns it runs now
 /// follow them.
-pub(crate) async fn turns_for_resume(db: &dyn SessionStore, session_id: &str) -> Result<Vec<Turn>> {
-    let records = turn_records(db, session_id).await?;
+pub(crate) async fn turns_for_resume(db: &dyn ThreadStore, thread_id: &str) -> Result<Vec<Turn>> {
+    let records = turn_records(db, thread_id).await?;
     if !records.is_empty() {
         let mut turns = replay(&records, true);
-        // The host is opening the session, so none of its turns is
+        // The host is opening the thread, so none of its turns is
         // running: one still in progress in its records ended with the
         // process that ran it. Store that end, or the turn would read as
-        // running to everyone who looks while the session is open.
+        // running to everyone who looks while the thread is open.
         if let Some(last) = turns
             .last_mut()
             .filter(|turn| turn.status == TurnStatus::InProgress)
@@ -271,13 +271,13 @@ pub(crate) async fn turns_for_resume(db: &dyn SessionStore, session_id: &str) ->
                 payload,
             });
             checked(
-                db.append_turn_records(session_id, &ended.into_iter().collect::<Vec<_>>())
+                db.append_turn_records(thread_id, &ended.into_iter().collect::<Vec<_>>())
                     .await,
             )?;
         }
         return Ok(turns);
     }
-    let turns = rebuild(db, session_id).await?;
+    let turns = rebuild(db, thread_id).await?;
     let mut backfill = Vec::new();
     for turn in &turns {
         let bare = Turn {
@@ -297,16 +297,16 @@ pub(crate) async fn turns_for_resume(db: &dyn SessionStore, session_id: &str) ->
             }));
         }
     }
-    checked(db.append_turn_records(session_id, &backfill).await)?;
+    checked(db.append_turn_records(thread_id, &backfill).await)?;
     Ok(turns)
 }
 
-/// The session's records of turns and items. Core also stores each turn's
-/// context ([`koda_state::session_store::TurnContextItem`]) among them, for
-/// debugging; it isn't part of a turn as a client sees it, so a session
+/// The thread's records of turns and items. Core also stores each turn's
+/// context ([`koda_state::thread_store::TurnContextItem`]) among them, for
+/// debugging; it isn't part of a turn as a client sees it, so a thread
 /// whose only records are contexts has no turns stored.
-async fn turn_records(db: &dyn SessionStore, session_id: &str) -> Result<Vec<TurnRecord>> {
-    let mut records = checked(db.load_turn_records(session_id).await)?;
+async fn turn_records(db: &dyn ThreadStore, thread_id: &str) -> Result<Vec<TurnRecord>> {
+    let mut records = checked(db.load_turn_records(thread_id).await)?;
     records.retain(|record| matches!(record.kind.as_str(), TURN | ITEM));
     Ok(records)
 }
@@ -342,8 +342,8 @@ fn replay(records: &[TurnRecord], running: bool) -> Vec<Turn> {
                 Err(e) => tracing::warn!("skipped a stored turn: {e}"),
             },
             // A sub-agent's item stored in its parent's turn, as they were
-            // before sub-agents' turns went to their own sessions: it
-            // belongs to that session, not to this one's conversation.
+            // before sub-agents' turns went to their own threads: it
+            // belongs to that thread, not to this one's conversation.
             ITEM if stored_under_parent(&record.payload) => {}
             ITEM => match stored_item(&record.payload) {
                 Ok(item) => turns[at].items.push(item),
@@ -352,7 +352,7 @@ fn replay(records: &[TurnRecord], running: bool) -> Vec<Turn> {
             other => tracing::debug!("skipped a turn record of kind {other:?}"),
         }
     }
-    // Only the session's last turn can still be running.
+    // Only the thread's last turn can still be running.
     let last = turns.len().saturating_sub(1);
     for (i, turn) in turns.iter_mut().enumerate() {
         if turn.status == TurnStatus::InProgress && !(running && i == last) {
@@ -364,7 +364,7 @@ fn replay(records: &[TurnRecord], running: bool) -> Vec<Turn> {
 
 /// Whether a stored item was a sub-agent's, kept in its parent's turn
 /// under the call that started it (`parentItemId`), as Koda stored them
-/// before a sub-agent's turn went to its own session.
+/// before a sub-agent's turn went to its own thread.
 fn stored_under_parent(payload: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(payload).is_ok_and(|item| {
         item.get("parentItemId")
@@ -438,16 +438,16 @@ fn stored_item(payload: &str) -> serde_json::Result<TurnItem> {
     serde_json::from_value(value)
 }
 
-// ── Sessions from before 6h ─────────────────────────────────────────────
+// ── Threads from before 6h ─────────────────────────────────────────────
 
-/// A session's turns rebuilt from the messages the model read, the way
+/// A thread's turns rebuilt from the messages the model read, the way
 /// [`crate::events::EventProjector`] would have sent them: each prompt
 /// opens a turn, a reply's reasoning and text are items, and a tool call is
 /// an item where its result was stored. Less is kept than a record keeps:
-/// [`koda_protocol::session::Session::turns`] says what.
-async fn rebuild(db: &dyn SessionStore, session_id: &str) -> Result<Vec<Turn>> {
-    let messages = checked(db.load_all_messages(session_id).await)?;
-    let mut progress = progress_by_call(db, session_id).await?;
+/// [`koda_protocol::thread::Thread::turns`] says what.
+async fn rebuild(db: &dyn ThreadStore, thread_id: &str) -> Result<Vec<Turn>> {
+    let messages = checked(db.load_all_messages(thread_id).await)?;
+    let mut progress = progress_by_call(db, thread_id).await?;
     Ok(rebuild_from(&messages, &mut progress))
 }
 
@@ -555,14 +555,14 @@ fn rebuild_from(messages: &[Message], progress: &mut HashMap<String, Vec<String>
                         title: crate::tool_summary::title(&tool, &arguments),
                         tool,
                         arguments,
-                        // Not stored with sessions from before turns were.
+                        // Not stored with threads from before turns were.
                         effect: None,
                         output: Some(output),
                         detail: None,
                         changes: Vec::new(),
                         exit_code: None,
                         duration_ms: None,
-                        receiver_session_ids: Vec::new(),
+                        receiver_thread_ids: Vec::new(),
                     },
                 );
             }
@@ -586,12 +586,12 @@ fn rebuild_from(messages: &[Message], progress: &mut HashMap<String, Vec<String>
 /// The notices stored for each call. A sub-agent's stored trace also names
 /// each tool it started; those aren't notices, so they're left out.
 async fn progress_by_call(
-    db: &dyn SessionStore,
-    session_id: &str,
+    db: &dyn ThreadStore,
+    thread_id: &str,
 ) -> Result<HashMap<String, Vec<String>>> {
     let mut by_call: HashMap<String, Vec<String>> = HashMap::new();
-    for event in checked(db.load_session_events(session_id).await)? {
-        if event.kind != session_event_kind::SUB_AGENT_EVENT {
+    for event in checked(db.load_thread_events(thread_id).await)? {
+        if event.kind != thread_event_kind::SUB_AGENT_EVENT {
             continue;
         }
         let Some(call) = event.parent_tool_call_id else {
@@ -629,12 +629,12 @@ mod tests {
     async fn db() -> (tempfile::TempDir, Database, String) {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::init(dir.path()).await.unwrap();
-        let session = db.create_session("default", dir.path()).await.unwrap();
-        (dir, db, session)
+        let thread = db.create_thread("default", dir.path()).await.unwrap();
+        (dir, db, thread)
     }
 
-    async fn insert(db: &Database, session: &str, role: Role, content: &str) {
-        db.insert_message(session, &role, Some(content), None, None, None)
+    async fn insert(db: &Database, thread: &str, role: Role, content: &str) {
+        db.insert_message(thread, &role, Some(content), None, None, None)
             .await
             .unwrap();
     }
@@ -669,7 +669,7 @@ mod tests {
         })
         .unwrap();
         // As a sub-agent's item was stored in its parent's turn before
-        // sub-agents' turns went to their own sessions.
+        // sub-agents' turns went to their own threads.
         if let Some(parent) = parent {
             payload["parentItemId"] = parent.into();
         }
@@ -683,22 +683,22 @@ mod tests {
     fn context_record(turn: &str) -> TurnRecord {
         TurnRecord {
             turn_id: turn.into(),
-            kind: koda_state::session_store::TURN_CONTEXT_KIND.into(),
+            kind: koda_state::thread_store::TURN_CONTEXT_KIND.into(),
             payload: "{}".into(),
         }
     }
 
     /// Core stores each turn's context among the records, often before the
     /// host stores the turn. It is not part of a turn as a client sees it:
-    /// it opens no turn, and a session holding only contexts, such as a
+    /// it opens no turn, and a thread holding only contexts, such as a
     /// sub-agent's, has no turns stored, so its turns are rebuilt from its
     /// messages.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn context_records_are_not_turns() {
-        let (_dir2, old, old_session) = db().await;
-        let (_dir, db, session) = db().await;
+        let (_dir2, old, old_thread) = db().await;
+        let (_dir, db, thread) = db().await;
         db.append_turn_records(
-            &session,
+            &thread,
             &[
                 context_record("t1"),
                 turn_record("t1", TurnStatus::InProgress),
@@ -709,20 +709,20 @@ mod tests {
         )
         .await
         .unwrap();
-        let read = turns(&db, &session, false).await.unwrap();
+        let read = turns(&db, &thread, false).await.unwrap();
         assert_eq!(read.len(), 1, "{read:#?}");
         assert_eq!(read[0].id, "t1");
         assert_eq!(read[0].items.len(), 1);
 
-        insert(&old, &old_session, Role::User, "hello").await;
-        insert(&old, &old_session, Role::Assistant, "Hi.").await;
-        old.append_turn_records(&old_session, &[context_record("t9")])
+        insert(&old, &old_thread, Role::User, "hello").await;
+        insert(&old, &old_thread, Role::Assistant, "Hi.").await;
+        old.append_turn_records(&old_thread, &[context_record("t9")])
             .await
             .unwrap();
-        let resumed = turns_for_resume(&old, &old_session).await.unwrap();
+        let resumed = turns_for_resume(&old, &old_thread).await.unwrap();
         assert_eq!(resumed.len(), 1, "rebuilt from the messages: {resumed:#?}");
         let kinds: Vec<String> = old
-            .load_turn_records(&old_session)
+            .load_turn_records(&old_thread)
             .await
             .unwrap()
             .into_iter()
@@ -736,7 +736,7 @@ mod tests {
 
     /// Records replay in order: a turn's end replaces its start, a
     /// sub-agent's item stored in its parent's turn (as before sub-agents'
-    /// turns went to their own sessions) is left out, and a turn that never
+    /// turns went to their own threads) is left out, and a turn that never
     /// ended is interrupted unless it is the running one.
     #[test]
     fn records_replay_as_the_turns_were_sent() {
@@ -763,14 +763,14 @@ mod tests {
     /// CI as the kill test's first turn listed `completed`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_question_with_no_reply_is_an_interrupted_turn() {
-        let (_dir, db, session) = db().await;
-        insert(&db, &session, Role::System, "system prompt").await;
-        insert(&db, &session, Role::User, "First question").await;
-        let rebuilt = turns_for_resume(&db, &session).await.unwrap();
+        let (_dir, db, thread) = db().await;
+        insert(&db, &thread, Role::System, "system prompt").await;
+        insert(&db, &thread, Role::User, "First question").await;
+        let rebuilt = turns_for_resume(&db, &thread).await.unwrap();
         assert_eq!(rebuilt.len(), 1, "{rebuilt:#?}");
         assert_eq!(rebuilt[0].status, TurnStatus::Interrupted);
         // Stored that way, so it stays interrupted once later turns follow.
-        let stored = turns(&db, &session, false).await.unwrap();
+        let stored = turns(&db, &thread, false).await.unwrap();
         assert_eq!(stored[0].status, TurnStatus::Interrupted);
 
         // A question that was answered is still a completed turn.
@@ -781,14 +781,14 @@ mod tests {
         assert_eq!(rebuilt[0].status, TurnStatus::Completed);
     }
 
-    /// A turn the server died in is stored as ended when the session is
-    /// opened again: read while the session is open, it is interrupted, not
+    /// A turn the server died in is stored as ended when the thread is
+    /// opened again: read while the thread is open, it is interrupted, not
     /// still running.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_turn_that_died_with_the_server_is_stored_as_interrupted_on_resume() {
-        let (_dir, db, session) = db().await;
+        let (_dir, db, thread) = db().await;
         db.append_turn_records(
-            &session,
+            &thread,
             &[
                 turn_record("t1", TurnStatus::Completed),
                 turn_record("t2", TurnStatus::InProgress),
@@ -798,28 +798,28 @@ mod tests {
         .await
         .unwrap();
 
-        let resumed = turns_for_resume(&db, &session).await.unwrap();
+        let resumed = turns_for_resume(&db, &thread).await.unwrap();
         assert_eq!(resumed[1].status, TurnStatus::Interrupted);
         assert_eq!(resumed[1].items.len(), 1);
 
-        // The session is open now; a second client reads it.
-        let read = turns(&db, &session, true).await.unwrap();
+        // The thread is open now; a second client reads it.
+        let read = turns(&db, &thread, true).await.unwrap();
         assert_eq!(read[0].status, TurnStatus::Completed);
         assert_eq!(read[1].status, TurnStatus::Interrupted);
         assert_eq!(read[1].items.len(), 1);
     }
 
-    /// A session from before 6h: prompts open turns, steering text joins
+    /// A thread from before 6h: prompts open turns, steering text joins
     /// one, a call's stored notices are its progress, and a turn left
     /// mid-way is interrupted. Resuming it stores the rebuilt turns, which
     /// later reads replay.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_older_session_is_rebuilt_then_stored_on_resume() {
-        let (_dir, db, session) = db().await;
-        insert(&db, &session, Role::System, "system prompt").await;
-        insert(&db, &session, Role::User, "Ask the agent").await;
+    async fn an_older_thread_is_rebuilt_then_stored_on_resume() {
+        let (_dir, db, thread) = db().await;
+        insert(&db, &thread, Role::System, "system prompt").await;
+        insert(&db, &thread, Role::User, "Ask the agent").await;
         db.insert_message(
-            &session,
+            &thread,
             &Role::Assistant,
             Some("Asking."),
             Some(&calls(
@@ -836,9 +836,9 @@ mod tests {
             "  \u{1f527} Read",
             "  \u{23f3} explore: reached max turns (1)",
         ] {
-            db.insert_session_event(
-                &session,
-                session_event_kind::SUB_AGENT_EVENT,
+            db.insert_thread_event(
+                &thread,
+                thread_event_kind::SUB_AGENT_EVENT,
                 line,
                 Some("call-a"),
             )
@@ -846,7 +846,7 @@ mod tests {
             .unwrap();
         }
         db.insert_message(
-            &session,
+            &thread,
             &Role::Tool,
             Some("Error: no such file"),
             None,
@@ -855,11 +855,11 @@ mod tests {
         )
         .await
         .unwrap();
-        insert(&db, &session, Role::User, "and steer").await;
-        insert(&db, &session, Role::Assistant, "Done.").await;
-        insert(&db, &session, Role::User, "Read it").await;
+        insert(&db, &thread, Role::User, "and steer").await;
+        insert(&db, &thread, Role::Assistant, "Done.").await;
+        insert(&db, &thread, Role::User, "Read it").await;
         db.insert_message(
-            &session,
+            &thread,
             &Role::Assistant,
             None,
             Some(&calls("call-r", "Read", json!({"path": "a.txt"}))),
@@ -869,7 +869,7 @@ mod tests {
         .await
         .unwrap();
 
-        let rebuilt = turns(&db, &session, false).await.unwrap();
+        let rebuilt = turns(&db, &thread, false).await.unwrap();
         assert_eq!(rebuilt.len(), 2, "{rebuilt:#?}");
         let shape: Vec<String> = rebuilt[0]
             .items
@@ -904,12 +904,12 @@ mod tests {
         assert_eq!(rebuilt[1].items.len(), 1);
         assert_eq!(rebuilt[1].status, TurnStatus::Interrupted);
         // Nothing is stored by reading.
-        assert!(db.load_turn_records(&session).await.unwrap().is_empty());
+        assert!(db.load_turn_records(&thread).await.unwrap().is_empty());
 
-        let resumed = turns_for_resume(&db, &session).await.unwrap();
+        let resumed = turns_for_resume(&db, &thread).await.unwrap();
         assert_eq!(resumed, rebuilt);
-        assert!(!db.load_turn_records(&session).await.unwrap().is_empty());
-        assert_eq!(turns(&db, &session, false).await.unwrap(), rebuilt);
+        assert!(!db.load_turn_records(&thread).await.unwrap().is_empty());
+        assert_eq!(turns(&db, &thread, false).await.unwrap(), rebuilt);
     }
 
     /// The writer stores what the host sends, in order, by the time a flush
@@ -918,8 +918,8 @@ mod tests {
     async fn the_writer_stores_turns_and_completed_items_only() {
         use koda_protocol::item::{ItemCompletedNotification, ItemStartedNotification};
         use koda_protocol::turn::{TurnCompletedNotification, TurnStartedNotification};
-        let (_dir, db, session) = db().await;
-        let writer = HistoryWriter::spawn(db.clone(), session.clone());
+        let (_dir, db, thread) = db().await;
+        let writer = HistoryWriter::spawn(db.clone(), thread.clone());
         let turn = |status| Turn {
             id: "t1".into(),
             status,
@@ -938,18 +938,18 @@ mod tests {
         let note = |n| Outgoing::Notification(n);
         writer.record(&[
             note(ServerNotification::TurnStarted(TurnStartedNotification {
-                session_id: session.clone(),
+                thread_id: thread.clone(),
                 turn: turn(TurnStatus::InProgress),
             })),
             note(ServerNotification::ItemStarted(ItemStartedNotification {
-                session_id: session.clone(),
+                thread_id: thread.clone(),
                 turn_id: "t1".into(),
                 item: item.clone(),
                 started_at_ms: 1_000,
             })),
             note(ServerNotification::ItemCompleted(
                 ItemCompletedNotification {
-                    session_id: session.clone(),
+                    thread_id: thread.clone(),
                     turn_id: "t1".into(),
                     item: item.clone(),
                     completed_at_ms: 3_500,
@@ -958,20 +958,20 @@ mod tests {
         ]);
         writer.record(&[note(ServerNotification::TurnCompleted(
             TurnCompletedNotification {
-                session_id: session.clone(),
+                thread_id: thread.clone(),
                 turn: turn(TurnStatus::Completed),
             },
         ))]);
         writer.flush().await;
         let kinds: Vec<String> = db
-            .load_turn_records(&session)
+            .load_turn_records(&thread)
             .await
             .unwrap()
             .into_iter()
             .map(|r| r.kind)
             .collect();
         assert_eq!(kinds, [TURN, ITEM, TURN]);
-        let turns = turns(&db, &session, false).await.unwrap();
+        let turns = turns(&db, &thread, false).await.unwrap();
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].status, TurnStatus::Completed);
         assert_eq!(turns[0].items[0].item, item);
@@ -982,7 +982,7 @@ mod tests {
 
     // ── Paging ──────────────────────────────────────────────────────────
 
-    use koda_protocol::session::SortDirection::{Asc, Desc};
+    use koda_protocol::thread::SortDirection::{Asc, Desc};
 
     fn numbered(n: usize) -> Vec<Turn> {
         (0..n)
@@ -999,7 +999,7 @@ mod tests {
             .collect()
     }
 
-    fn ids(page: &koda_protocol::session::SessionTurnsListResponse) -> Vec<&str> {
+    fn ids(page: &koda_protocol::thread::ThreadTurnsListResponse) -> Vec<&str> {
         page.data.iter().map(|t| t.id.as_str()).collect()
     }
 

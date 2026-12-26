@@ -68,15 +68,15 @@ pub const CREDENTIAL_CONFIG_FULL_DENY: &[&str] = &[
 
 /// Koda's own folder under a config folder, **write-protected**: its
 /// `config.toml` names MCP servers to run, and its instructions, agents and
-/// skills shape every session, so a command that could write there could
-/// decide what the next session runs outside the sandbox. It is writable
-/// only when the session's folder contains it (a session started in `~`);
+/// skills shape every thread, so a command that could write there could
+/// decide what the next thread runs outside the sandbox. It is writable
+/// only when the thread's folder contains it (a thread started in `~`);
 /// Codex keeps `.codex` read-only inside a writable root the same way.
 pub const KODA_CONFIG_SUBDIR: &str = "koda";
 
-/// The one part of Koda's folder sessions work in: the checkouts Koda makes
-/// for `--worktree` and for sub-agents. A session there writes its own
-/// checkout as any session writes its folder.
+/// The one part of Koda's folder threads work in: the checkouts Koda makes
+/// for `--worktree` and for sub-agents. A thread there writes its own
+/// checkout as any thread writes its folder.
 pub const KODA_WORKTREES_SUBDIR: &str = "worktrees";
 
 /// The folders `.config/` paths are looked up in: `~/.config`, and
@@ -94,7 +94,7 @@ pub(crate) fn xdg_config_home() -> Option<std::path::PathBuf> {
         .filter(|xdg| xdg.is_absolute())
 }
 
-/// A place in the home folder that stays closed to commands also in a session
+/// A place in the home folder that stays closed to commands also in a thread
 /// on a folder that holds it, such as the home folder itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Closed {
@@ -117,7 +117,7 @@ impl Closed {
 }
 
 /// The user's credentials below `root`, by their usual paths. None in a
-/// session on one of them, or on a folder in one: there it is the project.
+/// thread on one of them, or on a folder in one: there it is the project.
 pub(crate) fn credentials_below(home: &str, root: &std::path::Path) -> Vec<Closed> {
     let home = std::path::Path::new(home);
     let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
@@ -175,7 +175,7 @@ pub const CREDENTIAL_FILES: &[&str] = &[
 // Prevent sandboxed commands from modifying koda agent definitions or the
 // project-level system prompt. Same pattern as Claude Code blocking writes
 // to `.claude/settings.json` — modifying these files could alter system
-// prompts, tool access, or sandbox policy on next session.
+// prompts, tool access, or sandbox policy on next thread.
 
 /// Directories under the project root that are write-protected. Agent JSON
 /// files control system prompts and tool access — a sandboxed command must

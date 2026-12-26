@@ -1,4 +1,4 @@
-// The pull requests a session opened, at the top of the Activity panel's
+// The pull requests a thread opened, at the top of the Activity panel's
 // Changes card with their checks, where Claude Code's desktop app has them.
 // They are found in the conversation: `gh pr create` prints the new pull
 // request's address on a line of its own, and what a command prints is there
@@ -23,7 +23,7 @@ function addresses(printed: string): string[] {
 }
 
 /**
- * The addresses of the pull requests a session opened, the newest first: in
+ * The addresses of the pull requests a thread opened, the newest first: in
  * `turns`, and in `background`, what its background commands printed.
  */
 export function openedPullRequests(turns: readonly TurnView[], background: Iterable<string> = []): string[] {
@@ -128,21 +128,21 @@ function usePullRequests(urls: readonly string[], turnRunning: boolean): Readonl
   return answers;
 }
 
-/** What each session's background commands that open a pull request printed, by task, kept while the app runs. */
-const printedBySession = new Map<string, Map<string, string>>();
+/** What each thread's background commands that open a pull request printed, by task, kept while the app runs. */
+const printedByThread = new Map<string, Map<string, string>>();
 
 /** Read as such a command starts and finishes, and every half minute between, until its address has come. */
-function usePrintedInBackground(sessionId: string): Iterable<string> {
+function usePrintedInBackground(threadId: string): Iterable<string> {
   const [, drawn] = useState(0);
-  const { running, finished } = useTasks(sessionId);
+  const { running, finished } = useTasks(threadId);
   useEffect(() => {
     let gone = false;
-    const printed = printedBySession.get(sessionId) ?? new Map<string, string>();
-    printedBySession.set(sessionId, printed);
+    const printed = printedByThread.get(threadId) ?? new Map<string, string>();
+    printedByThread.set(threadId, printed);
     const open = (task: Task) =>
       task.kind === 'command' && CREATES.test(task.detail) && !addresses(printed.get(rowKey(task)) ?? '').length;
     const read = (task: Task) =>
-      void call('session/backgroundTerminals/read', { sessionId, processId: task.id }).then(
+      void call('thread/backgroundTerminals/read', { threadId, processId: task.id }).then(
         (answer) => {
           printed.set(rowKey(task), answer.output ?? '');
           if (!gone) drawn((n) => n + 1);
@@ -157,13 +157,13 @@ function usePrintedInBackground(sessionId: string): Iterable<string> {
       gone = true;
       if (timer) clearInterval(timer);
     };
-  }, [sessionId, running, finished]);
-  return printedBySession.get(sessionId)?.values() ?? [];
+  }, [threadId, running, finished]);
+  return printedByThread.get(threadId)?.values() ?? [];
 }
 
-/** The addresses of the pull requests a session opened, its background commands' too. */
-export function useOpenedPullRequests(sessionId: string, transcript: TranscriptState | null): string[] {
-  return openedPullRequests(transcript?.turns ?? [], usePrintedInBackground(sessionId));
+/** The addresses of the pull requests a thread opened, its background commands' too. */
+export function useOpenedPullRequests(threadId: string, transcript: TranscriptState | null): string[] {
+  return openedPullRequests(transcript?.turns ?? [], usePrintedInBackground(threadId));
 }
 
 export function PullRequests({ urls, transcript }: { urls: string[]; transcript: TranscriptState | null }) {

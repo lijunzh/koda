@@ -113,7 +113,7 @@ mod event_loop_structure {
 /// and fails with a clear pointer if either reappears.
 ///
 /// Why structural and not e2e: an e2e test would need to (1) toggle
-/// trust mid-session, (2) dispatch a sub-agent, (3) introspect the
+/// trust mid-thread, (2) dispatch a sub-agent, (3) introspect the
 /// child's effective trust. That's a heavy harness for a one-line
 /// regression. The structural test catches the only way the bug
 /// reintroduces.

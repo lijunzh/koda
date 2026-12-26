@@ -44,7 +44,7 @@ async function openWith(address: string) {
   const keys = ['ANTHROPIC_API_KEY', ...Object.keys(process.env).filter((name) => name.endsWith('_API_KEY'))];
   open = await openApp(home, Object.fromEntries(keys.map((name) => [name, ''])));
   const { page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   const button = page.getByRole('button', { name: 'Model', exact: true });
   await button.waitFor({ timeout: 30_000 });
   await button.click();

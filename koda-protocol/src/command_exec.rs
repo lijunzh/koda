@@ -1,4 +1,4 @@
-//! `command/exec`: run a command for a client, outside any session, as
+//! `command/exec`: run a command for a client, outside any thread, as
 //! Codex's `command/exec` (v2, read at `86581fdabe`,
 //! `app-server-protocol/src/protocol/v2/command_exec.rs`). The desktop
 //! app's Terminal pane runs a shell with it, in a terminal (`tty`), its
@@ -7,7 +7,7 @@
 //!
 //! As in Codex, a command runs in the sandbox unless the client asks for
 //! `sandboxPolicy: {"type": "dangerFullAccess"}`: Koda's sandbox for the
-//! command's folder, as an Auto session's commands get it (writes in that
+//! command's folder, as an Auto thread's commands get it (writes in that
 //! folder and the temporary ones; no network), without the model's time
 //! limit. Koda takes no other `sandboxPolicy` and no `permissionProfile`:
 //! its sandbox has no other policies to name. A `processId` belongs to the
@@ -18,8 +18,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// `command/exec`: run a command outside any session, answered when it
-/// exits. It runs in Koda's sandbox for `cwd`, as an Auto session's commands
+/// `command/exec`: run a command outside any thread, answered when it
+/// exits. It runs in Koda's sandbox for `cwd`, as an Auto thread's commands
 /// do but with no network, unless `sandboxPolicy` says otherwise. It belongs
 /// to this connection, and stops when that closes. Only the shared server
 /// (`koda serve` on a socket) takes it.

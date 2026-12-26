@@ -1,12 +1,12 @@
-//! `koda archive <SESSION>` and `koda unarchive <SESSION>` as processes, on
+//! `koda archive <THREAD>` and `koda unarchive <THREAD>` as processes, on
 //! a host in their own process (`--no-daemon`). On the shared server, with
-//! a window that has the session open, they are in `tui_pty_test.rs`; what
+//! a window that has the thread open, they are in `tui_pty_test.rs`; what
 //! the host does is in `koda-server/tests/socket.rs`.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use koda_state::session_store::{SessionOrigin, SessionStore, source};
+use koda_state::thread_store::{ThreadOrigin, ThreadStore, source};
 
 fn koda_bin() -> String {
     env!("CARGO_BIN_EXE_koda").to_string()
@@ -36,13 +36,13 @@ fn said(output: &Output) -> (Option<i32>, String, String) {
     )
 }
 
-/// `koda archive` puts a session away and `koda unarchive` brings it back,
-/// each saying which session by its full id, as `codex archive` and
+/// `koda archive` puts a thread away and `koda unarchive` brings it back,
+/// each saying which thread by its full id, as `codex archive` and
 /// `codex unarchive` do. A shortened id is looked for among the project's
-/// sessions that aren't archived, or that are, so each refuses the other's;
+/// threads that aren't archived, or that are, so each refuses the other's;
 /// a full id is the host's to refuse.
 #[tokio::test(flavor = "multi_thread")]
-async fn archive_and_unarchive_a_session_by_id() {
+async fn archive_and_unarchive_a_thread_by_id() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -50,23 +50,23 @@ async fn archive_and_unarchive_a_session_by_id() {
     let db = koda_state::db::Database::init(&root.path().join("koda"))
         .await
         .unwrap();
-    let session = db
-        .create_session_from(
+    let thread = db
+        .create_thread_from(
             "default",
             &project,
-            &SessionOrigin {
+            &ThreadOrigin {
                 source: Some(source::CLI.into()),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-    db.set_session_title(&session, "Parser work").await.unwrap();
+    db.set_thread_title(&thread, "Parser work").await.unwrap();
     let archived = async || {
-        let stored = db.get_session(&session).await.unwrap().unwrap();
+        let stored = db.get_thread(&thread).await.unwrap().unwrap();
         stored.archived_unix.is_some()
     };
-    let short = &session[..8];
+    let short = &thread[..8];
     let folder = project.to_str().unwrap();
     let run = |command: &str, id: &str| {
         said(&koda(
@@ -78,23 +78,23 @@ async fn archive_and_unarchive_a_session_by_id() {
     let (code, out, err) = run("archive", short);
     assert_eq!(
         (code, out.as_str()),
-        (Some(0), format!("Archived session {session}.").as_str()),
+        (Some(0), format!("Archived thread {thread}.").as_str()),
         "{err}"
     );
     assert!(archived().await);
 
-    // Archived: not among the sessions `koda archive` looks in, and the
+    // Archived: not among the threads `koda archive` looks in, and the
     // host refuses its full id.
     let (code, _, err) = run("archive", short);
     assert_eq!(code, Some(1), "{err}");
     assert!(
-        err.contains(&format!("No active session found matching '{short}'.")),
+        err.contains(&format!("No active thread found matching '{short}'.")),
         "{err}"
     );
-    let (code, _, err) = run("archive", &session);
+    let (code, _, err) = run("archive", &thread);
     assert_eq!(code, Some(1), "{err}");
     assert!(
-        err.contains(&format!("session {session} is archived")),
+        err.contains(&format!("thread {thread} is archived")),
         "{err}"
     );
 
@@ -103,7 +103,7 @@ async fn archive_and_unarchive_a_session_by_id() {
         (code, out.as_str()),
         (
             Some(0),
-            format!("Unarchived session Parser work ({session}).").as_str()
+            format!("Unarchived thread Parser work ({thread}).").as_str()
         ),
         "{err}"
     );
@@ -112,22 +112,22 @@ async fn archive_and_unarchive_a_session_by_id() {
     let (code, _, err) = run("unarchive", short);
     assert_eq!(code, Some(1), "{err}");
     assert!(
-        err.contains(&format!("No archived session found matching '{short}'.")),
+        err.contains(&format!("No archived thread found matching '{short}'.")),
         "{err}"
     );
-    let (code, _, err) = run("unarchive", &session);
+    let (code, _, err) = run("unarchive", &thread);
     assert_eq!(code, Some(1), "{err}");
     assert!(
-        err.contains(&format!("session {session} is not archived")),
+        err.contains(&format!("thread {thread} is not archived")),
         "{err}"
     );
 }
 
-/// The two commands open no session: a flag that picks one's model or
+/// The two commands open no thread: a flag that picks one's model or
 /// mode, or a prompt, is refused rather than ignored, and they need the
-/// session.
+/// thread.
 #[test]
-fn archive_takes_a_session_and_no_session_flags() {
+fn archive_takes_a_thread_and_no_thread_flags() {
     let root = tempfile::tempdir().unwrap();
     for (args, wanted) in [
         (
@@ -148,7 +148,7 @@ fn archive_takes_a_session_and_no_session_flags() {
             ],
             "give --no-daemon or --remote, not both",
         ),
-        (&["archive"], "<SESSION>"),
+        (&["archive"], "<THREAD>"),
     ] {
         let (code, _, err) = said(&koda(root.path(), args));
         assert_eq!(code, Some(2), "{args:?}: {err}");

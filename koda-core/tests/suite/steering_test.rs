@@ -5,10 +5,10 @@
 use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink, Steer};
 use koda_core::loop_guard::LoopContinuation;
 use koda_core::providers::{ChatMessage, LlmProvider};
-use koda_core::session::KodaSession;
+use koda_core::thread::KodaThread;
 use koda_core::tools::{ToolCatalog, ToolRegistry};
 use koda_core::trust::TrustMode;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::Env;
 use koda_test_utils::TestSink;
 use koda_test_utils::{MockProvider, MockResponse};
@@ -55,7 +55,7 @@ fn loop_cap(event: &EngineEvent) -> bool {
 
 struct Harness {
     env: Env,
-    session: KodaSession,
+    thread: KodaThread,
     calls: Arc<Mutex<Vec<Vec<ChatMessage>>>>,
     events: Arc<TestSink>,
     cmd_tx: mpsc::Sender<EngineCommand>,
@@ -74,8 +74,8 @@ impl Harness {
             semantic_memory: Default::default(),
             interactive: false,
         });
-        let mut session = KodaSession::new(
-            env.session_id.clone(),
+        let mut thread = KodaThread::new(
+            env.thread_id.clone(),
             agent,
             env.db.clone(),
             &env.config,
@@ -84,12 +84,12 @@ impl Harness {
         .await;
         let provider = MockProvider::new(responses);
         let calls = provider.recorded_calls_handle();
-        session.provider = Box::new(provider) as Box<dyn LlmProvider>;
+        thread.provider = Box::new(provider) as Box<dyn LlmProvider>;
         env.insert_user_message("go").await;
         let (cmd_tx, cmd_rx) = mpsc::channel(8);
         Self {
             env,
-            session,
+            thread,
             calls,
             events: Arc::new(TestSink::new()),
             cmd_tx,
@@ -116,12 +116,7 @@ impl Harness {
     }
 
     async fn history_holds(&self, text: &str) -> bool {
-        let history = self
-            .env
-            .db
-            .load_context(&self.env.session_id)
-            .await
-            .unwrap();
+        let history = self.env.db.load_context(&self.env.thread_id).await.unwrap();
         history
             .iter()
             .any(|m| m.content.as_deref().is_some_and(|c| c.contains(text)))
@@ -202,7 +197,7 @@ async fn text_typed_before_an_approval_reaches_the_next_call() {
     let sink = h.typist(streaming, STEER);
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     let id = request(&mut turn, &h.events, approval_id).await;
@@ -226,7 +221,7 @@ async fn text_typed_before_a_question_reaches_the_next_call() {
     let sink = h.typist(streaming, STEER);
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     let id = request(&mut turn, &h.events, ask_id).await;
@@ -251,7 +246,7 @@ async fn text_sent_during_the_loop_cap_wait_reaches_the_next_call() {
     let sink = h.typist(loop_cap, STEER);
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     let id = request(&mut turn, &h.events, cap_id).await;
@@ -277,7 +272,7 @@ async fn stopping_at_the_loop_cap_hands_the_text_back() {
     let sink = h.typist(streaming, STEER);
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     let id = request(&mut turn, &h.events, cap_id).await;
@@ -292,7 +287,7 @@ async fn stopping_at_the_loop_cap_hands_the_text_back() {
 
     assert!(!h.history_holds(STEER).await);
     assert_eq!(
-        h.session.take_queued_steers(&mut h.cmd_rx),
+        h.thread.take_queued_steers(&mut h.cmd_rx),
         vec![Steer::from(STEER)]
     );
 }
@@ -304,7 +299,7 @@ async fn text_typed_before_a_final_reply_reaches_the_model_in_the_same_turn() {
     let sink = h.typist(streaming, STEER);
 
     let turn = h
-        .session
+        .thread
         .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None);
     finish(turn).await;
 
@@ -331,7 +326,7 @@ async fn steers_reach_the_model_in_the_order_they_were_typed() {
     let sink = h.typist(streaming, "typed-first");
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     let id = request(&mut turn, &h.events, approval_id).await;
@@ -365,10 +360,10 @@ async fn cancelling_a_wait_hands_the_text_back() {
     let env = Env::new().await;
     let mut h = Harness::new(env, vec![write(), text("never sent")]).await;
     let sink = h.typist(streaming, STEER);
-    let cancel = h.session.cancel_handle();
+    let cancel = h.thread.cancel_handle();
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     request(&mut turn, &h.events, approval_id).await;
@@ -377,7 +372,7 @@ async fn cancelling_a_wait_hands_the_text_back() {
 
     assert!(!h.history_holds(STEER).await);
     assert_eq!(
-        h.session.take_queued_steers(&mut h.cmd_rx),
+        h.thread.take_queued_steers(&mut h.cmd_rx),
         vec![Steer::from(STEER)]
     );
 }
@@ -389,10 +384,10 @@ async fn cancelling_a_wait_answers_the_call() {
     let env = Env::new().await;
     let mut h = Harness::new(env, vec![write()]).await;
     let sink = TestSink::new();
-    let cancel = h.session.cancel_handle();
+    let cancel = h.thread.cancel_handle();
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     request(&mut turn, &sink, approval_id).await;
@@ -407,14 +402,14 @@ async fn cancelling_a_wait_answers_the_call() {
 async fn a_cancelled_reply_hands_the_text_back() {
     let env = Env::new().await;
     let mut h = Harness::new(env, vec![text("first"), text("second")]).await;
-    let cancel = h.session.cancel_handle();
+    let cancel = h.thread.cancel_handle();
     let sink = CancelOnText {
         typist: h.typist(streaming, STEER),
         cancel,
     };
 
     let turn = h
-        .session
+        .thread
         .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None);
     finish(turn).await;
 
@@ -425,7 +420,7 @@ async fn a_cancelled_reply_hands_the_text_back() {
     );
     assert!(!h.history_holds(STEER).await);
     assert_eq!(
-        h.session.take_queued_steers(&mut h.cmd_rx),
+        h.thread.take_queued_steers(&mut h.cmd_rx),
         vec![Steer::from(STEER)]
     );
 }
@@ -433,7 +428,7 @@ async fn a_cancelled_reply_hands_the_text_back() {
 /// Types like [`Typist`], and interrupts once the reply starts.
 struct CancelOnText {
     typist: Typist,
-    cancel: koda_core::session::SessionCancel,
+    cancel: koda_core::thread::ThreadCancel,
 }
 
 impl EngineSink for CancelOnText {
@@ -454,7 +449,7 @@ async fn text_sent_as_the_turn_ends_is_handed_back_after_it() {
     let sink = h.typist(|_| false, STEER);
 
     let turn = h
-        .session
+        .thread
         .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None);
     finish(turn).await;
 
@@ -465,10 +460,10 @@ async fn text_sent_as_the_turn_ends_is_handed_back_after_it() {
         .await
         .unwrap();
     assert_eq!(
-        h.session.take_queued_steers(&mut h.cmd_rx),
+        h.thread.take_queued_steers(&mut h.cmd_rx),
         vec![Steer::from(STEER)]
     );
-    assert!(h.session.take_queued_steers(&mut h.cmd_rx).is_empty());
+    assert!(h.thread.take_queued_steers(&mut h.cmd_rx).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -482,11 +477,10 @@ async fn interrupt_still_ends_a_wait_with_text_queued() {
         let sink = h.typist(streaming, STEER);
         let cmd_tx = h.cmd_tx.clone();
 
-        let mut turn =
-            Box::pin(
-                h.session
-                    .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
-            );
+        let mut turn = Box::pin(
+            h.thread
+                .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
+        );
         let asked = |e: &EngineEvent| approval_id(e).or_else(|| ask_id(e));
         request(&mut turn, &h.events, asked).await;
         cmd_tx.send(EngineCommand::Interrupt).await.unwrap();
@@ -505,7 +499,7 @@ async fn interrupt_still_ends_the_loop_cap_wait_with_text_queued() {
     let cmd_tx = h.cmd_tx.clone();
 
     let mut turn = Box::pin(
-        h.session
+        h.thread
             .run_turn(&h.env.config, None, &sink, &mut h.cmd_rx, None),
     );
     request(&mut turn, &h.events, cap_id).await;
@@ -528,7 +522,7 @@ async fn a_stop_while_attachments_are_read_hands_them_back() {
     std::fs::write(sub.join("a.rs"), "fn a() {}\n").unwrap();
     let mut h = Harness::new(env, vec![text("first"), text("never asked")]).await;
     let server = super::cancel_test::silent_server(&h.env.root).await;
-    h.session.agent.tools.set_mcp_manager(server);
+    h.thread.agent.tools.set_mcp_manager(server);
     let steers = [
         UserInput::mention("sub/a.rs"),
         // Never answered.
@@ -549,7 +543,7 @@ async fn a_stop_while_attachments_are_read_hands_them_back() {
         cancel.cancel();
     };
     let events = Arc::clone(&h.events);
-    let turn = h.session.run_turn(
+    let turn = h.thread.run_turn(
         &h.env.config,
         None,
         &*events,
@@ -563,7 +557,7 @@ async fn a_stop_while_attachments_are_read_hands_them_back() {
         .unwrap();
 
     assert!(!h.history_holds(STEER).await);
-    assert_eq!(h.session.take_queued_steers(&mut h.cmd_rx), steers);
-    let sent = h.session.sent_folder_instructions.lock().unwrap();
+    assert_eq!(h.thread.take_queued_steers(&mut h.cmd_rx), steers);
+    let sent = h.thread.sent_folder_instructions.lock().unwrap();
     assert!(sent.is_empty(), "{sent:?}");
 }

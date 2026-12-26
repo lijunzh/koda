@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { back, canGoBack, canGoForward, forget, forward, here, MAX_PLACES, START, visit } from '../src/renderer/history';
 
 describe('history', () => {
-  it('starts at the new-session screen with nowhere to go', () => {
+  it('starts at the new-thread screen with nowhere to go', () => {
     expect(here(START)).toBeNull();
     expect(canGoBack(START)).toBe(false);
     expect(canGoForward(START)).toBe(false);
@@ -11,7 +11,7 @@ describe('history', () => {
     expect(forward(START)).toBe(START);
   });
 
-  it('goes back and forward through the sessions shown', () => {
+  it('goes back and forward through the threads shown', () => {
     let h = visit(visit(START, 'a'), 'b');
     expect(here(h)).toBe('b');
     h = back(h);
@@ -43,7 +43,7 @@ describe('history', () => {
     expect(here(h)).toBe(`s${MAX_PLACES + 9}`);
   });
 
-  it('forgets a deleted session, and joins the visits on either side of it', () => {
+  it('forgets a deleted thread, and joins the visits on either side of it', () => {
     // a, b, a: with b gone, a twice in a row is a once.
     let h = visit(visit(visit(START, 'a'), 'b'), 'a');
     h = forget(h, 'b');

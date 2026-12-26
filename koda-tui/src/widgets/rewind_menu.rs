@@ -1,7 +1,7 @@
 //! `/rewind` alone, or Esc twice on an empty prompt: the prompts you sent
-//! in this session, newest first, as Claude Code's rewind menu lists them.
+//! in this thread, newest first, as Claude Code's rewind menu lists them.
 //! Enter takes the turn picked and every later one out of the conversation
-//! (`session/revert`) and puts its prompt back in the input box.
+//! (`thread/revert`) and puts its prompt back in the input box.
 
 use super::dropdown::DropdownItem;
 use koda_client::protocol::item::{CompactionStatus, Item};
@@ -47,7 +47,7 @@ pub fn typed(content: &[UserInput]) -> String {
     }
 }
 
-/// The prompts to list, from the session's turns newest first: each turn
+/// The prompts to list, from the thread's turns newest first: each turn
 /// that a prompt of yours started, as Codex's backtrack offers only a
 /// turn's first message. A turn the goal started (whose first message may
 /// be text you added while it ran), a review (which starts with entering

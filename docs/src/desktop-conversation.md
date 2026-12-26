@@ -10,7 +10,7 @@ the model's reasoning) and Verbose (every call).
 While a turn runs, the model's plan shows above the prompt box. ⌘F finds in the
 conversation.
 
-A session that finishes while you are elsewhere, in another session or another app,
+A thread that finishes while you are elsewhere, in another thread or another app,
 has a blue dot in the list. When you come back to it, a **New** line shows where what
 you haven't seen begins. Your next prompt puts it away.
 
@@ -24,12 +24,12 @@ own, such as `/compact` or `/review`, is queued on Enter, too. During a compacti
 Enter queues too. Stop or Esc ends the turn. The messages it didn't get to come back to
 the box, with what was attached to them.
 
-Under the box are the session's folder (where the pane is wide enough), its **model** with its effort, and its
-**mode**. A session keeps its provider, so another provider's model opens a new
-session. Switching to Auto asks once to confirm.
+Under the box are the thread's folder (where the pane is wide enough), its **model** with its effort, and its
+**mode**. A thread keeps its provider, so another provider's model opens a new
+thread. Switching to Auto asks once to confirm.
 
-The small meter beside them fills with the session's context. Click it to see what
-takes the space, to set where Koda compacts by itself, or to **Compact session** now, once no turn runs.
+The small meter beside them fills with the thread's context. Click it to see what
+takes the space, to set where Koda compacts by itself, or to **Compact thread** now, once no turn runs.
 
 ### Commands and skills
 
@@ -41,10 +41,10 @@ app has for them:
   folder's [instructions](#the-panes), `/key` the settings, and `/mcp` a dialog with
   each server's state, tools and sign-in.
 - `/context` opens the context meter, and `/status` the Activity panel.
-- `/resume` goes to the session list's search.
-- On **New session**, `/key`, `/new`, `/resume`, `/help`, `/skills`, `/model`, `/provider`
-  and `/plan` work before the session starts. `/plan` with a prompt starts it in Plan. The
-  others say that they need a session.
+- `/resume` goes to the thread list's search.
+- On **New thread**, `/key`, `/new`, `/resume`, `/help`, `/skills`, `/model`, `/provider`
+  and `/plan` work before the thread starts. `/plan` with a prompt starts it in Plan. The
+  others say that they need a thread.
 - `/review` brings its findings as a card ([below](#code-review)).
 
 `/vim`, `/expand` and `/exit` work only in the terminal. The app has no `/feedback` or
@@ -60,7 +60,7 @@ Select words in one of Koda's replies, or lines of a file in **Files**, and clic
 - **Enter** adds the comment to the prompt box. Several can wait there, and they go with
   your next message, ahead of what you type.
 - **⌘↵** sends the comments with what's in the prompt box unless that's a command. While a
-  turn runs, they are added to it. In a Files window whose session isn't on screen, they
+  turn runs, they are added to it. In a Files window whose thread isn't on screen, they
   wait instead.
 - A click elsewhere keeps what you wrote; Esc drops it.
 - Click a waiting comment to go back to its words and edit it, or **×** to remove it.
@@ -77,7 +77,7 @@ are a quote too.
 - **The + button** under the box opens the file dialog.
 - **Drop** files or a folder on the box.
 - **Paste** an image, or a file copied in Finder.
-- **Type `@`** and part of a name to pick a file from the session's folder.
+- **Type `@`** and part of a name to pick a file from the thread's folder.
 
 Each shows as a chip above the text. What the model gets is the same as in the TUI
 ([File & image attachments](./attachments.md)).
@@ -86,7 +86,7 @@ Each shows as a chip above the text. What the model gets is the same as in the T
 
 After a reply, the empty box can show a suggested next prompt in gray. **Tab** or
 **→** puts it in the box; typing your own hides it. Each one costs a short request
-to the session's model. **Settings > Conversation** turns them off, as
+to the thread's model. **Settings > Conversation** turns them off, as
 `prompt_suggestions = false` in `config.toml` does.
 
 ## Approvals and questions
@@ -101,7 +101,7 @@ Koda reads in the command](./approval.md#what-a-prompt-tells-you), with **Show t
 below, and marks no answer when that can do harm. Esc on an approval stops the turn. A sub-agent's
 approval is refused alone, and **View agent** beside its name shows what it is doing.
 
-If the session is open in the TUI too, the first answer counts. A system
+If the thread is open in the TUI too, the first answer counts. A system
 notification tells you when the app isn't in front.
 
 ### The next step
@@ -131,23 +131,23 @@ and **Dismiss** sets it aside. **Apply fixes** asks for all that are left.
 
 ## The panes
 
-The side panel (⌘.) holds panes as tabs, for each session its own. A pane behind
+The side panel (⌘.) holds panes as tabs, for each thread its own. A pane behind
 another keeps running.
 
 | Pane | What it is |
 |---|---|
 | **Changes** | The working tree's changes, above |
-| **Browser** | A web page beside the session, for a dev server or an HTML file. Only you use it; the model doesn't |
-| **Files** | The session's folder as a tree, with an editor that saves as you type. It follows the disk; if a file changes under your edits, you choose which to keep. Files over 2 MB and binary files don't open |
-| **Terminal** | A shell in the session's folder, inside Koda's [sandbox](./sandbox.md) with no network. **⋯ > Open outside the sandbox…** gives you a normal one, after asking |
-| **Side chat** | A question about the session that isn't added to it, like the TUI's [`/side`](./tui.md#side-conversations). Closing its tab deletes it |
+| **Browser** | A web page beside the thread, for a dev server or an HTML file. Only you use it; the model doesn't |
+| **Files** | The thread's folder as a tree, with an editor that saves as you type. It follows the disk; if a file changes under your edits, you choose which to keep. Files over 2 MB and binary files don't open |
+| **Terminal** | A shell in the thread's folder, inside Koda's [sandbox](./sandbox.md) with no network. **⋯ > Open outside the sandbox…** gives you a normal one, after asking |
+| **Side chat** | A question about the thread that isn't added to it, like the TUI's [`/side`](./tui.md#side-conversations). Closing its tab deletes it |
 | **Background tasks** | Commands and sub-agents, running and finished. Click a command to see what it prints, as it comes, and to stop it. Click a sub-agent to see its work and talk to it |
 | **Plan** | The plan that Plan mode proposed, with **Implement this plan?** |
 
 Drag tabs to reorder them. The Terminal, Browser and Side chat can be minimized to a
 corner; Changes, Files and the Terminal can pop out into a window.
 
-**The Activity panel** (the button at the top right) shows the session's folder and
+**The Activity panel** (the button at the top right) shows the thread's folder and
 branch and its MCP servers, and once there are any, the changes and what runs in the
 background: click a task to open it in the side panel.
 
@@ -166,8 +166,8 @@ the [GitHub CLI](https://cli.github.com), `gh`, so that has to be installed and 
 **Keep cookies,** in its **⋯** menu and in Settings:
 
 - **Until quit,** the default: nothing is saved.
-- **Shared:** one saved browser for all of a project's sessions.
-- **Per session:** each session its own; the 32 most recent are kept.
+- **Shared:** one saved browser for all of a project's threads.
+- **Per thread:** each thread its own; the 32 most recent are kept.
 
 **Import cookies…** copies sign-ins from Chrome, Edge, Brave, Chromium or Firefox, for
 the sites you choose. Passwords are never copied, and an imported cookie lasts at most

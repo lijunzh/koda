@@ -6,7 +6,7 @@ use koda_core::config::ModelSettings;
 use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink, ToolOutcome};
 use koda_core::providers::stream_collector::SseCollector;
 use koda_core::providers::{ChatMessage, LlmProvider, LlmResponse, ModelInfo, ToolDefinition};
-use koda_core::session::KodaSession;
+use koda_core::thread::KodaThread;
 use koda_core::tools::bg_process::BgRegistry;
 use koda_core::tools::{ToolCatalog, ToolRegistry};
 use koda_core::trust::TrustMode;
@@ -92,15 +92,15 @@ async fn a_rejection_with_feedback_skips_the_call_and_tells_the_model_why() {
         semantic_memory: Default::default(),
         interactive: false,
     });
-    let mut session = KodaSession::new(
-        env.session_id.clone(),
+    let mut thread = KodaThread::new(
+        env.thread_id.clone(),
         agent,
         env.db.clone(),
         &env.config,
         TrustMode::Auto,
     )
     .await;
-    session.provider = Box::new(provider) as Box<dyn LlmProvider>;
+    thread.provider = Box::new(provider) as Box<dyn LlmProvider>;
 
     env.insert_user_message("clean up keep-me.txt").await;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
@@ -114,7 +114,7 @@ async fn a_rejection_with_feedback_skips_the_call_and_tells_the_model_why() {
     };
     tokio::time::timeout(
         WAIT,
-        session.run_turn(&env.config, None, &user, &mut cmd_rx, None),
+        thread.run_turn(&env.config, None, &user, &mut cmd_rx, None),
     )
     .await
     .expect("the turn did not end")

@@ -764,7 +764,7 @@ impl Tool for WebSearchTool {
             return crate::tools::wrap_result(Ok(budget.refusal()));
         }
         let r = search(&request, ctx.web_searcher.as_deref()).await;
-        // The search request counts toward the turn and the session, as the
+        // The search request counts toward the turn and the thread, as the
         // goal judge's and compaction's calls do.
         if let (
             Ok(Found {
@@ -784,23 +784,23 @@ impl Tool for WebSearchTool {
     }
 }
 
-// ── Session budget (Claude Code's per-session web search cap) ──────────────
+// ── Thread budget (Claude Code's per-thread web search cap) ──────────────
 
-/// `WebSearch` calls a session may make when `max_web_searches_per_session`
+/// `WebSearch` calls a thread may make when `max_web_searches_per_thread`
 /// is unset, as Claude Code's `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION`
 /// defaults.
-pub const DEFAULT_MAX_WEB_SEARCHES_PER_SESSION: u32 = 200;
-/// Calls the budget gets back per hour in a session a person attends when
+pub const DEFAULT_MAX_WEB_SEARCHES_PER_THREAD: u32 = 200;
+/// Calls the budget gets back per hour in a thread a person attends when
 /// `web_search_refills_per_hour` is unset, as in Claude Code's interactive
-/// sessions. A session nobody attends (`koda exec`) gets none back, as
+/// threads. A thread nobody attends (`koda exec`) gets none back, as
 /// `claude -p` gets none.
 pub const DEFAULT_WEB_SEARCH_REFILLS_PER_HOUR: u32 = 100;
 const HOUR: Duration = Duration::from_secs(3600);
 
-/// How many `WebSearch` calls a session has left, shared by every agent in
-/// it, as Claude Code's session budget is: up to `max` calls, with one
+/// How many `WebSearch` calls a thread has left, shared by every agent in
+/// it, as Claude Code's thread budget is: up to `max` calls, with one
 /// coming back every hour / `refills_per_hour` since the budget was last
-/// used, and all of them once it has refilled to empty. A new session
+/// used, and all of them once it has refilled to empty. A new thread
 /// (`/new`, `/clear`) starts a new budget.
 #[derive(Debug)]
 pub struct WebSearchBudget {
@@ -821,7 +821,7 @@ struct BudgetState {
 
 impl Default for WebSearchBudget {
     fn default() -> Self {
-        Self::new(DEFAULT_MAX_WEB_SEARCHES_PER_SESSION, 0)
+        Self::new(DEFAULT_MAX_WEB_SEARCHES_PER_THREAD, 0)
     }
 }
 
@@ -886,9 +886,9 @@ impl WebSearchBudget {
         let (limit, next) = if self.refills_per_hour > 0 {
             (
                 format!(
-                    "limit: {limit} shared by every agent in this session; the budget refills \
+                    "limit: {limit} shared by every agent in this thread; the budget refills \
                      at about {} {} per hour, so searching becomes possible again later in the \
-                     session",
+                     thread",
                     self.refills_per_hour,
                     calls(self.refills_per_hour)
                 ),
@@ -897,19 +897,17 @@ impl WebSearchBudget {
             )
         } else {
             (
-                format!(
-                    "limit: {limit}, shared by every agent in this session; it does not refill"
-                ),
+                format!("limit: {limit}, shared by every agent in this thread; it does not refill"),
                 "Continue with the information already gathered instead of searching again, \
                  and say so in your answer",
             )
         };
         format!(
-            "Web search was not performed: this session's web search budget is used up \
+            "Web search was not performed: this thread's web search budget is used up \
              ({limit}). {next}; do not work around the limit by querying search engines with \
              curl or wget from Bash, or by searching or fetching through a third-party reader, \
              proxy or archive service. If more searches are genuinely needed, ask the user to \
-             raise max_web_searches_per_session in Koda's config.toml."
+             raise max_web_searches_per_thread in Koda's config.toml."
         )
     }
 }
@@ -1476,7 +1474,7 @@ mod tests {
         assert!(format_provider_results("q", &[]).contains("No links found."));
     }
 
-    // ── Usage and the session budget ──────────────────────────────────
+    // ── Usage and the thread budget ──────────────────────────────────
 
     /// A sink that keeps every event.
     #[derive(Default)]
@@ -1686,24 +1684,24 @@ mod tests {
     fn the_refusal_has_claude_codes_words() {
         assert_eq!(
             WebSearchBudget::new(200, 0).refusal(),
-            "Web search was not performed: this session's web search budget is used up \
-             (limit: 200 WebSearch calls, shared by every agent in this session; it does not \
+            "Web search was not performed: this thread's web search budget is used up \
+             (limit: 200 WebSearch calls, shared by every agent in this thread; it does not \
              refill). Continue with the information already gathered instead of searching \
              again, and say so in your answer; do not work around the limit by querying search \
              engines with curl or wget from Bash, or by searching or fetching through a \
              third-party reader, proxy or archive service. If more searches are genuinely \
-             needed, ask the user to raise max_web_searches_per_session in Koda's config.toml."
+             needed, ask the user to raise max_web_searches_per_thread in Koda's config.toml."
         );
         assert_eq!(
             WebSearchBudget::new(1, 1).refusal(),
-            "Web search was not performed: this session's web search budget is used up \
-             (limit: 1 WebSearch call shared by every agent in this session; the budget \
+            "Web search was not performed: this thread's web search budget is used up \
+             (limit: 1 WebSearch call shared by every agent in this thread; the budget \
              refills at about 1 call per hour, so searching becomes possible again later in \
-             the session). Do not pause or wait for the refill: continue with the information \
+             the thread). Do not pause or wait for the refill: continue with the information \
              already gathered and say so in your answer; do not work around the limit by \
              querying search engines with curl or wget from Bash, or by searching or fetching \
              through a third-party reader, proxy or archive service. If more searches are \
-             genuinely needed, ask the user to raise max_web_searches_per_session in Koda's \
+             genuinely needed, ask the user to raise max_web_searches_per_thread in Koda's \
              config.toml."
         );
     }
