@@ -1181,7 +1181,7 @@
           "description": "`-c key=value` on the command line that started the host, for this\nrun only.",
           "properties": {
             "type": {
-              "const": "threadFlags",
+              "const": "sessionFlags",
               "type": "string"
             }
           },
