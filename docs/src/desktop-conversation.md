@@ -19,8 +19,9 @@ you haven't seen begins. Your next prompt puts it away.
 Enter sends and Shift+Enter adds a line. While a turn runs, Enter adds your message to
 it, with its files, images, `@` mentions and skills: Koda reads it at its next step, and
 leaves out an image it can't read by then, telling the model so. ⌘↵ queues it for after
-the turn instead, and ↑ in the empty box takes it back. Stop or Esc ends the turn. The
-messages it didn't get to come back to the box, with what was attached to them.
+the turn instead, and ↑ in the empty box takes it back. During a compaction or a review
+Enter queues too. Stop or Esc ends the turn. The messages it didn't get to come back to
+the box, with what was attached to them.
 
 Under the box are the session's folder (where the pane is wide enough), its **model** with its effort, and its
 **mode**. A session keeps its provider, so another provider's model opens a new

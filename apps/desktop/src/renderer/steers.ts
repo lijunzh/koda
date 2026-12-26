@@ -46,6 +46,11 @@ export function withDropped(dropped: readonly string[], draft: string): string {
   return draft.trim() ? `${joined}\n\n${draft}` : joined;
 }
 
+/** Whether the server refused a message because the turn takes none: a compaction or a review. */
+export function takesNone(e: unknown): boolean {
+  return (e as Error).message.includes('cannot steer a');
+}
+
 /** An id for a steer, the server's to echo. */
 export function steerId(turnId: string): string {
   return `${turnId}-steer-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;

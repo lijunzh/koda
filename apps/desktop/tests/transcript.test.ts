@@ -62,6 +62,13 @@ function turn(items: object[], extra: Partial<TurnView> = {}): TurnView {
 const kinds = (rows: Row[]) => rows.map((r) => (r.kind === 'lookups' ? `${r.kind}:${r.label}` : r.kind));
 
 describe('rows', () => {
+  it('keeps messages that reached a turn as one apart, whatever came with the first', () => {
+    const file = { type: 'mention', name: 'notes.md', path: '/p/notes.md' };
+    const text = (t: string) => ({ type: 'text', text: t });
+    const item = { type: 'userMessage', id: id(), content: [text('Read this'), file, text('and run the tests')] };
+    expect(turnRows(turn([item]), 'normal')[0]).toMatchObject({ kind: 'user', text: 'Read this\n\nand run the tests', attached: [{ name: 'notes.md' }] });
+  });
+
   it('says what a compaction did, or why it changed nothing', () => {
     const compaction = (status: string, reason: string | null, summaryTokens: number | null = null) => ({
       type: 'contextCompaction', id: id(), trigger: 'auto', status, contextPercent: null,

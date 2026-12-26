@@ -22,7 +22,7 @@ import { commentInput, placed } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
 import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
-import { settle, steerId } from './steers';
+import { settle, steerId, takesNone } from './steers';
 import { stopTurn } from './stop';
 import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
 
@@ -212,10 +212,8 @@ export function Composer({
     if (!alone) setText('');
     setError(null);
     const held: Held = { text: prompt, comments, ...(alone ? {} : attach.clear()) };
-    if (mode === 'queue') {
-      setQueued((now) => [...now, { ...held, id: queuedId(), input: own }]);
-      return;
-    }
+    const enqueue = () => setQueued((now) => [...now, { ...held, id: queuedId(), input: own }]);
+    if (mode === 'queue') return enqueue();
     try {
       // After the message before it, whose files may still be being read.
       const reading = lastRead.current.then(() => placed(comments, readFile));
@@ -228,7 +226,9 @@ export function Composer({
           // Kept once the server has it: one it refused starts the next turn below.
           setSteers((sent) => [...sent, { ...held, id, turnId: running.id }]);
           return;
-        } catch {
+        } catch (e) {
+          // A compaction or a review: it goes after, as Codex's TUI holds one.
+          if (takesNone(e)) return enqueue();
           // The turn ended meanwhile: this starts the next one.
         }
       }

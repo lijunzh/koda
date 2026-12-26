@@ -675,8 +675,11 @@ function userRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row,
   const text = withoutBoundary(
     item.content.reduce((said, part, i) => {
       if (part.type !== 'text' && part.type !== 'skill') return said;
-      // The model gets a message's texts with a blank line between them.
-      const gap = !said ? '' : part.type === 'text' && item.content[i - 1].type === 'text' ? '\n\n' : ' ';
+      // The model gets a message's texts with a blank line between them,
+      // whatever came with the first: several messages added to a turn can
+      // reach it as one.
+      const after = part.type === 'text' && item.content.slice(0, i).some((before) => before.type === 'text');
+      const gap = !said ? '' : after ? '\n\n' : ' ';
       return said + gap + (part.type === 'text' ? part.text : `$${part.name}`);
     }, ''),
   );

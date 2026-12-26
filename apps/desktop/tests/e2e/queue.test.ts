@@ -76,6 +76,26 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     expect(await queued.count()).toBe(0);
   });
 
+  it('queues what Enter sends during a review, which takes no messages, and sends it after', async () => {
+    const first = gate();
+    const held = gate();
+    const page = await start([{ text: 'First reply.', after: first }, { text: 'No findings.', after: held }, { text: 'Second reply.' }]);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    first.open();
+    await page.getByRole('button', { name: 'Send', exact: true }).waitFor({ timeout: 30_000 });
+    await prompt.fill('/review look at the wording');
+    await prompt.press('Enter');
+    await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(2);
+    await page.getByTestId('working').waitFor({ timeout: 30_000 });
+    await prompt.fill('second');
+    await prompt.press('Enter');
+    const queued = page.getByTestId('queued');
+    await expect.poll(() => queued.locator('.queued-text').allTextContents()).toEqual(['second']);
+    held.open();
+    await page.getByTestId('agent-message').filter({ hasText: 'Second reply.' }).waitFor({ timeout: 30_000 });
+    expect(await queued.count()).toBe(0);
+  });
+
   it('gives queued prompts back to the box when the turn is stopped', async () => {
     const held = gate();
     const page = await start([{ text: 'Never.', after: held }]);

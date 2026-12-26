@@ -7661,7 +7661,7 @@
               "type": "string"
             },
             "typed": {
-              "description": "Whether the user wrote this text into the client's prompt box, or\ngave it as the command's prompt. In Auto a web address in it opens\nwithout asking, so a client leaves this out of text the model or\nanyone else wrote, such as an answer the model offered or piped\ninput. Not kept on the item.",
+              "description": "Whether the user wrote this text into the client's prompt box, or\ngave it as the command's prompt. In Auto a web address in it opens\nwithout asking, so a client leaves this out of text the model or\nanyone else wrote, such as an answer the model offered or piped\ninput. In `turn/steer`, a `$name` picks a skill only in text with\nthis mark. Not kept on the item.",
               "type": "boolean"
             }
           },
