@@ -36,7 +36,10 @@ or with `koda`.
 4. When a card says **Needs your input**, answer it.
 5. Press ⇧⌘D to see what changed.
 
-Closing the app stops nothing: the turn goes on in the background server.
+Closing the app stops nothing: the turn goes on in the background server. Prompts and
+comments you hadn't sent, queued prompts included, are there when you open the app again,
+without their attachments. In **Files**, save before you close the app: edits less than a
+second old, or made with Auto save off, go with it.
 
 ## Threads
 

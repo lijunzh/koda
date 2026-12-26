@@ -88,7 +88,9 @@ export async function readText(deps: Pick<FilesDeps, 'request'>, full: string, r
   const answer = (await deps.request('fs/readFile', { path: full })) as { dataBase64: string };
   const bytes = Buffer.from(answer.dataBase64, 'base64');
   if (bytes.subarray(0, 8192).includes(0)) return { path: rel, text: '', readOnly: 'binary' };
-  return { path: rel, text: bytes.toString('utf8'), readOnly: null };
+  const text = bytes.toString('utf8');
+  // Another encoding's bytes don't come back from the text: saved, each would be gone for good.
+  return { path: rel, text, readOnly: Buffer.from(text, 'utf8').equals(bytes) ? null : 'binary' };
 }
 
 /**
