@@ -3244,7 +3244,7 @@ mod tests {
 
     /// A client reads the scheduled jobs, changes one and removes it, and
     /// every client hears of a change, but not of one that didn't happen.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_client_reads_changes_and_removes_a_job() {
         use koda_state::db::jobs::{JobSchedule, NewJob};
         let (tx, host, dir, mut events) = host_with_events().await;
