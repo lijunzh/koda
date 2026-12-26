@@ -482,10 +482,13 @@ pub(crate) struct TurnInput {
 pub(crate) enum TurnRequest {
     /// Answer a prompt.
     Prompt(TurnInput),
-    /// Compact the thread (`/compact`).
-    Compact,
-    /// Review the changes (`/review`).
-    Review(koda_client::protocol::review::ReviewTarget),
+    /// Compact the thread (`/compact`), with the command as typed.
+    Compact(crate::queued::QueuedMessage),
+    /// Review the changes (`/review`), with the command as typed.
+    Review(
+        koda_client::protocol::review::ReviewTarget,
+        crate::queued::QueuedMessage,
+    ),
     /// Follow a turn already running, as after a side conversation, with
     /// the requests it made meanwhile.
     Watch {
@@ -1181,16 +1184,20 @@ impl TuiContext {
         // One per turn, as Codex sends them. The input box keeps what
         // is being typed, with its pastes and images.
         let mut draft = None;
+        let mut waited = false;
         if self.tui_state == TuiState::Idle
             && self.pending_command.is_none()
             && matches!(self.prompt_mode, PromptMode::Chat)
             && let Some(message) = self.queued.next()
         {
-            let icon = crate::mode::icon(self.mode);
-            self.scroll_buffer.push(Line::from(vec![
-                Span::styled(format!("{icon}> "), Style::default().fg(Color::Cyan)),
-                Span::raw(message.text.clone()),
-            ]));
+            waited = message.waited;
+            if !waited {
+                let icon = crate::mode::icon(self.mode);
+                self.scroll_buffer.push(Line::from(vec![
+                    Span::styled(format!("{icon}> "), Style::default().fg(Color::Cyan)),
+                    Span::raw(message.text.clone()),
+                ]));
+            }
             draft = Some((
                 std::mem::replace(&mut self.pastes.list, message.pastes),
                 std::mem::replace(&mut self.pasted_images, message.images),
@@ -1240,6 +1247,18 @@ impl TuiContext {
                 }
             }
             let outcome = self.dispatch_command(&raw).await;
+            // `/review` and `/compact` go back to the queue, with their
+            // pastes, if a turn Koda started comes first.
+            let typed = matches!(outcome, CommandOutcome::Review(_) | CommandOutcome::Compact)
+                .then(|| crate::queued::QueuedMessage {
+                    waited,
+                    ..crate::queued::QueuedMessage::take(
+                        raw.clone(),
+                        &mut self.pastes.list,
+                        &mut self.pasted_images,
+                    )
+                })
+                .unwrap_or_default();
             if let Some((pastes, images)) = draft.take() {
                 self.pastes.list.extend(pastes);
                 self.pasted_images.extend(images);
@@ -1257,12 +1276,12 @@ impl TuiContext {
                     return Ok(true);
                 }
                 CommandOutcome::Review(target) => {
-                    self.run_inference_turn(TurnRequest::Review(target), cmd_tx, cmd_rx)
+                    self.run_inference_turn(TurnRequest::Review(target, typed), cmd_tx, cmd_rx)
                         .await?;
                     return Ok(true);
                 }
                 CommandOutcome::Compact => {
-                    self.run_inference_turn(TurnRequest::Compact, cmd_tx, cmd_rx)
+                    self.run_inference_turn(TurnRequest::Compact(typed), cmd_tx, cmd_rx)
                         .await?;
                     return Ok(true);
                 }

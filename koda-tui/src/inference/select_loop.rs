@@ -285,7 +285,9 @@ impl TuiContext {
         self.flush_paste_burst_before_modified_input();
         // The prompt, and what goes back to the input box if it can't start.
         let mut watch = None;
-        // `/review`'s target, for the host to review as a turn.
+        // `/review` or `/compact`, as typed, and the review's target, for the
+        // host to review as a turn.
+        let mut command = None;
         let mut review = None;
         let (prompt, restore) = match request {
             TurnRequest::Watch { turn_id, waiting } => {
@@ -305,10 +307,15 @@ impl TuiContext {
                     text: typed,
                     pastes,
                     images: pasted_images,
+                    waited: false,
                 }),
             ),
-            TurnRequest::Compact => (None, None),
-            TurnRequest::Review(target) => {
+            TurnRequest::Compact(typed) => {
+                command = Some(typed);
+                (None, None)
+            }
+            TurnRequest::Review(target, typed) => {
+                command = Some(typed);
                 review = Some(target);
                 (None, None)
             }
@@ -318,7 +325,10 @@ impl TuiContext {
         // the mode, is the host's: `/model`, `/provider` and Shift+Tab change
         // it with `thread/settings/update` (`tui_context::settings`).
         let watched = watch.as_ref().map(|(turn_id, _)| turn_id.clone());
-        let started = self.start_turn_request(watched, prompt, review).await;
+        let started = match command {
+            Some(typed) => self.start_command_turn(typed, review).await,
+            None => self.start_turn_request(watched, prompt).await,
+        };
         let Started {
             turn_id,
             sent,
@@ -430,12 +440,11 @@ impl TuiContext {
 
     /// The turn to follow, and what a turn Koda started on the goal sent
     /// before the prompt joined it: a turn already running is followed, a
-    /// prompt, `/compact` or `/review` starts one.
+    /// prompt starts one.
     async fn start_turn_request(
         &mut self,
         watched: Option<String>,
         prompt: Option<(String, Vec<crate::input::ImageData>, Vec<String>)>,
-        review: Option<koda_client::protocol::review::ReviewTarget>,
     ) -> anyhow::Result<Started> {
         // A turn already running is followed, not started; the
         // sub-agents it started unseen get their rows.
@@ -446,8 +455,7 @@ impl TuiContext {
         let already_running = self.sync_host_thread().await?;
         let running = self.take_idle_messages_before_turn(already_running);
         let Some((message, images, mentions)) = prompt else {
-            let turn_id = self.start_without_prompt(running, review).await?;
-            return Ok(Started::new(turn_id));
+            anyhow::bail!("nothing to start a turn with");
         };
         self.start_with_prompt(running, message, images, mentions)
             .await
@@ -493,22 +501,68 @@ impl TuiContext {
         running
     }
 
-    /// `/compact` and `/review`: they wait for the turn running, which the
-    /// idle loop follows; otherwise the host starts their turn.
+    /// Start the turn of `/compact` or `/review`. If Koda has started one on
+    /// the goal, that one is followed, and the command, as `typed`, waits at
+    /// the head of the queue for it to end.
+    async fn start_command_turn(
+        &mut self,
+        typed: QueuedMessage,
+        review: Option<koda_client::protocol::review::ReviewTarget>,
+    ) -> anyhow::Result<Started> {
+        let started = async {
+            let already_running = self.sync_host_thread().await?;
+            if let Some(turn) = self.take_idle_messages_before_turn(already_running) {
+                return anyhow::Ok(Err(turn));
+            }
+            match self.start_without_prompt(review).await {
+                // It started as the command went out.
+                Err(e) if e.to_string().contains("a turn is already running") => {
+                    Ok(Err(self.next_turn_started().await?))
+                }
+                started => started.map(Ok),
+            }
+        };
+        match started.await {
+            Ok(Ok(turn_id)) => Ok(Started::new(turn_id)),
+            Ok(Err((turn_id, sent))) => Ok(self.wait_behind_turn(typed, turn_id, sent)),
+            // Nothing started: the command goes back to the input box.
+            Err(e) => {
+                self.give_back(vec![typed]);
+                Err(e)
+            }
+        }
+    }
+
+    /// Follow a turn Koda started, with `typed` next once it has ended.
+    fn wait_behind_turn(
+        &mut self,
+        mut typed: QueuedMessage,
+        turn_id: String,
+        sent: Vec<ServerEvent>,
+    ) -> Started {
+        // Said once: a goal's turns follow each other, and the command may
+        // meet several.
+        if !typed.waited {
+            typed.waited = true;
+            let command = typed.text.split_whitespace().next().unwrap_or_default();
+            crate::tui_output::dim_msg(
+                &mut self.scroll_buffer,
+                format!("Koda started a turn; {command} runs once Koda is idle."),
+            );
+        }
+        self.queued.push_first(typed);
+        Started {
+            sent: without_start(sent, &turn_id, &self.thread.id),
+            turn_id,
+            joined_as: None,
+        }
+    }
+
+    /// `/compact` and `/review` while no turn runs: the host starts theirs.
     async fn start_without_prompt(
         &mut self,
-        running: Option<(String, Vec<ServerEvent>)>,
         review: Option<koda_client::protocol::review::ReviewTarget>,
     ) -> anyhow::Result<String> {
-        if let Some((_, sent)) = running {
-            self.hold_first(sent);
-            let command = if review.is_some() {
-                "/review"
-            } else {
-                "/compact"
-            };
-            anyhow::bail!("Koda started a turn; {command} once it ends");
-        }
         // The review's turn is named by the answer, as a prompt's.
         if let Some(target) = review {
             let response = self
@@ -921,9 +975,18 @@ impl TuiContext {
             .map_err(|_| anyhow::anyhow!("a turn is already running"))??;
         // Its `turn/started` first, so a caller that can't join the turn
         // can hand it all back.
+        // What follows its end is another turn's, for the next reader.
         let mut sent = vec![started];
         while let Some(message) = self.try_next_host_event() {
+            let ended = matches!(
+                &message,
+                ServerEvent::Notification(ServerNotification::TurnCompleted(done))
+                    if done.turn.id == turn_id
+            );
             sent.push(message);
+            if ended {
+                break;
+            }
         }
         Ok((turn_id, sent))
     }

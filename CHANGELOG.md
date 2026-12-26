@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   - **Flags:** `koda --session <id>` is gone; use `koda --resume <id>`. `koda-logs --session` is `--thread`, and `--sessionless` is `--threadless`.
   - **The model's tools:** `SearchSessions` and `ReadSession` are `SearchThreads` and `ReadThread`. The old names in an agent file still work.
 
+### Fixed
+
+- **A queued `/review` or `/compact` in the terminal waits out a goal.** While a goal was active, the goal's next turn could start first; the terminal then refused the command and dropped it. It now stays at the head of the queue and runs once Koda is idle. One that can't start for another reason comes back to the input box.
+
 ## [0.9.14] - 2026-12-26
 
 ### Changed
