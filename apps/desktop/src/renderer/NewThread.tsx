@@ -6,13 +6,16 @@
 // `/` and `$` list the folder's skills, and `/` the commands that work without
 // a thread; another says that it needs one, and never goes to the model.
 import { Logo } from './Logo';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Thread, UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
 import { appAction } from './appActions';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
+import { unseen } from './comments';
+import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
 import { usePromptHistory } from './HistoryRecall';
 import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS, takesNothing } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
@@ -78,6 +81,17 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
   const attach = useAttachments({ folder }, box);
   const menu = usePromptMenu(folder, START_COMMANDS, box);
   const [cursorAt, setCursorAt] = useState<number | null>(null);
+  // What is typed here is this page's alone, and so are the words said: both go with it.
+  const written = useRef(text);
+  written.current = text;
+  const boxKey = useId();
+  const write = (_key: string, next: string) => {
+    written.current = next;
+    // Drawn with the box's end, which puts the cursor in it.
+    flushSync(() => setText(next));
+  };
+  const dictate = usePromptDictation({ key: boxKey, read: () => written.current, write }, box, false);
+  const dictating = dictate.listening !== null;
   // What was typed before, shared with threads and the TUI: ↑/↓ and Ctrl+R.
   const recallHistory = usePromptHistory((typed: string) => {
     setText(typed);
@@ -188,14 +202,16 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
     }
   };
 
-  const send = async () => {
-    const prompt = text.trim();
+  const send = async (whole = text, seen = true) => {
+    const prompt = whole.trim();
     if ((!prompt && !attach.any) || starting) return;
     const typed = attach.any ? null : commandOf(prompt, COMMANDS);
-    if (!typed) return start(prompt, choice?.mode);
+    if (!typed) return start(prompt, choice?.mode, whole, seen);
+    // A command nobody saw as it is stays in the box, for an Enter of its own.
+    if (!seen) return;
     const { command, args } = typed;
     // `/plan` with a prompt: that prompt starts the thread, in Plan.
-    if (command.name === 'plan' && args) return start(args, 'plan');
+    if (command.name === 'plan' && args) return start(args, 'plan', whole, true);
     // What follows a command that takes nothing stays in the box: it may be a prompt.
     if (args && START_COMMANDS.includes(command) && takesNothing(command)) return setError(`/${command.name} takes no arguments.`);
     if (command.name === 'skills' && !folder) return setError('Choose a folder first: /skills lists the skills there.');
@@ -215,11 +231,18 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
       .finally(() => setStarting(false));
     setError(problem);
     // What was typed while it ran stays.
-    if (!problem) setText((now) => (now === text ? '' : now));
+    if (!problem) setText((now) => (now === whole ? '' : now));
   };
 
-  /** Start the thread with `prompt`, in `wanted`. */
-  const start = async (prompt: string, wanted: Mode | undefined) => {
+  // What dictated words do once they are here: with what is picked by then.
+  const latest = useRef(send);
+  latest.current = send;
+
+  /**
+   * Start the thread with `prompt`, in `wanted`, from what the box said, `whole`.
+   * Not `seen`, its words were dictated and nobody saw them as they are.
+   */
+  const start = async (prompt: string, wanted: Mode | undefined, whole: string, seen: boolean) => {
     setStarting(true);
     setError(null);
     try {
@@ -242,8 +265,8 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
       if (shown && choice.effort && choice.effort !== started.effort) await call('thread/settings/update', { threadId: thread.id, effort: choice.effort });
       const mode = thread.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (wanted && wanted !== mode) await window.koda.setMode(thread.id, wanted);
-      if (text.trim()) recallHistory.remember(text.trim(), thread.id);
-      onStarted(thread, [...attach.input(prompt), ...skillParts(prompt, menu.skills)]);
+      if (whole.trim()) recallHistory.remember(whole.trim(), thread.id);
+      onStarted(thread, seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt)));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -269,6 +292,8 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
       </div>
       <div className="bottom">
         {error && <p className="problem">{error}</p>}
+        {dictate.problem}
+        {dictate.status}
         <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>
           <MentionList attach={attach} onPick={pickMention} />
           <CommandList
@@ -283,8 +308,21 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
           <AttachmentChips attach={attach} />
           {recallHistory.search}
           <div className="composer-row">
+            {dictate.listening && (
+              <ListeningRow
+                dictate={dictate}
+                shows={dictate.listening}
+                text={text}
+                label="Prompt"
+                add={<AttachButton attach={attach} />}
+                canSend={attach.any}
+                onSend={(d) => void latest.current(d.text, d.shown)}
+                onPasteFiles={attach.onPaste}
+              />
+            )}
             <textarea
               ref={box}
+              hidden={dictating}
               value={text}
               rows={3}
               placeholder="Describe a task or ask a question"
@@ -324,35 +362,44 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
                 }
               }}
             />
-            <button
-              className="send"
-              aria-label="Send"
-              onClick={() => void send()}
-              disabled={(!text.trim() && !attach.any) || starting}
-            >
-              ↑
-            </button>
+            {dictate.button}
+            {!dictating && (
+              <button
+                className="send"
+                aria-label="Send"
+                onClick={() => void send()}
+                disabled={(!text.trim() && !attach.any) || starting}
+              >
+                ↑
+              </button>
+            )}
           </div>
           <div className="composer-foot">
             <div className="foot-left">
-              <AttachButton attach={attach} />
-              <MenuButton label="Folder" entries={folderEntries} up>
-                <FolderIcon />
-                <span data-testid="new-thread-folder">{folder ? folderName(folder) : 'Choose a folder'}</span>
-                <span className="caret" aria-hidden>
-                  <ChevronDownIcon size={14} />
-                </span>
-              </MenuButton>
-              {repository && (
-                <button
-                  className={worktree ? 'worktree-toggle on' : 'worktree-toggle'}
-                  aria-pressed={worktree}
-                  title="Work in a worktree of its own: a separate checkout, so the folder's files stay as they are"
-                  onClick={() => setWorktree(!worktree)}
-                >
-                  <BranchIcon />
-                  Worktree
-                </button>
+              {dictating ? (
+                <DictationHint running={false} />
+              ) : (
+                <>
+                  <AttachButton attach={attach} />
+                  <MenuButton label="Folder" entries={folderEntries} up>
+                    <FolderIcon />
+                    <span data-testid="new-thread-folder">{folder ? folderName(folder) : 'Choose a folder'}</span>
+                    <span className="caret" aria-hidden>
+                      <ChevronDownIcon size={14} />
+                    </span>
+                  </MenuButton>
+                  {repository && (
+                    <button
+                      className={worktree ? 'worktree-toggle on' : 'worktree-toggle'}
+                      aria-pressed={worktree}
+                      title="Work in a worktree of its own: a separate checkout, so the folder's files stay as they are"
+                      onClick={() => setWorktree(!worktree)}
+                    >
+                      <BranchIcon />
+                      Worktree
+                    </button>
+                  )}
+                </>
               )}
             </div>
             <div className="foot-right">

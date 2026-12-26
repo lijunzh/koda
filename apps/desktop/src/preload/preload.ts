@@ -176,6 +176,23 @@ contextBridge.exposeInMainWorld('koda', {
     ipcRenderer.invoke('koda:openTerminal', target),
   /** What Settings says the main process should do: send notifications, keep the computer awake. */
   setAppPrefs: (prefs: { notifications: boolean; keepAwake: boolean }) => ipcRenderer.invoke('koda:setAppPrefs', prefs),
+  /** Whether speech can be turned into text here: the prompt boxes then have a microphone (`main/dictation.ts`). */
+  dictationAvailable: () => ipcRenderer.invoke('koda:dictationAvailable'),
+  /** Begin dictation `id`; resolves with whether the system lets the app use the microphone. */
+  dictationStart: (id: number) => ipcRenderer.invoke('koda:dictationStart', id),
+  /** What the microphone heard next: 16 kHz, mono, 16-bit. */
+  dictationAudio: (id: number, pcm: ArrayBuffer) => ipcRenderer.send('koda:dictationAudio', id, pcm),
+  /** Everything was said: the final text comes to `onDictation`. */
+  dictationFinish: (id: number) => ipcRenderer.invoke('koda:dictationFinish', id),
+  dictationCancel: (id: number) => ipcRenderer.invoke('koda:dictationCancel', id),
+  /** Called with what the recognizer said. Returns a function that stops it. */
+  onDictation: (listener: (event: unknown) => void) => {
+    const handler = (_event: IpcRendererEvent, event: unknown) => listener(event);
+    ipcRenderer.on('koda:dictation', handler);
+    return () => ipcRenderer.removeListener('koda:dictation', handler);
+  },
+  /** Open the system's settings where the microphone is allowed. */
+  microphoneSettings: () => ipcRenderer.invoke('koda:microphoneSettings'),
   /** Try starting or joining the server again. */
   retry: () => ipcRenderer.invoke('koda:retry'),
   /** Quit and open the app again: after an update, the new one. */

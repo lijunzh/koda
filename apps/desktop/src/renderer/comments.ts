@@ -211,6 +211,15 @@ export function promptParts(text: string): UserInput[] {
   return text ? [{ type: 'text', text, typed: true }] : [];
 }
 
+/**
+ * `parts` with their text not marked as typed: dictated words that were sent
+ * before anyone saw them as they are. In Auto, Koda then asks before it opens
+ * a web address in them, and they allow no command that needs the user's word.
+ */
+export function unseen(parts: UserInput[]): UserInput[] {
+  return parts.map((part) => (part.type === 'text' ? { type: 'text', text: part.text } : part));
+}
+
 /** The text of a message with these `parts`, as the model gets it and the server names a thread by it. */
 export function textIn(parts: ReadonlyArray<{ type: string; text?: string }>): string {
   return parts.flatMap((p) => (p.type === 'text' && p.text ? [p.text] : [])).join('\n\n');

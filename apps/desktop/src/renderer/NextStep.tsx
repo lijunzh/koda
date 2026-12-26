@@ -44,6 +44,8 @@ export function NextStepBox({ threadId, step, onClose }: Props) {
       if (!column || !target || !column.contains(target)) return;
       if (target instanceof HTMLTextAreaElement && (target.value.trim() || draftOf(threadId).comments.length)) return;
       if (target instanceof HTMLInputElement) return;
+      // Dictating: what is said is what goes.
+      if (target.closest('[data-dictating]')) return;
       e.preventDefault();
       e.stopPropagation();
       void answer(first);

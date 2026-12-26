@@ -16,6 +16,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
 } from 'electron';
@@ -75,6 +76,7 @@ import { type TerminalDeps, Terminals } from './terminal';
 import { FileWatches, listFolder, readFileIn, writeFileIn } from './files';
 import { BrowserViews } from './browser-views';
 import { pageMayUse } from './permissions';
+import { Dictation } from './dictation';
 import { openOnceQuit, Updates } from './updates';
 
 const APP_VERSION = app.getVersion();
@@ -84,6 +86,8 @@ const TEST = process.env.KODA_DESKTOP_TEST === '1';
 const UPDATE_CHECK_MS = 60 * 60_000;
 const RENDERER_DIR = path.join(__dirname, '../renderer');
 const ORIGIN = 'app://koda';
+/** Where macOS says which apps may use the microphone. */
+const MICROPHONE_SETTINGS = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone';
 const CONTENT_POLICY = [
   "default-src 'none'",
   "script-src 'self'",
@@ -177,12 +181,35 @@ async function main() {
       },
     });
   });
-  // Only the clipboard write, for the page's Copy buttons; nothing else.
+  // Speech to text for the prompt box (`dictation.ts`). No recognizer ships
+  // with the app yet, so it isn't offered; the tests bring one of their own.
+  const dictation = new Dictation({
+    program: (TEST && process.env.KODA_DICTATION_RECOGNIZER) || null,
+    env: process.env,
+    // A test may hold the last words for as long as its steps take.
+    ...(TEST ? { finalWithinMs: 10 * 60_000 } : {}),
+    send: (event) => win?.webContents.send('koda:dictation', event),
+    microphone: async () => {
+      // The tests' microphone is Chromium's own fake one: the system is never asked.
+      if (TEST || process.platform !== 'darwin') return 'granted';
+      return (await systemPreferences.askForMediaAccess('microphone')) ? 'granted' : 'blocked';
+    },
+  });
+  ipcMain.handle('koda:dictationAvailable', guarded(() => dictation.available));
+  ipcMain.handle('koda:dictationStart', guarded((id: unknown) => dictation.start(id)));
+  ipcMain.on('koda:dictationAudio', (event, id: unknown, pcm: unknown) => {
+    if (fromOurPage(event)) dictation.audio(id, pcm);
+  });
+  ipcMain.handle('koda:dictationFinish', guarded((id: unknown) => dictation.finish(id)));
+  ipcMain.handle('koda:dictationCancel', guarded((id: unknown) => dictation.cancel(id)));
+  ipcMain.handle('koda:microphoneSettings', guarded(() => shell.openExternal(MICROPHONE_SETTINGS)));
+  app.on('will-quit', () => dictation.stop());
+  // The clipboard write, for the page's Copy buttons, and the microphone where dictation is offered; nothing else.
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(pageMayUse(permission, details.requestingUrl, ORIGIN)),
+    callback(pageMayUse(permission, details.requestingUrl, ORIGIN, details, dictation.available)),
   );
-  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
-    pageMayUse(permission, requestingOrigin, ORIGIN),
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
+    pageMayUse(permission, requestingOrigin, ORIGIN, details, dictation.available),
   );
   // Nothing from outside the app: every other request is cancelled.
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
@@ -672,6 +699,7 @@ async function main() {
   releaseWithPage(win.webContents, {
     release: () => {
       browsers.closeAll();
+      dictation.stop();
       void terminals.closeAll(terminalDeps);
       void fileWatches.clear(folderDeps);
       void sideChats.closeAll(sideDeps);

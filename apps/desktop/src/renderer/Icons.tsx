@@ -169,6 +169,12 @@ export const CollapseAllIcon = () => (
   </Icon>
 );
 /** Send: Claude Code's return arrow. */
+export const MicrophoneIcon = () => (
+  <Icon>
+    <rect x="5.8" y="1.8" width="4.4" height="7.6" rx="2.2" />
+    <path d="M3.4 7.4a4.6 4.6 0 0 0 9.2 0M8 12v2.2" />
+  </Icon>
+);
 export const ReturnIcon = () => (
   <Icon>
     <path d="M13.2 3.5v4.3c0 1-.8 1.8-1.8 1.8H3" />

@@ -14,12 +14,15 @@ export interface OpenApp {
   page: Page;
 }
 
-/** Open the built app with `XDG_CONFIG_HOME` at `home`, unseen, starting servers with `KODA_BIN`; `env` adds to its environment. */
-export async function openApp(home: string, env: Record<string, string> = {}): Promise<OpenApp> {
+/**
+ * Open the built app with `XDG_CONFIG_HOME` at `home`, unseen, starting servers with `KODA_BIN`;
+ * `env` adds to its environment, and `flags` to Chromium's.
+ */
+export async function openApp(home: string, env: Record<string, string> = {}, flags: string[] = []): Promise<OpenApp> {
   // Its own settings and caches: without this the tests share the real
   // app's folder (~/Library/Application Support/Koda), and a test that
   // picked Verbose in Settings left it picked for the user (2026-11-27).
-  const args = [appDir, `--user-data-dir=${path.join(home, 'app-data')}`];
+  const args = [appDir, `--user-data-dir=${path.join(home, 'app-data')}`, ...flags];
   // GitHub's Linux runners don't allow the unprivileged user namespaces
   // Chromium's own sandbox needs. The page stays sandboxed by Electron.
   if (process.platform === 'linux') args.unshift('--no-sandbox');

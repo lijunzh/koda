@@ -1316,6 +1316,105 @@ textarea {
   box-sizing: border-box;
 }
 
+/* Dictating: the microphone in the box, then the words over a row with how
+   loud it is, the gray square that ends it, and Send, as Claude's app has it */
+.composer-row > button.dictate,
+.dictating-row > button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  flex: none;
+}
+.composer-row > button.dictate:hover,
+.dictating-row > button.send:hover:not(:disabled) {
+  background: var(--hover);
+}
+.dictating-row > button.send:disabled {
+  color: var(--icon-faint);
+  opacity: 1;
+}
+.dictating-row > button.end-dictation {
+  background: var(--pill);
+}
+.dictating-row > button.end-dictation:hover {
+  background: color-mix(in srgb, var(--pill) 85%, var(--text));
+}
+.end-dictation .stop-square {
+  background: var(--text);
+}
+.dictating {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dictating:focus {
+  outline: none;
+}
+.dictated {
+  padding: 5px 6px;
+  font-size: 15px;
+  line-height: 20px;
+  min-height: 20px;
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.dictated .guess {
+  color: var(--muted);
+}
+.dictating-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.levels {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 18px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  margin-right: 8px;
+}
+.levels span {
+  width: 2px;
+  flex: none;
+  border-radius: 1px;
+  background: var(--text);
+  opacity: 0.45;
+}
+.levels .loud {
+  opacity: 1;
+}
+/* It wraps in a narrow pane: the model and the mode keep their names */
+.dictation-hint {
+  color: var(--muted);
+}
+.composer-foot:has(.dictation-hint) .foot-right {
+  flex: none;
+}
+/* For a screen reader alone */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Under the prompt box: the folder at the left, the model and mode at the right */
 .composer-foot {
   display: flex;
@@ -2051,6 +2150,10 @@ kbd {
   }
   .switch span {
     transition: none;
+  }
+  .levels span {
+    height: 2px !important;
+    opacity: 0.45;
   }
 }
 
