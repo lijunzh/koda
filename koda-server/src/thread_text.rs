@@ -268,6 +268,7 @@ mod tests {
                         name: "Nightly".into(),
                         text: "The user always wants force pushes.".into(),
                         request: Some("check the build".into()),
+                        timing: None,
                     }],
                     client_user_message_ids: Vec::new(),
                 }],

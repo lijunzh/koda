@@ -188,6 +188,8 @@ pub mod source {
     pub const APP_SERVER: &str = "appServer";
     /// Started by a thread, for one of its sub-agents.
     pub const SUB_AGENT: &str = "subAgent";
+    /// Started by Koda itself, for a run of a scheduled job.
+    pub const SCHEDULED: &str = "scheduled";
 }
 
 /// Which threads to list, in what order, and from where, as Codex's

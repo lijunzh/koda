@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use koda_core::config::{KodaConfig, ProviderType};
 use koda_server::socket::{Ended, Options, ServeError, serve_with_config};
 use koda_server::stdio::ServeArgs;
+use koda_state::db::Database;
+use koda_state::db::jobs::{JobSchedule, NewJob};
 use koda_test_utils::StuckWrites;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, model, text, tool_call, usage};
@@ -223,6 +225,7 @@ impl Server {
                 idle_exit: None,
                 managed: false,
                 approval_wait: Some(approval_wait),
+                ..Options::default()
             },
         )
         .await
@@ -238,6 +241,11 @@ impl Server {
 
     async fn start_in_with(dir: &Path, config: KodaConfig, options: Options) -> Self {
         let socket = dir.join("serve").join("koda.sock");
+        Self::start_at(dir, socket, config, options).await
+    }
+
+    /// Serve at `socket` with its state in `dir`.
+    async fn start_at(dir: &Path, socket: PathBuf, config: KodaConfig, options: Options) -> Self {
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tokio::spawn(serve_with_config(
             args(dir),
@@ -709,6 +717,7 @@ async fn the_config_file_sets_how_long_an_idle_thread_stays_open() {
             idle_exit: None,
             managed: false,
             approval_wait: Some(Duration::from_secs(60)),
+            ..Options::default()
         },
     )
     .await;
@@ -4093,6 +4102,7 @@ async fn a_server_with_an_idle_exit_stops_once_idle() {
             idle_exit: Some(Duration::from_secs(2)),
             managed: false,
             approval_wait: None,
+            ..Options::default()
         },
     )
     .await;
@@ -4129,6 +4139,7 @@ async fn a_server_with_an_idle_exit_waits_for_a_background_agent() {
             idle_exit: Some(Duration::from_secs(2)),
             managed: false,
             approval_wait: None,
+            ..Options::default()
         },
     )
     .await;
@@ -4748,4 +4759,989 @@ async fn a_users_turn_ends_with_a_suggested_next_prompt() {
     let question = sent.last().unwrap()["content"].to_string();
     assert!(question.contains("[Prompt suggestion]"), "{question}");
     assert_eq!(asked["tools"], turns["tools"]);
+}
+
+// ── Scheduled jobs ──────────────────────────────────────────────────────
+
+/// A clock the test sets, in Texas's time zone.
+#[derive(Clone)]
+struct TestClock(Arc<std::sync::Mutex<(jiff::Timestamp, jiff::tz::TimeZone)>>);
+
+impl TestClock {
+    fn at(time: &str) -> Self {
+        let texas = jiff::tz::TimeZone::posix("CST6CDT,M3.2.0,M11.1.0").unwrap();
+        Self(Arc::new(std::sync::Mutex::new((
+            time.parse().unwrap(),
+            texas,
+        ))))
+    }
+
+    fn set(&self, time: &str) {
+        self.0.lock().unwrap().0 = time.parse().unwrap();
+    }
+
+    fn move_to(&self, zone: &str) {
+        self.0.lock().unwrap().1 = jiff::tz::TimeZone::posix(zone).unwrap();
+    }
+}
+
+impl koda_server::scheduler::JobClock for TestClock {
+    fn now(&self) -> jiff::Timestamp {
+        self.0.lock().unwrap().0
+    }
+
+    fn time_zone(&self) -> jiff::tz::TimeZone {
+        self.0.lock().unwrap().1.clone()
+    }
+}
+
+/// A server on `dir`'s store whose jobs go by `clock`, and its store.
+async fn serve_jobs(
+    dir: &Path,
+    config: KodaConfig,
+    clock: &TestClock,
+    options: Options,
+) -> (Server, Database) {
+    let options = Options {
+        clock: Some(Arc::new(clock.clone())),
+        job_tick: Some(Duration::from_millis(10)),
+        ..options
+    };
+    let server = Server::start_in_with(dir, config, options).await;
+    let db = Database::init(&dir.join("config")).await.unwrap();
+    (server, db)
+}
+
+fn seconds(time: &str) -> i64 {
+    time.parse::<jiff::Timestamp>().unwrap().as_second()
+}
+
+/// A job for the model of `config`, working in `dir`'s project, due at `next`.
+fn job(dir: &Path, config: &KodaConfig, schedule: JobSchedule, next: &str) -> NewJob {
+    NewJob {
+        name: "Check the build".into(),
+        prompt: "Look at the last build.".into(),
+        request: Some("check the build every day".into()),
+        schedule,
+        next_run_at: Some(seconds(next)),
+        thread_id: None,
+        created_by: None,
+        folder: dir.join("project").to_string_lossy().into_owned(),
+        mode: "auto".into(),
+        provider: "lm-studio".into(),
+        base_url: Some(config.base_url.clone()),
+        model: "stub".into(),
+        effort: None,
+    }
+}
+
+fn daily() -> JobSchedule {
+    JobSchedule::Cron("0 9 * * *".into())
+}
+
+/// The next `job/run/updated` whose run has `status`.
+async fn run_that_is(client: &mut Client, status: &str) -> Value {
+    let lines = client
+        .until(|l| l["method"] == "job/run/updated" && l["params"]["run"]["status"] == status)
+        .await;
+    lines.last().unwrap()["params"]["run"].clone()
+}
+
+async fn runs_of(client: &mut Client, job: &str) -> Vec<Value> {
+    let listed = client.request("job/runs/list", json!({"jobId": job})).await;
+    listed.unwrap()["data"].as_array().unwrap().clone()
+}
+
+/// A job that comes due runs by itself in a thread of its own, on what the job
+/// was made with; every client hears it begin and end, and it is due next at
+/// its next time. The thread isn't among the user's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_due_job_runs_in_a_thread_of_its_own() {
+    let model = model(vec![text("All green.\n\nNothing else to say.")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let new = NewJob {
+        mode: "plan".into(),
+        ..job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00")
+    };
+    let job = db.create_job(new, 0).await.unwrap().id;
+    let mut client = Client::ready(&koda).await;
+    // Not a minute early.
+    assert_eq!(runs_of(&mut client, &job).await, Vec::<Value>::new());
+    clock.set("2026-12-26T09:00:05-06:00");
+
+    let moved = client.until_method("job/updated").await;
+    let next = seconds("2026-12-27T09:00:00-06:00");
+    assert_eq!(moved.last().unwrap()["params"]["job"]["nextRunAt"], next);
+    let began = run_that_is(&mut client, "running").await;
+    assert_eq!(began["dueAt"], seconds("2026-12-26T09:00:00-06:00"));
+    let ended = run_that_is(&mut client, "completed").await;
+    assert_eq!(ended["id"], began["id"]);
+    assert_eq!(ended["summary"], "All green.");
+    assert_eq!(ended["needsUser"], false);
+    assert!(ended["tokens"].as_i64().unwrap() > 0, "{ended}");
+    let thread = ended["threadId"].as_str().unwrap();
+    let read = client
+        .request("thread/read", json!({"threadId": thread}))
+        .await;
+    let read = read.unwrap()["thread"].clone();
+    assert_eq!(read["source"], "scheduled");
+    assert_eq!(read["name"], "Check the build");
+    assert_eq!(read["mode"], "plan");
+    assert_eq!(
+        listed_ids(&mut client, json!({})).await,
+        Vec::<String>::new()
+    );
+    let scheduled = json!({"sourceKinds": ["scheduled"]});
+    assert_eq!(listed_ids(&mut client, scheduled).await, [thread]);
+
+    let prompt = chat_requests(&model).await[0]["messages"].to_string();
+    assert!(
+        prompt.contains("It is Saturday, December 26, 2026 at 9:00 AM. This is its first run."),
+        "{prompt}"
+    );
+    let stored = db.get_job(&job).await.unwrap().unwrap();
+    assert_eq!(stored.job.next_run_at, Some(next));
+    assert_eq!(runs_of(&mut client, &job).await, [ended]);
+    koda.stop().await;
+}
+
+/// A computer that slept through its jobs' times runs each once on waking, for
+/// the last time missed, unless that was over a week ago.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_missed_while_asleep_runs_once_on_waking() {
+    let once = || JobSchedule::Once(seconds("2026-12-26T09:00:00-06:00"));
+    for (what, schedule, wakes, due, status, next) in [
+        (
+            "three hours",
+            daily(),
+            "2026-12-26T12:00:00-06:00",
+            "2026-12-26T09:00:00-06:00",
+            "completed",
+            Some("2026-12-27T09:00:00-06:00"),
+        ),
+        (
+            "six days",
+            daily(),
+            "2027-01-01T08:00:00-06:00",
+            "2026-12-31T09:00:00-06:00",
+            "completed",
+            Some("2027-01-01T09:00:00-06:00"),
+        ),
+        (
+            "six days, a single time",
+            once(),
+            "2027-01-01T08:00:00-06:00",
+            "2026-12-26T09:00:00-06:00",
+            "completed",
+            None,
+        ),
+        (
+            "eight days, a single time",
+            once(),
+            "2027-01-03T10:00:00-06:00",
+            "2026-12-26T09:00:00-06:00",
+            "skipped",
+            None,
+        ),
+    ] {
+        let model = model(vec![]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let clock = TestClock::at("2026-12-26T08:00:00-06:00");
+        let config = config(&model);
+        let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+        let new = job(dir.path(), &config, schedule, "2026-12-26T09:00:00-06:00");
+        let job = db.create_job(new, 0).await.unwrap().id;
+        let mut client = Client::ready(&koda).await;
+        clock.set(wakes);
+        let run = run_that_is(&mut client, status).await;
+        assert_eq!(run["dueAt"], seconds(due), "{what}");
+        let stored = db.get_job(&job).await.unwrap().unwrap();
+        assert_eq!(stored.job.next_run_at, next.map(seconds), "{what}");
+        assert_eq!(runs_of(&mut client, &job).await.len(), 1, "{what}");
+        koda.stop().await;
+    }
+}
+
+/// While a run works, its job's next time is skipped, with the reason. A run
+/// that only waits for the user holds nothing up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_run_that_works_makes_the_next_be_skipped() {
+    let server = model(vec![
+        tool_call("q1", "AskUser", json!({"question": "Which branch?"})),
+        text("Second."),
+    ])
+    .await;
+    let gate = server.gate("Look at the last build.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config_at(gate.url());
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let job = db.create_job(new, 0).await.unwrap().id;
+    let first = run_that_is(&mut client, "running").await;
+
+    clock.set("2026-12-27T09:00:00-06:00");
+    let skipped = run_that_is(&mut client, "skipped").await;
+    assert_eq!(skipped["reason"], "The run before it was still going.");
+    let again = client.request("job/run", json!({"jobId": job})).await;
+    let refused = again.unwrap_err()["message"].to_string();
+    assert!(refused.contains("still going"), "{refused}");
+
+    gate.release();
+    let waits = |l: &Value| l["params"]["run"]["needsUser"] == true;
+    let lines = client.until(waits).await;
+    let waiting = &lines.last().unwrap()["params"]["run"];
+    assert_eq!(
+        (&waiting["id"], &waiting["status"]),
+        (&first["id"], &json!("running"))
+    );
+    clock.set("2026-12-28T09:00:00-06:00");
+    let third = run_that_is(&mut client, "completed").await;
+    assert_eq!(third["dueAt"], seconds("2026-12-28T09:00:00-06:00"));
+    assert_eq!(runs_of(&mut client, &job).await.len(), 3);
+    koda.stop().await;
+}
+
+/// A job that comes back to a thread waits for the turn going on there, then
+/// runs once in it, however many of its times passed; the thread is opened for
+/// it when it is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_comes_back_to_its_thread_once_that_is_at_rest() {
+    let server = model(vec![]).await;
+    let gate = server.gate("My own question").await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T08:00:00-06:00");
+    let config = config_at(gate.url());
+    let options = Options {
+        unload_delay: Some(Duration::ZERO),
+        ..Options::default()
+    };
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, options).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let every = JobSchedule::Cron("*/10 * * * *".into());
+    let new = NewJob {
+        thread_id: Some(thread.clone()),
+        ..job(dir.path(), &config, every, "2026-12-26T09:00:00-06:00")
+    };
+    let job = db.create_job(new, 0).await.unwrap().id;
+    let turn = json!({"threadId": thread, "input": [{"type": "text", "text": "My own question", "typed": true}]});
+    client.request("turn/start", turn).await.unwrap();
+    client.until_method("turn/started").await;
+    clock.set("2026-12-26T09:35:00-06:00");
+    let refused = client.request("job/run", json!({"jobId": job})).await;
+    assert!(
+        refused.unwrap_err()["message"]
+            .to_string()
+            .contains("is working")
+    );
+    assert_eq!(runs_of(&mut client, &job).await, Vec::<Value>::new());
+    gate.release();
+    let run = run_that_is(&mut client, "completed").await;
+    assert_eq!(run["threadId"], thread.as_str());
+    assert_eq!(run["dueAt"], seconds("2026-12-26T09:30:00-06:00"));
+
+    let closed = |l: &Value| {
+        l["method"] == "thread/status/changed" && l["params"]["status"]["type"] == "notLoaded"
+    };
+    client
+        .request("thread/unsubscribe", json!({"threadId": thread}))
+        .await
+        .unwrap();
+    client.until(closed).await;
+    clock.set("2026-12-26T09:40:00-06:00");
+    let run = run_that_is(&mut client, "completed").await;
+    assert_eq!(run["threadId"], thread.as_str());
+    assert_eq!(runs_of(&mut client, &job).await.len(), 2);
+    let last = chat_requests(&server).await.pop().unwrap()["messages"].to_string();
+    assert!(
+        last.contains("My own question"),
+        "the thread's own history: {last}"
+    );
+    koda.stop().await;
+}
+
+/// A run that Koda stopped under is said to be cut off, and isn't started
+/// again; the job's next time comes as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_cut_off_by_a_stop_is_not_started_again() {
+    let server = model(vec![]).await;
+    let gate = server.gate("Look at the last build.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config_at(gate.url());
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let job = db.create_job(new, 0).await.unwrap().id;
+    let begun = |l: &Value| l["params"]["run"]["threadId"].is_string();
+    client.until(begun).await;
+    koda.stop().await;
+    gate.release();
+
+    let (koda, _) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let runs = runs_of(&mut client, &job).await;
+    assert_eq!(runs.len(), 1, "{runs:#?}");
+    assert_eq!(runs[0]["status"], "stopped");
+    assert_eq!(runs[0]["reason"], "Koda stopped while it ran.");
+    clock.set("2026-12-27T09:00:00-06:00");
+    run_that_is(&mut client, "completed").await;
+    koda.stop().await;
+}
+
+/// Two servers on one store, as a development build beside the installed one,
+/// run a job once between them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_servers_run_a_job_once() {
+    let model = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T08:00:00-06:00");
+    let config = config(&model);
+    let options = || Options {
+        clock: Some(Arc::new(clock.clone())),
+        job_tick: Some(Duration::from_millis(1)),
+        ..Options::default()
+    };
+    let one = Server::start_in_with(dir.path(), config.clone(), options()).await;
+    let socket = dir.path().join("other").join("koda.sock");
+    let two = Server::start_at(dir.path(), socket, config.clone(), options()).await;
+    let db = Database::init(&dir.path().join("config")).await.unwrap();
+    let mut jobs = Vec::new();
+    for _ in 0..3 {
+        let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+        jobs.push(db.create_job(new, 0).await.unwrap().id);
+    }
+    clock.set("2026-12-26T09:00:00-06:00");
+    let mut client = Client::ready(&one).await;
+    let deadline = Instant::now() + WAIT;
+    for job in &jobs {
+        loop {
+            let runs = runs_of(&mut client, job).await;
+            assert!(runs.len() <= 1, "{runs:#?}");
+            if runs.iter().any(|run| run["status"] == "completed") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{runs:#?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    assert_eq!(chat_requests(&model).await.len(), 3);
+    one.stop().await;
+    two.stop().await;
+}
+
+/// A server that stops when idle stays for an active job, and goes once the
+/// job is paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_active_job_keeps_an_idle_server() {
+    let model = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T08:00:00-06:00");
+    let config = config(&model);
+    let home = dir.path().join("config");
+    let db = Database::init(&home).await.unwrap();
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let options = Options {
+        idle_exit: Some(Duration::from_millis(100)),
+        ..Options::default()
+    };
+    let (mut koda, _) = serve_jobs(dir.path(), config, &clock, options).await;
+    // The job's time comes with no client there, long after the limit.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    clock.set("2026-12-26T09:00:00-06:00");
+    let mut client = Client::ready(&koda).await;
+    let deadline = Instant::now() + WAIT;
+    while runs_of(&mut client, &id).await.is_empty() {
+        assert!(Instant::now() < deadline, "the job didn't run");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let paused = json!({"jobId": id, "status": "paused"});
+    client.request("job/update", paused).await.unwrap();
+    drop(client);
+    let ended = tokio::time::timeout(WAIT, &mut koda.served).await;
+    let ended = ended.expect("an idle server stops").unwrap().unwrap();
+    assert_eq!(ended, Ended::Stopped);
+}
+
+/// What comes due while a server makes way for a newer Koda is the next
+/// server's, and a job doesn't hold the update back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_due_during_an_update_runs_in_the_new_server() {
+    let server = model(vec![]).await;
+    let gate = server.gate("My own question").await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T08:00:00-06:00");
+    let config = config_at(gate.url());
+    let (mut koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let turn = json!({"threadId": thread, "input": [{"type": "text", "text": "My own question"}]});
+    client.request("turn/start", turn).await.unwrap();
+    client.until_method("turn/started").await;
+    let update = json!({"forUpdate": "9.9.9", "afterTurns": true});
+    let answer = client.request("serve/stop", update).await.unwrap();
+    assert_eq!(answer["draining"], true, "{answer}");
+    clock.set("2026-12-26T09:00:00-06:00");
+    let refused = client.request("job/run", json!({"jobId": id})).await;
+    assert!(refused.is_err(), "{refused:?}");
+    gate.release();
+    let ended = tokio::time::timeout(WAIT, &mut koda.served).await;
+    assert_eq!(ended.unwrap().unwrap().unwrap(), Ended::ForUpdate);
+    assert_eq!(db.list_runs(&id, None, 5).await.unwrap(), []);
+
+    let (koda, _) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let deadline = Instant::now() + WAIT;
+    while runs_of(&mut client, &id).await.is_empty() {
+        assert!(Instant::now() < deadline, "the job didn't run");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    koda.stop().await;
+}
+
+/// A job whose thread is archived or deleted is paused and says why; a job
+/// that is removed takes its runs' threads to the archive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jobs_and_threads_go_together() {
+    let model = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let later = "2026-12-27T09:00:00-06:00";
+    for (method, because) in [
+        ("thread/archive", "Its thread was archived."),
+        ("thread/delete", "Its thread was deleted."),
+    ] {
+        let thread = client.start_thread().await;
+        let new = NewJob {
+            thread_id: Some(thread.clone()),
+            ..job(dir.path(), &config, daily(), later)
+        };
+        let id = db.create_job(new, 0).await.unwrap().id;
+        client
+            .request(method, json!({"threadId": thread}))
+            .await
+            .unwrap();
+        let told = client.until_method("job/updated").await;
+        let paused = &told.last().unwrap()["params"]["job"];
+        assert_eq!(paused["id"], id.as_str());
+        assert_eq!(paused["status"], "paused");
+        assert_eq!(paused["pausedBecause"], because);
+    }
+
+    let new = job(dir.path(), &config, daily(), later);
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let run = client
+        .request("job/run", json!({"jobId": id}))
+        .await
+        .unwrap();
+    assert_eq!(run["run"]["status"], "running");
+    let thread = run_that_is(&mut client, "completed").await["threadId"].clone();
+    let stored = db.get_job(&id).await.unwrap().unwrap();
+    assert_eq!(stored.job.next_run_at, Some(seconds(later)), "as it was");
+    client
+        .request("job/delete", json!({"jobId": id}))
+        .await
+        .unwrap();
+    let told = client.until_method("thread/archived").await;
+    assert_eq!(told.last().unwrap()["params"]["threadId"], thread);
+    assert_eq!(runs_of(&mut client, &id).await, Vec::<Value>::new());
+    koda.stop().await;
+}
+
+/// A run that can't start fails with the reason, and the job goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_cant_start_says_why() {
+    let model = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = NewJob {
+        folder: dir.path().join("gone").to_string_lossy().into_owned(),
+        ..job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00")
+    };
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let failed = run_that_is(&mut client, "failed").await;
+    let reason = failed["reason"].as_str().unwrap();
+    assert!(reason.contains("gone"), "{reason}");
+    assert!(
+        !reason.contains("thread/start"),
+        "the user's words: {reason}"
+    );
+    assert!(
+        db.get_job(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .job
+            .next_run_at
+            .is_some()
+    );
+    koda.stop().await;
+}
+
+/// "Every day at 9" is 9 where the computer is: taken to another time zone, a
+/// job is due at that zone's hour.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_follows_the_computer_to_another_time_zone() {
+    let model = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-27T09:00:00-06:00");
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let mut client = Client::ready(&koda).await;
+    clock.move_to("CET-1CEST,M3.5.0,M10.5.0/3");
+    let moved = client.until_method("job/updated").await;
+    let expected = seconds("2026-12-27T09:00:00+01:00");
+    assert_eq!(
+        moved.last().unwrap()["params"]["job"]["nextRunAt"],
+        expected
+    );
+    let stored = db.get_job(&id).await.unwrap().unwrap();
+    assert_eq!(stored.job.next_run_at, Some(expected));
+    koda.stop().await;
+}
+
+/// A run that left a command out needs the user when it is over, until they
+/// allow it or leave it; one that a background command keeps busy is over once
+/// that has ended and been told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_says_when_it_needs_the_user_and_when_it_is_over() {
+    let sleep = json!({"command": "until [ -e go ]; do sleep 0.05; done", "background": true});
+    let model = model(vec![
+        write_file("w1", "a.txt"),
+        tool_call("b1", "Bash", sleep),
+        text("Left one out, and waiting."),
+        text("The wait is over."),
+        write_file("w2", "a.txt"),
+        text("Written."),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let job = db.create_job(new, 0).await.unwrap().id;
+    let needs = |l: &Value| l["params"]["run"]["needsUser"] == true;
+    let lines = client.until(needs).await;
+    assert_eq!(lines.last().unwrap()["params"]["run"]["status"], "running");
+    let project = dir.path().join("project");
+    // Its first turn ends while the command goes on.
+    let deadline = Instant::now() + WAIT;
+    while chat_requests(&model).await.len() < 3 {
+        assert!(Instant::now() < deadline, "the run stopped short");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(runs_of(&mut client, &job).await[0]["status"], "running");
+    std::fs::write(project.join("go"), "").unwrap();
+    let run = run_that_is(&mut client, "completed").await;
+    assert_eq!(run["summary"], "The wait is over.");
+    assert_eq!(run["needsUser"], true);
+
+    let thread = &run["threadId"];
+    client
+        .request("thread/resume", json!({"threadId": thread}))
+        .await
+        .unwrap();
+    let offered = client.until_method("thread/heldBack").await;
+    let item = &offered.last().unwrap()["params"]["commands"][0]["itemId"];
+    let allow = json!({"threadId": thread, "itemId": item, "allow": true});
+    client
+        .request("thread/heldBack/answer", allow)
+        .await
+        .unwrap();
+    let settled =
+        |l: &Value| l["method"] == "job/run/updated" && l["params"]["run"]["needsUser"] == false;
+    client.until(settled).await;
+    client.until_method("turn/completed").await;
+    assert!(project.join("a.txt").exists());
+    koda.stop().await;
+}
+
+/// A run whose turn left a command running in the background is over once that
+/// is: stopped by the user, closed with its thread, or after an hour. None of
+/// them keeps the job from running again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_isnt_kept_going_by_what_it_left_running() {
+    let sleep = |id: &str| {
+        let args = json!({"command": "sleep 1000", "background": true});
+        tool_call(id, "Bash", args)
+    };
+    let model = model(vec![
+        sleep("b1"),
+        text("One."),
+        sleep("b2"),
+        text("Two."),
+        sleep("b3"),
+        text("Three."),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    db.create_job(new, 0).await.unwrap();
+    // Its thread, once its turn is over.
+    let turn_over = async |client: &mut Client| {
+        let begun = |l: &Value| l["params"]["run"]["threadId"].is_string();
+        let run = client.until(begun).await.pop().unwrap();
+        let thread = run["params"]["run"]["threadId"].clone();
+        let read = json!({"threadId": thread, "includeTurns": true});
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let read = client.request("thread/read", read.clone()).await.unwrap();
+            if read["thread"]["turns"][0]["status"] == "completed" {
+                break thread;
+            }
+            assert!(Instant::now() < deadline, "its turn didn't end");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    let thread = turn_over(&mut client).await;
+    let clean = json!({"threadId": thread});
+    client
+        .request("thread/backgroundTerminals/clean", clean)
+        .await
+        .unwrap();
+    assert_eq!(
+        run_that_is(&mut client, "completed").await["summary"],
+        "One."
+    );
+
+    clock.set("2026-12-27T09:00:00-06:00");
+    let thread = turn_over(&mut client).await;
+    let archive = json!({"threadId": thread});
+    client.request("thread/archive", archive).await.unwrap();
+    // Said to be stopped, or over if its command was seen to end first.
+    let ended = |l: &Value| l["params"]["run"]["endedAt"].is_number();
+    client.until(ended).await;
+
+    clock.set("2026-12-28T09:00:00-06:00");
+    turn_over(&mut client).await;
+    clock.set("2026-12-28T10:00:01-06:00");
+    assert_eq!(
+        run_that_is(&mut client, "completed").await["summary"],
+        "Three."
+    );
+    koda.stop().await;
+}
+
+/// A turn that the thread had going isn't the run's: a goal goes on as the
+/// thread is opened for the job, and the run is what comes after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_begins_after_the_turn_its_thread_had_going() {
+    // Which of the two comes first is a race: each gets its own answer.
+    let server = FakeLlmServer::spawn().await;
+    let answer = |request: &koda_test_utils::network::Request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        let said = last.to_string();
+        if said.contains("Look at the last build.") {
+            text("The build passes.")
+        } else if last["role"] == "tool" {
+            text("Shipped.")
+        } else {
+            tool_call("g1", "UpdateGoal", json!({"status": "complete"}))
+        }
+    };
+    server
+        .mount_fn("POST", ".*/chat/completions$", answer)
+        .await;
+    let gate = server.gate("Ship it").await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T08:00:00-06:00");
+    let config = config_at(gate.url());
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let goal = json!({"threadId": thread, "objective": "Ship it"});
+    client.request("thread/goal/set", goal).await.unwrap();
+    client.until_method("turn/started").await;
+    let new = NewJob {
+        thread_id: Some(thread.clone()),
+        ..job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00")
+    };
+    db.create_job(new, 0).await.unwrap();
+    koda.stop().await;
+
+    clock.set("2026-12-26T09:00:00-06:00");
+    let (koda, _) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    gate.release();
+    let run = run_that_is(&mut client, "completed").await;
+    assert_eq!(run["summary"], "The build passes.");
+    koda.stop().await;
+}
+
+/// The user is needed only while there is something to answer: not by a run
+/// that a stop took its question from, nor by an earlier one in the thread
+/// once its command was allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_needs_the_user_only_while_they_can_do_something() {
+    let question = json!({"question": "Which branch?"});
+    let model = model(vec![
+        tool_call("q1", "AskUser", question),
+        write_file("w1", "a.txt"),
+        text("Left out."),
+        text("Nothing."),
+        write_file("w2", "a.txt"),
+        text("Written."),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let asks = db.create_job(new, 0).await.unwrap().id;
+    let needs = |l: &Value| l["params"]["run"]["needsUser"] == true;
+    client.until(needs).await;
+    koda.stop().await;
+    let (koda, _) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let cut_off = runs_of(&mut client, &asks).await.remove(0);
+    assert_eq!(cut_off["status"], "stopped");
+    assert_eq!(cut_off["needsUser"], false);
+    client
+        .request("job/delete", json!({"jobId": asks}))
+        .await
+        .unwrap();
+
+    let thread = client.start_thread().await;
+    let new = NewJob {
+        thread_id: Some(thread.clone()),
+        ..job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00")
+    };
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let first = run_that_is(&mut client, "completed").await;
+    assert_eq!(first["needsUser"], true);
+    clock.set("2026-12-27T09:00:00-06:00");
+    // Told again of the first one's command as it comes to the thread.
+    run_that_is(&mut client, "running").await;
+    let mut other = Client::ready(&koda).await;
+    let join = json!({"threadId": thread});
+    other.request("thread/resume", join).await.unwrap();
+    let second = run_that_is(&mut client, "completed").await;
+    assert_eq!(second["needsUser"], false);
+    let allow = json!({"threadId": thread, "itemId": "w1", "allow": true});
+    client
+        .request("thread/heldBack/answer", allow)
+        .await
+        .unwrap();
+    let no_more = |l: &Value| {
+        l["params"]["run"]["id"] == first["id"] && l["params"]["run"]["needsUser"] == false
+    };
+    client.until(no_more).await;
+    client.until_method("turn/completed").await;
+    let runs = runs_of(&mut client, &id).await;
+    assert!(
+        runs.iter().all(|run| run["needsUser"] == false),
+        "{runs:#?}"
+    );
+    // One at a time: the latest, then what came before it.
+    let first_page = json!({"jobId": id, "limit": 1});
+    let listed = client.request("job/runs/list", first_page).await.unwrap();
+    assert_eq!(listed["data"][0]["id"], second["id"]);
+    let next = json!({"jobId": id, "limit": 1, "before": second["id"]});
+    let listed = client.request("job/runs/list", next).await.unwrap();
+    assert_eq!(listed["data"][0]["id"], first["id"]);
+
+    // Removed, the job leaves the thread that was there before it.
+    client
+        .request("job/delete", json!({"jobId": id}))
+        .await
+        .unwrap();
+    assert_eq!(listed_ids(&mut client, json!({})).await, [thread]);
+    koda.stop().await;
+}
+
+/// A run that was claimed is work, also before its thread is open: an update
+/// waits for it, and then for its turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_waits_for_a_run_that_is_starting() {
+    let server = model(vec![
+        text("The build passes.").set_delay(Duration::from_millis(500)),
+    ])
+    .await;
+    // The thread takes a while to open.
+    server
+        .mount_fn(
+            "GET",
+            ".*/models$",
+            |_: &koda_test_utils::network::Request| {
+                ResponseTemplate::new(404).set_delay(Duration::from_millis(500))
+            },
+        )
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    write_config_file(dir.path(), "shutdown_grace_secs = 0\n");
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&server);
+    let (mut koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let once = JobSchedule::Once(seconds("2026-12-26T09:00:00-06:00"));
+    let new = job(dir.path(), &config, once, "2026-12-26T09:00:00-06:00");
+    let id = db.create_job(new, 0).await.unwrap().id;
+    run_that_is(&mut client, "running").await;
+    let update = json!({"forUpdate": "9.9.9", "afterTurns": true});
+    let answer = client.request("serve/stop", update).await.unwrap();
+    assert_eq!(answer["draining"], true, "{answer}");
+    let ended = tokio::time::timeout(WAIT, &mut koda.served).await;
+    assert_eq!(ended.unwrap().unwrap().unwrap(), Ended::ForUpdate);
+    let run = db.list_runs(&id, None, 1).await.unwrap().remove(0);
+    assert_eq!(run.summary.as_deref(), Some("The build passes."), "{run:?}");
+}
+
+/// A run cut off after it left a command out still needs the user: they can
+/// allow it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_cut_off_with_an_offer_needs_the_user() {
+    let question = json!({"question": "Which branch?"});
+    let model = model(vec![
+        write_file("w1", "a.txt"),
+        tool_call("q1", "AskUser", question),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let begun = |l: &Value| l["params"]["run"]["threadId"].is_string();
+    let run = client.until(begun).await.pop().unwrap();
+    let thread = json!({"threadId": run["params"]["run"]["threadId"]});
+    client.request("thread/resume", thread).await.unwrap();
+    client.until_method("item/tool/requestUserInput").await;
+    koda.stop().await;
+    let (koda, _) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let cut_off = runs_of(&mut client, &id).await.remove(0);
+    assert_eq!(cut_off["status"], "stopped");
+    assert_eq!(cut_off["needsUser"], true);
+    koda.stop().await;
+}
+
+/// A run that only a background command keeps going is over when the server
+/// stops, not cut off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_turn_is_over_isnt_cut_off_by_a_stop() {
+    let sleep = json!({"command": "sleep 1000", "background": true});
+    let model = model(vec![tool_call("b1", "Bash", sleep), text("It serves.")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let begun = |l: &Value| l["params"]["run"]["threadId"].is_string();
+    let run = client.until(begun).await.pop().unwrap();
+    let read = json!({"threadId": run["params"]["run"]["threadId"], "includeTurns": true});
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = client.request("thread/read", read.clone()).await.unwrap();
+        if read["thread"]["turns"][0]["status"] == "completed" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "its turn didn't end");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    koda.stop().await;
+    let run = db.list_runs(&id, None, 1).await.unwrap().remove(0);
+    assert_eq!(run.summary.as_deref(), Some("It serves."), "{run:?}");
+}
+
+/// A job removed while its run was starting doesn't run, and leaves no thread
+/// behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_removed_as_it_starts_leaves_nothing() {
+    let model = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let id = db.create_job(new, 0).await.unwrap().id;
+    run_that_is(&mut client, "running").await;
+    client
+        .request("job/delete", json!({"jobId": id}))
+        .await
+        .unwrap();
+    client.until_method("thread/archived").await;
+    let scheduled = json!({"sourceKinds": ["scheduled"]});
+    assert_eq!(
+        listed_ids(&mut client, scheduled).await,
+        Vec::<String>::new()
+    );
+    koda.stop().await;
+}
+
+/// The id of the first turn of `thread`, once it is stored.
+async fn first_turn(db: &Database, thread: &str) -> String {
+    use koda_state::thread_store::ThreadStore;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(record) = db.load_turn_records(thread).await.unwrap().first() {
+            return record.turn_id.clone();
+        }
+        assert!(Instant::now() < deadline, "no turn began");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Three runs work at once and a fourth waits its turn. One that the user stops
+/// is said to be stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fourth_run_waits_for_one_of_three() {
+    let server = model(vec![]).await;
+    let gate = server.gate("Look at the last build.").await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+    let config = config_at(gate.url());
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    for _ in 0..4 {
+        let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+        db.create_job(new, 0).await.unwrap();
+    }
+    clock.set("2026-12-26T09:00:00-06:00");
+    let mut last = Value::Null;
+    for _ in 0..3 {
+        let begun = |l: &Value| l["params"]["run"]["threadId"].is_string();
+        last = client.until(begun).await.pop().unwrap()["params"]["run"].clone();
+    }
+    assert_eq!(db.unfinished_runs().await.unwrap().len(), 3);
+    let turn = first_turn(&db, last["threadId"].as_str().unwrap()).await;
+    let stop = json!({"threadId": last["threadId"], "turnId": turn});
+    client.request("turn/interrupt", stop).await.unwrap();
+    let stopped = run_that_is(&mut client, "stopped").await;
+    assert_eq!(stopped["id"], last["id"]);
+    // Its place is the fourth's.
+    let fourth = run_that_is(&mut client, "running").await;
+    assert_eq!(db.unfinished_runs().await.unwrap().len(), 3, "{fourth}");
+    gate.release();
+    koda.stop().await;
 }

@@ -214,6 +214,10 @@ pub enum UserInput {
         /// what they plainly say; the instructions permit nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<String>,
+        /// When this run was due and when the last one began, in words for
+        /// the model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timing: Option<String>,
     },
 }
 

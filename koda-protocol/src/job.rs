@@ -61,6 +61,9 @@ pub struct Job {
     pub schedule_text: String,
     /// Where it stands.
     pub status: JobStatus,
+    /// Why Koda paused it, in words for the user; absent when they did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_because: Option<String>,
     /// When it is due next, in Unix seconds; absent unless it is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_run_at: Option<i64>,
@@ -86,6 +89,108 @@ pub struct Job {
     pub created_at: i64,
     /// When it last changed, in Unix seconds. A run isn't a change.
     pub updated_at: i64,
+}
+
+/// How a run of a job went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum JobRunStatus {
+    /// It goes on, or waits for the user in the middle.
+    Running,
+    /// It came to its end.
+    Completed,
+    /// It couldn't start, or ended in an error.
+    Failed,
+    /// The user stopped it, or Koda went away under it.
+    Stopped,
+    /// It never started.
+    Skipped,
+}
+
+/// One run of a job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRun {
+    /// Its id.
+    pub id: String,
+    /// The job.
+    pub job_id: String,
+    /// When it was due, in Unix seconds: for one the user asked for, when
+    /// they did.
+    pub due_at: i64,
+    /// How it went.
+    pub status: JobRunStatus,
+    /// Why it was skipped, failed or stopped, in words for the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The thread it ran in; absent before it has one, and once that is
+    /// deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// How it ended: the beginning of the model's closing message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// It waits for the user: for an answer, or with a command that was held
+    /// back and that they can still allow.
+    pub needs_user: bool,
+    /// The tokens it used: input not read from the cache, plus output.
+    pub tokens: i64,
+    /// When it started, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// When it ended, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+}
+
+/// `job/run`: run a job now, whatever its schedule, which stays as it is, and
+/// however many others run.
+/// Answered as the run begins; `job/run/updated` follows. Refused while a run
+/// of it is working, or its thread is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobRunParams {
+    /// The job.
+    pub job_id: String,
+}
+
+/// The answer to `job/run`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRunResponse {
+    /// The run.
+    pub run: JobRun,
+}
+
+/// `job/runs/list`: a job's runs, the latest first, skipped ones included.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobRunsListParams {
+    /// The job.
+    pub job_id: String,
+    /// How many at most; without one, 20. At most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// Only runs before this one: the id of the last one listed, for more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+
+/// The answer to `job/runs/list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRunsListResponse {
+    /// The runs.
+    pub data: Vec<JobRun>,
+}
+
+/// `job/run/updated`: a run began, waits for the user or no longer does,
+/// ended, or was skipped. Sent to every client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobRunUpdatedNotification {
+    /// The run as it is now.
+    pub run: JobRun,
 }
 
 /// `job/list`: every scheduled job.
@@ -148,7 +253,8 @@ pub struct JobUpdateResponse {
     pub job: Job,
 }
 
-/// `job/delete`: remove a job. `job/deleted` follows when there was one.
+/// `job/delete`: remove a job. `job/deleted` follows when there was one, and
+/// the threads its runs made are archived.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JobDeleteParams {
@@ -164,7 +270,8 @@ pub struct JobDeleteResponse {
     pub deleted: bool,
 }
 
-/// `job/updated`: a job was made or changed. Sent to every client.
+/// `job/updated`: a job was made or changed, or is due at another time now that
+/// a run of it began. Sent to every client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct JobUpdatedNotification {

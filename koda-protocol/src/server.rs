@@ -154,6 +154,8 @@ server_notifications! {
     CommandExecOutputDelta => "command/exec/outputDelta" (crate::command_exec::CommandExecOutputDeltaNotification),
     /// A scheduled job was made or changed.
     JobUpdated => "job/updated" (crate::job::JobUpdatedNotification),
+    /// A run of a scheduled job began, waits, ended or was skipped.
+    JobRunUpdated => "job/run/updated" (crate::job::JobRunUpdatedNotification),
     /// A scheduled job was removed.
     JobDeleted => "job/deleted" (crate::job::JobDeletedNotification),
     /// What changed under an `fs/watch`. Codex's `fs/changed`.

@@ -2772,6 +2772,13 @@
             "null"
           ]
         },
+        "pausedBecause": {
+          "description": "Why Koda paused it, in words for the user; absent when they did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "prompt": {
           "description": "What each run is told to do.",
           "type": "string"
@@ -2826,7 +2833,7 @@
     },
     "JobDeleteParams": {
       "additionalProperties": false,
-      "description": "`job/delete`: remove a job. `job/deleted` follows when there was one.",
+      "description": "`job/delete`: remove a job. `job/deleted` follows when there was one, and\nthe threads its runs made are archived.",
       "properties": {
         "jobId": {
           "description": "The job.",
@@ -2909,6 +2916,199 @@
       },
       "required": [
         "job"
+      ],
+      "type": "object"
+    },
+    "JobRun": {
+      "description": "One run of a job.",
+      "properties": {
+        "dueAt": {
+          "description": "When it was due, in Unix seconds: for one the user asked for, when\nthey did.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "endedAt": {
+          "description": "When it ended, in Unix seconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Its id.",
+          "type": "string"
+        },
+        "jobId": {
+          "description": "The job.",
+          "type": "string"
+        },
+        "needsUser": {
+          "description": "It waits for the user: for an answer, or with a command that was held\nback and that they can still allow.",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why it was skipped, failed or stopped, in words for the user.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startedAt": {
+          "description": "When it started, in Unix seconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/JobRunStatus",
+          "description": "How it went."
+        },
+        "summary": {
+          "description": "How it ended: the beginning of the model's closing message.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread it ran in; absent before it has one, and once that is\ndeleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "description": "The tokens it used: input not read from the cache, plus output.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "jobId",
+        "dueAt",
+        "status",
+        "needsUser",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "JobRunParams": {
+      "additionalProperties": false,
+      "description": "`job/run`: run a job now, whatever its schedule, which stays as it is, and\nhowever many others run.\nAnswered as the run begins; `job/run/updated` follows. Refused while a run\nof it is working, or its thread is.",
+      "properties": {
+        "jobId": {
+          "description": "The job.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "JobRunResponse": {
+      "description": "The answer to `job/run`.",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/JobRun",
+          "description": "The run."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "JobRunStatus": {
+      "description": "How a run of a job went.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "It goes on, or waits for the user in the middle.",
+          "type": "string"
+        },
+        {
+          "const": "completed",
+          "description": "It came to its end.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It couldn't start, or ended in an error.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "The user stopped it, or Koda went away under it.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "It never started.",
+          "type": "string"
+        }
+      ]
+    },
+    "JobRunUpdatedNotification": {
+      "description": "`job/run/updated`: a run began, waits for the user or no longer does,\nended, or was skipped. Sent to every client.",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/JobRun",
+          "description": "The run as it is now."
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "JobRunsListParams": {
+      "additionalProperties": false,
+      "description": "`job/runs/list`: a job's runs, the latest first, skipped ones included.",
+      "properties": {
+        "before": {
+          "description": "Only runs before this one: the id of the last one listed, for more.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jobId": {
+          "description": "The job.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "How many at most; without one, 20. At most 100.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "JobRunsListResponse": {
+      "description": "The answer to `job/runs/list`.",
+      "properties": {
+        "data": {
+          "description": "The runs.",
+          "items": {
+            "$ref": "#/$defs/JobRun"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
       ],
       "type": "object"
     },
@@ -3040,7 +3240,7 @@
       "type": "object"
     },
     "JobUpdatedNotification": {
-      "description": "`job/updated`: a job was made or changed. Sent to every client.",
+      "description": "`job/updated`: a job was made or changed, or is due at another time now that\na run of it began. Sent to every client.",
       "properties": {
         "job": {
           "$ref": "#/$defs/Job",
@@ -6395,6 +6595,11 @@
           "type": "string"
         },
         {
+          "const": "scheduled",
+          "description": "Started by Koda itself, for a run of a scheduled job. Koda's own.",
+          "type": "string"
+        },
+        {
           "const": "unknown",
           "description": "From before a thread's source was recorded.",
           "type": "string"
@@ -8109,6 +8314,13 @@
               "description": "Its instructions, as the model wrote them for the user or they\ndid.",
               "type": "string"
             },
+            "timing": {
+              "description": "When this run was due and when the last one began, in words for\nthe model.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "const": "scheduledJob",
               "type": "string"
@@ -8449,6 +8661,22 @@
       },
       "result": {
         "$ref": "#/$defs/JobReadResponse"
+      }
+    },
+    "job/run": {
+      "params": {
+        "$ref": "#/$defs/JobRunParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobRunResponse"
+      }
+    },
+    "job/runs/list": {
+      "params": {
+        "$ref": "#/$defs/JobRunsListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobRunsListResponse"
       }
     },
     "job/update": {
@@ -8847,6 +9075,11 @@
     "job/deleted": {
       "params": {
         "$ref": "#/$defs/JobDeletedNotification"
+      }
+    },
+    "job/run/updated": {
+      "params": {
+        "$ref": "#/$defs/JobRunUpdatedNotification"
       }
     },
     "job/updated": {

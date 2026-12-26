@@ -139,6 +139,7 @@ mod tests {
                 name: "Push".into(),
                 text: text.into(),
                 request: None,
+                timing: None,
             }],
             client_user_message_ids: Vec::new(),
         }
