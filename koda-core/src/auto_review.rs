@@ -248,12 +248,7 @@ impl Reviews {
             state.words.push_back(Said {
                 typed: said.typed,
                 text: cut(&said.text, MAX_CHARS),
-                pasted: said
-                    .pasted
-                    .iter()
-                    .take(MAX_PASTES)
-                    .map(|pasted| cut(pasted, MAX_CHARS))
-                    .collect(),
+                pasted: kept_pastes(&said.pasted),
                 before: cut_start(&said.before, MAX_BEFORE_CHARS),
                 at: said.at,
             });
@@ -395,6 +390,20 @@ pub(crate) struct Request<'a> {
 /// another: no `<` stays in it.
 fn fenced(tag: &str, text: &str) -> String {
     format!("<{tag}>\n{}\n</{tag}>\n", text.replace('<', "&lt;"))
+}
+
+/// The first pastes of a message, each cut to size, and how many more it had.
+fn kept_pastes(pasted: &[String]) -> Vec<String> {
+    let mut kept: Vec<String> = pasted
+        .iter()
+        .take(MAX_PASTES)
+        .map(|pasted| cut(pasted, MAX_CHARS))
+        .collect();
+    let more = pasted.len() - kept.len();
+    if more > 0 {
+        kept.push(format!("[{more} more pasted texts left out]"));
+    }
+    kept
 }
 
 /// The words that go into one check: the first, and as many of the newest as
@@ -873,6 +882,14 @@ mod tests {
         assert_eq!(prompt.matches("</pasted>").count(), 1, "{prompt}");
         let (user, pasted) = (prompt.find("</user>"), prompt.find("<pasted>"));
         assert!(user < pasted, "{prompt}");
+    }
+
+    #[test]
+    fn pastes_past_the_limit_are_counted() {
+        let kept = kept_pastes(&vec!["a".to_string(); MAX_PASTES + 2]);
+        assert_eq!(kept.len(), MAX_PASTES + 1);
+        assert_eq!(kept[MAX_PASTES], "[2 more pasted texts left out]");
+        assert_eq!(kept_pastes(&["a".to_string()]), ["a"]);
     }
 
     /// A limit set at the start stays in every check, however much was said
