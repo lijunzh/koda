@@ -533,6 +533,8 @@ export function SessionView({
         shown(planWith(args));
         return null;
       case 'compact':
+        // The server would stop the turn for it; Codex and Claude Code hold it until the turn ends.
+        if (running) return 'A turn is running: compact when it ends.';
         shown(call('session/compact/start', { sessionId: id }));
         return null;
       case 'rewind': {

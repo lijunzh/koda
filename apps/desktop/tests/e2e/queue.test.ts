@@ -57,11 +57,11 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     const page = await start([{ text: 'First reply.', after: held }, { text: 'Second reply.' }]);
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     expect(await prompt.getAttribute('placeholder')).toContain('⌘↩ to queue');
-    // A command isn't queued as a message to the model.
-    await prompt.pressSequentially('/vim');
-    await prompt.press('Meta+Enter');
-    await page.getByText('/vim only works in Koda in a terminal.').waitFor({ timeout: 30_000 });
-    expect(await page.getByTestId('queued').count()).toBe(0);
+    // `/compact` doesn't stop the turn.
+    await prompt.pressSequentially('/compact');
+    await prompt.press('Enter');
+    await page.getByText('A turn is running: compact when it ends.').waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId('working').count()).toBe(1);
 
     await prompt.fill('second');
     await prompt.press('Meta+Enter');

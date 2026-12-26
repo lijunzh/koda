@@ -120,9 +120,12 @@ export function usePromptMenu(folder: string | null | undefined, commands: reado
       case 'Enter':
       case 'Tab': {
         if (e.shiftKey || e.nativeEvent.isComposing) return false;
+        // Held: the press that opened this list, with `/help` say, picks nothing from it.
+        if (e.repeat) return true;
         const item = items[Math.min(open.selected, last)];
-        // A command typed in full is there to run: the box sends it.
-        if (e.key === 'Enter' && item.kind === 'command' && isNamed(item.command, open.typed.query) && text.trim() === `/${open.typed.query}`) {
+        // A command typed in full is there to run: the box sends it. ⌘↩ queues instead.
+        const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+        if (e.key === 'Enter' && plain && item.kind === 'command' && isNamed(item.command, open.typed.query) && text.trim() === `/${open.typed.query}`) {
           setOpen(null);
           return false;
         }

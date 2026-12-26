@@ -89,7 +89,7 @@ describe('menuFor', () => {
     expect(titles('vim')).toEqual([]);
     expect(titles('review', START_COMMANDS)).toEqual([]);
     expect(titles('revie', START_COMMANDS)).toEqual(['Skills']);
-    // A box without commands, the side chat's, offers its skills as ever.
+    // A box without commands lists its skills as ever.
     expect(titles('review', [])).toEqual(['Skills']);
   });
 

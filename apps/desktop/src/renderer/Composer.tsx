@@ -245,10 +245,9 @@ export function Composer({
     }
   };
 
-  /** ⌘↩: hold what is typed for after the running turn. A command isn't for the model: it runs, as on Enter. */
+  /** ⌘↩: hold what is typed for after the running turn. */
   const queue = () => {
     const prompt = text.trim();
-    if (!attach.any && commandOf(prompt, commands)) return send();
     if (prompt) recallHistory.remember(prompt, sessionId);
     void deliver(prompt, 'queue');
   };
