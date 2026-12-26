@@ -614,7 +614,7 @@ async fn resume_stored(
         .ok_or_else(|| {
             ErrorObject::new(
                 codes::INVALID_PARAMS,
-                format!("no thread '{id}'. Run `koda` and type /threads to list them."),
+                format!("no thread '{id}'. Run `koda` and type /resume to list them."),
             )
         })?;
     // Before anything is written: one process writes a thread at a
