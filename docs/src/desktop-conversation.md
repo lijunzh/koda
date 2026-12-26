@@ -16,10 +16,10 @@ you haven't seen begins. Your next prompt puts it away.
 
 ## The prompt box
 
-Enter sends and Shift+Enter adds a line. While a turn runs, Enter adds your message
-to it, and Stop or Esc ends the turn. A message the turn didn't get to comes back to the
-box. ⌘↵ queues a message for after the turn, which is the way to send one with files, an
-image or a skill; ↑ in the empty box brings its text back.
+Enter sends and Shift+Enter adds a line. While a turn runs, Enter adds text to it.
+A message with a file, an image, an `@` mention or a skill waits for the next turn.
+⌘↵ queues any message this way. Press ↑ in the empty box to bring its text back.
+Stop or Esc ends the turn and returns the text it didn't get to.
 
 Under the box are the session's folder (where the pane is wide enough), its **model** with its effort, and its
 **mode**. A session keeps its provider, so another provider's model opens a new
