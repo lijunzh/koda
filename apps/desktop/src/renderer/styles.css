@@ -3949,7 +3949,10 @@ button.link {
   box-shadow: var(--shadow);
   font-size: 13px;
 }
-.context-popover:focus {
+.context-popover:focus,
+.settings:focus,
+.mcp-dialog:focus,
+.import-cookies:focus {
   outline: none;
 }
 .context-popover h2 {

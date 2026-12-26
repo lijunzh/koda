@@ -15,12 +15,14 @@ interface Props {
   folder: string | null;
   controls: ControlsState;
   transcript: TranscriptState | null;
+  /** Compact the session; returns why it can't now, or null. */
+  onCompact(): Promise<string | null>;
   /** Whether what it opens is open: `/context` opens it too. */
   open: boolean;
   onOpen(open: boolean): void;
 }
 
-export function ContextMeter({ sessionId, folder, controls, transcript, open, onOpen }: Props) {
+export function ContextMeter({ sessionId, folder, controls, transcript, onCompact, open, onOpen }: Props) {
   const [error, setError] = useState<string | null>(null);
   // What fills the window, read again after each model call (its count
   // comes with the token usage), a change of model and a compaction.
@@ -113,7 +115,7 @@ export function ContextMeter({ sessionId, folder, controls, transcript, open, on
           <CompactRow
             until={untilAutoCompact(context, controls.tokens, controls.window)}
             compactedAt={transcript ? lastCompactedAt(transcript.turns) : null}
-            onCompact={() => void call('session/compact/start', { sessionId }).then(() => setError(null), (e: Error) => setError(e.message))}
+            onCompact={() => void onCompact().then(setError)}
           />
           {error && <p className="problem">{error}</p>}
         </div>

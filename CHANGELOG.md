@@ -17,8 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The reason you type when you refuse a host reaches the model.** It learned only that the host was refused.
 - **Commands work on the desktop app's New session page:** `/key`, `/new`, `/resume`, `/help`, `/skills`, `/model`, `/provider` and `/plan`. Another one says that it needs a session. They started a session and went to the model.
 - **Enter runs a command typed in full in the desktop app.** With a skill listed above it, as for `/model`, it put that skill in the box.
-- **`/compact` typed in the desktop app while a turn runs no longer stops the turn.** It says to wait for its end.
-- **Esc closes an open menu in the desktop app, and only that.** From the prompt box it stopped the running turn as well.
+- **Compacting in the desktop app no longer stops a running turn.** `/compact`, **Compact** in the session's menu and **Compact session** in the context meter say to wait for its end.
+- **Esc closes an open menu or window in the desktop app, and only that.** In a menu, Settings, `/agents` and `/mcp` it stopped the running turn as well, and `/mcp` stayed open. What you type while a window is open no longer goes into the prompt box behind it.
 - **`/resume <id>` in the desktop app opens the session with its conversation.** It showed an empty one.
 - **A page that opens in the desktop app's Browser leaves the keyboard in the address bar** while you type there.
 - **A skill's front matter is read as YAML:** a description in quotes or over several lines, after `>` say, reaches the model as it was meant.
