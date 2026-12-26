@@ -571,15 +571,9 @@ pub(crate) fn lists_have(name: &str, allowed: &[String], denied: &[String]) -> b
 /// doesn't narrow it: the lists give and take whole tools. An MCP tool also
 /// goes by the name Claude Code and Codex give it (`mcp__github__get_issue`
 /// for `github__get_issue`), and all of a server's by `github__*`,
-/// `mcp__github__*` or `mcp__github`. The two tools for other threads also go
-/// by their names before 0.10.0: an agent file that denies them by those goes
-/// on denying them.
+/// `mcp__github__*` or `mcp__github`.
 pub(crate) fn entry_names(entry: &str, name: &str) -> bool {
-    let entry = match without_specifier(entry) {
-        "SearchSessions" => "SearchThreads",
-        "ReadSession" => "ReadThread",
-        entry => entry,
-    };
+    let entry = without_specifier(entry);
     if entry == name {
         return true;
     }
@@ -618,13 +612,19 @@ fn entry_denies(entry: &str, name: &str) -> bool {
 }
 
 /// `Bash` for an entry such as `Bash(git push *)`; one without a specifier as
-/// it is.
+/// it is. The two tools for other threads also go by their names before
+/// 0.10.0: an agent file that gives or denies them by those goes on doing so.
 fn without_specifier(entry: &str) -> &str {
     let entry = entry.trim();
-    entry
+    let tool = entry
         .strip_suffix(')')
         .and_then(|entry| entry.split_once('('))
-        .map_or(entry, |(tool, _)| tool.trim_end())
+        .map_or(entry, |(tool, _)| tool.trim_end());
+    match tool {
+        "SearchSessions" => "SearchThreads",
+        "ReadSession" => "ReadThread",
+        tool => tool,
+    }
 }
 
 /// The entries of an agent's `allowed_tools` that give a sub-agent nothing,
@@ -881,6 +881,23 @@ mod tests {
         assert!(names.contains(&"Write".to_string()));
     }
 
+    /// Agent files from before 0.10.0 name the tools for other threads as
+    /// they were called then: what is offered follows them.
+    #[test]
+    fn the_older_names_of_the_thread_tools_still_count() {
+        let catalog = ToolCatalog::new();
+        let offered = |allowed: &[String], denied: &[String]| -> Vec<String> {
+            let defs = catalog.get_definitions(allowed, denied);
+            defs.into_iter().map(|def| def.name).collect()
+        };
+        let older = ["SearchSessions".to_string(), "ReadSession".to_string()];
+        let names = ["SearchThreads", "ReadThread"];
+        assert_eq!(offered(&older, &[]), names);
+        let rest = offered(&[], &older);
+        assert!(rest.contains(&"Read".to_string()));
+        assert!(!rest.iter().any(|name| names.contains(&name.as_str())));
+    }
+
     #[test]
     fn get_definitions_denylist_excludes_denied() {
         let catalog = ToolCatalog::new();
@@ -892,21 +909,6 @@ mod tests {
 
     /// The deny list comes first, and the allowlist picks from what it leaves,
     /// in its own order. One left with nothing gives no tools, not all of them.
-    /// Agent files from before 0.10.0 name the tools for other threads as
-    /// they were called then.
-    #[test]
-    fn the_older_names_of_the_thread_tools_still_count() {
-        for (older, name) in [
-            ("SearchSessions", "SearchThreads"),
-            ("ReadSession", "ReadThread"),
-        ] {
-            let list = [older.to_string()];
-            assert!(!lists_have(name, &[], &list), "{older} denied");
-            assert!(lists_have(name, &list, &[]), "{older} allowed");
-            assert!(!lists_have("Read", &list, &[]), "{older} allows no other");
-        }
-    }
-
     #[test]
     fn a_tool_in_both_lists_is_removed() {
         let names =
