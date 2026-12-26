@@ -259,7 +259,18 @@ describe.skipIf(!koda)('dictation', () => {
 
   it("takes Esc before a card, whose answer a dictated Enter isn't", async () => {
     const yes = { partials: [['Yes', '']] as Array<[string, string]>, final: 'Yes.' };
-    const { page, notes } = await start([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Left it.' }], [yes, yes]);
+    const { app, page, notes } = await start([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Left it.' }], [yes, yes, yes]);
+    // What the page answers the server.
+    await app.evaluate(() => {
+      const g = globalThis as unknown as { kodaTestConnection: { respond(id: unknown, result: unknown): void }; kodaAnswers: unknown[] };
+      const real = g.kodaTestConnection.respond.bind(g.kodaTestConnection);
+      g.kodaAnswers = [];
+      g.kodaTestConnection.respond = (id, result) => {
+        g.kodaAnswers.push(result);
+        real(id, result);
+      };
+    });
+    const answers = () => app.evaluate(() => (globalThis as unknown as { kodaAnswers: unknown[] }).kodaAnswers);
     const { row, words } = parts(page);
     await ask(page, 'Remove the notes');
     const card = page.getByTestId('request');
@@ -276,6 +287,12 @@ describe.skipIf(!koda)('dictation', () => {
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await page.keyboard.press('Escape');
     await row.waitFor({ state: 'detached', ...long });
+    // A whole dictation later, no answer has gone.
+    await page.keyboard.press('Meta+d');
+    await words.getByText('Yes').waitFor(long);
+    await page.keyboard.press('Escape');
+    await row.waitFor({ state: 'detached', ...long });
+    expect(await answers()).toEqual([]);
     expect(await card.count()).toBe(1);
     // The next Esc is the card's.
     await page.keyboard.press('Escape');
@@ -513,7 +530,7 @@ describe.skipIf(!koda)('dictation', () => {
   });
 
   it('takes what is typed and taken back while the last words come, and on the New thread page after Enter', async () => {
-    const { page, home } = await start(
+    const { app, page, home } = await start(
       [{ text: 'First answer.' }],
       [
         { partials: [['Say', 'hello']], final: 'Say hello.', hold: 'ONE' },
@@ -534,9 +551,15 @@ describe.skipIf(!koda)('dictation', () => {
     await page.keyboard.press('Meta+d');
     await words.getByText('hello').waitFor(long);
     await page.keyboard.press('Enter');
-    await page.keyboard.type('next words');
+    await page.keyboard.type('next ');
+    const opening = await holdRequests(app, 'thread/start');
     writeFileSync(path.join(home, 'TWO'), '');
+    await expect.poll(() => opening.waiting(), long).toBe(1);
+    await page.keyboard.type('wo');
+    await opening.release();
     await reply('First answer.').waitFor(long);
+    // Typing goes on in the thread's box as if it were the same one.
+    await page.keyboard.type('rds');
     expect(await asked('Say hello.').textContent()).toContain('Say hello.');
     expect(await box.inputValue()).toBe('next words');
   });
@@ -574,6 +597,36 @@ describe.skipIf(!koda)('dictation', () => {
     await reply('Second answer.').waitFor(long);
     expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'Later.', typed: true }]);
     expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
+  it('holds a prompt for after the turn also when its thread is still opening again', async () => {
+    const turn = gate();
+    const { app, page, home } = await start([{ text: 'First answer.', after: turn }, { text: 'Second answer.' }], [{ partials: [['Later', '']], final: 'Later.', hold: 'HOLD' }]);
+    const { box, words, reply, stop } = parts(page);
+    const sent = await prompts(app);
+    await ask(page, 'Alpha question');
+    await stop.waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('Later').waitFor(long);
+    await page.keyboard.press('Meta+Enter');
+    await page.keyboard.type('more');
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor(long);
+    const opening = await holdRequests(app, 'thread/resume');
+    await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click();
+    await expect.poll(() => opening.waiting(), long).toBe(1);
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await page.getByTestId('queued').getByText('Later.').waitFor(long);
+    // What was typed since is for the next one.
+    expect(await box.inputValue()).toBe('more');
+    await opening.release();
+    turn.open();
+    await reply('Second answer.').waitFor(long);
+    expect(await sent()).toEqual([
+      ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
+      ['turn/start', { type: 'text', text: 'Later.', typed: true }],
+    ]);
+    expect(await box.inputValue()).toBe('more');
   });
 
   it('drops the words of a thread that is archived before they come', async () => {

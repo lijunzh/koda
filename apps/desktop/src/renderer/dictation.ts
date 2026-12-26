@@ -96,6 +96,16 @@ export function gap(left: string, right: string): '' | ' ' {
 }
 const joined = (left: string, right: string) => left + gap(left, right) + right;
 
+/** What was put into `text` to make it `now`, wherever that was. */
+export function added(text: string, now: string): string {
+  const most = Math.min(text.length, now.length);
+  let start = 0;
+  while (start < most && text[start] === now[start]) start += 1;
+  let end = 0;
+  while (end < most - start && text[text.length - 1 - end] === now[now.length - 1 - end]) end += 1;
+  return now.slice(start, now.length - end);
+}
+
 /** `text` without its last `count` characters, as a reader counts them. */
 function shortened(text: string, count: number): string {
   if (!count) return text;
@@ -335,10 +345,11 @@ export class DictationStore {
     const [from, to] = placeIn(now, session.shows);
     const shown = saidBy(words) === saidBy(session.shownAtEnd);
     if (!words && !typed && !erased) return this.end(session, { words, text: now, cursor: from, shown });
-    let head = shortened(joined(now.slice(0, from), words), erased);
-    const byHand = Boolean(typed || erased);
+    // The first Backspace on a selection only takes that away, as it does in a text field.
+    const more = !words && from !== to ? erased - 1 : erased;
+    let head = shortened(joined(now.slice(0, from), words), Math.max(0, more));
     if (typed) head = words && !erased ? joined(head, typed) : head + typed;
-    const text = byHand ? head + now.slice(to) : joined(head, now.slice(to));
+    const text = words ? joined(head, now.slice(to)) : head + now.slice(to);
     box.write(key, text);
     this.end(session, { words, text, cursor: head.length, shown });
   }

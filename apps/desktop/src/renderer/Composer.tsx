@@ -23,7 +23,7 @@ import { CommentChips } from './CommentLayer';
 import { type Comment, commentInput, placed, unseen } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts, takesNothing, waitsForTurn } from './commands';
-import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, queuedOffScreen, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
+import { carriedOver, type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, queuedOffScreen, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
 import { windowOpen } from './useDialog';
 import { settle, steerId, takesNone } from './steers';
 import { stopTurn } from './stop';
@@ -91,7 +91,7 @@ interface TakesDictated {
   send(dictated: Dictated): void;
   queue(dictated: Dictated): void;
 }
-/** The boxes on screen, by thread: one left and come back to is another by the time the last words come. */
+/** The boxes on screen whose thread is open, by thread: one left and come back to is another by the time the last words come. */
 const boxes = new Map<string, TakesDictated>();
 
 /** A setter for one field of a draft, as `useState`'s takes a value or a change. */
@@ -223,6 +223,8 @@ export function Composer({
   useEffect(() => {
     // An open window keeps the keys.
     if (!windowOpen()) box.current?.focus();
+    // Typing goes on where it was.
+    if (carriedOver.delete(threadId)) box.current?.setSelectionRange(text.length, text.length);
   }, [threadId]);
 
   const stop = () => {
@@ -403,12 +405,14 @@ export function Composer({
     queue: ({ text: whole, shown }) => latest.current[runningNow.current ? 'queue' : 'send'](whole, shown),
   });
   useEffect(() => {
+    // While its thread opens, it can't tell whether a turn runs: the one before it still can.
+    if (!ready) return;
     const me = mine.current;
     boxes.set(key, me);
     return () => {
       if (boxes.get(key) === me) boxes.delete(key);
     };
-  }, [key]);
+  }, [key, ready]);
   const sendDictated = (dictated: Dictated) => (boxes.get(key) ?? mine.current).send(dictated);
   const queueDictated = (dictated: Dictated) => {
     (boxes.get(key) ?? mine.current).queue(dictated);

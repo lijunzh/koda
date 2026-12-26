@@ -16,7 +16,8 @@ import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { unseen } from './comments';
 import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
-import { editDraft } from './drafts';
+import { added } from './dictation';
+import { carriedOver, editDraft } from './drafts';
 import { usePromptHistory } from './HistoryRecall';
 import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS, takesNothing } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
@@ -268,9 +269,11 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
       if (wanted && wanted !== mode) await window.koda.setMode(thread.id, wanted);
       if (whole.trim()) recallHistory.remember(whole.trim(), thread.id);
       // What was typed while the last words came is the thread's: its box takes this one's place.
-      const now = written.current;
-      const later = now.startsWith(whole) ? now.slice(whole.length).trimStart() : now;
-      if (dictated && later) editDraft(thread.id, (draft) => ({ ...draft, text: later }));
+      const later = dictated ? added(whole, written.current).trimStart() : '';
+      if (later) {
+        editDraft(thread.id, (draft) => ({ ...draft, text: later }));
+        carriedOver.add(thread.id);
+      }
       onStarted(thread, seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt)));
     } catch (e) {
       setError((e as Error).message);
