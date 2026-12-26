@@ -279,6 +279,42 @@ describe('dictating', () => {
     expect(store.listening('a')).not.toBeNull();
   });
 
+  it('says that nothing was heard, until the box is typed in or another begins', async () => {
+    const { store, texts, microphones, box } = setUp({ a: 'mine' });
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    await tick();
+    void store.finish('a');
+    store.hear({ id: 1, type: 'final', text: ' ' });
+    expect(store.problem('a')).toBe('nothingHeard');
+    expect(texts.a).toBe('mine');
+    store.read('a');
+    expect(store.problem('a')).toBeNull();
+    // Ended by typing, nothing is amiss.
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(2));
+    await tick();
+    store.type('a', '!');
+    store.hear({ id: 2, type: 'final', text: '' });
+    expect(store.problem('a')).toBeNull();
+    expect(texts.a).toBe('mine!');
+  });
+
+  it('sends nothing when the recognizer fails after Enter: the words so far stay, with what was typed since', async () => {
+    const { store, texts, microphones, box } = setUp();
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    await tick();
+    store.hear({ id: 1, type: 'partial', settled: 'delete the', guess: 'old' });
+    const send = vi.fn();
+    store.finishWith('a', send);
+    store.type('a', 'next');
+    store.hear({ id: 1, type: 'error' });
+    await vi.waitFor(() => expect(texts.a).toBe('delete the old next'));
+    expect(send).not.toHaveBeenCalled();
+    expect(store.problem('a')).toBe('failed');
+  });
+
   it('keeps the words that showed when the recognizer gives up or the microphone goes', async () => {
     const { store, texts, microphones, box } = setUp();
     void store.start(box('a'));
@@ -289,6 +325,7 @@ describe('dictating', () => {
     expect(store.listening('a')?.finishing).toBe(true);
     store.hear({ id: 1, type: 'error' });
     expect(texts.a).toBe('so far');
+    expect(store.problem('a')).toBe('failed');
   });
 
   it('says why the microphone gave no sound, until the next try', async () => {
@@ -338,7 +375,8 @@ describe('a dictation nobody ends', () => {
     expect(store.listening('a')?.finishing).toBe(false);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(store.listening('a')).toMatchObject({ settled: 'One.', finishing: true });
-    store.cancel('a');
+    store.hear({ id: 1, type: 'final', text: 'One.' });
+    expect(store.problem('a')).toBe('silence');
 
     void store.start(box('b'));
     for (let i = 0; i < 19; i++) {
@@ -348,7 +386,10 @@ describe('a dictation nobody ends', () => {
     expect(store.listening('b')?.finishing).toBe(false);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(store.listening('b')?.finishing).toBe(true);
+    expect(store.problem('b')).toBe('limit');
+    // Esc takes that back too.
     store.cancel('b');
+    expect(store.problem('b')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 });

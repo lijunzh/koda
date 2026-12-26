@@ -4,9 +4,8 @@
 // turn's own Stop steps aside meanwhile, so there is one square, and it never
 // stops the turn. What is said is kept in `dictation.ts`.
 import { type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { type Dictated, dictation, type DictationBox, LEVELS, gap, type Listening, placeIn, useDictationOffered } from './dictation';
+import { type Dictated, dictation, type DictationBox, type DictationProblem, LEVELS, gap, type Listening, placeIn, useDictationOffered } from './dictation';
 import { MicrophoneIcon, ReturnIcon } from './Icons';
-import type { MicrophoneProblem } from './microphone';
 import { windowOpen } from './useDialog';
 
 /** The prompt boxes on screen that can be dictated in, for ⌘D. */
@@ -114,7 +113,7 @@ export interface PromptDictation {
   button: ReactNode;
   /** What the box shows in place of its text, or null while it doesn't listen. */
   listening: Listening | null;
-  /** Said above the box: the microphone can't be used. */
+  /** Said above the box: the microphone can't be used, or why it stopped by itself. */
   problem: ReactNode;
   /** For a screen reader. */
   status: ReactNode;
@@ -122,6 +121,8 @@ export interface PromptDictation {
   endWith(act: (dictated: Dictated) => void, more?: () => void): void;
   type(typed: string): void;
   erase(): void;
+  /** The box is typed in: what it says of the last dictation goes. */
+  read(): void;
   stop(): void;
 }
 
@@ -193,11 +194,12 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     endWith: (act, more) => store.finishWith(key, act, more),
     type: (typed) => store.type(key, typed),
     erase: () => store.erase(key),
+    read: () => store.read(key),
     stop: () => void store.finish(key),
   };
 }
 
-const PROBLEMS: Record<MicrophoneProblem, ReactNode> = {
+const PROBLEMS: Record<DictationProblem, ReactNode> = {
   blocked: (
     <>
       Koda can’t use the microphone.{' '}
@@ -208,6 +210,10 @@ const PROBLEMS: Record<MicrophoneProblem, ReactNode> = {
     </>
   ),
   missing: 'No microphone found. Connect one, such as a headset, and try again.',
+  nothingHeard: "Didn't hear any words.",
+  silence: 'Dictation stopped after a minute without words.',
+  limit: 'Dictation stopped at its 10-minute limit.',
+  failed: 'Dictation stopped working. Your words so far are kept.',
 };
 
 /** What the line under the box says while it listens. */
