@@ -571,9 +571,15 @@ pub(crate) fn lists_have(name: &str, allowed: &[String], denied: &[String]) -> b
 /// doesn't narrow it: the lists give and take whole tools. An MCP tool also
 /// goes by the name Claude Code and Codex give it (`mcp__github__get_issue`
 /// for `github__get_issue`), and all of a server's by `github__*`,
-/// `mcp__github__*` or `mcp__github`.
+/// `mcp__github__*` or `mcp__github`. The two tools for other threads also go
+/// by their names before 0.10.0: an agent file that denies them by those goes
+/// on denying them.
 pub(crate) fn entry_names(entry: &str, name: &str) -> bool {
-    let entry = without_specifier(entry);
+    let entry = match without_specifier(entry) {
+        "SearchSessions" => "SearchThreads",
+        "ReadSession" => "ReadThread",
+        entry => entry,
+    };
     if entry == name {
         return true;
     }
@@ -886,6 +892,21 @@ mod tests {
 
     /// The deny list comes first, and the allowlist picks from what it leaves,
     /// in its own order. One left with nothing gives no tools, not all of them.
+    /// Agent files from before 0.10.0 name the tools for other threads as
+    /// they were called then.
+    #[test]
+    fn the_older_names_of_the_thread_tools_still_count() {
+        for (older, name) in [
+            ("SearchSessions", "SearchThreads"),
+            ("ReadSession", "ReadThread"),
+        ] {
+            let list = [older.to_string()];
+            assert!(!lists_have(name, &[], &list), "{older} denied");
+            assert!(lists_have(name, &list, &[]), "{older} allowed");
+            assert!(!lists_have("Read", &list, &[]), "{older} allows no other");
+        }
+    }
+
     #[test]
     fn a_tool_in_both_lists_is_removed() {
         let names =

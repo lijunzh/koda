@@ -1,9 +1,9 @@
-//! What `/archive` asks first, in Codex's words: "Archive this thread?",
+//! What `/archive` asks first, as Codex does: "Archive this thread?",
 //! with "No, don't archive" first, so Enter alone archives nothing.
 
 use super::dropdown::DropdownItem;
 
-/// The question above the choices, Codex's.
+/// The question above the choices.
 pub const TITLE: &str = "Archive this thread?";
 
 /// One choice: archive, or go back to the thread.

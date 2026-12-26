@@ -607,8 +607,12 @@ mod tests {
         bind_thread(&wt.root, "s-1").unwrap();
         assert_eq!(owner(&wt.root).unwrap().as_deref(), Some("s-1"));
         assert!(bind_thread(&wt.root, "s-2").is_err());
-        // The record sits in git's metadata, not in the checkout.
+        // The record sits in git's metadata, not in the checkout, under the
+        // name older worktrees have it: renamed, they would have no owner.
         assert!(!wt.root.join(OWNER_FILE).exists());
+        let record = git(&wt.root, &["rev-parse", "--git-path", "koda-session.json"]);
+        let record = std::fs::read_to_string(wt.root.join(record.trim())).unwrap();
+        assert!(record.contains(r#""ownerSessionId":"s-1""#), "{record}");
         assert_eq!(git(&wt.root, &["status", "--porcelain"]), "");
     }
 

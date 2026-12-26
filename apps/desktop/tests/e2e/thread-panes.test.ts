@@ -1,5 +1,5 @@
 // Each thread's side panel is its own, as Claude Code's panes are ("The
-// terminal opens in your thread's working directory"): switching to
+// terminal opens in your session's working directory"): switching to
 // another thread and back finds the same Terminal shell, with what it
 // printed, and the same Browser page, hidden meanwhile, never drawn over the
 // other thread. A popped-out Terminal's window stays open through the

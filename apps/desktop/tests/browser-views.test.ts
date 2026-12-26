@@ -144,8 +144,8 @@ describe("the Browser's setting", () => {
       browsers.open('browser-2', { threadId: 'thread-with-a-much-longer-id', folder: '/work/b' }),
     ]);
     expect(JSON.parse(readFileSync(stored, 'utf8'))).toMatchObject({
-      keepCookies: 'thread',
-      threads: ['a', 'thread-with-a-much-longer-id'],
+      keepCookies: 'session',
+      sessions: ['a', 'thread-with-a-much-longer-id'],
     });
     // Read whole at the next start: Per thread still, so nothing saved is swept.
     expect(await views(folder).browsers.keepCookies()).toBe('thread');

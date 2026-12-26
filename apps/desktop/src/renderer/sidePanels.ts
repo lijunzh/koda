@@ -2,8 +2,8 @@
 // the one in front, the minimized pane and those popped out, whether the
 // panel shows or is expanded, the sub-agent open in its pane, and which plan
 // the Plan pane last opened for. Claude Code's desktop app gives each
-// thread its own panes ("The terminal opens in your thread's working
-// directory"; "the background work running inside the current thread"),
+// thread its own panes ("The terminal opens in your session's working
+// directory"; "the background work running inside the current session"),
 // and a pane makes its view again for each thread it shows, so this can't
 // live in the component: it lives here, by thread id, as the prompt boxes
 // do (`drafts.ts`), and goes when the thread is deleted or archived.

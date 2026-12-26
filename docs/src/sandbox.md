@@ -66,7 +66,7 @@ Six things follow that you may notice:
     closed then.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
-- **Commands can't use `tmux` and `screen`,** and so don't reach your threads. The model
+- **Commands can't use `tmux` and `screen`,** and so don't reach your sessions there. The model
   asks to run one that needs them outside.
 - **On macOS, commands can't** use the clipboard, connect to Docker or `ssh-agent`, or
   run `ps`, `top`, `pgrep` or `pkill`; `lsof` works. On Linux a command can connect to a

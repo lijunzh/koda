@@ -38,6 +38,7 @@ import {
   type Owner,
   owner,
   parseStored,
+  storedText,
   partitionFor,
   savedFolder,
   recorded,
@@ -165,7 +166,7 @@ export class BrowserViews {
       const file = this.paths.stored;
       const temporary = `${file}.${randomUUID()}.tmp`;
       try {
-        await writeFile(temporary, JSON.stringify(await next, null, 2));
+        await writeFile(temporary, storedText(await next));
         await rename(temporary, file);
       } catch (e) {
         await rm(temporary, { force: true }).catch(() => {});

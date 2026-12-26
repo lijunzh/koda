@@ -348,7 +348,7 @@ fn spawn_on_pty(home: &Path, flags: &[&str], model: Option<&str>, pinned: bool) 
 }
 
 /// [`spawn_on_pty`] for `command`: koda itself, or a shell that runs it (in
-/// a terminal, the shell leads the thread and koda is one of its programs).
+/// a terminal, the shell leads the session and koda is one of its programs).
 fn spawn_on_pty_from(
     mut command: Command,
     home: &Path,
@@ -3274,7 +3274,7 @@ async fn a_closed_terminal_or_a_kill_ends_the_running_command() {
 fn koda_ends_on_sigterm_while_its_terminal_takes_no_output() {
     use std::os::fd::AsRawFd;
     let home = home();
-    // Run by a shell, as in a terminal: the shell leads the thread, so
+    // Run by a shell, as in a terminal: the shell leads the session, so
     // koda leaving doesn't wait on the terminal as its leader would.
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", "\"$@\"; exit $?", "sh", env!("CARGO_BIN_EXE_koda")]);

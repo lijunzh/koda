@@ -11,6 +11,7 @@ import {
   partitionFor,
   recorded,
   savedFolder,
+  storedText,
   THREAD_BROWSERS_KEPT,
   unused,
   used,
@@ -71,11 +72,15 @@ describe('used', () => {
 
 describe('what is stored and sent', () => {
   it('reads the file, and the default for anything it can’t', () => {
-    expect(parseStored('{"keepCookies":"thread","threads":["a","../b",3]}')).toEqual({ keepCookies: 'thread', threads: ['a'], imported: {} });
-    // As Koda before 0.10.0 wrote it: read as none, its saved sign-ins would be deleted.
-    expect(parseStored('{"keepCookies":"session","sessions":["a"]}')).toEqual({ keepCookies: 'thread', threads: ['a'], imported: {} });
+    expect(parseStored('{"keepCookies":"session","sessions":["a","../b",3]}')).toEqual({ keepCookies: 'thread', threads: ['a'], imported: {} });
     expect(parseStored('{"keepCookies":"forever"}')).toEqual({ keepCookies: 'none', threads: [], imported: {} });
     expect(parseStored(null)).toEqual({ keepCookies: 'none', threads: [], imported: {} });
+  });
+
+  it('is written as every Koda reads it, so an update either way keeps the saved sign-ins', () => {
+    const text = storedText({ keepCookies: 'thread', threads: ['a'], imported: {} });
+    expect(JSON.parse(text)).toEqual({ keepCookies: 'session', sessions: ['a'], imported: {} });
+    expect(parseStored(text)).toEqual({ keepCookies: 'thread', threads: ['a'], imported: {} });
   });
 
   it('keeps the record of imported sites only for Koda’s browsers', () => {

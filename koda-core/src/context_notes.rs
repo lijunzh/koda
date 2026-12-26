@@ -39,6 +39,15 @@ const PLAN_ENDED: &str = "<system-reminder>\n\
      again, as far as the thread's mode allows.\n\
      </system-reminder>";
 
+/// [`PLAN_OPEN`] and [`PLAN_ENDED`] as Koda wrote them before 0.10.0, when a
+/// thread was a session. Notes are known by their words, and threads from
+/// then have these: unknown, a thread that left Plan would never be told,
+/// and each note would be sent as a turn of its own.
+const OLDER_PLAN_OPEN: &str = "<system-reminder>\n## Read-only session";
+const OLDER_PLAN_ENDED: &str = "<system-reminder>\n\
+     ## Plan mode ended\n\n\
+     The session is no longer read-only.";
+
 /// Opens every note about changed instruction files.
 const INSTRUCTIONS_OPEN: &str = "<system-reminder>\n## Project Memory (updated)\n";
 
@@ -110,9 +119,16 @@ fn instructions_message(current: Option<&str>) -> String {
 /// reminders ride on a user message: sent as a turn of its own, it would
 /// need a made-up reply between the two.
 pub fn is_note(text: &str) -> bool {
-    [PLAN_OPEN, PLAN_ENDED, INSTRUCTIONS_OPEN, MCP_OPEN]
-        .iter()
-        .any(|open| text.starts_with(open))
+    [
+        PLAN_OPEN,
+        PLAN_ENDED,
+        OLDER_PLAN_OPEN,
+        OLDER_PLAN_ENDED,
+        INSTRUCTIONS_OPEN,
+        MCP_OPEN,
+    ]
+    .iter()
+    .any(|open| text.starts_with(open))
 }
 
 /// The message that replaces what the system prompt says about MCP
@@ -178,8 +194,11 @@ pub fn pending(history: &[Message], expected: &Expected) -> Vec<String> {
     }
 
     // The mode: Plan's note while in Plan, and that it ended once out.
-    let in_plan = last_note(history, &[PLAN_OPEN, PLAN_ENDED])
-        .is_some_and(|last| !last.starts_with(PLAN_ENDED));
+    let in_plan = last_note(
+        history,
+        &[PLAN_OPEN, OLDER_PLAN_OPEN, PLAN_ENDED, OLDER_PLAN_ENDED],
+    )
+    .is_some_and(|last| last.starts_with(PLAN_OPEN) || last.starts_with(OLDER_PLAN_OPEN));
     match (&expected.plan_note, in_plan) {
         (Some(note), false) => notes.push(plan_message(note)),
         (None, true) => notes.push(PLAN_ENDED.to_string()),
@@ -477,6 +496,32 @@ mod tests {
         // The instructions' own block and a user's prompt are not.
         assert!(!is_note(BLOCK));
         assert!(!is_note("Read-only thread, please"));
+    }
+
+    /// Plan's notes word for word as Koda 0.9.14 stored them: a thread put in
+    /// Plan by it is told when Plan ends, once, and isn't told twice that it
+    /// began.
+    #[test]
+    fn an_older_koda_s_plan_notes_are_known() {
+        let began = "<system-reminder>\n## Read-only session (plan mode)\n\n\
+                     This session is read-only.\n</system-reminder>";
+        let ended = "<system-reminder>\n## Plan mode ended\n\n\
+                     The session is no longer read-only. You can change files, run commands \
+                     and act again, as far as the session's mode allows.\n</system-reminder>";
+        assert!(is_note(began) && is_note(ended));
+        let plan = Expected {
+            plan_note: Some("## Read-only thread\n\nPlan it.\n".to_string()),
+            ..Expected::default()
+        };
+        let out = Expected::default();
+
+        let mut history = vec![user("hello"), user(began)];
+        assert!(pending(&history, &plan).is_empty(), "still in Plan");
+        assert_eq!(pending(&history, &out), [PLAN_ENDED]);
+
+        history.push(user(ended));
+        assert!(pending(&history, &out).is_empty(), "told already");
+        assert_eq!(pending(&history, &plan).len(), 1, "in Plan again");
     }
 
     #[test]

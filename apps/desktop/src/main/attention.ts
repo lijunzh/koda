@@ -1,6 +1,6 @@
 // Which threads a notification may be about, as Claude Code's desktop app
-// notifies: "when a Code thread finishes a task and you aren't currently
-// viewing that thread". The page says which threads are listed (the
+// notifies: "when a Code session finishes a task and you aren't currently
+// viewing that session". The page says which threads are listed (the
 // user's own: not a side chat or a sub-agent's, whose turns end inside
 // another's) and which are on screen; a notification names its thread and,
 // clicked, opens it.

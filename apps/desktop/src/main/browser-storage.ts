@@ -73,15 +73,22 @@ export function keepCookies(sent: unknown): KeepCookies {
   throw new Error('refused: Keep cookies is none, shared or thread');
 }
 
+/**
+ * The file's text for what is stored. The file says `session` and
+ * `sessions`, as before 0.10.0: a Koda that read the setting as none,
+ * after an update or a step back, would delete the saved sign-ins.
+ */
+export function storedText({ keepCookies: keep, threads, imported }: Stored): string {
+  return JSON.stringify({ keepCookies: keep === 'thread' ? 'session' : keep, sessions: threads, imported }, null, 2);
+}
+
 /** The stored file's text, read; what can't be read is the default. */
 export function parseStored(text: string | null): Stored {
   try {
     const o = JSON.parse(text ?? '') as Record<string, unknown>;
-    // Written before 0.10.0, it says `session` and `sessions`.
     const kept = o.keepCookies === 'session' ? 'thread' : o.keepCookies;
     const keep = KEEP_COOKIES.includes(kept as KeepCookies) ? (kept as KeepCookies) : 'none';
-    const listed = o.threads ?? o.sessions;
-    const threads = Array.isArray(listed) ? listed.filter((s): s is string => typeof s === 'string' && /^[\w-]{1,128}$/.test(s)) : [];
+    const threads = Array.isArray(o.sessions) ? o.sessions.filter((s): s is string => typeof s === 'string' && /^[\w-]{1,128}$/.test(s)) : [];
     const imported: Record<string, Imported[]> = {};
     for (const [partition, list] of Object.entries((o.imported ?? {}) as Record<string, unknown>)) {
       if (partition !== MEMORY_PARTITION && !/^persist:koda-browser-(project|session)-[\w-]{1,128}$/.test(partition)) continue;

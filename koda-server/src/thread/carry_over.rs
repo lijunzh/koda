@@ -50,8 +50,9 @@ struct InterruptedAgent {
     /// The task it was last given.
     prompt: String,
     /// Its own thread; `None` if it was stopped before it had one.
-    /// The alias is what a Koda before 0.10.0 left behind when it was updated.
-    #[serde(alias = "sessionId")]
+    /// Stored as `sessionId`, as before 0.10.0: the Koda that reads it may be
+    /// another version than the one that stopped, newer or older.
+    #[serde(rename = "sessionId")]
     thread_id: Option<String>,
     /// The mode its calls ran in: its own trust, or the thread's mode when
     /// that was stricter ([`koda_core::trust::FollowedMode`]).
@@ -269,22 +270,17 @@ impl ThreadTask {
 mod tests {
     use super::*;
 
-    /// A Koda before 0.10.0, stopped for an update, left its agents' threads
-    /// as `sessionId`: without them the newer one would start each agent over.
+    /// What a server leaves as it stops for an update is read by another
+    /// version. Without its thread, an agent would start over.
     #[test]
-    fn an_older_kodas_agents_keep_their_threads() {
-        for field in ["sessionId", "threadId"] {
-            let mut agent = serde_json::json!({
-                "id": "a1", "agentName": "explore", "prompt": "look", "mode": "auto",
-            });
-            agent[field] = "child".into();
-            let left = serde_json::json!({"agents": [agent]}).to_string();
-            let read: Interrupted = serde_json::from_str(&left).unwrap();
-            assert_eq!(
-                read.agents[0].thread_id.as_deref(),
-                Some("child"),
-                "{field}"
-            );
-        }
+    fn an_agent_s_thread_is_stored_as_every_koda_reads_it() {
+        let agent = serde_json::json!({
+            "id": "a1", "agentName": "explore", "prompt": "look", "sessionId": "child",
+            "mode": "auto",
+        });
+        let left = serde_json::json!({"agents": [agent], "commands": []});
+        let read: Interrupted = serde_json::from_value(left.clone()).unwrap();
+        assert_eq!(read.agents[0].thread_id.as_deref(), Some("child"));
+        assert_eq!(serde_json::to_value(&read).unwrap(), left);
     }
 }

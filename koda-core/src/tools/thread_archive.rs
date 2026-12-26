@@ -361,8 +361,10 @@ async fn search_threads(archive: Option<&dyn ThreadArchive>, args: &Value) -> Re
 
 async fn read_thread(archive: Option<&dyn ThreadArchive>, args: &Value) -> Result<String> {
     let archive = archive_for(archive, "ReadThread")?;
+    // `session_id` before 0.10.0: a model may copy a call from its history.
     let thread_id = args["thread_id"]
         .as_str()
+        .or(args["session_id"].as_str())
         .map(str::trim)
         .unwrap_or_default();
     if thread_id.is_empty() {
@@ -993,6 +995,8 @@ mod tests {
         };
         for (args, turn_id, turn_limit, outputs) in [
             (json!({"thread_id": " s1 "}), None, 1, false),
+            // As a call in an older thread's history names it.
+            (json!({"session_id": "s1"}), None, 1, false),
             (
                 json!({"thread_id": "s1", "turn_id": "t2", "turn_limit": 99,
                        "include_outputs": true}),

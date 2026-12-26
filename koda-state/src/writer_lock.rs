@@ -24,8 +24,8 @@
 //!
 //! Ported from `codex-rs/rollout/src/writer_lock.rs` at upstream commit
 //! `06f334aa4b` (codex `main` as of 2026-11-25). Changed: thread ids are
-//! Koda's (UUIDs as strings), the folder is named for threads, the error
-//! names a thread, and publication locking (Codex's
+//! Koda's (UUIDs as strings), the folder and the error have Koda's
+//! words, and publication locking (Codex's
 //! `try_acquire_for_publication`) is left out, since Koda has no rollout
 //! files to publish; the wait for a thread this process is closing is
 //! Koda's (above).
@@ -357,7 +357,10 @@ mod tests {
         let id = new_id();
 
         let owner = first.acquire(&id).unwrap();
-        let path = dir.path().join(WRITER_LOCK_DIR).join(format!("{id}.lock"));
+        // The folder by its name, not its constant: another name, and an older
+        // Koda wouldn't see this lock, nor this one an older Koda's.
+        let folder = dir.path().join("session-writer-locks");
+        let path = folder.join(format!("{id}.lock"));
         assert!(path.exists());
 
         let err = second.acquire(&id).unwrap_err();

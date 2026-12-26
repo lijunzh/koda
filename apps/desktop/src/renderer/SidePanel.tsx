@@ -177,7 +177,7 @@ const EVERYTHING: Shown = { plan: true, background: true };
 /**
  * The panes to offer: as Claude Code's, Plan and Background tasks only once
  * the thread has something to show in them ("To open Background tasks or
- * Plan, select it from the side panel or the ⋮ menu once the thread has
+ * Plan, select it from the side panel or the ⋮ menu once the session has
  * something to show in it", its desktop docs). An open one stays open.
  */
 export function offeredPanes(shown: Shown = EVERYTHING): typeof PANES {

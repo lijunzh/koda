@@ -1,6 +1,6 @@
 // The Plan pane, in the side panel, as Claude Code's desktop app has one
 // ("To open Background tasks or Plan, select it from the side panel or the ⋮
-// menu once the thread has something to show in it"): the plan Plan mode
+// menu once the session has something to show in it"): the plan Plan mode
 // proposed, with the TUI's question, Implement this plan? Yes switches to
 // Auto (asking first, as switching always does) and sends "Implement the
 // plan.", as the TUI's does; the running turn's checklist, while it has one.
