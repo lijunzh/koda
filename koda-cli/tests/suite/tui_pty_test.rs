@@ -3319,3 +3319,60 @@ fn koda_ends_on_sigterm_while_its_terminal_takes_no_output() {
     let _ = sh.wait();
     assert!(ended, "koda kept running after SIGTERM");
 }
+
+/// `/schedule` lists the jobs with their next run and what came of the last
+/// one, runs and pauses one by the beginning of its name, and removes it by the
+/// whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn schedule_shows_and_removes_the_jobs() {
+    use koda_state::db::jobs::{JobSchedule, JobStatus, NewJob};
+    let server = scripted_model(vec![final_text()]).await;
+    let home = home();
+    let project = home.path().join("weather-app");
+    std::fs::create_dir_all(&project).unwrap();
+    let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
+        .await
+        .unwrap();
+    let new = NewJob {
+        name: "Update dependencies".into(),
+        prompt: "Update what is safe to update.".into(),
+        description: None,
+        until: None,
+        request: None,
+        schedule: JobSchedule::Cron("0 10 * * 1".into()),
+        // Far off, so that only the test starts it.
+        next_run_at: Some(4_955_000_000),
+        thread_id: None,
+        created_by: None,
+        folder: project.to_string_lossy().into_owned(),
+        mode: "auto".into(),
+        provider: "lm-studio".into(),
+        base_url: Some(server.url()),
+        model: "stub-model".into(),
+        effort: None,
+    };
+    let id = db.create_job(new, 0).await.unwrap().id;
+    let _stop = StopServer(home.path());
+    let mut tui = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
+    tui.submit("/schedule");
+    tui.wait_for_screen("Mondays at 10:00 AM \u{b7} weather-app \u{b7} next");
+    tui.submit("/schedule run update");
+    tui.wait_for_screen("Running \"Update dependencies\" now.");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let ended = |runs: Vec<koda_state::db::jobs::JobRun>| runs.iter().any(|r| r.ended_at.is_some());
+    while !ended(db.list_runs(&id, None, 1).await.unwrap()) {
+        assert!(std::time::Instant::now() < deadline, "{}", tui.screen());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tui.submit("/schedule");
+    tui.wait_for_screen("Last run ");
+    tui.wait_for_screen("(/resume ");
+    tui.submit("/schedule pause update");
+    tui.wait_for_screen("Paused \"Update dependencies\".");
+    assert_eq!(db.list_jobs().await.unwrap()[0].status, JobStatus::Paused);
+    tui.submit("/schedule remove update");
+    tui.wait_for_screen("type its whole name");
+    tui.submit("/schedule remove update dependencies");
+    tui.wait_for_screen("Removed \"Update dependencies\".");
+    assert!(db.list_jobs().await.unwrap().is_empty());
+}

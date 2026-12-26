@@ -2460,6 +2460,7 @@ dependencies = [
  "diffy",
  "futures-util",
  "image",
+ "jiff",
  "koda-client",
  "koda-config",
  "koda-git",

@@ -19,6 +19,7 @@ mod plan;
 mod reconnect;
 mod requests;
 pub(crate) mod review;
+pub(crate) mod schedule;
 pub(crate) mod settings;
 pub(crate) mod side;
 pub(crate) mod skills;

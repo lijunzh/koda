@@ -47,6 +47,8 @@ More in [Threads](./threads.md). The start of an ID is enough.
 | Command | What it does |
 |---|---|
 | `/memory` | Show the [instruction files](./memory.md) in use |
+| `/schedule` | List the [scheduled jobs](./scheduled-jobs.md). In the desktop app, the **Scheduled** page |
+| `/schedule run`, `pause`, `resume` or `remove <name>` | Run a job now, pause it, let it run again, or remove it (terminal) |
 | `/skills [query]` | List the [skills](./skills.md) |
 | `/agents` | List the [agents](./agents.md) |
 | `/mcp [verbose \| reconnect]` | Show the [MCP servers](./mcp.md), or take changes to them |

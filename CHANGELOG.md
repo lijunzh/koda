@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **Scheduled jobs.** Ask in any thread for something at a time or again and again ("every weekday at 9, check my open pull requests"), and Koda does it by itself, in a new thread each time or back in that thread, with no window open. A card shows the schedule and the next run and takes it back. The desktop app has a **Scheduled** page with every job, its runs and what each found, and notifies you when a run needs you or found something. See [Scheduled jobs](https://lijunzh.github.io/koda/scheduled-jobs.html).
+- **Scheduled jobs.** Ask in any thread for something at a time or again and again ("every weekday at 9, check my open pull requests"), and Koda does it by itself, in a new thread each time or back in that thread, with no window open. A card shows the schedule and the next run and takes it back. The desktop app has a **Scheduled** page with every job, its runs and what each found, and notifies you when a run needs you or found something. In the terminal, `/schedule` lists them and runs, pauses or removes one. See [Scheduled jobs](https://lijunzh.github.io/koda/scheduled-jobs.html).
 
 ### Changed
 

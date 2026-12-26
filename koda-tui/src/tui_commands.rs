@@ -199,6 +199,11 @@ pub async fn handle_slash_command(
             SlashAction::Continue
         }
 
+        "/schedule" => {
+            crate::tui_context::schedule::command(&client.request_handle(), arg, buffer).await;
+            SlashAction::Continue
+        }
+
         "/key" | "/keys" => {
             // The key picker prints the providers' key table first.
             SlashAction::OpenKeyMenu

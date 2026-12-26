@@ -376,9 +376,10 @@ export function App() {
       onAppAction((action) => {
         if (action === 'search') return;
         if (action === 'new') start();
+        else if (action === 'scheduled') openPage({ kind: 'scheduled' });
         else openSettings(action === 'keys' ? 'keys' : undefined);
       }),
-    [start],
+    [openPage, start],
   );
 
   // Cmd+N starts a thread and Cmd+Ctrl+W takes the focused one out of

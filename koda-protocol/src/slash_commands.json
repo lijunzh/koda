@@ -138,6 +138,12 @@
     "app": "yes"
   },
   {
+    "name": "schedule",
+    "description": "Show the scheduled jobs",
+    "argumentHint": "[run | pause | resume | remove <name>]",
+    "app": "yes"
+  },
+  {
     "name": "side",
     "aliases": [
       "btw"
