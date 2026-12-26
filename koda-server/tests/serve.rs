@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use koda_core::config::{KodaConfig, ProviderType};
 use koda_server::stdio::{ServeArgs, serve_with_config};
-use koda_test_utils::StuckFile;
+use koda_test_utils::StuckWrites;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, model, text, text_in, tool_call};
 use serde_json::{Value, json};
@@ -595,12 +595,16 @@ async fn eof_at_an_approval_ends_the_connection() {
 /// client never saw the turn it saw start end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn eof_ends_a_turn_that_wont_stop() {
-    let args = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
-    let server = model(vec![tool_call("c1", "Edit", args)]).await;
+    if !koda_sandbox::is_available() {
+        koda_sandbox::skip_test("a write that gets stuck needs the kernel sandbox");
+        return;
+    }
+    let args = json!({"file_path": "a.txt", "content": "one\n"});
+    let server = model(vec![tool_call("c1", "Write", args)]).await;
     let mut wire = Wire::open(config(&server)).await;
-    let mut pipe = StuckFile::new(wire.project.join("pipe"));
-    let turn = wire.turn("Edit it").await;
-    pipe.until_read().await;
+    let writes = StuckWrites::in_project(&wire.project);
+    let turn = wire.turn("Write it").await;
+    writes.until_begun().await;
 
     drop(wire.input.take());
     let mut rest = Vec::new();

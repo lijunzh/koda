@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use koda_core::config::{KodaConfig, ProviderType};
 use koda_server::socket::{Ended, Options, ServeError, serve_with_config};
 use koda_server::stdio::ServeArgs;
-use koda_test_utils::StuckFile;
+use koda_test_utils::StuckWrites;
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, model, text, tool_call, usage};
 use serde_json::{Value, json};
@@ -3311,17 +3311,17 @@ async fn archiving_stops_a_running_turn_and_withdraws_its_request() {
 async fn closing_a_session_ends_a_turn_that_wont_stop(
     method: &str,
     notice: &str,
-) -> (Server, Client, String, (StuckFile, tempfile::TempDir)) {
-    let agent = json!({"agent_name": "task", "prompt": "Edit it."});
-    let edit = json!({"file_path": "pipe", "old_str": "a", "new_str": "b"});
+) -> (Server, Client, String, tempfile::TempDir) {
+    let agent = json!({"agent_name": "task", "prompt": "Write it."});
+    let write = json!({"file_path": "a.txt", "content": "one\n"});
     let server = model_with_agent(
         vec![tool_call("c1", "InvokeAgent", agent)],
-        vec![tool_call("c2", "Edit", edit)],
+        vec![tool_call("c2", "Write", write)],
     )
     .await;
     let dir = tempfile::tempdir().unwrap();
     let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
-    let mut pipe = StuckFile::new(dir.path().join("project").join("pipe"));
+    let writes = StuckWrites::in_project(&dir.path().join("project"));
     let mut owner = Client::ready(&koda).await;
     let mut other = Client::ready(&koda).await;
     let session = owner.start_session().await;
@@ -3333,7 +3333,7 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
         .await
         .unwrap();
     // The call is out, and its agent is stuck.
-    pipe.until_read().await;
+    writes.until_begun().await;
 
     other
         .request(method, json!({"sessionId": session}))
@@ -3369,11 +3369,15 @@ async fn closing_a_session_ends_a_turn_that_wont_stop(
             .any(|l| l["method"] == "item/completed" && l["params"]["item"]["id"] == "c1"),
         "{heard:?}"
     );
-    (koda, other, session, (pipe, dir))
+    (koda, other, session, dir)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn archiving_ends_a_turn_that_wont_stop_before_it_says_archived() {
+    if !koda_sandbox::is_available() {
+        koda_sandbox::skip_test("a write that gets stuck needs the kernel sandbox");
+        return;
+    }
     let (koda, mut other, session, _files) =
         closing_a_session_ends_a_turn_that_wont_stop("session/archive", "session/archived").await;
     // Stored as it was said.
@@ -3393,6 +3397,10 @@ async fn archiving_ends_a_turn_that_wont_stop_before_it_says_archived() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_ends_a_turn_that_wont_stop_before_it_says_deleted() {
+    if !koda_sandbox::is_available() {
+        koda_sandbox::skip_test("a write that gets stuck needs the kernel sandbox");
+        return;
+    }
     let (koda, _other, _session, _files) =
         closing_a_session_ends_a_turn_that_wont_stop("session/delete", "session/deleted").await;
     koda.stop().await;

@@ -117,14 +117,14 @@ pub fn collect_startup_lines(
 
 /// Build update-available notice lines.
 pub fn update_notice_lines(current: &str, latest: &str) -> Vec<Line<'static>> {
-    let crate_name = crate::updates::crate_name();
+    let how = crate::updates::how_to_update();
     vec![
         Line::from(vec![
             Span::styled("  \u{2728} Update available: ", DIM),
             Span::styled(current.to_string(), WARM_ACCENT),
             Span::styled(" \u{2192} ", DIM),
             Span::styled(latest.to_string(), Style::new().fg(Color::Green)),
-            Span::styled(format!("  (cargo install {crate_name})"), DIM),
+            Span::styled(format!("  ({how})"), DIM),
         ]),
         Line::default(),
     ]

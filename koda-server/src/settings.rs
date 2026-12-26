@@ -217,10 +217,17 @@ pub(crate) async fn apply_start(
     };
     let (model, alias) = match &choice.model {
         Some(model) => resolve_model(model, ptype)?,
-        None if ptype == config.provider_type => (
-            config.model.clone(),
-            model_alias::following_alias(&config.model),
-        ),
+        // The host's, which an agent's file can name by an alias.
+        None if ptype == config.provider_type => match model_alias::resolve(&config.model) {
+            Some(_) => {
+                refresh_for(Some(&config.model)).await;
+                resolve_model(&config.model, ptype)?
+            }
+            None => (
+                config.model.clone(),
+                model_alias::following_alias(&config.model),
+            ),
+        },
         None => {
             let default = ptype.default_model().to_string();
             match model_alias::following_alias(&default) {
@@ -689,6 +696,31 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(config.base_url, ProviderType::Ollama.default_base_url());
+    }
+
+    /// A session that runs as an agent whose file names its model by an alias
+    /// runs on the model. Another provider's alias is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_agents_own_model_can_be_an_alias() {
+        for (ptype, runs_on) in [
+            (ProviderType::Gemini, Some("gemini-flash-latest")),
+            (ProviderType::LMStudio, None),
+        ] {
+            let mut config = KodaConfig::default_for_testing(ptype);
+            config.model = "gemini-flash".into();
+            let got = apply_start(&mut config, &choice(None, None, None), &BTreeMap::new()).await;
+            match runs_on {
+                Some(model) => {
+                    assert_eq!(got.unwrap(), Some("gemini-flash"));
+                    assert_eq!(config.model, model);
+                    assert_eq!(config.model_settings.model, model);
+                }
+                None => {
+                    let why = got.unwrap_err().message;
+                    assert!(why.contains("gemini-flash is a gemini model"), "{why}");
+                }
+            }
+        }
     }
 
     /// A provider's models are listed from the endpoint a session started on

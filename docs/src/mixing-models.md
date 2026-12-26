@@ -58,11 +58,11 @@ The agent can still read them, as any file.
 - **Put the file in your own agents folder.** In a project's `.koda/agents/`, `provider` and
   `base_url` are ignored, and `model` with them. A project's agent of the same name wins over yours,
   and runs on the session's provider.
-- **Give `model` as a full ID.** [Aliases](./providers.md#model-aliases) such as `claude-haiku` don't
-  work in an agent file.
-- **A server at another address** needs `base_url` in the agent's file, such as
-  `"base_url": "http://192.168.1.20:9931/v1"`. The one in `config.toml` isn't used for an agent
-  that names its provider.
+- **`model` is an ID or an [alias](./providers.md#model-aliases)** such as `claude-haiku`. An alias
+  needs its own provider: with another one, the agent doesn't start.
+- **A server at another address:** the agent uses the `base_url` that `config.toml` has for its
+  provider. For a different one, give `base_url` in the agent's file, such as
+  `"base_url": "http://192.168.1.20:9931/v1"`.
 - **Name the agent in your prompt.** A model seldom hands work over by itself.
 - **Expect to wait.** A local model can take minutes to answer, and the turn waits for it unless the
   agent runs [in the background](./tools.md#background-agents). Give its server a [large enough

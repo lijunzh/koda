@@ -35,7 +35,8 @@ pub mod network;
 pub mod openai;
 #[cfg(feature = "core")]
 mod sink;
-mod stuck_file;
+#[cfg(all(unix, feature = "core"))]
+mod stuck_write;
 
 // ── Re-exports ─────────────────────────────────────────────────────────────
 
@@ -53,7 +54,8 @@ pub use sink::TestSink;
 
 // ── This crate's own utilities ─────────────────────────────────────────────
 
-pub use stuck_file::StuckFile;
+#[cfg(all(unix, feature = "core"))]
+pub use stuck_write::StuckWrites;
 
 #[cfg(feature = "core")]
 pub use env::{ENV_MUTEX, Env, EnvBuilder};

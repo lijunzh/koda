@@ -303,6 +303,10 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
         }
         config.stream_idle_timeout_ms = provider.stream_idle_timeout_ms;
     }
+    let addresses = file.model_providers.iter();
+    config.saved_addresses = addresses
+        .filter_map(|(id, provider)| Some((id.clone(), provider.base_url.clone()?)))
+        .collect();
     // The session's own, as each Codex thread's sandbox is: a `config`
     // map one client sends with `session/start` stays in that session.
     config.allow_local_binding = file.sandbox.allow_local_binding.unwrap_or(false);
@@ -1164,6 +1168,21 @@ mod tests {
             summaries[1].starts_with("MCP server `both` won't start"),
             "{summaries:?}"
         );
+    }
+
+    /// The addresses the file gives providers go along with a session's config,
+    /// for its sub-agents on them, whatever the session runs on.
+    #[tokio::test]
+    async fn a_session_knows_the_saved_addresses() {
+        let (_dir, _db, file) = scratch().await;
+        let table = "[model_providers.ollama]\nbase_url = \"http://10.0.0.1:11434/v1\"\n\n\
+                     [model_providers.openai]\nrequest_max_retries = 1\n";
+        std::fs::write(file.path(), table).unwrap();
+        let mut config = KodaConfig::default_for_testing(ProviderType::Anthropic);
+        apply_settings(&mut config, &load(&file).unwrap());
+        let saved: Vec<_> = config.saved_addresses.into_iter().collect();
+        let ollama = "http://10.0.0.1:11434/v1".to_string();
+        assert_eq!(saved, [("ollama".to_string(), ollama)]);
     }
 
     /// A provider's settings count under its own id only, as in Codex. Any

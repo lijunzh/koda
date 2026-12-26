@@ -10,11 +10,15 @@
 //! - Runs once per session at startup
 //! - Timeout: 3 seconds (fails silently on slow networks)
 //! - Compares `semver::Version` of current binary vs latest on crates.io
-//! - Shows: `📦 Update available: 0.2.1 → 0.3.0 (cargo install koda-cli)`
+//! - Shows: `✨ Update available: 0.2.1 → 0.3.0  (brew upgrade koda)`, with the
+//!   command that fits how this `koda` was installed
 
+use std::path::Path;
 use std::time::Duration;
 
-const CRATE_NAME: &str = "koda-cli";
+/// The manual's page on installing, for a `koda` that neither Homebrew nor Cargo
+/// put where it is.
+const INSTALLATION_PAGE: &str = "https://lijunzh.github.io/koda/installation.html";
 const CRATES_IO_URL: &str = "https://crates.io/api/v1/crates/koda-cli";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -34,9 +38,31 @@ pub fn update_available(latest: &str) -> Option<(&'static str, String)> {
     }
 }
 
-/// The crate name, useful for building install commands.
-pub fn crate_name() -> &'static str {
-    CRATE_NAME
+/// How to update this `koda`.
+pub fn how_to_update() -> &'static str {
+    // Homebrew's `bin` holds links into its Cellar.
+    let exe = std::env::current_exe().and_then(|exe| exe.canonicalize());
+    exe.map_or(INSTALLATION_PAGE, |exe| how_to_update_at(&exe))
+}
+
+/// How to update the `koda` at `exe`, going by where it is, as Codex does: the
+/// command of what installed it, else the page that has them all.
+///
+/// By Homebrew's Cellar, where Codex goes by `/opt/homebrew` and `/usr/local`:
+/// Koda has a Homebrew install on Linux too, and a release archive may be
+/// unpacked in `/usr/local`.
+fn how_to_update_at(exe: &Path) -> &'static str {
+    let within = |folders: &[&str]| {
+        let parts: Vec<_> = exe.iter().collect();
+        parts.windows(folders.len()).any(|part| part == folders)
+    };
+    if within(&["Cellar", "koda"]) {
+        "brew upgrade koda"
+    } else if within(&[".cargo", "bin"]) {
+        "cargo install koda-cli --locked"
+    } else {
+        INSTALLATION_PAGE
+    }
 }
 
 /// Query crates.io for the latest version.
@@ -106,8 +132,27 @@ mod tests {
     }
 
     #[test]
-    fn test_crate_name() {
-        assert_eq!(crate_name(), "koda-cli");
+    fn the_notice_goes_by_where_koda_is() {
+        let cargo = "cargo install koda-cli --locked";
+        for (exe, how) in [
+            (
+                "/opt/homebrew/Cellar/koda/0.9.13/bin/koda",
+                "brew upgrade koda",
+            ),
+            (
+                "/usr/local/Cellar/koda/0.9.13/bin/koda",
+                "brew upgrade koda",
+            ),
+            (
+                "/home/linuxbrew/.linuxbrew/Cellar/koda/0.9.13/bin/koda",
+                "brew upgrade koda",
+            ),
+            ("/Users/me/.cargo/bin/koda", cargo),
+            ("/usr/local/bin/koda", INSTALLATION_PAGE),
+            ("/Users/me/repo/koda/target/release/koda", INSTALLATION_PAGE),
+        ] {
+            assert_eq!(how_to_update_at(Path::new(exe)), how, "{exe}");
+        }
     }
 
     #[test]

@@ -255,10 +255,12 @@ async fn preview_edit(args: &serde_json::Value, scope: &WriteScope<'_>) -> Optio
     let new_str = inner.get("new_str").and_then(|v| v.as_str()).unwrap_or("");
 
     let resolved = resolve_write_path(scope, path_str).ok()?;
-    if !resolved.exists() {
+    if !crate::tools::file_tools::exists(&resolved).await {
         return Some(DiffPreview::FileNotYetExists);
     }
-    let old_content = tokio::fs::read_to_string(&resolved).await.ok()?;
+    let old_content = crate::tools::file_tools::read_before_edit(&resolved)
+        .await
+        .ok()?;
     let replace_all = inner
         .get("replace_all")
         .and_then(|v| v.as_bool())
@@ -283,9 +285,11 @@ async fn preview_write(args: &serde_json::Value, scope: &WriteScope<'_>) -> Opti
     let content = inner.get("content").and_then(|v| v.as_str())?;
     let resolved = resolve_write_path(scope, path_str).ok()?;
 
-    if resolved.exists() {
+    if crate::tools::file_tools::exists(&resolved).await {
         // Overwrite → produce a real unified diff
-        let old_content = tokio::fs::read_to_string(&resolved).await.ok()?;
+        let old_content = crate::tools::file_tools::read_before_edit(&resolved)
+            .await
+            .ok()?;
         let preview = build_unified_diff(path_str, &old_content, content);
         Some(DiffPreview::UnifiedDiff(preview))
     } else {
