@@ -8,7 +8,7 @@ import { autoCompactChoices, contextRows, lastCompactedAt, shownPath, tokenCount
 import type { ControlsState } from './controls';
 import { ChevronDownIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
-import type { TranscriptState } from './transcript';
+import { runningTurn, type TranscriptState } from './transcript';
 import { windowOpen } from './useDialog';
 
 interface Props {
@@ -55,6 +55,11 @@ export function ContextMeter({ sessionId, folder, controls, transcript, onCompac
   // box's, which would stop a running turn; closed by a key, it gives them back.
   const anchor = useRef<HTMLSpanElement>(null);
   const popover = useRef<HTMLDivElement>(null);
+  // Said of a turn that has ended by now, it goes.
+  const running = transcript !== null && runningTurn(transcript) !== undefined;
+  useEffect(() => {
+    if (!running) setError(null);
+  }, [running]);
   const close = useRef(onOpen);
   close.current = onOpen;
   useEffect(() => {

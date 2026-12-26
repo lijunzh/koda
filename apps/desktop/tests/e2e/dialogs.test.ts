@@ -110,8 +110,7 @@ describe.skipIf(!koda)('a running turn', () => {
     held.open();
     await page.getByTestId('agent-message').filter({ hasText: 'Second reply.' }).waitFor({ timeout: 30_000 });
     expect(await page.getByTestId('turn-note').count()).toBe(0);
-    // Said while the turn ran, it goes with it.
-    await page.keyboard.press('Escape');
+    // Said while the turn ran, it goes with it, in the open meter too.
     await expect.poll(() => wait.count(), { timeout: 30_000 }).toBe(0);
   });
 });

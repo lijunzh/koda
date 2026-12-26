@@ -67,6 +67,22 @@ describe.skipIf(!koda)('split view', () => {
     await panes.nth(1).getByTestId('agent-message').filter({ hasText: 'Third answer.' }).waitFor({ timeout: 30_000 });
     expect(await panes.nth(0).textContent()).not.toContain('Third answer.');
 
+    // Settings closed gives the cursor to the pane worked in, though nothing
+    // in it had it, or what had it has gone.
+    const cursorIn = (i: number) => panes.nth(i).getByRole('textbox', { name: 'Prompt' }).evaluate((el) => el === document.activeElement);
+    const settings = page.getByTestId('settings');
+    for (const key of [null, 'Meta+n']) {
+      if (key) await second.click();
+      else await panes.nth(1).getByTestId('agent-message').filter({ hasText: 'Third answer.' }).click();
+      await page.keyboard.press('Meta+,');
+      await settings.waitFor({ timeout: 30_000 });
+      if (key) await page.keyboard.press(key);
+      if (key) await panes.nth(1).getByTestId('new-session').waitFor({ timeout: 30_000 });
+      await page.keyboard.press('Escape');
+      await settings.waitFor({ state: 'detached', timeout: 30_000 });
+      await expect.poll(() => cursorIn(1), { timeout: 30_000 }).toBe(true);
+    }
+
     await panes.nth(1).getByRole('button', { name: 'Close pane' }).click();
     await expect.poll(() => panes.count()).toBe(1);
     expect(await panes.nth(0).textContent()).toContain('Second answer.');

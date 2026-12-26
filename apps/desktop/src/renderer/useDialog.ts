@@ -31,9 +31,9 @@ export function useDialog(onClose: () => void): RefObject<HTMLDivElement | null>
       // everything. The box that had it may have gone meanwhile.
       setTimeout(() => {
         if (windowOpen() || (document.activeElement && document.activeElement !== document.body)) return;
-        const prompt = '[data-prompt-box]';
-        const back = before?.isConnected && before !== document.body ? before : document.querySelector<HTMLElement>(`.pane.focused ${prompt}, .pane ${prompt}`);
-        back?.focus();
+        const pane = document.querySelector('.pane.focused') ?? document.querySelector('.pane');
+        const prompt = pane?.querySelector<HTMLElement>('[data-prompt-box]');
+        (before?.isConnected && before !== document.body ? before : prompt)?.focus();
       });
     };
   }, []);

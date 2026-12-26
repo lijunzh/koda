@@ -130,7 +130,8 @@ function useCardKey(key: (e: KeyboardEvent) => boolean, act: () => void) {
 
 /** Esc answers what the TUI's Esc does. */
 function useEscape(onEscape: () => void) {
-  useCardKey((e) => e.key === 'Escape', onEscape);
+  // Held: the press that came first closed what was open over it.
+  useCardKey((e) => e.key === 'Escape' && !e.repeat, onEscape);
 }
 
 /** `text` with what stands in backticks as code. */
