@@ -16,6 +16,7 @@ use ratatui::{
     text::Line,
     widgets::Paragraph,
 };
+use std::cell::Cell;
 use unicode_width::UnicodeWidthStr;
 
 const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
@@ -39,6 +40,8 @@ pub(crate) struct QuestionMenu {
     /// What is typed in that row. The input box isn't used, so a message
     /// begun there before the question came is still there after it.
     text: TextArea,
+    /// How wide that text was last drawn, which says where its rows end.
+    text_width: Cell<u16>,
 }
 
 /// Which choices show what they do.
@@ -64,12 +67,24 @@ impl QuestionMenu {
             options,
             selected: 0,
             text: TextArea::new(),
+            text_width: Cell::new(u16::MAX),
         }
     }
 
     /// Whether the marked row is the one to type in.
     fn typing(&self) -> bool {
         self.selected == self.options.len()
+    }
+
+    /// How many rows of the typed answer are above the cursor, and below it.
+    fn text_rows(&self) -> (u16, u16) {
+        let width = self.text_width.get();
+        let rows = self.text.desired_height(width);
+        let (_, at) = self
+            .text
+            .cursor_pos(Rect::new(0, 0, width, rows))
+            .unwrap_or_default();
+        (at, rows.saturating_sub(at + 1))
     }
 
     /// Put a paste in the row to type in, whole.
@@ -87,6 +102,13 @@ impl QuestionMenu {
         let rows = self.options.len() + 1;
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         match key.code {
+            // In a typed answer of several rows they move the cursor first.
+            KeyCode::Up if plain && self.typing() && self.text_rows().0 > 0 => {
+                self.text.input(key);
+            }
+            KeyCode::Down if plain && self.typing() && self.text_rows().1 > 0 => {
+                self.text.input(key);
+            }
             KeyCode::Up if plain => self.selected = (self.selected + rows - 1) % rows,
             KeyCode::Down | KeyCode::Tab if plain => self.selected = (self.selected + 1) % rows,
             KeyCode::Enter if key.modifiers.is_empty() => {
@@ -137,6 +159,7 @@ impl QuestionMenu {
             height,
         }
         .intersection(area);
+        self.text_width.set(text.width);
         if !self.text.is_empty() {
             // With a state it scrolls to the cursor, as the cursor's place does.
             frame.render_stateful_widget(&self.text, text, &mut Default::default());
@@ -219,7 +242,6 @@ impl QuestionMenu {
 
     /// The choices and the row to type in; where the typed answer goes; and
     /// the marked choice's first row.
-    #[allow(clippy::type_complexity)]
     fn choice_rows(
         &self,
         width: u16,
@@ -264,7 +286,9 @@ impl QuestionMenu {
         let column = to_u16(head.chars().count());
         let row = to_u16(lines.len());
         if self.text.is_empty() {
-            lines.push(Line::styled(format!("{head}{SOMETHING_ELSE}"), style(last)));
+            let under = " ".repeat(head.chars().count());
+            let label = wrap(SOMETHING_ELSE, &head, &under, width).into_iter();
+            lines.extend(label.map(|row| Line::styled(row, style(last))));
             return (lines, Some((row, column, 1)), marked);
         }
         let height = self
@@ -362,8 +386,14 @@ mod tests {
     /// A narrow screen wraps a row under its own text; none is wider.
     #[test]
     fn a_narrow_screen_wraps_under_the_text() {
+        for width in 20..60 {
+            let rows = shown(&menu(), width, 60);
+            assert!(
+                rows.iter().all(|row| row.width() <= width.into()),
+                "{rows:#?}"
+            );
+        }
         let rows = shown(&menu(), 30, 40);
-        assert!(rows.iter().all(|row| row.width() <= 30), "{rows:#?}");
         assert!(
             rows.contains(&"       I change hourly.ts and".to_string()),
             "{rows:#?}"
@@ -461,5 +491,31 @@ mod tests {
         let screen = terminal.backend().to_string();
         assert!(screen.contains("L8 ends"), "{screen}");
         assert!(!screen.contains("L1"), "{screen}");
+    }
+
+    /// `↑` and `↓` move inside a typed answer of several rows, whether its
+    /// lines or the screen's width break it, and leave it from its ends.
+    #[test]
+    fn arrows_move_inside_a_long_answer_first() {
+        use ratatui::{Terminal, backend::TestBackend};
+        for typed in ["one\ntwo", "a line that wraps once here"] {
+            let mut menu = menu();
+            menu.paste(typed);
+            let mut terminal = Terminal::new(TestBackend::new(30, 20)).unwrap();
+            terminal
+                .draw(|frame| menu.draw(frame, frame.area()))
+                .unwrap();
+            press(&mut menu, KeyCode::Up);
+            assert_eq!(press(&mut menu, KeyCode::Enter).as_deref(), Some(typed));
+            press(&mut menu, KeyCode::Down);
+            assert!(menu.typing(), "{typed:?}: left from its first row");
+            press(&mut menu, KeyCode::Up);
+            press(&mut menu, KeyCode::Up);
+            assert_eq!(
+                press(&mut menu, KeyCode::Enter).as_deref(),
+                Some("Leave it"),
+                "{typed:?}"
+            );
+        }
     }
 }

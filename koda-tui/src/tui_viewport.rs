@@ -1920,6 +1920,15 @@ mod question_tests {
                 screen.contains("\u{276f} 1. Red"),
                 "{height} rows:\n{screen}"
             );
+            // Six rows are its question, choices and keys, under the
+            // conversation's line and the rule.
+            if height >= 8 {
+                assert!(screen.contains("esc to stop"), "{height} rows:\n{screen}");
+                assert!(
+                    screen.contains("\u{2500}\u{2500}"),
+                    "{height} rows:\n{screen}"
+                );
+            }
             // With room for all of it, all of it shows.
             if height >= 25 {
                 assert!(screen.contains("a step of the plan"), "{screen}");
