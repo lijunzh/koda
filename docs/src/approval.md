@@ -71,9 +71,10 @@ lose work, before it runs. It decides whether the command does what you asked fo
   one yourself.
 
 It goes by what you wrote in the prompt box, the command, and what Koda reads in it. A
-passage you quote from a reply doesn't count as yours; text you paste into the desktop app's
-prompt box does. It doesn't see files, web
-pages or what commands print, so that text planted there can't talk to it. Deleting, forcing
+passage you quote from a reply doesn't count as yours. Text you paste does when you ask Koda
+to act on it, or send nothing else; in the desktop app, and for a short paste in the
+terminal, Koda can't tell it from what you typed. It doesn't see files, web pages or what
+commands print, so that text planted there can't talk to it. Deleting, forcing
 a push, merging, publishing, `sudo` and signing in take more than a general request: you
 have to have asked for that very thing.
 
