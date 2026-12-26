@@ -40,6 +40,7 @@ pub mod git;
 pub mod goal;
 pub mod initialize;
 pub mod item;
+pub mod job;
 pub mod mcp;
 pub mod model;
 pub mod pasted;
