@@ -1,7 +1,7 @@
 // What a prompt box does with what is said in it (`src/renderer/dictation.ts`).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MicrophoneAccess } from '../src/main/dictation';
-import { type DictationBox, type DictationDeps, DictationStore } from '../src/renderer/dictation';
+import { added, type DictationBox, type DictationDeps, DictationStore } from '../src/renderer/dictation';
 import { type MicrophoneHeard, microphoneProblem, openMicrophone } from '../src/renderer/microphone';
 import { unseen } from '../src/renderer/comments';
 
@@ -155,6 +155,53 @@ describe('dictating', () => {
       for (const key of typed) store.type('a', key);
       store.hear({ id: 1, type: 'final', text: said });
       expect(texts.a).toBe(want);
+    }
+  });
+
+  it('takes back with Backspace what was typed last, then the end of the words', async () => {
+    for (const [keys, want] of [
+      [['x', 'y', '⌫', 'z'], 'Mine: say hello. xz'],
+      [['⌫'], 'Mine: say hello'],
+      [['⌫', '⌫', '!'], 'Mine: say hell!'],
+      [['é', '⌫', '👍🏽', '⌫', '?'], 'Mine: say hello.?'],
+    ] as Array<[string[], string]>) {
+      const { store, texts, microphones, box } = setUp({ a: 'Mine:' });
+      void store.start(box('a'));
+      await vi.waitFor(() => expect(microphones).toHaveLength(1));
+      await tick();
+      for (const key of keys) key === '⌫' ? store.erase('a') : store.type('a', key);
+      expect(store.listening('a')?.finishing).toBe(true);
+      store.hear({ id: 1, type: 'final', text: 'say hello.' });
+      expect(texts.a, keys.join('')).toBe(want);
+    }
+  });
+
+  it('leaves the text around the words as Backspace in a text field would', async () => {
+    for (const [text, at, said, want] of [
+      ['Say now', [4, 4], 'hello.', 'Say hello now'],
+      ['keep this word', [5, 9], '', 'keep  word'],
+      ['foobar', [3, 3], '', 'fobar'],
+    ] as Array<[string, [number, number], string, string]>) {
+      const { store, texts, microphones, box } = setUp({ a: text });
+      void store.start(box('a'), at);
+      await vi.waitFor(() => expect(microphones).toHaveLength(1));
+      await tick();
+      store.erase('a');
+      store.hear({ id: 1, type: 'final', text: said });
+      expect(texts.a).toBe(want);
+    }
+  });
+
+  it('finds what was typed into a text since, wherever that was', () => {
+    for (const [text, now, want] of [
+      ['Say hello.', 'Say hello. next', ' next'],
+      ['Say hello. Then stop.', 'Say hello. next Then stop.', 'next '],
+      ['Say hello.', 'Say hello.', ''],
+      ['Say hello.', 'Say hell.', ''],
+      ['aa', 'aaa', 'a'],
+      ['', 'next', 'next'],
+    ]) {
+      expect(added(text, now), now).toBe(want);
     }
   });
 

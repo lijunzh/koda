@@ -52,8 +52,6 @@ export interface Commented {
   commenting: Comment | null;
 }
 
-let next = 1;
-
 /** The box with what is being written added, if it says anything; nothing is open after. */
 export function added<T extends Commented>(box: T): T {
   const open = box.commenting;
@@ -68,7 +66,7 @@ export function added<T extends Commented>(box: T): T {
 
 /** The box with a comment on `on` open to write; one open before it is added first. */
 export function startComment<T extends Commented>(box: T, on: Selected): T {
-  return { ...added(box), commenting: { ...on, id: `c${next++}`, note: '' } };
+  return { ...added(box), commenting: { ...on, id: crypto.randomUUID(), note: '' } };
 }
 
 /** The box with comment `id` open to edit; one open before it is added first. */
@@ -87,10 +85,27 @@ export function removeComment<T extends Commented>(box: T, id: string): T {
   };
 }
 
+/**
+ * Comments as they are stored for the app's next start: without the text of the
+ * files they are on, which can be long and private. `follow` then goes by the quote.
+ */
+export function withoutFiles<C extends Comment | null>(comment: C): C {
+  return comment && 'path' in comment ? { ...comment, before: '', lines: comment.now ?? comment.lines } : comment;
+}
+
+/** The only place where the text `now` has the lines quoted; better none than a wrong one. A long quote ends in `…`. */
+function linesOf(quote: string, now: string, [from, to]: LineRange): LineRange | null {
+  const text = now.split('\n');
+  const cut = quote.endsWith('…');
+  const quoted = (cut ? quote.slice(0, -1).trimEnd() : quote).split('\n');
+  const at = text.flatMap((_, i) => (quoted.every((line, n) => text[i + n] === line) ? [i + 1] : []));
+  return at.length === 1 ? [at[0], at[0] + to - from] : null;
+}
+
 /** `comment` with the lines it is on in its file's text `now`; the same one if they haven't moved. */
 export function follow(comment: Comment, now: string): Comment {
   if (!('path' in comment)) return comment;
-  const at = followLines(comment.before, now, comment.lines);
+  const at = comment.before ? followLines(comment.before, now, comment.lines) : linesOf(comment.quote, now, comment.lines);
   return at?.[0] === comment.now?.[0] ? comment : { ...comment, now: at };
 }
 
