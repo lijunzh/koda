@@ -25,8 +25,8 @@ script.
   providers](https://lijunzh.github.io/koda/providers.html), or your own
   llama.cpp, LM Studio, Ollama or vLLM server.
 - **Fewer interruptions.** Edits and commands inside the sandbox run without asking.
-  A new website asks you. A command that has to leave the sandbox, or could lose
-  work, goes to [a second
+  A command that reaches for a new website asks you. One that has to leave the
+  sandbox, or could lose work, goes to [a second
   model](https://lijunzh.github.io/koda/approval.html#the-second-model) if you use
   Claude through Anthropic's API, and to you otherwise.
 - **No telemetry, no Koda account.** Threads, settings and keys stay on your
