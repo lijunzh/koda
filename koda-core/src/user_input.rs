@@ -7,7 +7,7 @@
 //! of the mentioned paths' subfolders, each named skill's instructions, and
 //! the output schema's instruction. Images go beside the text. What the user
 //! adds to a running turn is made into a message the same way, as the turn
-//! takes it ([`InputReader::steered`]).
+//! takes it.
 
 use koda_protocol::turn::UserInput;
 
@@ -58,8 +58,8 @@ pub struct InputContext<'a> {
     pub output_schema: Option<&'a serde_json::Value>,
 }
 
-/// The subfolders' instruction files a conversation has been sent, each once
-/// ([`InputReader::folder_instructions_for`]).
+/// The subfolders' instruction files a conversation has been sent with a
+/// mentioned path, each once.
 pub type SentFolderInstructions = std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>;
 
 impl KodaSession {
@@ -105,7 +105,7 @@ impl InputReader<'_> {
         let mut texts = Vec::new();
         let mut images = Vec::new();
         for steer in steers {
-            if steer.from_agent {
+            if steer.not_the_users {
                 texts.push(koda_protocol::turn::text_of(&steer.input));
                 continue;
             }

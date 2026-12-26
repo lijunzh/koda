@@ -514,3 +514,56 @@ async fn interrupt_still_ends_the_loop_cap_wait_with_text_queued() {
 
     assert_eq!(h.model_calls().len(), 1, "the turn went on");
 }
+
+/// A stop while what a message names is still being read gives the message
+/// back whole: nothing of it is in the history, and a folder's instructions
+/// read for it still go with it when it is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_attachments_are_read_hands_them_back() {
+    use koda_protocol::turn::UserInput;
+    let env = Env::new().await;
+    let sub = env.root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("AGENTS.md"), "Only here.\n").unwrap();
+    std::fs::write(sub.join("a.rs"), "fn a() {}\n").unwrap();
+    let mut h = Harness::new(env, vec![text("first"), text("never asked")]).await;
+    let server = super::cancel_test::silent_server(&h.env.root).await;
+    h.session.agent.tools.set_mcp_manager(server);
+    let steers = [
+        UserInput::mention("sub/a.rs"),
+        // Never answered.
+        UserInput::mention("docs:docs://one"),
+    ]
+    .map(|mention| Steer::user(vec![UserInput::text(STEER), mention]));
+    for steer in steers.clone() {
+        let queued = EngineCommand::QueueNext { steer };
+        h.cmd_tx.send(queued).await.unwrap();
+    }
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let stop = async {
+        let asked = h.env.root.join("asked");
+        while !asked.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancel.cancel();
+    };
+    let events = Arc::clone(&h.events);
+    let turn = h.session.run_turn(
+        &h.env.config,
+        None,
+        &*events,
+        &mut h.cmd_rx,
+        Some(cancel.clone()),
+    );
+    tokio::time::timeout(WAIT, async { tokio::join!(turn, stop) })
+        .await
+        .expect("the turn did not end")
+        .0
+        .unwrap();
+
+    assert!(!h.history_holds(STEER).await);
+    assert_eq!(h.session.take_queued_steers(&mut h.cmd_rx), steers);
+    let sent = h.session.sent_folder_instructions.lock().unwrap();
+    assert!(sent.is_empty(), "{sent:?}");
+}

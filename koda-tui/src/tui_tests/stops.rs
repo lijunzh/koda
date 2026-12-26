@@ -352,3 +352,55 @@ async fn stopping_a_goal_turn_pauses_the_goal() {
         .await;
     }
 }
+
+/// A prompt with an image that joined a goal's turn comes back whole when the
+/// turn is stopped before the model took it, its marker still one piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_prompt_that_joined_a_goals_turn_comes_back_on_a_stop() {
+    use koda_client::protocol::goal::SessionGoalSetParams;
+    use koda_client::protocol::methods::SessionGoalSet;
+    let mut tui = TestTui::start(vec![
+        tool_calls(&[("call_1", "Bash", wait_for_go())]),
+        text("(no more replies)"),
+    ])
+    .await;
+    let set = SessionGoalSetParams {
+        session_id: tui.ctx.session.id.clone(),
+        objective: Some("Ship it".to_string()),
+        ..Default::default()
+    };
+    let requests = tui.ctx.client.request_handle();
+    requests.request::<SessionGoalSet>(set).await.unwrap();
+    // Koda's turn runs, unseen by the TUI yet, as the prompt is sent.
+    tui.driver.model_call(1).await;
+    tui.ctx.attach_image(crate::input::ImageData {
+        media_type: "image/png".into(),
+        base64: "AA==".into(),
+    });
+    let prompt = format!("{} first", tui.ctx.textarea.text());
+    tui.ctx.textarea.set_text_clearing_elements("");
+    tui.ctx.pending_command = Some(prompt);
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen(BUSY_PROMPT).await;
+        driver.stop_turn(esc()).await;
+        driver.wait_for_screen("Not sent to the model").await;
+        driver
+            .wait_for_screen_that(
+                |screen| input_box(screen).contains("[Image#1]first"),
+                "show the prompt back in the input box",
+            )
+            .await;
+        // One Backspace at the marker takes all of it.
+        for _ in 0.." first".len() {
+            driver.press(KeyCode::Backspace);
+        }
+        driver.press(KeyCode::Backspace);
+        driver
+            .wait_for_screen_that(|s| !input_box(s).contains("Image"), "take the marker off")
+            .await;
+        assert_eq!(driver.model_calls().await, 1);
+        driver
+    })
+    .await;
+}

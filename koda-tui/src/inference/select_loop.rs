@@ -32,6 +32,7 @@ use crate::tui_context::{TuiContext, TurnInput, TurnRequest};
 use crate::tui_types::{MenuContent, TuiState};
 use crate::tui_viewport::draw_viewport;
 
+use crate::queued::QueuedMessage;
 use futures_util::StreamExt;
 use koda_client::ServerEvent;
 use koda_client::protocol::ServerNotification;
@@ -42,13 +43,25 @@ use koda_client::protocol::session::SessionCompactStartParams;
 use koda_client::protocol::turn::{TurnStartParams, TurnSteerParams, UserInput};
 use tokio::sync::mpsc;
 
-/// What goes back to the input box when a turn can't start: the typed text,
-/// the pastes behind its markers, and the pasted images.
-type RestoredInput = (
-    String,
-    Vec<(String, String)>,
-    Vec<(String, crate::input::ImageData)>,
-);
+/// A turn started, or joined, for the TUI to follow.
+struct Started {
+    turn_id: String,
+    /// What it sent before the prompt joined it.
+    sent: Vec<ServerEvent>,
+    /// The client id the prompt went with, when it joined a turn Koda had
+    /// started: that turn may end before the model takes it.
+    joined_as: Option<String>,
+}
+
+impl Started {
+    fn new(turn_id: String) -> Self {
+        Self {
+            turn_id,
+            sent: Vec::new(),
+            joined_as: None,
+        }
+    }
+}
 
 /// Outcome of one inner-loop `tokio::select!` poll inside `run_inference_turn`.
 ///
@@ -288,7 +301,11 @@ impl TuiContext {
                 pasted_images,
             }) => (
                 Some((message, images, mentions)),
-                Some((typed, pastes, pasted_images)),
+                Some(QueuedMessage {
+                    text: typed,
+                    pastes,
+                    images: pasted_images,
+                }),
             ),
             TurnRequest::Compact => (None, None),
             TurnRequest::Review(target) => {
@@ -302,7 +319,11 @@ impl TuiContext {
         // it with `session/settings/update` (`tui_context::settings`).
         let watched = watch.as_ref().map(|(turn_id, _)| turn_id.clone());
         let started = self.start_turn_request(watched, prompt, review).await;
-        let (turn_id, joined) = match started {
+        let Started {
+            turn_id,
+            sent,
+            joined_as,
+        } = match started {
             Ok(started) => started,
             // Nothing was sent: the text goes back to the input box.
             Err(e) => {
@@ -317,6 +338,9 @@ impl TuiContext {
             turn_id: turn_id.clone(),
         };
         let mut tracker = TurnTracker::new(turn_id);
+        if let (Some(id), Some(prompt)) = (joined_as, restore) {
+            tracker.keep(id, prompt);
+        }
 
         self.tui_state = TuiState::Inferring;
         self.inference_start = Some(std::time::Instant::now());
@@ -327,7 +351,7 @@ impl TuiContext {
                 self.absorb_host_message(message, &mut tracker);
             }
         }
-        for message in joined {
+        for message in sent {
             self.absorb_host_message(message, &mut tracker);
         }
 
@@ -412,18 +436,18 @@ impl TuiContext {
         watched: Option<String>,
         prompt: Option<(String, Vec<crate::input::ImageData>, Vec<String>)>,
         review: Option<koda_client::protocol::review::ReviewTarget>,
-    ) -> anyhow::Result<(String, Vec<ServerEvent>)> {
+    ) -> anyhow::Result<Started> {
         // A turn already running is followed, not started; the
         // sub-agents it started unseen get their rows.
         if let Some(turn_id) = watched {
             self.backfill_agents().await;
-            return Ok((turn_id, Vec::new()));
+            return Ok(Started::new(turn_id));
         }
         let already_running = self.sync_host_session().await?;
         let running = self.take_idle_messages_before_turn(already_running);
         let Some((message, images, mentions)) = prompt else {
             let turn_id = self.start_without_prompt(running, review).await?;
-            return Ok((turn_id, Vec::new()));
+            return Ok(Started::new(turn_id));
         };
         self.start_with_prompt(running, message, images, mentions)
             .await
@@ -528,16 +552,10 @@ impl TuiContext {
         message: String,
         images: Vec<crate::input::ImageData>,
         mentions: Vec<String>,
-    ) -> anyhow::Result<(String, Vec<ServerEvent>)> {
+    ) -> anyhow::Result<Started> {
         let input = crate::input::parts(self.side_boundary(message), mentions, images);
         if let Some((turn_id, sent)) = running {
-            if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
-                self.hold_first(sent);
-                return Err(e);
-            }
-            // Its `turn/started` was taken.
-            let joined = without_start(sent, &turn_id, &self.session.id);
-            return anyhow::Ok((turn_id, joined));
+            return self.join_goal_turn(turn_id, sent, input).await;
         }
         let response = self
             .client
@@ -550,23 +568,14 @@ impl TuiContext {
             })
             .await;
         match response {
-            Ok(response) => anyhow::Ok((response.turn.id, Vec::new())),
+            Ok(response) => Ok(Started::new(response.turn.id)),
             // Koda started a turn on the goal as the prompt went out:
             // the prompt joins it once it says which.
             Err(koda_client::RequestError::Server { error, .. })
                 if error.message.contains("a turn is already running") =>
             {
-                // `sent` starts with the turn's `turn/started`: a steer
-                // refused (the turn ended, or it's a compaction) puts it
-                // all back for the idle loop, which follows that turn
-                // and any after it.
                 let (turn_id, sent) = self.next_turn_started().await?;
-                if let Err(e) = self.steer_goal_turn(&turn_id, input).await {
-                    self.hold_first(sent);
-                    return Err(e);
-                }
-                let joined = without_start(sent, &turn_id, &self.session.id);
-                anyhow::Ok((turn_id, joined))
+                self.join_goal_turn(turn_id, sent, input).await
             }
             Err(e) => Err(host_error(e)),
         }
@@ -574,21 +583,14 @@ impl TuiContext {
 
     /// Say why the turn did not start, and give the prompt back to the
     /// input box.
-    fn report_turn_start_failure(&mut self, error: &anyhow::Error, restore: Option<RestoredInput>) {
+    fn report_turn_start_failure(&mut self, error: &anyhow::Error, restore: Option<QueuedMessage>) {
         let mut why = format!("{error:#}");
         if let Some(first) = why.get_mut(..1) {
             first.make_ascii_uppercase();
         }
         crate::tui_output::err_msg(&mut self.scroll_buffer, why);
-        if let Some((typed, pastes, pasted_images)) = restore {
-            self.pastes.restore(&mut self.textarea, &typed, pastes);
-            // The markers come back as markers, with their images.
-            for (marker, _) in &pasted_images {
-                if let Some(at) = typed.find(marker.as_str()) {
-                    self.textarea.add_element_range(at..at + marker.len());
-                }
-            }
-            self.pasted_images = pasted_images;
+        if let Some(prompt) = restore {
+            self.give_back(vec![prompt]);
         }
     }
 
@@ -866,23 +868,36 @@ impl TuiContext {
 
     /// Take note of one of the host's messages, then show it: a request as
     /// its dialog, a notification of this turn's through the renderer.
-    /// Send `input` to a turn Koda started on the session's goal, as a
-    /// message typed during it is sent.
-    async fn steer_goal_turn(
+    /// Send `input` to the turn Koda started on the session's goal, as a
+    /// message typed during it is sent. `sent` starts with its
+    /// `turn/started`: a steer refused (the turn ended, or it's a compaction)
+    /// puts it all back for the idle loop, which follows that turn and any
+    /// after it.
+    async fn join_goal_turn(
         &mut self,
-        turn_id: &str,
+        turn_id: String,
+        sent: Vec<ServerEvent>,
         input: Vec<UserInput>,
-    ) -> anyhow::Result<()> {
-        self.client
+    ) -> anyhow::Result<Started> {
+        let id = format!("{turn_id}-prompt");
+        let steered = self
+            .client
             .request::<methods::TurnSteer>(TurnSteerParams {
                 session_id: self.session.id.clone(),
-                expected_turn_id: turn_id.to_string(),
+                expected_turn_id: turn_id.clone(),
                 input,
-                client_user_message_id: None,
+                client_user_message_id: Some(id.clone()),
             })
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(())
+            .await;
+        if let Err(e) = steered {
+            self.hold_first(sent);
+            anyhow::bail!("{e}");
+        }
+        Ok(Started {
+            sent: without_start(sent, &turn_id, &self.session.id),
+            turn_id,
+            joined_as: Some(id),
+        })
     }
 
     /// The session's next `turn/started`, with what came after it, waiting
@@ -1050,22 +1065,17 @@ impl TuiContext {
                 }
                 return;
             }
-            TurnCommand::Steer { text } => crate::queued::QueuedMessage::take(
-                text,
-                &mut self.pastes.list,
-                &mut self.pasted_images,
-            ),
+            TurnCommand::Steer { text } => {
+                QueuedMessage::take(text, &mut self.pastes.list, &mut self.pasted_images)
+            }
             TurnCommand::PasteImage => {
                 self.paste_clipboard_image();
                 self.frame_requester.schedule_frame();
                 return;
             }
             TurnCommand::Queue { text } => {
-                let message = crate::queued::QueuedMessage::take(
-                    text,
-                    &mut self.pastes.list,
-                    &mut self.pasted_images,
-                );
+                let message =
+                    QueuedMessage::take(text, &mut self.pastes.list, &mut self.pasted_images);
                 self.queued.push(message);
                 return;
             }
@@ -1090,8 +1100,10 @@ impl TuiContext {
         // host refuses it, and it comes back to the input box with the rest.
         // A sub-agent's session takes the text for its run, which reads it
         // at its next step and shows it without the client's id: nothing
-        // to hand back if the turn ends first.
+        // to hand back if the turn ends first, only if it is refused.
+        let mut refusable = None;
         let client_user_message_id = if self.in_agent_view() {
+            refusable = Some(message);
             None
         } else {
             Some(tracker.steer_sent(message))
@@ -1114,8 +1126,9 @@ impl TuiContext {
             }
             Err(e) => {
                 tracing::debug!("turn/steer: {e}");
-                let line = if self.in_agent_view() {
-                    format!("Not sent: {typed} ({e})")
+                let line = if let Some(message) = refusable {
+                    self.give_back(vec![message]);
+                    format!("Not sent: {typed} ({e}). It's back in the input box.")
                 } else {
                     // `/compact` and `/review` take none, and may go on for a
                     // while.

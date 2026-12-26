@@ -523,6 +523,14 @@ impl Pastes {
         self.list = pastes;
     }
 
+    /// Put `pastes` ahead of those here, as their text goes ahead of the
+    /// box's: two can have the same marker, and each goes to its marker in
+    /// this order.
+    pub(crate) fn put_back(&mut self, pastes: PasteList) {
+        self.count = self.count.max(highest_paste_number(&pastes));
+        self.list.splice(..0, pastes);
+    }
+
     /// The pastes, leaving none.
     pub(crate) fn take(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.list)

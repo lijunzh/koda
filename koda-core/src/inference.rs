@@ -2164,11 +2164,19 @@ async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Res
         // The turn's prompt has said it.
         output_schema: None,
     };
+    let sent_instructions = || {
+        env.sent_folder_instructions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    let sent_before = sent_instructions().clone();
     // Reading what they name can take a while (an MCP server's resource). A
-    // stop meanwhile leaves them undelivered, for the client to give back.
+    // stop meanwhile leaves them undelivered, for the client to give back,
+    // and the instruction files read for them unsent.
     let message = tokio::select! {
         biased;
         () = env.cancel.cancelled() => {
+            *sent_instructions() = sent_before;
             cmd_rx.put_back(steers);
             return Ok(());
         }

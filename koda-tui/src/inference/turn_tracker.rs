@@ -100,8 +100,14 @@ impl TurnTracker {
     pub(crate) fn steer_sent(&mut self, message: QueuedMessage) -> String {
         self.sent += 1;
         let id = format!("{}-steer-{}", self.turn_id, self.sent);
-        self.steers.push_back((id.clone(), message));
+        self.keep(id.clone(), message);
         id
+    }
+
+    /// Keep `message`, sent to the turn with `id`, until the model receives
+    /// it: the prompt that joined a turn Koda had started.
+    pub(crate) fn keep(&mut self, id: String, message: QueuedMessage) {
+        self.steers.push_back((id, message));
     }
 
     /// Messages the model never received, oldest first.

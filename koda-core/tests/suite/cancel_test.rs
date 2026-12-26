@@ -294,10 +294,16 @@ fn assert_cut_off(ended: &BTreeMap<&str, End<'_>>, id: &str) {
     assert!(ran_for.is_some(), "{id}: {read}");
 }
 
-/// `env` with the MCP server `docs`, which makes the file `asked` and answers
+async fn with_silent_server(env: &Env) {
+    env.tools.set_mcp_manager(silent_server(&env.root).await);
+}
+
+/// The MCP server `docs`, which makes the file `asked` in `root` and answers
 /// neither a call of its tools nor a read of its resource. It marks `look`
 /// read-only; `save` changes something, though nothing that needs asking.
-async fn with_silent_server(env: &Env) {
+pub(super) async fn silent_server(
+    root: &std::path::Path,
+) -> koda_core::mcp::manager::SharedMcpManager {
     const SERVER: &str = r#"
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -318,7 +324,7 @@ done
             args: vec!["-c".into(), SERVER.into()],
             env: Default::default(),
             env_vars: Default::default(),
-            cwd: Some(env.root.to_string_lossy().into_owned()),
+            cwd: Some(root.to_string_lossy().into_owned()),
         },
         startup_timeout_sec: 30,
         tool_timeout_sec: 60,
@@ -331,8 +337,7 @@ done
     };
     let mut manager = McpManager::new();
     manager.add_server("docs".into(), config).await.unwrap();
-    let manager = Arc::new(tokio::sync::RwLock::new(manager));
-    env.tools.set_mcp_manager(manager);
+    Arc::new(tokio::sync::RwLock::new(manager))
 }
 
 /// A call that had finished when the user stopped the turn keeps its result,

@@ -53,19 +53,7 @@ impl TuiContext {
             returned.extend(self.queued.drain());
         }
         if !returned.is_empty() {
-            let mut texts = Vec::new();
-            let mut pastes = Vec::new();
-            for message in returned {
-                texts.push(message.text);
-                pastes.extend(message.pastes);
-                self.pasted_images.extend(message.images);
-            }
-            // Ahead of the draft's, as their text is: two pastes can have
-            // the same marker, and each goes to its marker in this order.
-            self.pastes.list.splice(..0, pastes);
-            let has_draft = !self.textarea.text().is_empty();
-            let draft = unsent_steers_as_draft(&texts, has_draft);
-            self.textarea.insert_str_at(0, &draft);
+            self.give_back(returned);
             self.scroll_buffer.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(
@@ -85,6 +73,35 @@ impl TuiContext {
 }
 
 impl TuiContext {
+    /// Put `messages` that weren't sent, oldest first, in the input box ahead
+    /// of what is in it, with their pastes and images behind their markers.
+    pub(super) fn give_back(&mut self, messages: Vec<QueuedMessage>) {
+        let mut texts = Vec::new();
+        let mut pastes = Vec::new();
+        let mut markers = Vec::new();
+        for message in messages {
+            texts.push(message.text);
+            markers.extend(message.pastes.iter().map(|(marker, _)| marker.clone()));
+            markers.extend(message.images.iter().map(|(marker, _)| marker.clone()));
+            pastes.extend(message.pastes);
+            self.pasted_images.extend(message.images);
+        }
+        self.pastes.put_back(pastes);
+        let has_draft = !self.textarea.text().is_empty();
+        let draft = unsent_steers_as_draft(&texts, has_draft);
+        self.textarea.insert_str_at(0, &draft);
+        // Markers again, not text: Backspace takes a whole one, with what
+        // is behind it. One found twice is marked at its next place.
+        for marker in markers {
+            for (at, _) in draft.match_indices(marker.as_str()) {
+                let marked = self.textarea.add_element_range(at..at + marker.len());
+                if marked.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
     /// `Alt+Up` during a turn: the message queued last back into the empty
     /// input box, to change it or send it now with `Enter`, as Codex's
     /// Alt+Up edits the last queued message.
@@ -93,11 +110,7 @@ impl TuiContext {
             crate::tui_output::dim_msg(&mut self.scroll_buffer, "Nothing is queued.".into());
             return;
         };
-        let mut pastes = std::mem::take(&mut self.pastes.list);
-        pastes.extend(message.pastes);
-        self.pastes
-            .restore(&mut self.textarea, &message.text, pastes);
-        self.pasted_images.extend(message.images);
+        self.give_back(vec![message]);
         self.scroll_buffer.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(

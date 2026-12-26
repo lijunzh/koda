@@ -872,10 +872,11 @@ pub enum TurnEndReason {
 pub struct Steer {
     /// Its parts, as a turn's prompt has them.
     pub input: Vec<UserInput>,
-    /// Another agent wrote it (`SendMessage`): a `$name` in its text is only
-    /// text, since picking a skill is the user's to do.
+    /// The user didn't write it: another agent did (`SendMessage`), or Koda,
+    /// quoting the model. A `$name` in its text is only text, since picking
+    /// a skill is the user's to do.
     #[serde(default)]
-    pub from_agent: bool,
+    pub not_the_users: bool,
 }
 
 impl Steer {
@@ -883,15 +884,15 @@ impl Steer {
     pub fn user(input: Vec<UserInput>) -> Self {
         Self {
             input,
-            from_agent: false,
+            not_the_users: false,
         }
     }
 
-    /// A message from another agent.
+    /// A message the user didn't write.
     pub fn agent(text: impl Into<String>) -> Self {
         Self {
             input: vec![UserInput::text(text)],
-            from_agent: true,
+            not_the_users: true,
         }
     }
 }

@@ -2547,7 +2547,9 @@ impl TurnLive<'_> {
                     ))));
                 }
             }
-            Some(SessionCommand::Steer { params, reply }) => self.steer(params, reply).await,
+            Some(SessionCommand::Steer { params, reply }) => {
+                self.steer(params, false, reply).await;
+            }
             // Replaces the running turn, a review's too,
             // as Codex's `thread/compact/start` does.
             Some(SessionCommand::Compact { reply }) => {
@@ -2573,7 +2575,8 @@ impl TurnLive<'_> {
                             client_user_message_id: None,
                         };
                         let reply = done_when_accepted(reply, self.reviews.clone(), held_item);
-                        self.steer(params, reply).await;
+                        // The question in it is the model's.
+                        self.steer(params, true, reply).await;
                     }
                     other => {
                         let _ = reply.send(other.and_then(|_| held_back_answered()));
@@ -2655,10 +2658,12 @@ impl TurnLive<'_> {
 }
 
 impl TurnLive<'_> {
-    /// Queue a message for the turn, if the request fits it.
+    /// Queue a message for the turn, if the request fits it; `not_the_users`,
+    /// one Koda wrote for them.
     async fn steer(
         &self,
         mut params: koda_protocol::turn::TurnSteerParams,
+        not_the_users: bool,
         reply: oneshot::Sender<Answer>,
     ) {
         if let Some(why) = self.unsteerable {
@@ -2682,7 +2687,10 @@ impl TurnLive<'_> {
         // here: the turn isn't polled while this arm runs, so waiting for
         // something it holds could wait forever. Hence `try_send`, too.
         let queued = self.engine_tx.try_send(EngineCommand::QueueNext {
-            steer: Steer::user(params.input),
+            steer: Steer {
+                input: params.input,
+                not_the_users,
+            },
         });
         if queued.is_ok() {
             hear(self.reviews, self.sink, self.db, self.session_id, &as_sent).await;

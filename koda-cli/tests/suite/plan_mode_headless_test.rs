@@ -402,7 +402,9 @@ async fn a_resumed_run_follows_the_goal_its_session_goes_on_with() {
     db.replace_goal(&session, "Ship it", GoalStatus::Active, None)
         .await
         .unwrap();
-    let output = exec(&server, tmp.path(), &["resume", "--last", "Run the tests"]).await;
+    std::fs::write(project.join("notes.txt"), "PAPAYA-42\n").unwrap();
+    let prompt = "Run the tests in @notes.txt";
+    let output = exec(&server, tmp.path(), &["resume", "--last", prompt]).await;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr: {stderr}");
     let sent: Vec<String> = server
@@ -413,7 +415,8 @@ async fn a_resumed_run_follows_the_goal_its_session_goes_on_with() {
         .map(|r| String::from_utf8_lossy(&r.body).into_owned())
         .collect();
     assert!(
-        sent.iter().any(|body| body.contains("Run the tests")),
+        sent.iter()
+            .any(|body| body.contains("Run the tests") && body.contains("PAPAYA-42")),
         "{stderr}"
     );
     let goal = db.get_goal(&session).await.unwrap().unwrap();
