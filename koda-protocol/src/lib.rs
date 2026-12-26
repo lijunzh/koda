@@ -43,6 +43,7 @@ pub mod initialize;
 pub mod item;
 pub mod mcp;
 pub mod model;
+pub mod pasted;
 mod request;
 pub mod review;
 pub mod rpc;

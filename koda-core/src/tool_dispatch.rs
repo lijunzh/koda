@@ -1094,6 +1094,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
     let said = crate::auto_review::Said {
         typed,
         text,
+        pasted: Vec::new(),
         before,
         at: boundary.map_or(0, |boundary| boundary.messages),
     };
