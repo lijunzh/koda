@@ -179,6 +179,11 @@ impl ChildActivityTracker {
         true
     }
 
+    /// Take the keys back from the panel, for a question that wants them.
+    pub fn leave_panel(&mut self) {
+        self.focus = None;
+    }
+
     /// Whether the panel has the keys.
     pub fn panel_focused(&self) -> bool {
         self.focus.is_some()

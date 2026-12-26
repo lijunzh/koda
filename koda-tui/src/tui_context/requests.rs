@@ -75,6 +75,9 @@ impl TuiContext {
             &mut self.prompt_mode,
             &mut self.renderer,
         );
+        if matches!(self.menu, MenuContent::Question(_)) {
+            self.child_activity.leave_panel();
+        }
     }
 
     /// The request on screen, if one is.

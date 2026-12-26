@@ -74,6 +74,10 @@ impl QuestionMenu {
 
     /// Put a paste in the row to type in, whole.
     pub fn paste(&mut self, text: &str) {
+        // A clipboard with an image and no text pastes nothing.
+        if text.is_empty() {
+            return;
+        }
         self.selected = self.options.len();
         self.text.insert_str(text);
     }
@@ -134,7 +138,8 @@ impl QuestionMenu {
         }
         .intersection(area);
         if !self.text.is_empty() {
-            frame.render_widget(&self.text, text);
+            // With a state it scrolls to the cursor, as the cursor's place does.
+            frame.render_stateful_widget(&self.text, text, &mut Default::default());
         }
         if self.typing()
             && let Some(at) = self.text.cursor_pos_with_state(text, Default::default())
@@ -164,7 +169,7 @@ impl QuestionMenu {
             if airy {
                 lines.push(Line::default());
             }
-            lines.push(self.hint());
+            lines.extend(self.hint(width));
             if lines.len() <= usize::from(most) {
                 return Rows { lines, text };
             }
@@ -193,7 +198,7 @@ impl QuestionMenu {
             (row < shown).then(|| (to_u16(row + above), column, height.min(to_u16(shown - row))))
         });
         if hint == 1 {
-            lines.push(self.hint());
+            lines.extend(self.hint(width).into_iter().take(1));
         }
         Rows { lines, text }
     }
@@ -271,16 +276,16 @@ impl QuestionMenu {
         (lines, Some((row, column, height)), marked)
     }
 
-    fn hint(&self) -> Line<'static> {
+    /// The keys, wrapped as the rest is.
+    fn hint(&self, width: u16) -> Vec<Line<'static>> {
         let keys = if self.typing() {
             "\u{2191}/\u{2193}"
         } else {
             "\u{2191}/\u{2193} or a number"
         };
-        Line::styled(
-            format!("  {keys} to choose \u{00b7} enter to answer \u{00b7} esc to stop"),
-            DIM,
-        )
+        let hint = format!("{keys} to choose \u{00b7} enter to answer \u{00b7} esc to stop");
+        let rows = wrap(&hint, "  ", "  ", width).into_iter();
+        rows.map(|row| Line::styled(row, DIM)).collect()
     }
 }
 
@@ -358,6 +363,7 @@ mod tests {
     #[test]
     fn a_narrow_screen_wraps_under_the_text() {
         let rows = shown(&menu(), 30, 40);
+        assert!(rows.iter().all(|row| row.width() <= 30), "{rows:#?}");
         assert!(
             rows.contains(&"       I change hourly.ts and".to_string()),
             "{rows:#?}"
@@ -440,5 +446,20 @@ mod tests {
             let cut = rows.iter().find(|row| row.ends_with('\u{2026}'));
             assert!(cut.is_some_and(|row| row.width() <= 40), "{rows:#?}");
         }
+    }
+
+    /// An answer longer than its rows shows its end, where the cursor is.
+    #[test]
+    fn a_long_answer_scrolls_to_the_cursor() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut menu = menu();
+        menu.paste("L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8 ends");
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal
+            .draw(|frame| menu.draw(frame, frame.area()))
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("L8 ends"), "{screen}");
+        assert!(!screen.contains("L1"), "{screen}");
     }
 }

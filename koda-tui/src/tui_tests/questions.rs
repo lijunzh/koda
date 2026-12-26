@@ -68,7 +68,7 @@ async fn an_answer_can_be_typed_and_pasted() {
         driver.type_keys("no, ");
         driver.wait_for_screen("\u{276f} 3. no,").await;
         driver.paste(&pasted);
-        driver.wait_for_screen_without("a number to choose").await;
+        driver.wait_for_screen("a shade of green").await;
         driver.press(KeyCode::Enter);
     })
     .await;
@@ -149,6 +149,61 @@ async fn a_long_paste_answers_a_question_without_choices() {
         assert_eq!(sent.matches("a line of the log").count(), 40, "{sent}");
         driver.wait_for_screen("All done.").await;
         driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
+
+/// The panel below the prompt gives its keys back when a question comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn the_list_takes_the_keys_from_the_panel() {
+    use super::{go, wait_for_go};
+    let mut background = wait_for_go();
+    background["background"] = json!(true);
+    let calls = tool_calls(&[
+        ("call_0", "Bash", background),
+        (
+            "call_1",
+            "Bash",
+            json!({"command": "while [ ! -e ask ]; do sleep 0.05; done"}),
+        ),
+    ]);
+    let tui = TestTui::start(vec![calls, question(), text("All done.")]).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("paint the door").await;
+        driver.wait_for_screen("process:").await;
+        driver.press(KeyCode::Down);
+        driver.wait_for_screen("x to stop").await;
+        std::fs::write(driver.project.path().join("ask"), "").unwrap();
+        driver.wait_for_screen("Type something else").await;
+        driver.press(KeyCode::Down);
+        driver.wait_for_screen("\u{276f} 2. Blue").await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(3).await;
+        assert!(sent.contains("\"Blue\""), "{sent}");
+        go(&driver);
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
+
+/// Esc stops the turn with vim's keys on, too: the input box, in Insert mode
+/// behind the list, doesn't take it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn esc_on_the_list_stops_the_turn_in_vim() {
+    let server = koda_test_utils::openai::model(vec![question(), text("All done.")]).await;
+    let config = "[tui]\nvim_mode_default = true\n";
+    let tui = TestTui::start_with(server, tempfile::tempdir().unwrap(), config).await;
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("VIM:Insert").await;
+        driver.submit("paint the door").await;
+        driver.wait_for_screen("Type something else").await;
+        driver.stop_turn(esc()).await;
+        assert_stopped(&driver, 1).await;
         driver
     })
     .await;

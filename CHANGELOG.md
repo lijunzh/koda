@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
-- **A question in the terminal is a list to pick from,** with `↑`/`↓` and Enter or by number, and what you type instead goes to its last row. You had to type the answer, and a number reached the model as the number alone, which didn't tell it the choice.
+- **A question in the terminal is a list to pick from,** with `↑`/`↓` and Enter or by number, and what you type instead goes to its last row. You had to type the answer, and a number reached the model as the number alone, which didn't tell it the choice. Enter now takes the marked choice; with nothing typed it used to go on without an answer.
 - **A question's choices say what Koda will do** if you pick them, and what you need to see to decide comes in the message above.
 - **A question in the desktop app has a Skip button,** and a badge on the choice Koda recommends.
 - **View agent on a sub-agent's approval in the desktop app** shows what that agent is doing.
