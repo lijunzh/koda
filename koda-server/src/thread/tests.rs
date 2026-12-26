@@ -722,3 +722,31 @@ fn a_background_agents_run_has_a_turn_id_of_its_own() {
             Outgoing::Notification(ServerNotification::TurnStarted(_))
         )));
 }
+
+/// A request during a turn that needs what the turn holds gets it, as the turn
+/// goes on beside it; a turn that ends meanwhile has its result kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_goes_on_beside_a_request() {
+    let store = tokio::sync::Mutex::new(());
+    let step = tokio::sync::Notify::new();
+    let mut turn = Box::pin(async {
+        let write = store.lock().await;
+        step.notified().await;
+        drop(write);
+        "done"
+    });
+    // The turn has begun to write.
+    assert!(futures_util::poll!(&mut turn).is_pending());
+    step.notify_one();
+    let request = async {
+        let _ = store.lock().await;
+    };
+    let limit = std::time::Duration::from_secs(20);
+    let ended = tokio::time::timeout(limit, beside(&mut turn, request)).await;
+    let ended = ended.expect("the request waits for a turn that can't go on");
+    let result = match ended {
+        Some(result) => result,
+        None => turn.await,
+    };
+    assert_eq!(result, "done");
+}

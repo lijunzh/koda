@@ -5745,3 +5745,75 @@ async fn a_fourth_run_waits_for_one_of_three() {
     gate.release();
     koda.stop().await;
 }
+
+/// A steer comes back with the id its client gave it, however long the store
+/// takes: the turn goes on meanwhile, and must not take it before it is noted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_keeps_its_id_while_the_store_is_busy() {
+    const ROUNDS: usize = 6;
+    let server = FakeLlmServer::spawn().await;
+    // Two commands a turn, each until its file is there: the second keeps the
+    // turn going until the steer is answered.
+    let answer = |request: &koda_test_utils::network::Request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        let asked = |m: &&Value| m["role"] == "user" && m["content"] == "go on";
+        let ran = messages.iter().filter(|m| m["role"] == "tool").count();
+        if ran < 2 * messages.iter().filter(asked).count() {
+            let command = format!("until [ -e go{ran} ]; do sleep 0.01; done");
+            tool_call(&format!("b{ran}"), "Bash", json!({"command": command}))
+        } else {
+            text("Done.")
+        }
+    };
+    server
+        .mount_fn("POST", ".*/chat/completions$", answer)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let db = koda_state::db::Database::init(&dir.path().join("config"))
+        .await
+        .unwrap();
+    // Which gets to the store first is a race, so more than once.
+    for n in 0..ROUNDS {
+        let input = json!([{"type": "text", "text": "go on"}]);
+        let turn = json!({"threadId": thread, "input": input});
+        let started = client.request("turn/start", turn).await.unwrap();
+        let running =
+            |l: &Value| l["method"] == "item/started" && l["params"]["item"]["type"] == "toolCall";
+        client.until(running).await;
+        // Another process writes as the steer comes and the first command ends.
+        let writing = db.pool().begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let id = format!("steer-{n}");
+        let steer = json!({
+            "threadId": thread, "expectedTurnId": started["turn"]["id"],
+            "input": [{"type": "text", "text": "and this"}], "clientUserMessageId": id,
+        });
+        let steered = client.send_request("turn/steer", steer).await;
+        let go = |file: usize| {
+            let project = dir.path().join("project");
+            std::fs::write(project.join(format!("go{file}")), "").unwrap();
+        };
+        go(2 * n);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        writing.commit().await.unwrap();
+        let mut lines = client.until(|l| l["id"] == steered).await;
+        assert!(lines.last().unwrap()["error"].is_null(), "{lines:#?}");
+        go(2 * n + 1);
+        lines.extend(client.until_method("turn/completed").await);
+        let taken: Vec<&Value> = lines
+            .iter()
+            .filter(|l| {
+                let item = &l["params"]["item"];
+                l["method"] == "item/completed"
+                    && item["type"] == "userMessage"
+                    && item["content"][0]["text"] == "and this"
+            })
+            .map(|l| &l["params"]["item"]["clientUserMessageIds"])
+            .collect();
+        assert_eq!(taken, [&json!([id])], "round {n}");
+    }
+    koda.stop().await;
+}
