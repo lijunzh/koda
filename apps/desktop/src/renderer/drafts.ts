@@ -1,7 +1,7 @@
 // A session's prompt box, kept while the session isn't on screen: what is
 // typed and attached, the comments that go with it (`comments.ts`), the
-// prompts queued with ⌘↩, the text added to a running turn, and why the last
-// send failed. Claude Code's desktop app
+// prompts queued with ⌘↩, the messages added to a running turn, and why the
+// last send failed. Claude Code's desktop app
 // keeps a session's draft and queue when you switch to another session and
 // back. A pane makes its composer again for each session it shows, so this
 // state can't live in the component: it lives here, by session id, and goes
@@ -16,8 +16,8 @@ import { useCallback, useSyncExternalStore } from 'react';
 import type { Turn, UserInput } from '../protocol/types.gen';
 import type { Attachment, Mentioned } from './attach';
 import type { RpcMessage } from './bridge';
-import { added, type Comment, commentInput, type Commented, placed } from './comments';
-import type { SentSteer } from './steers';
+import { added, type Comment, commentInput, type Commented, labelOf, placed } from './comments';
+import { type SentSteer, withDropped } from './steers';
 
 /** A prompt queued for after the running turn: what shows, and what goes. */
 export interface Queued {
@@ -27,6 +27,17 @@ export interface Queued {
   input: UserInput[];
   /** The comments that go ahead of it, on the lines they are on when it goes. */
   comments?: Comment[];
+  /** What was attached to it, and the files `@` put in its text, for the box if it comes back. */
+  attachments?: Attachment[];
+  mentions?: Mentioned[];
+}
+
+/** A message sent or queued, as the box had it. */
+export type Held = Pick<Queued, 'text' | 'comments' | 'attachments' | 'mentions'>;
+
+/** What the list above the box calls `held`: its comments and text, or else what is attached. */
+export function heldLabel(held: Held): string {
+  return labelOf(held.comments ?? [], held.text || (held.attachments ?? []).map((a) => a.name).join(', '));
 }
 
 /** One session's prompt box. */
@@ -111,11 +122,28 @@ export function useDraft(key: string): [Draft, (change: (draft: Draft) => Draft)
   return [draft, edit];
 }
 
-/** The queued prompts' text back in front of what is typed, as a stopped turn gives them back. */
+/** `first`, then those of `then` whose file isn't in it. */
+function byPath<T extends { path: string }>(first: readonly T[], then: readonly T[]): T[] {
+  const all = new Map<string, T>();
+  for (const one of [...first, ...then]) if (!all.has(one.path)) all.set(one.path, one);
+  return [...all.values()];
+}
+
+/** The box with messages that didn't go back in front of what is in it, each with its comments and what was attached. */
+export function withBack(draft: Draft, back: readonly Held[]): Draft {
+  if (!back.length) return draft;
+  return {
+    ...draft,
+    text: withDropped(back.map((held) => held.text), draft.text),
+    comments: [...back.flatMap((held) => held.comments ?? []), ...draft.comments],
+    attachments: byPath(back.flatMap((held) => held.attachments ?? []), draft.attachments),
+    mentions: byPath(back.flatMap((held) => held.mentions ?? []), draft.mentions),
+  };
+}
+
+/** The queued prompts back in the box, as a stopped turn gives them back. */
 export function withQueuedBack(draft: Draft): Draft {
-  if (!draft.queued.length) return draft;
-  const text = [...draft.queued.map((q) => q.text), draft.text].filter((t) => t.trim()).join('\n\n');
-  return { ...draft, queued: [], text, comments: [...draft.queued.flatMap((q) => q.comments ?? []), ...draft.comments] };
+  return draft.queued.length ? { ...withBack(draft, draft.queued), queued: [] } : draft;
 }
 
 /**

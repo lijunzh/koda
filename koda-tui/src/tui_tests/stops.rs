@@ -6,7 +6,9 @@ use crossterm::event::KeyCode;
 use koda_test_utils::openai::{text, tool_calls};
 use serde_json::json;
 
-use super::{STOPPED, asked_write, assert_stopped, ctrl, esc, go, running, wait_for_go};
+use super::{
+    STOPPED, asked_write, assert_stopped, ctrl, esc, go, running, start_turn, wait_for_go,
+};
 use crate::test_tui::{BUSY_PROMPT, Driver, TestTui, input_box};
 
 /// Esc at a question the model asked stops the turn; the half-typed answer
@@ -201,6 +203,64 @@ async fn a_stop_hands_queued_text_back() {
     .await;
 }
 
+/// A message with a file, a paste and an image joins the running turn; one a
+/// stop comes before goes back to the input box with all of them, and Enter
+/// sends it whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn attachments_join_the_turn_and_come_back_on_a_stop() {
+    let mut tui = TestTui::start(vec![
+        tool_calls(&[("call_0", "Bash", wait_for_go())]),
+        tool_calls(&[("call_1", "Bash", json!({"command": "sleep 37"}))]),
+        text("All done."),
+    ])
+    .await;
+    std::fs::write(tui.driver.project.path().join("notes.txt"), "PAPAYA-42\n").unwrap();
+    // In the box as the turn starts: a turn's keys can't reach a clipboard here.
+    tui.ctx.attach_image(crate::input::ImageData {
+        media_type: "image/png".into(),
+        base64: "AA==".into(),
+    });
+    start_turn(&tui.ctx, "first prompt").await;
+    tui.driver.model_call(1).await;
+    let log = "a line of the log\n".repeat(40);
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen(BUSY_PROMPT).await;
+        // Read into the running turn: its next call has the file.
+        driver.type_keys(" and @notes.txt");
+        driver.press(KeyCode::Enter);
+        driver
+            .wait_for_screen("Next: [Image #1] and @notes.txt")
+            .await;
+        go(&driver);
+        let sent = driver.model_call(2).await;
+        assert!(sent.contains("PAPAYA-42"), "{sent}");
+        assert!(sent.contains("An image was attached here"), "{sent}");
+
+        // Sent, and the turn stopped before its next call.
+        driver.type_keys("why @notes.txt ");
+        driver.paste(&log);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("Next: why @notes.txt").await;
+        driver.stop_turn(esc()).await;
+        driver.wait_for_screen("Not sent to the model").await;
+        driver
+            .wait_for_screen_that(
+                |screen| input_box(screen).contains("[Pastedtext#1+40lines]"),
+                "show the message back in the input box, its paste a marker",
+            )
+            .await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(3).await;
+        assert_eq!(sent.matches("PAPAYA-42").count(), 2, "{sent}");
+        assert!(sent.contains("a line of the log"), "{sent}");
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
+
 /// `/stop` runs during a turn, as Codex's does, and the turn goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
@@ -291,4 +351,56 @@ async fn stopping_a_goal_turn_pauses_the_goal() {
         })
         .await;
     }
+}
+
+/// A prompt with an image that joined a goal's turn comes back whole when the
+/// turn is stopped before the model took it, its marker still one piece.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_prompt_that_joined_a_goals_turn_comes_back_on_a_stop() {
+    use koda_client::protocol::goal::SessionGoalSetParams;
+    use koda_client::protocol::methods::SessionGoalSet;
+    let mut tui = TestTui::start(vec![
+        tool_calls(&[("call_1", "Bash", wait_for_go())]),
+        text("(no more replies)"),
+    ])
+    .await;
+    let set = SessionGoalSetParams {
+        session_id: tui.ctx.session.id.clone(),
+        objective: Some("Ship it".to_string()),
+        ..Default::default()
+    };
+    let requests = tui.ctx.client.request_handle();
+    requests.request::<SessionGoalSet>(set).await.unwrap();
+    // Koda's turn runs, unseen by the TUI yet, as the prompt is sent.
+    tui.driver.model_call(1).await;
+    tui.ctx.attach_image(crate::input::ImageData {
+        media_type: "image/png".into(),
+        base64: "AA==".into(),
+    });
+    let prompt = format!("{} first", tui.ctx.textarea.text());
+    tui.ctx.textarea.set_text_clearing_elements("");
+    tui.ctx.pending_command = Some(prompt);
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen(BUSY_PROMPT).await;
+        driver.stop_turn(esc()).await;
+        driver.wait_for_screen("Not sent to the model").await;
+        driver
+            .wait_for_screen_that(
+                |screen| input_box(screen).contains("[Image#1]first"),
+                "show the prompt back in the input box",
+            )
+            .await;
+        // One Backspace at the marker takes all of it.
+        for _ in 0.." first".len() {
+            driver.press(KeyCode::Backspace);
+        }
+        driver.press(KeyCode::Backspace);
+        driver
+            .wait_for_screen_that(|s| !input_box(s).contains("Image"), "take the marker off")
+            .await;
+        assert_eq!(driver.model_calls().await, 1);
+        driver
+    })
+    .await;
 }

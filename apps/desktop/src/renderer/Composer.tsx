@@ -1,7 +1,8 @@
 // The prompt box: Enter sends (or adds to the running turn, as the TUI
 // steers), Shift+Enter starts a new line, Stop or Esc stops the turn. Enter
-// while the session is still opening sends once it is open. Text added to a
-// turn that was stopped or failed before the model took it comes back here.
+// while the session is still opening sends once it is open. A message added
+// to a turn that was stopped or failed before the model took it comes back
+// here, with what was attached to it.
 // Files go with the prompt as Claude Code's desktop app attaches them: the
 // "+" button, a drop, a paste, or `@` (`Attachments.tsx`). `/` and `$` open
 // Claude's menu of skills and commands (`CommandMenu.tsx`), and a command
@@ -17,11 +18,11 @@ import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { CommentChips } from './CommentLayer';
-import { commentInput, labelOf, placed } from './comments';
+import { commentInput, placed } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
-import { type Draft, draftOf, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withQueuedBack } from './drafts';
-import { settle, steerId, withDropped } from './steers';
+import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
+import { settle, steerId, takesNone } from './steers';
 import { stopTurn } from './stop';
 import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
 
@@ -143,12 +144,12 @@ export function Composer({
   const setError = fieldSetter(edit, 'error');
   // Enter came while the session was opening: the prompt goes once it is open.
   const [pending, setPending] = useState(false);
-  // Text added to a running turn that the model hasn't taken yet.
+  // Messages added to a running turn that the model hasn't taken yet.
   const steers = draft.steers;
   const setSteers = fieldSetter(edit, 'steers');
-  // Prompts queued with ⌘↩ or because the running turn takes only text.
-  // Each goes out as its own turn once the one before completes.
-  // A turn stopped or failed gives them all back. One
+  // Prompts queued with ⌘↩ while a turn runs, as Claude Code's desktop app
+  // queues them and Codex's Tab does: each goes out as its own turn once the
+  // one before completes; a turn stopped or failed gives them all back. One
   // whose turn ends while the session is off screen goes from `drafts.ts`.
   const queued = draft.queued;
   // Whether a comment waits, or one being written says something.
@@ -202,6 +203,10 @@ export function Composer({
   const readFile = (path: string) => fileText(sessionId, path);
   const lastRead = useRef<Promise<unknown>>(Promise.resolve());
 
+  // The turn running as last drawn, for a message whose answer comes later.
+  const runningNow = useRef(running?.id);
+  runningNow.current = running?.id;
+
   /** Send or queue the prompt with its comments. Sending comments alone leaves the box as it is. */
   const deliver = async (prompt: string, mode: 'send' | 'comments' | 'queue' = 'send') => {
     const alone = mode === 'comments';
@@ -210,13 +215,9 @@ export function Composer({
     if (!comments.length && !own.length) return;
     if (!alone) setText('');
     setError(null);
-    const held = alone ? { attachments: [], mentions: [] } : attach.clear();
-    // turn/steer takes only text. Files, mentions and skills need their own turn.
-    if (mode === 'queue' || (running && own.some((part) => part.type !== 'text'))) {
-      const names = held.attachments.map((a) => a.name).join(', ');
-      setQueued((now) => [...now, { id: queuedId(), text: prompt || names, input: own, comments }]);
-      return;
-    }
+    const held: Held = { text: prompt, comments, ...(alone ? {} : attach.clear()) };
+    const enqueue = () => setQueued((now) => [...now, { ...held, id: queuedId(), input: own }]);
+    if (mode === 'queue') return enqueue();
     try {
       // After the message before it, whose files may still be being read.
       const reading = lastRead.current.then(() => placed(comments, readFile));
@@ -227,20 +228,19 @@ export function Composer({
           const id = steerId(running.id);
           await call('turn/steer', { sessionId, expectedTurnId: running.id, input, clientUserMessageId: id });
           // Kept once the server has it: one it refused starts the next turn below.
-          setSteers((sent) => [...sent, { id, turnId: running.id, text: prompt, comments }]);
+          setSteers((sent) => [...sent, { ...held, id, turnId: running.id }]);
           return;
-        } catch {
+        } catch (e) {
+          // A compaction or a review: it goes after, as Codex's TUI holds one.
+          // One that has ended by now sends no queue any more.
+          if (takesNone(e) && runningNow.current === running.id) return enqueue();
           // The turn ended meanwhile: this starts the next one.
         }
       }
       await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
     } catch (e) {
-      if (!alone) {
-        // In front of what was typed since.
-        setText((draft) => withDropped([prompt], draft));
-        attach.restore(held);
-      }
-      edit((d) => ({ ...d, comments: [...comments, ...d.comments] }));
+      // In front of what was typed since.
+      edit((d) => withBack(d, [held]));
       setError((e as Error).message);
     }
   };
@@ -284,14 +284,12 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running?.id, turns]);
 
-  // A turn that was stopped or failed gives back the text it never took.
+  // A turn that was stopped or failed gives back the messages it never took.
   useEffect(() => {
     if (!steers.length) return;
     const { waiting, dropped } = settle(steers, turns);
     if (waiting.length !== steers.length) setSteers(waiting);
-    if (!dropped.length) return;
-    setText((draft) => withDropped(dropped.map((steer) => steer.text), draft));
-    edit((d) => ({ ...d, comments: [...dropped.flatMap((steer) => steer.comments ?? []), ...d.comments] }));
+    edit((d) => withBack(d, dropped));
   }, [steers, turns]);
 
   const send = () => {
@@ -397,7 +395,7 @@ export function Composer({
         <ul className="queued" data-testid="queued" aria-label="Queued: each goes out once the turn before it completes">
           {queued.map((q) => (
             <li key={q.id}>
-              <span className="queued-text">{labelOf(q.comments ?? [], q.text)}</span>
+              <span className="queued-text">{heldLabel(q)}</span>
               <button
                 className="icon-button"
                 aria-label="Remove queued message"
@@ -413,7 +411,7 @@ export function Composer({
       {waitingSteers.length > 0 && (
         <ul className="steers-waiting" data-testid="steers-waiting" aria-label="Koda reads these at its next step">
           {waitingSteers.map((steer) => (
-            <li key={steer.id}>{labelOf(steer.comments ?? [], steer.text)}</li>
+            <li key={steer.id}>{heldLabel(steer)}</li>
           ))}
         </ul>
       )}
@@ -463,13 +461,13 @@ export function Composer({
               }
               return;
             }
-            // ↑ in an empty box takes the newest queued prompt back to edit, as Claude Code's Up does.
+            // ↑ in an empty box takes the newest queued prompt back to edit,
+            // with what was attached to it, as Claude Code's Up does.
             if (e.key === 'ArrowUp' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && queued.length && !text) {
               e.preventDefault();
               const last = queued[queued.length - 1];
               setQueued(queued.slice(0, -1));
-              setText(last.text);
-              if (last.comments?.length) edit((d) => ({ ...d, comments: [...last.comments!, ...d.comments] }));
+              edit((d) => withBack(d, [last]));
               setCursorAt(last.text.length);
               return;
             }

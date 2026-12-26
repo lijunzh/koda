@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use koda_core::agent::KodaAgent;
 use koda_core::config::KodaConfig;
-use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink};
+use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink, Steer};
 use koda_core::loop_guard::LoopContinuation;
 use koda_core::providers::ImageData;
 use koda_core::session::KodaSession;
@@ -1923,9 +1923,9 @@ impl SessionTask {
             }
             // Back where the engine's first step takes it from; just
             // emptied, the channel has room.
-            for text in left {
+            for steer in left {
                 if engine_tx
-                    .try_send(EngineCommand::QueueNext { text })
+                    .try_send(EngineCommand::QueueNext { steer })
                     .is_err()
                 {
                     tracing::warn!("the turn's input is full; steering text was lost");
@@ -2454,6 +2454,22 @@ mod said_tests {
         assert!(!asks("https://a.example/x"));
         assert!(asks("https://b.example/x") && asks("https://c.example/x"));
     }
+
+    /// What picks a skill in a running turn: the user's own words, not what
+    /// they paste or quote, nor a part a client didn't mark as typed.
+    #[test]
+    fn a_steer_notes_only_what_was_typed() {
+        let paste = koda_protocol::pasted::mark("a log with $pasted");
+        let text = format!("use $first {paste} and $last\n> $quoted\n");
+        let input = vec![UserInput::typed(&text), UserInput::text("$untyped")];
+        let steer = steer_of(&Default::default(), input);
+        let picked: Vec<_> = koda_core::skills::mentioned_names(&steer.typed);
+        assert_eq!(picked, ["first", "last"]);
+        assert_eq!(
+            steer.input,
+            [UserInput::text(text), UserInput::text("$untyped")]
+        );
+    }
 }
 
 /// Let `WebFetch` open the addresses the user typed in `input`, not one in what
@@ -2472,6 +2488,53 @@ pub(crate) fn learn_addresses(
             }
         }
     }
+}
+
+/// `input` as the engine takes it for a running turn, what the user typed in it,
+/// pastes and quotes apart, noted before that mark ends ([`learn_addresses`]).
+pub(crate) fn steer_of(
+    known: &koda_core::tools::known_addresses::KnownAddresses,
+    mut input: Vec<UserInput>,
+) -> Steer {
+    let mut typed = Vec::new();
+    for part in &input {
+        if let UserInput::Text {
+            text, typed: true, ..
+        } = part
+        {
+            for piece in passed_on::pieces(text).iter().filter(|piece| piece.own) {
+                let mut own = piece.text.to_string();
+                // From the last to the first, so that the places before stay right.
+                for paste in koda_protocol::pasted::find(piece.text).into_iter().rev() {
+                    own.replace_range(paste.at, " ");
+                }
+                typed.push(own);
+            }
+        }
+    }
+    learn_addresses(known, &mut input);
+    Steer {
+        input,
+        typed: typed.join("\n"),
+    }
+}
+
+/// Whether a running turn can be sent `input`: something to say, and no image
+/// part that isn't one, which `turn/start` refuses too.
+pub(crate) fn steerable_input(input: &[UserInput]) -> Result<(), ErrorObject> {
+    let says = |part: &UserInput| match part {
+        UserInput::Text { text, .. } => !text.trim().is_empty(),
+        _ => true,
+    };
+    if !input.iter().any(says) {
+        return Err(invalid("turn/steer needs input"));
+    }
+    let bad = |part: &UserInput| matches!(part, UserInput::Image { url } if koda_protocol::turn::data_url(url).is_none());
+    if input.iter().any(bad) {
+        let why = koda_core::user_input::InputError::ImageUrl.to_string();
+        return Err(ErrorObject::new(codes::INVALID_PARAMS, why));
+    }
+    Ok(())
 }
 
 impl TurnLive<'_> {
@@ -2637,10 +2700,10 @@ impl TurnLive<'_> {
 }
 
 impl TurnLive<'_> {
-    /// Queue steering text for the turn, if the request fits it.
+    /// Queue a message for the turn, if the request fits it.
     async fn steer(
         &self,
-        mut params: koda_protocol::turn::TurnSteerParams,
+        params: koda_protocol::turn::TurnSteerParams,
         reply: oneshot::Sender<Answer>,
     ) {
         if let Some(why) = self.unsteerable {
@@ -2654,25 +2717,17 @@ impl TurnLive<'_> {
             ))));
             return;
         }
-        // Steering reaches the model as text.
-        if params
-            .input
-            .iter()
-            .any(|part| !matches!(part, UserInput::Text { .. }))
-        {
-            let _ = reply.send(Err(ErrorObject::new(
-                codes::INVALID_PARAMS,
-                "turn/steer takes text parts only; send images, mentions \
-                     and skills with turn/start",
-            )));
+        if let Err(error) = steerable_input(&params.input) {
+            let _ = reply.send(Err(error));
             return;
         }
-        let text = koda_protocol::turn::text_of(&params.input);
         let as_sent = params.input.clone();
-        learn_addresses(self.known_addresses, &mut params.input);
-        // `try_send`: the turn isn't polled while this arm
-        // runs, so waiting for room could wait forever.
-        let queued = self.engine_tx.try_send(EngineCommand::QueueNext { text });
+        // The engine reads what the parts name as the turn takes them, not
+        // here: the turn isn't polled while this arm runs, so waiting for
+        // something it holds could wait forever. Hence `try_send`, too.
+        let queued = self.engine_tx.try_send(EngineCommand::QueueNext {
+            steer: steer_of(self.known_addresses, params.input),
+        });
         if queued.is_ok() {
             hear(self.reviews, self.sink, self.db, self.session_id, &as_sent).await;
             self.sink.queue_steer(params.client_user_message_id.clone());

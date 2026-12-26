@@ -21,6 +21,7 @@
 //! - **Serde-first**: All types derive `Serialize`/`Deserialize` for future
 //!   wire transport.
 
+use koda_protocol::turn::UserInput;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -524,13 +525,13 @@ pub enum EngineEvent {
         turn_id: String,
     },
 
-    /// Steering text sent with [`EngineCommand::QueueNext`] reached the
-    /// model: it was saved as one user message ahead of the next call.
-    /// Text a turn ends without delivering gets no such event.
+    /// What was sent with [`EngineCommand::QueueNext`] reached the model:
+    /// it was saved as one user message ahead of the next call. A message a
+    /// turn ends without delivering gets no such event.
     SteerDelivered {
-        /// Each text, oldest first, as the client sent it. The message
-        /// joins them with a blank line.
-        texts: Vec<String>,
+        /// Each message's parts, oldest first, as the client sent them. The
+        /// model's message joins their texts with a blank line.
+        inputs: Vec<Vec<UserInput>>,
     },
 
     /// An inference turn has ended.
@@ -866,6 +867,37 @@ pub enum TurnEndReason {
 
 // ── Client → Engine ──────────────────────────────────────────────────────
 
+/// A message for a running turn, read before its next model call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steer {
+    /// Its parts, as a turn's prompt has them.
+    pub input: Vec<UserInput>,
+    /// What of its text the user typed: a `$name` there picks a skill. One in
+    /// the rest is only text, since picking a skill is the user's to do: what
+    /// they quote or paste, a review's finding, another agent's message.
+    #[serde(default)]
+    pub typed: String,
+}
+
+impl Steer {
+    /// A message none of which the user typed.
+    pub fn untyped(input: Vec<UserInput>) -> Self {
+        Self {
+            input,
+            typed: String::new(),
+        }
+    }
+}
+
+impl From<&str> for Steer {
+    fn from(text: &str) -> Self {
+        Self {
+            input: vec![UserInput::text(text)],
+            typed: text.to_string(),
+        }
+    }
+}
+
 /// Commands sent from the client to the engine.
 ///
 /// Currently consumed variants:
@@ -912,15 +944,16 @@ pub enum EngineCommand {
     /// **current** turn before the next provider request.
     ///
     /// The engine batches pending `QueueNext` commands with `\n\n` and inserts
-    /// one user message into session history before each provider request.
+    /// one user message into session history before each provider request,
+    /// reading the files, images and skills they name then.
     /// Waits for approval, an answer or a loop decision keep them, and a final
-    /// reply with text pending continues the turn.  Text a turn can't deliver
+    /// reply with one pending continues the turn.  One a turn can't deliver
     /// comes back from `KodaSession::take_queued_steers`.  This is the
     /// "mid-turn steer" lane — the TUI's `later_queue` handles the separate
     /// "after this turn" lane entirely on the client side.
     QueueNext {
-        /// The text the user submitted.
-        text: String,
+        /// What the user submitted.
+        steer: Steer,
     },
 
     /// Text from Koda itself for the model, delivered as steering text is,
@@ -940,7 +973,7 @@ impl EngineCommand {
     /// as `Discriminant(2)`, forcing devs to grep the source to map the
     /// integer back to a variant. Naive `{:?}` on `Self` would surface
     /// the variant name but also dump payload fields like
-    /// `AskUserResponse.answer` and `QueueNext.text` — user-typed
+    /// `AskUserResponse.answer` and `QueueNext.steer` — user-typed
     /// content that has no business in a structured log line. This
     /// accessor returns just the variant name so logs stay readable
     /// AND payload-safe.
@@ -1248,13 +1281,13 @@ mod tests {
     #[test]
     fn test_queue_next_roundtrip() {
         let cmd = EngineCommand::QueueNext {
-            text: "also add tests".into(),
+            steer: "also add tests".into(),
         };
         let json = serde_json::to_string(&cmd).unwrap();
         assert!(json.contains("\"type\":\"queue_next\""));
         let deserialized: EngineCommand = serde_json::from_str(&json).unwrap();
         assert!(
-            matches!(deserialized, EngineCommand::QueueNext { ref text } if text == "also add tests")
+            matches!(deserialized, EngineCommand::QueueNext { ref steer } if *steer == Steer::from("also add tests"))
         );
     }
 
@@ -1439,7 +1472,7 @@ mod tests {
                 },
                 "LoopDecision",
             ),
-            (EngineCommand::QueueNext { text: "hi".into() }, "QueueNext"),
+            (EngineCommand::QueueNext { steer: "hi".into() }, "QueueNext"),
         ];
         for (cmd, expected) in cases {
             assert_eq!(
@@ -1453,7 +1486,7 @@ mod tests {
     /// Payload-safety guard: `kind()` must NOT leak user-typed text
     /// into the returned static string. The whole point of using
     /// `kind()` instead of `{:?}` in the WARN log is to keep
-    /// `AskUserResponse.answer` and `QueueNext.text` out of logs.
+    /// `AskUserResponse.answer` and `QueueNext.steer` out of logs.
     #[test]
     fn engine_command_kind_does_not_leak_payload() {
         let secret = "P@SSW0RD-leaked-via-logs";
@@ -1462,7 +1495,7 @@ mod tests {
             answer: secret.into(),
         };
         let queue_cmd = EngineCommand::QueueNext {
-            text: secret.into(),
+            steer: secret.into(),
         };
         assert!(
             !answer_cmd.kind().contains(secret),

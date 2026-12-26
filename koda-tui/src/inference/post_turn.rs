@@ -5,6 +5,7 @@
 //! after a turn is the host's (`model_post_turn_compact_threshold_percent`), as in
 //! Codex, and runs inside the turn.
 
+use crate::queued::QueuedMessage;
 use crate::tui_context::TuiContext;
 use crate::tui_types::TuiState;
 
@@ -19,7 +20,7 @@ impl TuiContext {
     /// A turn that didn't complete (stopped, failed, or Koda quitting) puts
     /// the queued messages back there too, as Codex does; a completed one
     /// leaves them for the event loop to send.
-    pub(super) fn post_turn_cleanup(&mut self, unsent: Vec<String>, completed: bool) {
+    pub(super) fn post_turn_cleanup(&mut self, unsent: Vec<QueuedMessage>, completed: bool) {
         self.tui_state = TuiState::Idle;
         self.inference_start = None;
 
@@ -41,26 +42,18 @@ impl TuiContext {
             );
         }
 
-        // Steering text the turn didn't deliver goes back in the composer, so
-        // it isn't lost and doesn't go out behind the next prompt. Nothing
-        // runs until the user presses Enter: they may have stopped the turn
-        // on purpose, and a new turn can block on a single-slot local server
-        // that is still busy with the cancelled one (#825).
-        let returned = if completed {
-            Vec::new()
-        } else {
-            self.queued.drain()
-        };
-        if !unsent.is_empty() || !returned.is_empty() {
-            let mut unsent = unsent;
-            for message in returned {
-                unsent.push(message.text);
-                self.pastes.list.extend(message.pastes);
-                self.pasted_images.extend(message.images);
-            }
-            let has_draft = !self.textarea.text().is_empty();
-            let draft = unsent_steers_as_draft(&unsent, has_draft);
-            self.textarea.insert_str_at(0, &draft);
+        // A message the turn didn't deliver goes back in the composer, with
+        // its pastes and images, so it isn't lost and doesn't go out behind
+        // the next prompt. Nothing runs until the user presses Enter: they
+        // may have stopped the turn on purpose, and a new turn can block on
+        // a single-slot local server that is still busy with the cancelled
+        // one (#825).
+        let mut returned = unsent;
+        if !completed {
+            returned.extend(self.queued.drain());
+        }
+        if !returned.is_empty() {
+            self.give_back(returned);
             self.scroll_buffer.push(Line::from(vec![
                 Span::raw("  "),
                 Span::styled(
@@ -80,6 +73,35 @@ impl TuiContext {
 }
 
 impl TuiContext {
+    /// Put `messages` that weren't sent, oldest first, in the input box ahead
+    /// of what is in it, with their pastes and images behind their markers.
+    pub(super) fn give_back(&mut self, messages: Vec<QueuedMessage>) {
+        let mut texts = Vec::new();
+        let mut pastes = Vec::new();
+        let mut markers = Vec::new();
+        for message in messages {
+            texts.push(message.text);
+            markers.extend(message.pastes.iter().map(|(marker, _)| marker.clone()));
+            markers.extend(message.images.iter().map(|(marker, _)| marker.clone()));
+            pastes.extend(message.pastes);
+            self.pasted_images.extend(message.images);
+        }
+        self.pastes.put_back(pastes);
+        let has_draft = !self.textarea.text().is_empty();
+        let draft = unsent_steers_as_draft(&texts, has_draft);
+        self.textarea.insert_str_at(0, &draft);
+        // Markers again, not text: Backspace takes a whole one, with what
+        // is behind it. One found twice is marked at its next place.
+        for marker in markers {
+            for (at, _) in draft.match_indices(marker.as_str()) {
+                let marked = self.textarea.add_element_range(at..at + marker.len());
+                if marked.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
     /// `Alt+Up` during a turn: the message queued last back into the empty
     /// input box, to change it or send it now with `Enter`, as Codex's
     /// Alt+Up edits the last queued message.
@@ -88,11 +110,7 @@ impl TuiContext {
             crate::tui_output::dim_msg(&mut self.scroll_buffer, "Nothing is queued.".into());
             return;
         };
-        let mut pastes = std::mem::take(&mut self.pastes.list);
-        pastes.extend(message.pastes);
-        self.pastes
-            .restore(&mut self.textarea, &message.text, pastes);
-        self.pasted_images.extend(message.images);
+        self.give_back(vec![message]);
         self.scroll_buffer.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(
@@ -105,7 +123,7 @@ impl TuiContext {
 
 /// What to put in front of the composer when queued text comes back unsent.
 ///
-/// `steers` is oldest first, as `TurnTracker::take_unsent_steers` gives them. A draft
+/// `steers` is oldest first: those sent to the turn, then the queue. A draft
 /// already in the composer stays after it, one blank line down.
 fn unsent_steers_as_draft(steers: &[String], has_draft: bool) -> String {
     let joined = steers.join("\n\n");

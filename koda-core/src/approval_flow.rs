@@ -5,7 +5,7 @@
 //! an event via [`EngineSink`](crate::engine::EngineSink) and `select!` on the command channel,
 //! respecting cancellation tokens for graceful shutdown.
 
-use crate::engine::{ApprovalDecision, EngineCommand, EngineEvent};
+use crate::engine::{ApprovalDecision, EngineCommand, EngineEvent, Steer};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -151,7 +151,7 @@ pub(crate) fn nobody_to_ask(tool: &str) -> String {
 /// [`KodaSession::take_queued_steers`](crate::session::KodaSession::take_queued_steers).
 pub(crate) struct CommandInbox<'a> {
     rx: &'a mut mpsc::Receiver<EngineCommand>,
-    steers: &'a mut Vec<String>,
+    steers: &'a mut Vec<Steer>,
     /// Koda's own notices ([`EngineCommand::Notice`]), delivered with the
     /// steering text; the turn's alone.
     notices: Vec<String>,
@@ -160,7 +160,7 @@ pub(crate) struct CommandInbox<'a> {
 impl<'a> CommandInbox<'a> {
     pub(crate) fn new(
         rx: &'a mut mpsc::Receiver<EngineCommand>,
-        steers: &'a mut Vec<String>,
+        steers: &'a mut Vec<Steer>,
     ) -> Self {
         Self {
             rx,
@@ -175,7 +175,7 @@ impl<'a> CommandInbox<'a> {
     pub(crate) async fn recv(&mut self) -> Option<EngineCommand> {
         loop {
             match self.rx.recv().await {
-                Some(EngineCommand::QueueNext { text }) => self.steers.push(text),
+                Some(EngineCommand::QueueNext { steer }) => self.steers.push(steer),
                 Some(EngineCommand::Notice { text }) => self.notices.push(text),
                 other => return other,
             }
@@ -188,10 +188,16 @@ impl<'a> CommandInbox<'a> {
         !self.steers.is_empty()
     }
 
-    /// Take the waiting steering text, oldest first.
-    pub(crate) fn take_steers(&mut self) -> Vec<String> {
+    /// Take the waiting messages, oldest first.
+    pub(crate) fn take_steers(&mut self) -> Vec<Steer> {
         self.collect();
         std::mem::take(self.steers)
+    }
+
+    /// Put back `steers`, taken and not delivered, ahead of any that came
+    /// since.
+    pub(crate) fn put_back(&mut self, steers: Vec<Steer>) {
+        self.steers.splice(..0, steers);
     }
 
     /// Take Koda's waiting notices, oldest first.
@@ -207,7 +213,7 @@ impl<'a> CommandInbox<'a> {
     fn collect(&mut self) {
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
-                EngineCommand::QueueNext { text } => self.steers.push(text),
+                EngineCommand::QueueNext { steer } => self.steers.push(steer),
                 EngineCommand::Notice { text } => self.notices.push(text),
                 other => {
                     // #1232 §6: name the variant instead of dumping
@@ -215,7 +221,7 @@ impl<'a> CommandInbox<'a> {
                     // to figure out which `EngineCommand` integer N maps to)
                     // — and use `.kind()` rather than `{:?}` so
                     // potentially-sensitive payload fields (e.g.
-                    // `AskUserResponse.answer`, `QueueNext.text`) stay out of
+                    // `AskUserResponse.answer`, `QueueNext.steer`) stay out of
                     // logs.
                     tracing::warn!(
                         "unexpected command outside a wait (discarded): {}",
@@ -344,16 +350,16 @@ mod tests {
         let mut steers = Vec::new();
         let mut inbox = CommandInbox::new(&mut cmd_rx, &mut steers);
         for text in ["one", "two"] {
-            let text = text.into();
+            let steer = text.into();
             cmd_tx
-                .send(EngineCommand::QueueNext { text })
+                .send(EngineCommand::QueueNext { steer })
                 .await
                 .unwrap();
         }
         cmd_tx.send(EngineCommand::Interrupt).await.unwrap();
 
         assert!(matches!(inbox.recv().await, Some(EngineCommand::Interrupt)));
-        assert_eq!(inbox.take_steers(), ["one", "two"]);
+        assert_eq!(inbox.take_steers(), ["one", "two"].map(Steer::from));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -361,15 +367,23 @@ mod tests {
         let (cmd_tx, mut cmd_rx) = mpsc::channel::<EngineCommand>(8);
         let mut steers = Vec::new();
         let mut inbox = CommandInbox::new(&mut cmd_rx, &mut steers);
-        let steer = |text: &str| EngineCommand::QueueNext { text: text.into() };
+        let steer = |text: &str| EngineCommand::QueueNext { steer: text.into() };
         cmd_tx.send(steer("waited")).await.unwrap();
         cmd_tx.send(EngineCommand::Interrupt).await.unwrap();
         cmd_tx.send(steer("not waited")).await.unwrap();
 
         inbox.recv().await;
         assert!(inbox.has_steers());
-        assert_eq!(inbox.take_steers(), ["waited", "not waited"]);
+        let taken = inbox.take_steers();
+        assert_eq!(taken, ["waited", "not waited"].map(Steer::from));
         assert!(!inbox.has_steers());
+
+        // Taken and not delivered, they go ahead of one that came since.
+        cmd_tx.send(steer("later")).await.unwrap();
+        assert!(inbox.has_steers());
+        inbox.put_back(taken);
+        let expected = ["waited", "not waited", "later"].map(Steer::from);
+        assert_eq!(inbox.take_steers(), expected);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -395,7 +409,7 @@ mod tests {
         let mut steers = Vec::new();
         cmd_tx
             .send(EngineCommand::QueueNext {
-                text: "kept".into(),
+                steer: "kept".into(),
             })
             .await
             .unwrap();
@@ -403,7 +417,7 @@ mod tests {
 
         CommandInbox::new(&mut cmd_rx, &mut steers).recv().await;
 
-        assert_eq!(steers, ["kept"]);
+        assert_eq!(steers, [Steer::from("kept")]);
     }
 
     // ── handle_ask_user ────────────────────────────────────────────────────

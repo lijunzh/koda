@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::engine::Steer;
+use koda_protocol::turn::UserInput;
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -37,7 +39,7 @@ pub type Mailbox = Arc<Mutex<Option<tokio::sync::mpsc::Receiver<crate::engine::E
 
 /// What a run's loop read from its mailbox but didn't get to, for the
 /// table to hand on when the run ends.
-pub type Unread = Arc<Mutex<Vec<String>>>;
+pub type Unread = Arc<Mutex<Vec<Steer>>>;
 
 /// Messages a run can hold before its loop reads them.
 pub const INBOX_SIZE: usize = 64;
@@ -266,6 +268,10 @@ pub struct Continue {
     pub run: Run,
     /// The messages, in the order they were sent.
     pub message: String,
+    /// What was attached to them, for the run's first step to read. Not in
+    /// the run's mailbox: a run that fails before that step would leave it
+    /// unread there, and the agent would start again on it for ever.
+    pub attached: Option<Steer>,
 }
 
 /// What `SendMessage` found.
@@ -597,21 +603,30 @@ impl BgAgents {
             let mut unread = std::mem::take(&mut *run.unread.lock());
             if let Some(mailbox) = run.mailbox.lock().as_mut() {
                 while let Ok(command) = mailbox.try_recv() {
-                    if let crate::engine::EngineCommand::QueueNext { text } = command {
-                        unread.push(text);
+                    if let crate::engine::EngineCommand::QueueNext { steer } = command {
+                        unread.push(steer);
                     }
                 }
             }
             if !unread.is_empty() && entry.session.lock().is_some() {
-                let message = unread.join("\n\n");
+                let input: Vec<UserInput> = unread.into_iter().flat_map(|s| s.input).collect();
+                let mut message = koda_protocol::turn::text_of(&input);
+                if message.trim().is_empty() {
+                    message = "See what is attached.".to_string();
+                }
                 // The task goes on with the new run, so its handle stays.
                 let run = resume(entry, id, &message, &self.changes);
+                let attached: Vec<UserInput> = input
+                    .into_iter()
+                    .filter(|part| !matches!(part, UserInput::Text { .. }))
+                    .collect();
                 // Still running, on a new prompt.
                 self.changes.notify();
                 return Some(Continue {
                     agent_name: entry.agent_name.clone(),
                     run,
                     message,
+                    attached: (!attached.is_empty()).then(|| Steer::untyped(attached)),
                 });
             }
         }
@@ -662,7 +677,7 @@ impl BgAgents {
             return match entry
                 .inbox
                 .try_send(crate::engine::EngineCommand::QueueNext {
-                    text: message.to_string(),
+                    steer: Steer::untyped(vec![UserInput::text(message)]),
                 }) {
                 Ok(()) => Delivery::Queued,
                 // Full means INBOX_SIZE messages it hasn't read: one more
@@ -761,13 +776,11 @@ impl BgAgents {
         }
     }
 
-    /// Hand a client's `message` to the sub-agent whose run goes on in
-    /// `session`, blocking or in the background, as its next step reads
-    /// steering text; as Codex's `turn/steer` reaches a child thread.
-    pub fn steer_session(&self, session: &str, message: &str) -> SessionSteer {
-        let command = crate::engine::EngineCommand::QueueNext {
-            text: message.to_string(),
-        };
+    /// Hand a client's message, `steer`, to the sub-agent whose run goes on
+    /// in `session`, blocking or in the background, for its next step to
+    /// read; as Codex's `turn/steer` reaches a child thread.
+    pub fn steer_session(&self, session: &str, steer: Steer) -> SessionSteer {
+        let command = crate::engine::EngineCommand::QueueNext { steer };
         let blocking = self
             .blocking
             .lock()
@@ -1182,7 +1195,8 @@ mod tests {
         let mut mailbox = run.mailbox.lock().take().unwrap();
         assert!(matches!(
             mailbox.try_recv(),
-            Ok(crate::engine::EngineCommand::QueueNext { text }) if text == "also X"
+            Ok(crate::engine::EngineCommand::QueueNext { steer })
+                if steer == Steer::untyped(vec![UserInput::text("also X")])
         ));
         assert!(matches!(table.deliver("a999", "hi"), Delivery::Unknown));
     }
@@ -1201,7 +1215,8 @@ mod tests {
         assert!(matches!(table.deliver(&run.id, "first"), Delivery::Queued));
         assert!(matches!(
             mailbox.try_recv(),
-            Ok(crate::engine::EngineCommand::QueueNext { text }) if text == "first"
+            Ok(crate::engine::EngineCommand::QueueNext { steer })
+                if steer == Steer::untyped(vec![UserInput::text("first")])
         ));
         run.unread.lock().push("first".into());
         assert!(matches!(table.deliver(&run.id, "second"), Delivery::Queued));
@@ -1228,6 +1243,29 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].result, "looked at all");
         assert_eq!(table.running(), 0);
+    }
+
+    /// What was attached to a message the last run didn't read goes to the
+    /// new one: the run starts on the text, and its first step reads the
+    /// rest. A new run that fails before that step ends the agent.
+    #[test]
+    fn what_was_attached_goes_to_the_new_run() {
+        let image = UserInput::image("image/png", "AA==");
+        for (input, message) in [
+            (vec![UserInput::text("see"), image.clone()], "see"),
+            (vec![image.clone()], "See what is attached."),
+        ] {
+            let table = BgAgents::new();
+            let run = table.start("explore", "look").unwrap();
+            *run.session.lock() = Some("s1".into());
+            let steer = Steer::untyped(input);
+            assert_eq!(table.steer_session("s1", steer), SessionSteer::Queued);
+            let next = table.finish(&run, Ok("looked".into())).expect("it goes on");
+            assert_eq!(next.message, message);
+            assert_eq!(next.attached, Some(Steer::untyped(vec![image.clone()])));
+            let failed = Err(anyhow::anyhow!("no workspace"));
+            assert!(table.finish(&next.run, failed).is_none(), "{message}");
+        }
     }
 
     /// A stopped agent doesn't go on with messages it hadn't read.

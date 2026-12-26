@@ -6,6 +6,7 @@
 //! the client's own file, so the client loads it and sends its bytes.
 
 use koda_client::protocol::pasted;
+use koda_client::protocol::turn::UserInput;
 use std::path::{Path, PathBuf};
 
 // ── @file pre-processor ────────────────────────────────────────
@@ -410,6 +411,19 @@ pub fn process_input(input: &str) -> ProcessedInput {
     }
 }
 
+/// A message's parts, in the order the model is sent them: the text, then
+/// what it mentions and its images.
+pub(crate) fn parts(text: String, mentions: Vec<String>, images: Vec<ImageData>) -> Vec<UserInput> {
+    std::iter::once(UserInput::typed(text))
+        .chain(mentions.into_iter().map(UserInput::mention))
+        .chain(
+            images
+                .into_iter()
+                .map(|image| UserInput::image(&image.media_type, &image.base64)),
+        )
+        .collect()
+}
+
 /// A paste of more than this many characters goes in the input box as a
 /// marker, as Claude Code collapses one: "more than 800 characters or more
 /// than three lines" (see [`PASTE_MARKER_LINES`]).
@@ -507,6 +521,14 @@ impl Pastes {
         }
         self.count = self.count.max(highest_paste_number(&pastes));
         self.list = pastes;
+    }
+
+    /// Put `pastes` ahead of those here, as their text goes ahead of the
+    /// box's: two can have the same marker, and each goes to its marker in
+    /// this order.
+    pub(crate) fn put_back(&mut self, pastes: PasteList) {
+        self.count = self.count.max(highest_paste_number(&pastes));
+        self.list.splice(..0, pastes);
     }
 
     /// The pastes, leaving none.

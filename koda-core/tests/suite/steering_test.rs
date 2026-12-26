@@ -2,7 +2,7 @@
 //! or comes back to the client. It is never dropped, and it never waits
 //! silently for the user's next prompt.
 
-use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink};
+use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink, Steer};
 use koda_core::loop_guard::LoopContinuation;
 use koda_core::providers::{ChatMessage, LlmProvider};
 use koda_core::session::KodaSession;
@@ -34,9 +34,9 @@ struct Typist {
 impl EngineSink for Typist {
     fn emit(&self, event: EngineEvent) {
         if (self.when)(&event) && !self.typed.swap(true, Ordering::SeqCst) {
-            let text = self.text.to_string();
+            let steer = self.text.into();
             self.cmd_tx
-                .try_send(EngineCommand::QueueNext { text })
+                .try_send(EngineCommand::QueueNext { steer })
                 .unwrap();
         }
         self.events.emit(event);
@@ -291,7 +291,10 @@ async fn stopping_at_the_loop_cap_hands_the_text_back() {
     finish(turn).await;
 
     assert!(!h.history_holds(STEER).await);
-    assert_eq!(h.session.take_queued_steers(&mut h.cmd_rx), vec![STEER]);
+    assert_eq!(
+        h.session.take_queued_steers(&mut h.cmd_rx),
+        vec![Steer::from(STEER)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -334,14 +337,14 @@ async fn steers_reach_the_model_in_the_order_they_were_typed() {
     let id = request(&mut turn, &h.events, approval_id).await;
     for command in [
         EngineCommand::QueueNext {
-            text: "typed-second".into(),
+            steer: "typed-second".into(),
         },
         EngineCommand::ApprovalResponse {
             id,
             decision: ApprovalDecision::Approve,
         },
         EngineCommand::QueueNext {
-            text: "typed-third".into(),
+            steer: "typed-third".into(),
         },
     ] {
         h.cmd_tx.send(command).await.unwrap();
@@ -373,7 +376,10 @@ async fn cancelling_a_wait_hands_the_text_back() {
     finish(turn).await;
 
     assert!(!h.history_holds(STEER).await);
-    assert_eq!(h.session.take_queued_steers(&mut h.cmd_rx), vec![STEER]);
+    assert_eq!(
+        h.session.take_queued_steers(&mut h.cmd_rx),
+        vec![Steer::from(STEER)]
+    );
 }
 
 /// The model's call stays in the history with a result, or the next load
@@ -418,7 +424,10 @@ async fn a_cancelled_reply_hands_the_text_back() {
         "a cancelled turn must not continue"
     );
     assert!(!h.history_holds(STEER).await);
-    assert_eq!(h.session.take_queued_steers(&mut h.cmd_rx), vec![STEER]);
+    assert_eq!(
+        h.session.take_queued_steers(&mut h.cmd_rx),
+        vec![Steer::from(STEER)]
+    );
 }
 
 /// Types like [`Typist`], and interrupts once the reply starts.
@@ -450,10 +459,15 @@ async fn text_sent_as_the_turn_ends_is_handed_back_after_it() {
     finish(turn).await;
 
     h.cmd_tx
-        .send(EngineCommand::QueueNext { text: STEER.into() })
+        .send(EngineCommand::QueueNext {
+            steer: STEER.into(),
+        })
         .await
         .unwrap();
-    assert_eq!(h.session.take_queued_steers(&mut h.cmd_rx), vec![STEER]);
+    assert_eq!(
+        h.session.take_queued_steers(&mut h.cmd_rx),
+        vec![Steer::from(STEER)]
+    );
     assert!(h.session.take_queued_steers(&mut h.cmd_rx).is_empty());
 }
 
@@ -499,4 +513,57 @@ async fn interrupt_still_ends_the_loop_cap_wait_with_text_queued() {
     finish(turn).await;
 
     assert_eq!(h.model_calls().len(), 1, "the turn went on");
+}
+
+/// A stop while what a message names is still being read gives the message
+/// back whole: nothing of it is in the history, and a folder's instructions
+/// read for it still go with it when it is sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_attachments_are_read_hands_them_back() {
+    use koda_protocol::turn::UserInput;
+    let env = Env::new().await;
+    let sub = env.root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("AGENTS.md"), "Only here.\n").unwrap();
+    std::fs::write(sub.join("a.rs"), "fn a() {}\n").unwrap();
+    let mut h = Harness::new(env, vec![text("first"), text("never asked")]).await;
+    let server = super::cancel_test::silent_server(&h.env.root).await;
+    h.session.agent.tools.set_mcp_manager(server);
+    let steers = [
+        UserInput::mention("sub/a.rs"),
+        // Never answered.
+        UserInput::mention("docs:docs://one"),
+    ]
+    .map(|mention| Steer::untyped(vec![UserInput::text(STEER), mention]));
+    for steer in steers.clone() {
+        let queued = EngineCommand::QueueNext { steer };
+        h.cmd_tx.send(queued).await.unwrap();
+    }
+
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let stop = async {
+        let asked = h.env.root.join("asked");
+        while !asked.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancel.cancel();
+    };
+    let events = Arc::clone(&h.events);
+    let turn = h.session.run_turn(
+        &h.env.config,
+        None,
+        &*events,
+        &mut h.cmd_rx,
+        Some(cancel.clone()),
+    );
+    tokio::time::timeout(WAIT, async { tokio::join!(turn, stop) })
+        .await
+        .expect("the turn did not end")
+        .0
+        .unwrap();
+
+    assert!(!h.history_holds(STEER).await);
+    assert_eq!(h.session.take_queued_steers(&mut h.cmd_rx), steers);
+    let sent = h.session.sent_folder_instructions.lock().unwrap();
+    assert!(sent.is_empty(), "{sent:?}");
 }

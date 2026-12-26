@@ -415,13 +415,11 @@ impl HostSink {
             tracing::warn!("the turn's input is full; the goal's budget notice was lost");
         }
         let out = match (parent, event) {
-            (None, EngineEvent::SteerDelivered { texts }) => {
-                let ids = (0..texts.len())
+            (None, EngineEvent::SteerDelivered { inputs }) => {
+                let ids = (0..inputs.len())
                     .filter_map(|_| state.steers.pop_front().flatten())
                     .collect();
-                state
-                    .projector
-                    .user_message(vec![UserInput::text(texts.join("\n\n"))], ids)
+                state.projector.user_message(inputs.concat(), ids)
             }
             // The same turn going on: its clients have seen it start.
             (None, EngineEvent::TurnStart { .. }) if std::mem::take(&mut state.going_on) => {
@@ -534,14 +532,12 @@ impl HostSink {
                 None
             }
             event @ (EngineEvent::SubAgentStart { .. } | EngineEvent::Info { .. }) => Some(event),
-            // Text a client sent to its session (`turn/steer`), as it
-            // reaches the sub-agent: a user message of its turn, as a
-            // session's steering text is one of its own.
-            EngineEvent::SteerDelivered { texts } => {
+            // What a client sent to its session (`turn/steer`), as it
+            // reaches the sub-agent: a user message of its turn, as one
+            // sent to a session's turn is one of its own.
+            EngineEvent::SteerDelivered { inputs } => {
                 if let Some(mut run) = state.children.remove(key) {
-                    let out = run
-                        .projector
-                        .user_message(vec![UserInput::text(texts.join("\n\n"))], Vec::new());
+                    let out = run.projector.user_message(inputs.concat(), Vec::new());
                     Self::send_child(state, &mut run, out, &self.events);
                     state.children.insert(key.to_string(), run);
                 }

@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Turn, UserInput } from '../src/protocol/types.gen';
 import type { RpcMessage } from '../src/renderer/bridge';
-import { draftOf, dropDraft, editDraft, hearForDrafts, type QueueDeps, queuedId, showDraft } from '../src/renderer/drafts';
+import { draftOf, dropDraft, EMPTY_DRAFT, editDraft, heldLabel, hearForDrafts, type QueueDeps, queuedId, showDraft, withBack } from '../src/renderer/drafts';
 
 const text = (t: string): UserInput[] => [{ type: 'text', text: t, textElements: [] } as unknown as UserInput];
 const idle = (sessionId: string): RpcMessage => ({ jsonrpc: '2.0', method: 'session/status/changed', params: { sessionId, status: { type: 'idle' } } });
@@ -93,6 +93,27 @@ describe('kept prompt boxes', () => {
     expect(draftOf('a').queued.map((q) => q.text)).toEqual(['later']);
     expect(draftOf('a').error).toBe('session not open');
     dropDraft('a');
+  });
+
+  it('puts messages back in front of the draft, each with what was attached to it, a file twice as one', () => {
+    const file = (path: string) => ({ path, name: path.slice(1), kind: 'file' as const });
+    const mention = (relative: string) => ({ relative, path: `/${relative}` });
+    const draft = { ...EMPTY_DRAFT, text: 'typed', attachments: [file('/a'), file('/c')], mentions: [mention('m')] };
+    const back = withBack(draft, [
+      { text: 'one', attachments: [file('/a')], mentions: [mention('n')] },
+      { text: '', attachments: [file('/b')] },
+      { text: 'three' },
+    ]);
+    expect(back.text).toBe('one\n\nthree\n\ntyped');
+    expect(back.attachments.map((a) => a.path)).toEqual(['/a', '/b', '/c']);
+    expect(back.mentions.map((m) => m.relative)).toEqual(['n', 'm']);
+    expect(withBack(draft, [])).toBe(draft);
+  });
+
+  it('calls a waiting message by its text, or by what is attached when it has none', () => {
+    const attachments = [{ path: '/a.png', name: 'a.png', kind: 'image' as const }];
+    expect(heldLabel({ text: 'see', attachments })).toBe('see');
+    expect(heldLabel({ text: '', attachments })).toBe('a.png');
   });
 
   it('drops a deleted or archived session’s box', () => {

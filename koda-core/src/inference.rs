@@ -1336,10 +1336,12 @@ pub struct InferenceContext<'a> {
     pub cancel: CancellationToken,
     /// Channel for receiving client commands (approval responses, etc.).
     pub cmd_rx: &'a mut mpsc::Receiver<EngineCommand>,
-    /// Steering text read from `cmd_rx` and not yet in the conversation.
+    /// Messages read from `cmd_rx` and not yet in the conversation.
     /// Owned by [`crate::session::KodaSession`], so what a turn doesn't use
     /// survives it, even if the turn is dropped.
-    pub queued_steers: &'a mut Vec<String>,
+    pub queued_steers: &'a mut Vec<crate::engine::Steer>,
+    /// The subfolders' instruction files the conversation has been sent.
+    pub sent_folder_instructions: &'a crate::user_input::SentFolderInstructions,
     /// What the user allowed for the rest of the session at a prompt.
     /// Owned by [`crate::session::KodaSession`].
     pub session_allows: &'a crate::trust::SessionAllows,
@@ -1580,6 +1582,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         cancel,
         cmd_rx,
         queued_steers,
+        sent_folder_instructions,
         session_allows,
         bg_agents,
         sub_agent_cache,
@@ -1662,6 +1665,7 @@ async fn inference_loop_inner(ctx: InferenceContext<'_>, stats: &mut TurnStats) 
         own_budget,
         base_system_prompt: system_prompt,
         suggestion,
+        sent_folder_instructions,
     };
     let mut st = LoopState::new(config.max_iterations);
     // How far the provider's last count ran above the estimate; read by
@@ -1872,6 +1876,8 @@ struct LoopEnv<'a> {
     base_system_prompt: &'a str,
     /// Where the turn's last request is kept for the suggested next prompt.
     suggestion: Option<&'a std::sync::Mutex<Option<crate::prompt_suggestion::Request>>>,
+    /// The subfolders' instruction files the conversation has been sent.
+    sent_folder_instructions: &'a crate::user_input::SentFolderInstructions,
 }
 
 /// What a turn's loop counts and keeps from step to step.
@@ -2070,11 +2076,6 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
         sink,
         ..
     } = *env;
-    // Inject the "mid-turn steer" lane: batch whatever the client sent
-    // since the last model call into one user message. This comes after
-    // the loop cap so a stop there leaves the text out of the history.
-    // Text left over when a turn ends comes back to the client from
-    // `KodaSession::take_queued_steers`.
     // Koda's own notices (a goal's budget used up, its objective
     // changed) go in the same way, unseen by the client.
     for notice in cmd_rx.take_notices() {
@@ -2132,20 +2133,76 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
             });
         }
     }
-    let next_texts = cmd_rx.take_steers();
-    if !next_texts.is_empty() {
-        let combined = next_texts.join("\n\n");
-        sink.emit(EngineEvent::Info {
-            message: format!(
-                "  \u{1f4e5} Injecting {} steer{} into current turn",
-                next_texts.len(),
-                if next_texts.len() == 1 { "" } else { "s" },
-            ),
-        });
-        db.insert_message(session_id, &Role::User, Some(&combined), None, None, None)
-            .await?;
-        sink.emit(EngineEvent::SteerDelivered { texts: next_texts });
+    deliver_steers(env, cmd_rx).await
+}
+
+/// The "mid-turn steer" lane: whatever the client sent since the last model
+/// call, as one user message. This comes after the loop cap, so a stop there
+/// leaves it out of the history. What is left over when a turn ends comes
+/// back to the client from `KodaSession::take_queued_steers`.
+async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Result<()> {
+    let LoopEnv {
+        db,
+        session_id,
+        tools,
+        sink,
+        ..
+    } = *env;
+    let steers = cmd_rx.take_steers();
+    if steers.is_empty() {
+        return Ok(());
     }
+    let reader = crate::user_input::InputReader {
+        tools,
+        project_root: env.project_root,
+        sent_folder_instructions: env.sent_folder_instructions,
+    };
+    let mcp = tools.mcp_manager();
+    let context = crate::user_input::InputContext {
+        file_mentions: env.config.file_mentions,
+        mcp: mcp.as_ref(),
+        // The turn's prompt has said it.
+        output_schema: None,
+    };
+    let sent_instructions = || {
+        env.sent_folder_instructions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    let sent_before = sent_instructions().clone();
+    // Reading what they name can take a while (an MCP server's resource). A
+    // stop meanwhile leaves them undelivered, for the client to give back,
+    // and the instruction files read for them unsent.
+    let message = tokio::select! {
+        biased;
+        () = env.cancel.cancelled() => {
+            *sent_instructions() = sent_before;
+            cmd_rx.put_back(steers);
+            return Ok(());
+        }
+        message = reader.steered(&steers, &context) => message,
+    };
+    sink.emit(EngineEvent::Info {
+        message: format!(
+            "  \u{1f4e5} Injecting {} steer{} into current turn",
+            steers.len(),
+            if steers.len() == 1 { "" } else { "s" },
+        ),
+    });
+    let id = db
+        .insert_message(
+            session_id,
+            &Role::User,
+            Some(&message.text),
+            None,
+            None,
+            None,
+        )
+        .await?;
+    crate::tool_dispatch::store_message_images(db, session_id, id, &message.images).await?;
+    sink.emit(EngineEvent::SteerDelivered {
+        inputs: steers.into_iter().map(|steer| steer.input).collect(),
+    });
     Ok(())
 }
 

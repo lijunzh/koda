@@ -29,6 +29,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
     let allows = koda_core::trust::SessionAllows::default();
     let git = koda_core::git::GitSnapshot::default();
     let mut steers = Vec::new();
+    let sent_folder_instructions = Default::default();
     let turn = inference::inference_loop(InferenceContext {
         project_root: &env.root,
         config: &env.config,
@@ -50,6 +51,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
         cancel: CancellationToken::new(),
         cmd_rx: &mut cmd_rx,
         queued_steers: &mut steers,
+        sent_folder_instructions: &sent_folder_instructions,
         bg_agents: &env.bg_agents,
         sub_agent_cache: &cache,
         output_schema: None,

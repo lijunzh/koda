@@ -96,7 +96,7 @@ pub(crate) async fn record_tool_result(
                 None,
             )
             .await?;
-        store_tool_images(db, session_id, message_id, images).await?;
+        store_message_images(db, session_id, message_id, images).await?;
     }
     // (#1077 Phase B) `crate::progress::track_progress` was here. It
     // scraped tool outputs to maintain a parallel "engine sees what
@@ -108,9 +108,10 @@ pub(crate) async fn record_tool_result(
     Ok(())
 }
 
-/// Store the images a tool returned on its result's message, so every later
-/// call sends them, as a prompt's images are (Read v2).
-pub(crate) async fn store_tool_images(
+/// Store the images a tool returned on its result's message, or those of a
+/// message sent to a running turn on it, so every later call sends them, as a
+/// prompt's images are (Read v2).
+pub(crate) async fn store_message_images(
     db: &(impl koda_state::session_store::SessionStore + ?Sized),
     session_id: &str,
     message_id: i64,
