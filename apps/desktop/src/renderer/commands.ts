@@ -206,6 +206,17 @@ export function notHere(command: Command): string | null {
   return null;
 }
 
+/** The commands that work before a session has started, on the New session page. */
+const WITHOUT_SESSION: readonly string[] = ['help', 'key', 'model', 'new', 'plan', 'provider', 'resume', 'skills'];
+export const START_COMMANDS: readonly Command[] = COMMANDS.filter((c) => WITHOUT_SESSION.includes(c.name));
+
+/** Why a command doesn't run before the session has started. */
+export function notYet(command: Command): string | null {
+  const never = notHere(command);
+  if (never || START_COMMANDS.includes(command)) return never;
+  return `/${command.name} works once the session has started. Send a first message to start it.`;
+}
+
 /** `text` with the word from `start` to `cursor` replaced by `inserted` and a space. */
 export function replaceWord(text: string, start: number, cursor: number, inserted: string): { text: string; cursor: number } {
   const after = text.slice(cursor).replace(/^\S*/, '').replace(/^ /, '');

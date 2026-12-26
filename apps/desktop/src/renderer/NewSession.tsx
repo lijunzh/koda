@@ -3,25 +3,30 @@
 // opens "New session". The session starts with the first prompt. The folder
 // is one that already has a session or one picked in the system's dialog;
 // the main process checks that, so the page never sends a path of its own.
-// `/` and `$` list the folder's skills; commands wait for the session.
+// `/` and `$` list the folder's skills, and `/` the commands that work without
+// a session; another says that it needs one, and never goes to the model.
 import { Logo } from './Logo';
 import { useEffect, useRef, useState } from 'react';
 import type { Session, UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
+import { appAction } from './appActions';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
-import { type Command, type MenuItem, skillParts } from './commands';
+import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
-import { type Mode, ModeMenu, ModelMenu } from './SessionControls';
+import { resume } from './resume';
+import { type Mode, ModeMenu, ModelMenu, modelsOf } from './SessionControls';
 import { byFolder, folderName, type SessionsState } from './sessions';
 
 interface Props {
   sessions: SessionsState;
   /** The session is started: open it, and send `input` as its first turn. */
   onStarted(session: Session, input: UserInput[]): void;
+  /** Open a session there already, for `/resume <id>`. */
+  onOpen(session: Session): void;
   /** Close the pane, when there are others. */
   onClose?(): void;
 }
@@ -34,9 +39,7 @@ interface Choice {
   mode: Mode;
 }
 
-const NO_COMMANDS: readonly Command[] = [];
-
-export function NewSession({ sessions, onStarted, onClose }: Props) {
+export function NewSession({ sessions, onStarted, onOpen, onClose }: Props) {
   const folders = byFolder(sessions)
     .map((group) => group.folder)
     .filter((folder): folder is string => Boolean(folder));
@@ -65,10 +68,11 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       live = false;
     };
   }, [folder]);
+  const view = useRef<HTMLElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // `@` looks in the folder the session will start in.
   const attach = useAttachments({ folder }, box);
-  const menu = usePromptMenu(folder, NO_COMMANDS, box);
+  const menu = usePromptMenu(folder, START_COMMANDS, box);
   const [cursorAt, setCursorAt] = useState<number | null>(null);
   // What was typed before, shared with sessions and the TUI: ↑/↓ and Ctrl+R.
   const recallHistory = usePromptHistory((typed: string) => {
@@ -123,9 +127,80 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
     setCursorAt(next.cursor);
   };
 
+  const pickModel = (model: string) => {
+    if (!choice) return;
+    setChoice({ ...choice, model, effort: null });
+    void window.koda.saveDefaultModel({ provider: choice.provider, model }).catch(() => {});
+  };
+
+  /**
+   * Run a command typed in the box, as a session's box does (`runCommand` in
+   * `SessionView.tsx`). Returns why it couldn't run, or null.
+   */
+  const runCommand = async (command: Command, args: string): Promise<string | null> => {
+    const problem = notYet(command);
+    if (problem) return problem;
+    switch (command.name) {
+      case 'key':
+        appAction('keys');
+        return null;
+      case 'new':
+        appAction('new');
+        return null;
+      case 'resume':
+        if (args) await resume(args, onOpen);
+        else appAction('search');
+        return null;
+      case 'plan':
+        if (!choice) return 'The mode menu shows once Koda is ready.';
+        setChoice({ ...choice, mode: 'plan' });
+        return null;
+      case 'model':
+        if (args && choice) {
+          const listed = await modelsOf(choice.provider);
+          const found = listed.find((m) => m.alias === args || m.id === args);
+          if (!found) return `No model ${args} here. /model lists them.`;
+          pickModel(found.alias ?? found.id);
+          return null;
+        }
+      // falls through: alone, it opens the menu.
+      case 'provider': {
+        const button = view.current?.querySelector<HTMLButtonElement>('.composer-foot button[aria-label="Model"]');
+        if (!button) return 'The model menu shows once Koda is ready.';
+        button.click();
+        return null;
+      }
+      default:
+        return `/${command.name} isn't available here.`;
+    }
+  };
+
   const send = async () => {
     const prompt = text.trim();
     if ((!prompt && !attach.any) || starting) return;
+    const typed = attach.any ? null : commandOf(prompt, COMMANDS);
+    if (!typed) return start(prompt, choice?.mode);
+    const { command, args } = typed;
+    // `/plan` with a prompt: that prompt starts the session, in Plan.
+    if (command.name === 'plan' && args) return start(args, 'plan');
+    setError(null);
+    if (command.name === 'help' || command.name === 'skills') {
+      // The menu itself, as in a session: every command, or the skills that match.
+      const sign = command.name === 'help' ? '/' : '$';
+      const word = sign + (command.name === 'skills' ? args.replace(/\s+/g, '-') : '');
+      setText(word);
+      setCursorAt(word.length);
+      menu.show(word, command.name === 'help' ? 'commands' : 'skills');
+      return;
+    }
+    const problem = await runCommand(command, args).catch((e: Error) => e.message);
+    setError(problem);
+    // What was typed while it ran stays.
+    if (!problem) setText((now) => (now === text ? '' : now));
+  };
+
+  /** Start the session with `prompt`, in `wanted`. */
+  const start = async (prompt: string, wanted: Mode | undefined) => {
     setStarting(true);
     setError(null);
     try {
@@ -147,8 +222,8 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
       const shown = started && choice && [started.model, started.alias].includes(choice.model);
       if (shown && choice.effort && choice.effort !== started.effort) await call('session/settings/update', { sessionId: session.id, effort: choice.effort });
       const mode = session.settings?.mode === 'plan' ? 'plan' : 'auto';
-      if (choice && choice.mode !== mode) await window.koda.setMode(session.id, choice.mode);
-      if (prompt) recallHistory.remember(prompt, session.id);
+      if (wanted && wanted !== mode) await window.koda.setMode(session.id, wanted);
+      if (text.trim()) recallHistory.remember(text.trim(), session.id);
       onStarted(session, [...attach.input(prompt), ...skillParts(prompt, menu.skills)]);
     } catch (e) {
       setError((e as Error).message);
@@ -158,7 +233,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
   };
 
   return (
-    <main className="session-view new-session-view" data-testid="new-session">
+    <main className="session-view new-session-view" data-testid="new-session" ref={view}>
       <header>
         <div className="heading">
           <h1>New session</h1>
@@ -266,10 +341,7 @@ export function NewSession({ sessions, onStarted, onClose }: Props) {
                     provider={choice.provider}
                     model={choice.model}
                     effort={choice.effort}
-                    onModel={(model) => {
-                      setChoice({ ...choice, model, effort: null });
-                      void window.koda.saveDefaultModel({ provider: choice.provider, model }).catch(() => {});
-                    }}
+                    onModel={pickModel}
                     onEffort={(effort) => {
                       setChoice({ ...choice, effort });
                       void window.koda.saveDefaultEffort(effort).catch(() => {});

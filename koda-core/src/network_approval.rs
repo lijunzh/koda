@@ -12,7 +12,8 @@
 //! - **"Yes, for this session"** lets every later connection to the host,
 //!   on that protocol and port, through (`ApprovedForSession`).
 //! - **"No"** refuses the connection and stops the command that opened it;
-//!   the model is told the user denied the network access.
+//!   the model is told the user denied the network access, and the reason
+//!   if they typed one.
 //! - **Which command asks:** the one running, when exactly one is. With
 //!   none running (a background process, say) the question names no
 //!   command; the client refuses it when no turn is running. With several,
@@ -90,11 +91,33 @@ struct ActiveCall {
     /// withdrawn.
     ended: CancellationToken,
     /// Cancelled when the user refuses a host the command reached for: the
-    /// command is stopped. [`Self::refused`] says which host.
+    /// command is stopped. [`Self::refused`] says which host, and why.
     stop: CancellationToken,
-    refused: Mutex<Option<String>>,
+    refused: Mutex<Option<Refusal>>,
     /// How many questions are open for it.
     asking: watch::Sender<usize>,
+}
+
+/// A host the user refused.
+#[derive(Clone, Default)]
+struct Refusal {
+    /// The host and port.
+    target: String,
+    /// The reason they typed, if any.
+    feedback: Option<String>,
+}
+
+impl Refusal {
+    /// What the model is told of the command it stopped.
+    fn message(&self) -> String {
+        let target = &self.target;
+        let told =
+            format!("The user denied network access to {target}, so the command was stopped.");
+        match &self.feedback {
+            Some(feedback) => format!("{told} Their feedback: {feedback}"),
+            None => format!("{told} Don't retry it; do without that host, or ask the user."),
+        }
+    }
 }
 
 /// One of a command's questions, open while this is held.
@@ -174,33 +197,18 @@ impl CallRegistration {
         };
         match (self.refusal(), ran) {
             (None, Some(ran)) => Ok(ran),
-            (refusal, _) => Err(refusal.unwrap_or_else(|| refusal_message(""))),
+            (refusal, _) => Err(refusal.unwrap_or_default().message()),
         }
     }
 
-    /// What to tell the model if the user has refused a host this command
-    /// reached for.
-    fn refusal(&self) -> Option<String> {
+    /// The host this command reached for that the user refused, if any.
+    fn refusal(&self) -> Option<Refusal> {
         if !self.call.stop.is_cancelled() {
             return None;
         }
-        let target = self
-            .call
-            .refused
-            .lock()
-            .ok()
-            .and_then(|refused| refused.clone())
-            .unwrap_or_default();
-        Some(refusal_message(&target))
+        let refused = self.call.refused.lock().ok();
+        Some(refused.and_then(|r| r.clone()).unwrap_or_default())
     }
-}
-
-/// What the model is told of a command stopped by a refused host.
-fn refusal_message(target: &str) -> String {
-    format!(
-        "The user denied network access to {target}, so the command was stopped. \
-         Don't retry it; do without that host, or ask the user."
-    )
 }
 
 impl Drop for CallRegistration {
@@ -303,12 +311,20 @@ impl NetworkApprovals {
             // Refused by policy (nobody to ask): the connection fails and
             // the command goes on, as Codex blocks it with no approval flow.
             Some(ApprovalDecision::RejectAuto { .. }) => false,
-            Some(_) => {
+            Some(no) => {
                 // The user said no: the command that reached for the host
                 // stops, as Codex cancels its execution.
                 if let Some(call) = owner {
+                    let feedback = match no {
+                        ApprovalDecision::RejectWithFeedback { feedback } => Some(feedback),
+                        _ => None,
+                    };
                     if let Ok(mut refused) = call.refused.lock() {
-                        *refused = Some(format!("{host}:{port}"));
+                        // The first no stops it: a later one adds nothing.
+                        refused.get_or_insert(Refusal {
+                            target: format!("{host}:{port}"),
+                            feedback: feedback.filter(|text| !text.trim().is_empty()),
+                        });
                     }
                     call.stop.cancel();
                 }
@@ -501,6 +517,28 @@ mod tests {
             told.contains("denied network access to example.com:443"),
             "{told}"
         );
+    }
+
+    /// The reason typed with the no reaches the model, as it does for a call
+    /// refused at its approval. An empty one is a plain no.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_reason_for_a_no_is_told() {
+        let plain = "Don't retry it; do without that host, or ask the user.";
+        for (feedback, told) in [
+            ("use the mirror", "Their feedback: use the mirror"),
+            (" ", plain),
+        ] {
+            let (approvals, _) = approvals(ApprovalDecision::RejectWithFeedback {
+                feedback: feedback.into(),
+            });
+            let call = approvals.register("call_1", "curl https://example.com");
+            let result = call.watch(approvals.allow("example.com", 443, HTTPS)).await;
+            let expected = format!(
+                "The user denied network access to example.com:443, so the command was \
+                 stopped. {told}"
+            );
+            assert_eq!(result, Err(expected), "feedback {feedback:?}");
+        }
     }
 
     /// A command that ends as soon as its connection is refused, as

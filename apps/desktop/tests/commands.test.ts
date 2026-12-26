@@ -9,11 +9,13 @@ import {
   menuFor,
   type MenuItem,
   notHere,
+  notYet,
   parseTokens,
   pickable,
   rank,
   replaceWord,
   type Skill,
+  START_COMMANDS,
   skillParts,
   typedWord,
 } from '../src/renderer/commands';
@@ -108,6 +110,28 @@ describe('commandOf', () => {
     expect(notHere(commandOf('/feedback', COMMANDS)!.command)).toMatch(/isn't available in the app yet/);
     expect(notHere(commandOf('/resume', COMMANDS)!.command)).toBeNull();
     expect(notHere(commandOf('/compact', COMMANDS)!.command)).toBeNull();
+  });
+});
+
+describe('before a session', () => {
+  it('lists only the commands that work without one', () => {
+    const slash = { sign: '/' as const, start: 0, query: '', atStart: true };
+    expect(names(menuFor(slash, 'top', SKILLS, START_COMMANDS)[1].items)).toEqual(['/model', '/plan', '> All commands']);
+    expect(names(menuFor(slash, 'commands', SKILLS, START_COMMANDS)[0].items)).toEqual(
+      ['help', 'key', 'model', 'new', 'plan', 'provider', 'resume', 'skills'].map((n) => `/${n}`),
+    );
+  });
+
+  it('says why another one waits', () => {
+    const why = (typed: string) => notYet(commandOf(typed, COMMANDS)!.command);
+    expect(why('/compact')).toBe('/compact works once the session has started. Send a first message to start it.');
+    expect(why('/vim')).toBe('/vim only works in Koda in a terminal.');
+    expect(why('/clear')).toBeNull();
+  });
+
+  it('has each of them handled by the page', () => {
+    const page = readFileSync(join(__dirname, '../src/renderer/NewSession.tsx'), 'utf8');
+    for (const { name } of START_COMMANDS) expect(page, `/${name} is offered but nothing runs it`).toContain(`'${name}'`);
   });
 });
 

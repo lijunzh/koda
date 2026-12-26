@@ -41,6 +41,9 @@ app has for them:
   each server's state, tools and sign-in.
 - `/context` opens the context meter, and `/status` the Activity panel.
 - `/resume` goes to the session list's search.
+- On **New session**, `/key`, `/new`, `/resume`, `/help`, `/skills`, `/model`, `/provider`
+  and `/plan` work before the session starts. `/plan` with a prompt starts it in Plan. The
+  others say that they need a session.
 - `/review` brings its findings as a card ([below](#code-review)).
 
 `/vim`, `/expand` and `/exit` work only in the terminal. The app has no `/feedback` or

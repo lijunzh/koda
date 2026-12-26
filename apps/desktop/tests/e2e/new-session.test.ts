@@ -130,4 +130,60 @@ describe.skipIf(!koda)('a new session', () => {
     await page.getByTestId('settings').getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
     expect(await theme()).toBe('system');
   });
+
+  it('runs a command typed before the session, or says why it waits, and sends the model neither', async () => {
+    const home = scratch();
+    homes.push(home);
+    model = await scriptedModel([{ text: 'A plan.' }]);
+    useModel(home, model);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    // The menu closes on Esc, so that Enter sends what is typed.
+    const run = async (typed: string) => {
+      await prompt.fill(typed);
+      await prompt.press('Escape');
+      await prompt.press('Enter');
+    };
+
+    await run('/key');
+    await page.getByTestId('api-keys').waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    await page.getByTestId('settings').waitFor({ state: 'detached', timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('');
+
+    await run('/compact');
+    await page.getByText('/compact works once the session has started. Send a first message to start it.').waitFor({ timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('/compact');
+
+    await run('/model');
+    await page.getByRole('menu', { name: 'Model' }).waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    await run('/model no-such-model');
+    await page.getByText('No model no-such-model here.').waitFor({ timeout: 30_000 });
+
+    // `/` offers only what works here.
+    await prompt.fill('');
+    await prompt.pressSequentially('/');
+    const commands = page.getByTestId('command-list').getByRole('group', { name: 'Commands' }).locator('.command-name');
+    await expect.poll(() => commands.allTextContents(), { timeout: 30_000 }).toEqual(['/model', '/plan', 'All commands']);
+
+    // None of it started a session or reached the model.
+    await page.getByText('No sessions yet.').waitFor();
+    expect(model.calls()).toBe(0);
+
+    // `/plan` with a prompt starts one in Plan, with that prompt.
+    await run('/plan sort the list');
+    await page.getByTestId('agent-message').filter({ hasText: 'A plan.' }).waitFor({ timeout: 30_000 });
+    expect(await page.getByRole('button', { name: 'Mode', exact: true }).textContent()).toBe('Plan');
+    const sent = model.bodies().join();
+    expect(sent).toContain('sort the list');
+    expect(sent).not.toContain('/plan sort');
+  });
 });

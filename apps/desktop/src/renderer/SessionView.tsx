@@ -6,6 +6,7 @@ import { commentInput, placed, promptParts, textIn } from './comments';
 import { editDraft, takeComments } from './drafts';
 import { withDropped } from './steers';
 import { appAction } from './appActions';
+import { resume } from './resume';
 import { INIT_PROMPT } from '../protocol/commands.gen';
 import { type Command, COMMANDS, parseTokens, SHOW_GOAL } from './commands';
 import { Composer } from './Composer';
@@ -558,31 +559,12 @@ export function SessionView({
         setAgentsOpen(true);
         return null;
       case 'resume': {
-        // `/resume <id>` opens that session, as the TUI's; alone, the
-        // sidebar's search, where any session can be found.
+        // Alone, the sidebar's search, where any session can be found.
         if (!args) {
           appAction('search');
           return null;
         }
-        // `/resume delete <id>`: deleted after the system's dialog, as from the session's menu.
-        if (args.startsWith('delete ')) {
-          const target = args.slice('delete '.length).trim();
-          if (!target) return 'Give /resume delete the session id.';
-          shown(window.koda.deleteSession(target));
-          return null;
-        }
-        shown(
-          call('session/read', { sessionId: args }).then(
-            (answer) => onOpen(answer.session),
-            async () => {
-              // A shortened id: the listed session it starts.
-              const page = await call('session/list', { limit: 200, sortKey: 'updated_at' });
-              const found = page.data.filter((s) => s.id.startsWith(args));
-              if (found.length !== 1) throw new Error(found.length ? `More than one session starts ${args}.` : `No session ${args}.`);
-              onOpen((await call('session/read', { sessionId: found[0].id })).session);
-            },
-          ),
-        );
+        shown(resume(args, onOpen));
         return null;
       }
       case 'init':

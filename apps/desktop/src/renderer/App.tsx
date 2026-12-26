@@ -520,6 +520,7 @@ export function App() {
                 <NewSession
                   sessions={sessions}
                   onStarted={(session, input) => open(session.id, { pane: i, firstPrompt: input })}
+                  onOpen={(session) => open(session.id, { session, pane: i })}
                   onClose={panes.length > 1 ? () => closePane(i) : undefined}
                 />
               )}

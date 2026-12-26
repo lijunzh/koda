@@ -348,6 +348,12 @@ pub(crate) fn execute_sub_agent<'a>(
 /// What a sub-agent returns when it was stopped with the turn that called it.
 const CANCELLED_BY_PARENT: &str = "[cancelled by parent]";
 
+/// Whether `output` is of a sub-agent that was stopped with the turn that
+/// called it.
+pub(crate) fn stopped_with_turn(output: &str) -> bool {
+    output == CANCELLED_BY_PARENT
+}
+
 /// What it returns when it alone was stopped: at one of its approvals, or
 /// by a client (`turn/interrupt` to its session).
 const STOPPED: &str = "[stopped: the user stopped this agent (at one of its approvals, or from its session's view); it did not finish]";
