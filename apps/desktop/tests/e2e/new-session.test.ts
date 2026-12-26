@@ -145,10 +145,10 @@ describe.skipIf(!koda)('a new session', () => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
     const prompt = page.getByRole('textbox', { name: 'Prompt' });
-    // The menu closes on Esc, so that Enter sends what is typed.
+    // As typed by a person: the menu is open when Enter comes.
     const run = async (typed: string) => {
-      await prompt.fill(typed);
-      await prompt.press('Escape');
+      await prompt.fill('');
+      await prompt.pressSequentially(typed);
       await prompt.press('Enter');
     };
 
@@ -175,6 +175,14 @@ describe.skipIf(!koda)('a new session', () => {
     await prompt.pressSequentially('/');
     const commands = page.getByTestId('command-list').getByRole('group', { name: 'Commands' }).locator('.command-name');
     await expect.poll(() => commands.allTextContents(), { timeout: 30_000 }).toEqual(['/model', '/plan', 'All commands']);
+    // Koda's own `debug` skill has "model" in its description, and doesn't take the Enter.
+    await run('/provider');
+    await page.getByRole('menu', { name: 'Model' }).waitFor({ timeout: 30_000 });
+    await page.keyboard.press('Escape');
+    await run('/skills');
+    await expect.poll(() => prompt.inputValue(), { timeout: 30_000 }).toBe('$');
+    await run('/new');
+    await expect.poll(() => prompt.inputValue(), { timeout: 30_000 }).toBe('');
     await run('/help');
     await expect.poll(() => commands.count(), { timeout: 30_000 }).toBe(8);
 
@@ -202,5 +210,13 @@ describe.skipIf(!koda)('a new session', () => {
     await run(`/resume ${id.slice(0, 13)}`);
     await page.getByTestId('agent-message').filter({ hasText: 'A plan.' }).waitFor({ timeout: 30_000 });
     expect(model.calls()).toBe(1);
+
+    // An archived one is shown too, to read.
+    await page.keyboard.press('Meta+n');
+    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await page.evaluate((sessionId) => (window as unknown as { koda: { request(m: string, p: object): Promise<unknown> } }).koda.request('session/archive', { sessionId }), id);
+    await page.getByText('No sessions yet.').waitFor({ timeout: 30_000 });
+    await run(`/resume ${id}`);
+    await page.getByTestId('agent-message').filter({ hasText: 'A plan.' }).waitFor({ timeout: 30_000 });
   });
 });

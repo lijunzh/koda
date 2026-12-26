@@ -1,27 +1,26 @@
 // `/resume` with something after it, in a session's prompt box and on the New
 // session page: `<id>` opens that session, as the TUI's, and `delete <id>`
 // deletes it after the system's dialog, as from the session's menu.
-import type { Session } from '../protocol/types.gen';
 import { call } from './bridge';
 
-/** Run `/resume args`; rejects with why it couldn't. */
-export async function resume(args: string, onOpen: (session: Session) => void): Promise<void> {
+/** Run `/resume args`, opening a session by its id; rejects with why it couldn't. */
+export async function resume(args: string, onResume: (id: string, archived: boolean) => void): Promise<void> {
   if (/^delete(\s|$)/.test(args)) {
     const target = args.slice('delete'.length).trim();
     if (!target) throw new Error('Give /resume delete the session id.');
     await window.koda.deleteSession(target);
     return;
   }
-  // A shortened id: the listed session it starts.
-  const whole = await call('session/read', { sessionId: args }).then(
-    (answer) => answer.session.id,
-    async () => {
-      const page = await call('session/list', { limit: 200, sortKey: 'updated_at' });
-      const found = page.data.filter((s) => s.id.startsWith(args));
-      if (found.length !== 1) throw new Error(found.length ? `More than one session starts ${args}.` : `No session ${args}.`);
-      return found[0].id;
-    },
-  );
-  // Opened on the server, with its turns: `onOpen` shows the session as it is given.
-  onOpen((await call('session/resume', { sessionId: whole })).session);
+  // The listed session the id names, or starts. An archived one is shown to read.
+  for (const archived of [false, true]) {
+    const page = await call('session/list', { limit: 200, sortKey: 'updated_at', archived });
+    const found = page.data.filter((s) => s.id === args || s.id.startsWith(args));
+    if (found.length > 1) throw new Error(`More than one session starts ${args}.`);
+    if (found.length) return onResume(found[0].id, archived);
+  }
+  // One that isn't listed, such as an old one.
+  const { session } = await call('session/read', { sessionId: args }).catch(() => {
+    throw new Error(`No session ${args}.`);
+  });
+  onResume(session.id, false);
 }

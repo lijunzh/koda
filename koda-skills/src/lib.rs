@@ -560,11 +560,16 @@ impl Field<'_> {
         read(value)
     }
 
-    /// The value as it is written, on one line.
+    /// The value as it is written, on one line, without comments, as Codex
+    /// keeps them apart from what it quotes.
     fn raw(&self) -> String {
-        let source = self.lines.join(" ");
-        let value = source.split_once(':').map_or("", |(_, value)| value);
-        one_line(value)
+        let (first, more) = self.lines.split_first().unwrap_or((&"", &[]));
+        let first = first.split_once(':').map_or("", |(_, value)| value).trim();
+        // In quotes, or in a block, a `#` may be part of the text.
+        let plain = !first.starts_with(['"', '\'', '>', '|']);
+        let lines = std::iter::once(first).chain(more.iter().copied());
+        let texts = lines.map(|line| if plain { without_comment(line) } else { line });
+        one_line(&texts.collect::<Vec<_>>().join(" "))
     }
 
     /// The value as a text on one line, as Codex reads it
@@ -583,7 +588,15 @@ impl Field<'_> {
     fn list(&self) -> Vec<String> {
         let items = self.yaml(|value| {
             let items = value.as_sequence()?.iter();
-            items.map(|item| item.as_str().map(one_line)).collect()
+            items
+                .map(|item| match item {
+                    Yaml::Value(Scalar::String(text)) => Some(one_line(text)),
+                    Yaml::Value(Scalar::Integer(number)) => Some(number.to_string()),
+                    Yaml::Value(Scalar::FloatingPoint(number)) => Some(number.to_string()),
+                    Yaml::Value(Scalar::Boolean(value)) => Some(value.to_string()),
+                    _ => None,
+                })
+                .collect()
         });
         items.unwrap_or_else(|| {
             let raw = self.raw();
@@ -593,6 +606,18 @@ impl Field<'_> {
             items.filter(|item| !item.is_empty()).collect()
         })
     }
+}
+
+/// `line` up to its comment: a `#` at the start or after a space.
+fn without_comment(line: &str) -> &str {
+    let mut before = ' ';
+    for (at, c) in line.char_indices() {
+        if c == '#' && before.is_whitespace() {
+            return line.get(..at).unwrap_or(line);
+        }
+        before = c;
+    }
+    line
 }
 
 /// `text` with each run of spaces and line ends as one space.
@@ -794,6 +819,9 @@ Do the review.
             (r#""Say \"go\": it runs""#, r#"Say "go": it runs"#),
             ("Before a merge # not after", "Before a merge"),
             ("Build for AWS: ECS", "Build for AWS: ECS"),
+            ("Build for C#: now # soon", "Build for C#: now"),
+            ("[issue] [pr] # either", "[issue] [pr]"),
+            ("# to be written", ""),
             (
                 r#"Use on a merge. Phrases: "merge it", "ship: now"."#,
                 r#"Use on a merge. Phrases: "merge it", "ship: now"."#,
@@ -855,6 +883,7 @@ Do the review.
             ("\n- a\n# note: x\n- b c", &["a", "b c"]),
             ("[\n  a,\n  b c,\n]", &["a", "b c"]),
             ("[a, 2]", &["a", "2"]),
+            ("\n  - a\n  - 3", &["a", "3"]),
             ("[]", &[]),
             ("a, b", &[]),
         ] {

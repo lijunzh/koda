@@ -73,6 +73,16 @@ describe('menuFor', () => {
     expect(names(menuFor(slash('x'), 'top', many, COMMANDS)[0].items)).toEqual(['$xa', '$xb', '$xc', '$xd', '> 2 more skills']);
   });
 
+  it('puts the commands first when one is typed in full, unless a skill has its name', () => {
+    const titles = (query: string, skills = SKILLS) => menuFor(slash(query), 'top', skills, COMMANDS).map((s) => s.title);
+    const about = [skill('model-picker'), skill('clearing')];
+    expect(titles('mode', about)).toEqual(['Skills', 'Commands']);
+    expect(titles('model', about)).toEqual(['Commands', 'Skills']);
+    expect(names(menuFor(slash('model'), 'top', about, COMMANDS)[0].items)[0]).toBe('/model');
+    expect(titles('clear', about)).toEqual(['Commands', 'Skills']);
+    expect(titles('model', [skill('model')])).toEqual(['Skills', 'Commands']);
+  });
+
   it('offers only what runs in the app', () => {
     const all = menuFor(slash(''), 'commands', SKILLS, COMMANDS)[0].items;
     expect(names(all)).toContain('/compact');

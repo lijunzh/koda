@@ -92,6 +92,8 @@ interface Props {
   onDetails(shown: boolean): void;
   /** Open a session the server just made (a fork, or one on another provider). */
   onOpen(session: Session): void;
+  /** Open a session there already, by its id, for `/resume <id>`. */
+  onResume(id: string, archived: boolean): void;
   /** Close the pane, when there are others. */
   onClose?(): void;
 }
@@ -119,6 +121,7 @@ export function SessionView({
   detailsShown,
   onDetails,
   onOpen,
+  onResume,
   onClose,
 }: Props) {
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -564,7 +567,7 @@ export function SessionView({
           appAction('search');
           return null;
         }
-        shown(resume(args, onOpen));
+        shown(resume(args, onResume));
         return null;
       }
       case 'init':

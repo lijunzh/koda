@@ -41,11 +41,13 @@ interface Props {
   onDetails(shown: boolean): void;
   /** Open a session the server just made (a fork) in this pane. */
   onOpen(session: Session): void;
+  /** Open a session there already, by its id, for `/resume <id>`. */
+  onResume(id: string, archived: boolean): void;
   /** Close this pane; absent when it's the only one. */
   onClose?(): void;
 }
 
-export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed, requests, pending, onAnswer, view, onView, planShown, detailsShown, onDetails, onOpen, onClose }: Props) {
+export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed, requests, pending, onAnswer, view, onView, planShown, detailsShown, onDetails, onOpen, onResume, onClose }: Props) {
   // The session's side chat (Cmd+;), kept while another session is shown (`sideChat.ts`).
   const side = useSideChat(id);
   const [selected, setSelected] = useState<Selected>({ id });
@@ -167,6 +169,7 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
       detailsShown={detailsShown}
       onDetails={onDetails}
       onOpen={onOpen}
+      onResume={onResume}
       onAnswer={onAnswer}
       onClose={onClose}
     />

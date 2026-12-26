@@ -15,6 +15,7 @@ import {
   type Skill,
   type Typed,
   typedWord,
+  isNamed,
 } from './commands';
 import { ChevronRightIcon } from './Icons';
 
@@ -119,7 +120,13 @@ export function usePromptMenu(folder: string | null | undefined, commands: reado
       case 'Enter':
       case 'Tab': {
         if (e.shiftKey || e.nativeEvent.isComposing) return false;
-        const picked = choose(text, items[Math.min(open.selected, last)]);
+        const item = items[Math.min(open.selected, last)];
+        // A command typed in full is there to run: the box sends it.
+        if (e.key === 'Enter' && item.kind === 'command' && isNamed(item.command, open.typed.query) && text.trim() === `/${open.typed.query}`) {
+          setOpen(null);
+          return false;
+        }
+        const picked = choose(text, item);
         return picked ?? true;
       }
       default:

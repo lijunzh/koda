@@ -25,8 +25,8 @@ interface Props {
   sessions: SessionsState;
   /** The session is started: open it, and send `input` as its first turn. */
   onStarted(session: Session, input: UserInput[]): void;
-  /** Open a session there already, for `/resume <id>`. */
-  onOpen(session: Session): void;
+  /** Open a session there already, by its id, for `/resume <id>`. */
+  onResume(id: string, archived: boolean): void;
   /** Close the pane, when there are others. */
   onClose?(): void;
 }
@@ -39,7 +39,7 @@ interface Choice {
   mode: Mode;
 }
 
-export function NewSession({ sessions, onStarted, onOpen, onClose }: Props) {
+export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
   const folders = byFolder(sessions)
     .map((group) => group.folder)
     .filter((folder): folder is string => Boolean(folder));
@@ -148,7 +148,8 @@ export function NewSession({ sessions, onStarted, onOpen, onClose }: Props) {
         appAction('new');
         return null;
       case 'resume':
-        if (args) await resume(args, onOpen);
+        // Another session may be in this pane by the time it is found.
+        if (args) await resume(args, (id, archived) => view.current && onResume(id, archived));
         else appAction('search');
         return null;
       case 'plan':
