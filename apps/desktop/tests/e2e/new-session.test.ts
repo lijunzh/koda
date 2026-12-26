@@ -162,6 +162,17 @@ describe.skipIf(!koda)('a new session', () => {
     await page.getByText('/compact works once the session has started. Send a first message to start it.').waitFor({ timeout: 30_000 });
     expect(await prompt.inputValue()).toBe('/compact');
 
+    // Koda's own skills have these words, and take neither.
+    for (const command of ['/review', '/mcp']) {
+      await run(command);
+      await page.getByText(`${command} works once the session has started.`).waitFor({ timeout: 30_000 });
+      expect(await prompt.inputValue()).toBe(command);
+    }
+    // What follows a command that takes nothing isn't lost.
+    await run('/new fix the test');
+    await page.getByText('/new takes no arguments.').waitFor({ timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('/new fix the test');
+
     await run('/model');
     await page.getByRole('menu', { name: 'Model' }).waitFor({ timeout: 30_000 });
     await page.keyboard.press('Escape');
@@ -180,7 +191,7 @@ describe.skipIf(!koda)('a new session', () => {
     await page.getByRole('menu', { name: 'Model' }).waitFor({ timeout: 30_000 });
     await page.keyboard.press('Escape');
     await run('/skills');
-    await expect.poll(() => prompt.inputValue(), { timeout: 30_000 }).toBe('$');
+    await page.getByText('Choose a folder first').waitFor({ timeout: 30_000 });
     await run('/new');
     await expect.poll(() => prompt.inputValue(), { timeout: 30_000 }).toBe('');
     await run('/help');
@@ -205,6 +216,9 @@ describe.skipIf(!koda)('a new session', () => {
     });
     await page.keyboard.press('Meta+n');
     await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await run('/skills');
+    await page.getByTestId('command-list').getByRole('group', { name: 'Skills' }).waitFor({ timeout: 30_000 });
+    expect(await prompt.inputValue()).toBe('$');
     await run('/resume nope');
     await page.getByText('No session nope.').waitFor({ timeout: 30_000 });
     await run(`/resume ${id.slice(0, 13)}`);

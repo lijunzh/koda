@@ -22,5 +22,10 @@ export async function resume(args: string, onResume: (id: string, archived: bool
   const { session } = await call('session/read', { sessionId: args }).catch(() => {
     throw new Error(`No session ${args}.`);
   });
-  onResume(session.id, false);
+  // Shown to read if the server doesn't open it, as an archived one.
+  const readOnly = await call('session/resume', { sessionId: session.id }).then(
+    () => false,
+    () => true,
+  );
+  onResume(session.id, readOnly);
 }

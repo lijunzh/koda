@@ -136,8 +136,10 @@ export function isNamed(command: Command, query: string): boolean {
 }
 
 /**
- * The menu for `typed`: Claude's sections, Skills then Commands, or Commands
- * first when one is typed in full, unless a skill has that name. Empty, it
+ * The menu for `typed`: Claude's sections, Skills then Commands. A command
+ * typed in full, unless a skill has that name, puts Commands first; one that
+ * doesn't run here shows no menu, so that Enter sends it and the box says why,
+ * instead of picking a skill that only resembles it. Empty, it
  * shows three skills (the most used first), then Model, Mode and Compact,
  * then a row for all of each; typed, up to four of each that match, then a
  * row for the rest. `$`, or `/` after other text, lists only skills.
@@ -162,6 +164,8 @@ export function menuFor(
     if (skillItems.length) sections.push({ title: 'Skills', items: skillItems });
     return sections;
   }
+  const inFull = COMMANDS.find((c) => isNamed(c, typed.query)) && !skills.some((s) => s.name.toLowerCase() === typed.query.toLowerCase());
+  if (inFull && !offered.some((c) => isNamed(c, typed.query))) return [];
   if (view === 'commands') return commandItems.length ? [{ title: 'Commands', items: commandItems }] : [];
   const cap = typed.query ? SHOWN.typed : SHOWN.top;
   if (skillItems.length) {
@@ -179,7 +183,6 @@ export function menuFor(
     const rest = commandItems.length - top.length;
     const shown = [...top];
     if (rest > 0) shown.push({ kind: 'more', section: 'commands', label: typed.query ? `${rest} more ${rest === 1 ? 'command' : 'commands'}` : 'All commands' });
-    const inFull = offered.some((c) => isNamed(c, typed.query)) && !skills.some((s) => s.name.toLowerCase() === typed.query.toLowerCase());
     sections[inFull ? 'unshift' : 'push']({ title: 'Commands', items: shown });
   }
   return sections;

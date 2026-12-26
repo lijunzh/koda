@@ -83,6 +83,16 @@ describe('menuFor', () => {
     expect(titles('model', [skill('model')])).toEqual(['Skills', 'Commands']);
   });
 
+  it("shows no menu for a command typed in full that doesn't run here", () => {
+    const similar = [skill('code-review'), skill('vim-tips')];
+    const titles = (query: string, commands = COMMANDS) => menuFor(slash(query), 'top', similar, commands).map((s) => s.title);
+    expect(titles('vim')).toEqual([]);
+    expect(titles('review', START_COMMANDS)).toEqual([]);
+    expect(titles('revie', START_COMMANDS)).toEqual(['Skills']);
+    // A box without commands, the side chat's, offers its skills as ever.
+    expect(titles('review', [])).toEqual(['Skills']);
+  });
+
   it('offers only what runs in the app', () => {
     const all = menuFor(slash(''), 'commands', SKILLS, COMMANDS)[0].items;
     expect(names(all)).toContain('/compact');

@@ -116,6 +116,20 @@ describe.skipIf(!koda)('commands', () => {
     await run('/resume nope');
     await expect.poll(() => page.locator('.problem').allTextContents(), { timeout: 15_000 }).toContainEqual('No session nope.');
 
+    // `/resume <id>` in a session's box opens that one with its conversation.
+    const id = await page.evaluate(async () => {
+      const koda = (window as unknown as { koda: { request(m: string, p: object): Promise<{ data: Array<{ id: string }> }> } }).koda;
+      return (await koda.request('session/list', { limit: 10 })).data[0].id;
+    });
+    const hello = page.getByTestId('agent-message').filter({ hasText: 'Hello.' });
+    await run('/fork');
+    await expect.poll(() => page.getByRole('heading', { level: 1 }).textContent(), { timeout: 15_000 }).toMatch(/Fork of/);
+    await hello.waitFor({ timeout: 15_000 });
+    await run('/rewind 1');
+    await expect.poll(() => hello.count(), { timeout: 15_000 }).toBe(0);
+    await run(`/resume ${id}`);
+    await hello.waitFor({ timeout: 15_000 });
+
     // `/diff commit`: the model is asked for a commit message for the changes.
     await run('/diff commit');
     await page.getByTestId('agent-message').filter({ hasText: 'feat: a commit message.' }).waitFor({ timeout: 30_000 });

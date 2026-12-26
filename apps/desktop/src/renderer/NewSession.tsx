@@ -69,6 +69,9 @@ export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
     };
   }, [folder]);
   const view = useRef<HTMLElement>(null);
+  // What is picked by now, for a command that waited meanwhile.
+  const picks = useRef(choice);
+  picks.current = choice;
   const box = useRef<HTMLTextAreaElement>(null);
   // `@` looks in the folder the session will start in.
   const attach = useAttachments({ folder }, box);
@@ -165,6 +168,7 @@ export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
           if (!listed.length) return `Koda couldn't list the models of ${provider}, so it can't check ${args}.`;
           const found = listed.find((m) => [m.alias, m.id].some((name) => name?.toLowerCase() === args.toLowerCase()));
           if (!found) return `No model ${args} here. /model lists them.`;
+          if (picks.current?.provider !== provider) return 'Another provider was picked meanwhile. Run /model again.';
           pickModel(provider, found.alias ?? found.id);
           return null;
         }
@@ -188,6 +192,9 @@ export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
     const { command, args } = typed;
     // `/plan` with a prompt: that prompt starts the session, in Plan.
     if (command.name === 'plan' && args) return start(args, 'plan');
+    // What follows a command that takes nothing stays in the box: it may be a prompt.
+    if (args && ['help', 'key', 'new', 'provider'].includes(command.name)) return setError(`/${command.name} takes no arguments.`);
+    if (command.name === 'skills' && !folder) return setError('Choose a folder first: /skills lists the skills there.');
     setError(null);
     if (command.name === 'help' || command.name === 'skills') {
       // The menu itself, as in a session: every command, or the skills that match.
@@ -307,7 +314,8 @@ export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
                 // Enter that confirms an input method's candidate doesn't send.
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                   e.preventDefault();
-                  void send();
+                  // Held: the press that came first sent it, or ran a command.
+                  if (!e.repeat) void send();
                 }
               }}
             />
