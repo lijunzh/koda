@@ -234,7 +234,7 @@ async fn esc_during_a_sub_agent_starts_no_other_turn() {
 }
 
 /// Whether `message` is a request of the host's, an approval say.
-fn is_request(message: &ServerEvent) -> bool {
+pub(super) fn is_request(message: &ServerEvent) -> bool {
     matches!(message, ServerEvent::Request(_))
 }
 

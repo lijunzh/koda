@@ -105,6 +105,13 @@ impl TuiContext {
     }
 
     fn insert_marked(&mut self, draft: &str, markers: Vec<String>) {
+        // The box is an API key's or an answer's: the message waits.
+        if self.box_is_taken() {
+            let later = self.set_aside.take();
+            let both = [Some(draft.trim_end().to_string()), later];
+            self.set_aside = Some(both.into_iter().flatten().collect::<Vec<_>>().join("\n\n"));
+            return;
+        }
         self.textarea.insert_str_at(0, draft);
         // Markers again, not text: Backspace takes a whole one, with what
         // is behind it. One found twice is marked at its next place.

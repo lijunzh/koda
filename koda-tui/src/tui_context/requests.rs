@@ -102,10 +102,15 @@ impl TuiContext {
     /// A dialog has just taken the input box: `draft`, the message that was in
     /// it, waits for it to close. It isn't an answer.
     pub(crate) fn set_aside_for_dialog(&mut self, draft: String) {
-        if matches!(self.prompt_mode, PromptMode::WizardInput { .. }) && !draft.trim().is_empty() {
+        if self.box_is_taken() && !draft.trim().is_empty() {
             self.textarea.set_text_clearing_elements("");
             self.set_aside = Some(draft);
         }
+    }
+
+    /// Whether a dialog or a wizard has the input box.
+    pub(crate) fn box_is_taken(&self) -> bool {
+        matches!(self.prompt_mode, PromptMode::WizardInput { .. })
     }
 
     /// The message set aside, back in the input box once no dialog has it.
@@ -117,15 +122,19 @@ impl TuiContext {
         }
     }
 
-    /// A key or a paste went to the input box, which had `before` in it. A
-    /// message sent, or deleted, is worked on no more.
-    pub(crate) fn note_typing(&mut self, before: &str) {
-        let now = self.textarea.text();
-        if now.is_empty() {
-            self.typed_at = None;
-        } else if self.shown_request().is_none() && now != before {
+    /// A key or a paste went to the input box, which had `before` in it. One
+    /// that only moves the cursor counts, and so does the Enter that sent the
+    /// message: the next letter may be one more of the same.
+    pub(crate) fn note_typing(&mut self, before: &str, typed: bool) {
+        let empty = before.is_empty() && self.textarea.text().is_empty();
+        if self.shown_request().is_none() && (typed || !empty) {
             self.typed_at = Some(std::time::Instant::now());
         }
+    }
+
+    /// Whether Koda waits for an answer, on screen or about to be.
+    pub(crate) fn has_request(&self) -> bool {
+        self.shown_request().is_some() || !self.queued_requests.is_empty()
     }
 
     /// The request on screen, if one is.
@@ -220,4 +229,15 @@ pub(crate) fn plain(key: crossterm::event::KeyEvent) -> bool {
     key.modifiers
         .difference(crossterm::event::KeyModifiers::SHIFT)
         .is_empty()
+}
+
+/// Whether `ev` types something: a letter or a paste.
+pub(crate) fn types(ev: &crossterm::event::Event) -> bool {
+    match ev {
+        crossterm::event::Event::Paste(_) => true,
+        crossterm::event::Event::Key(key) => {
+            matches!(key.code, crossterm::event::KeyCode::Char(_)) && plain(*key)
+        }
+        _ => false,
+    }
 }

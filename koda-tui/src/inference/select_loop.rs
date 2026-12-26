@@ -274,9 +274,7 @@ impl TuiContext {
     ) -> anyhow::Result<()> {
         // The prompts listed to rewind to were the thread's before this
         // turn: picked after it, one would take more out than it said.
-        if matches!(self.menu, crate::tui_types::MenuContent::Rewind(_)) {
-            self.menu = crate::tui_types::MenuContent::None;
-        }
+        self.close_menu_for_turn();
         // Nor does an Esc from before it count toward Esc twice.
         self.rewind_armed_at = None;
         // Text typed just before a turn Koda started by itself may still be
@@ -404,6 +402,11 @@ impl TuiContext {
                     SelectArm::Crossterm(ev) => {
                         quit_requested |= self.handle_inference_crossterm(ev, &stop, cmd_tx).await;
                     }
+                    // The request the turn waits on is about to show: it comes
+                    // first, or it would be lost with the turn's view.
+                    SelectArm::Command(TurnCommand::OpenAgent { .. }) if self.has_request() => {
+                        self.typed_at = None;
+                    }
                     SelectArm::Command(TurnCommand::OpenAgent { target }) => {
                         // As `/side` mid-turn: the turn goes on without the
                         // TUI, which follows it again on the way back.
@@ -413,14 +416,19 @@ impl TuiContext {
                     SelectArm::Command(TurnCommand::StopAgent { target }) => {
                         self.stop_target(target).await;
                     }
-                    // Its answer would be lost: this turn is the side question's.
-                    SelectArm::Command(TurnCommand::Side { .. }) if self.side.is_some() => {
-                        crate::tui_output::warn_msg(
-                            &mut self.scroll_buffer,
-                            "A side conversation is already open: Ctrl+C on an empty prompt \
-                             goes back once it has answered."
-                                .into(),
-                        );
+                    // Leaving this turn now would lose its answer, or the
+                    // request it waits on, which is about to show.
+                    SelectArm::Command(TurnCommand::Side { question })
+                        if self.side.is_some() || self.has_request() =>
+                    {
+                        let why = if self.side.is_some() {
+                            "Another conversation is open here: Ctrl+C on an empty prompt goes \
+                             back to the main one, where /side works."
+                        } else {
+                            "Koda waits for your answer. Give it first, then ask on the side."
+                        };
+                        crate::tui_output::warn_msg(&mut self.scroll_buffer, why.into());
+                        self.put_in_front(format!("/side {question}").trim_end());
                     }
                     SelectArm::Command(TurnCommand::Side { question }) => {
                         // The turn goes on without the TUI, which opens a side
@@ -781,6 +789,7 @@ impl TuiContext {
             }
         };
         let before = self.textarea.text().to_string();
+        let typed = crate::tui_context::types(&ev);
         let was_chat = matches!(self.prompt_mode, crate::tui_types::PromptMode::Chat);
         let quit = super::crossterm_handler::handle_crossterm_event_inline(
             ev,
@@ -809,7 +818,7 @@ impl TuiContext {
             // `f` on an approval asks for the reason in the box.
             self.set_aside_for_dialog(before);
         } else {
-            self.note_typing(&before);
+            self.note_typing(&before, typed);
         }
         self.frame_requester.schedule_frame();
         quit

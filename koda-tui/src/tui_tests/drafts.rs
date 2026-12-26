@@ -1,11 +1,12 @@
 //! What is being typed is the user's message, or their key: no request takes
 //! a letter of it for an answer, and no dialog or key throws it away.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use koda_test_utils::openai::{text, tool_calls};
 use serde_json::json;
 
-use super::{IDLE_HINT, asked_write, ctrl, esc, go, start_turn, wait_for_go};
+use super::sub_agents::is_request;
+use super::{IDLE_HINT, asked_write, ctrl, esc, go, read_until, start_turn, wait_for_go};
 use crate::test_tui::{BUSY_PROMPT, Driver, TestTui, input_box};
 
 /// Clear the box, which the TUI quits with Ctrl+D only when empty.
@@ -21,26 +22,34 @@ async fn empty_box(driver: &Driver) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn typing_a_message_answers_no_request() {
-    let tui = TestTui::start(vec![
-        tool_calls(&[("call_1", "Bash", wait_for_go())]),
-        tool_calls(&[("call_2", "Bash", asked_write("a.txt"))]),
+    let mut tui = TestTui::start(vec![
+        tool_calls(&[("call_1", "Bash", asked_write("a.txt"))]),
         text("Main done."),
     ])
     .await;
-    tui.run(async |driver: Driver| {
-        driver.submit("first prompt").await;
-        driver.model_call(1).await;
-        driver.wait_for_screen(BUSY_PROMPT).await;
-        driver.type_keys("say ");
-        go(&driver);
-        driver.model_call(2).await;
-        // The request comes about now, at the latest while this goes on.
-        for _ in 0..20 {
-            driver.type_keys("say ");
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    start_turn(&tui.ctx, "first prompt").await;
+    let read = read_until(&mut tui.ctx, is_request).await;
+    let press = |c: char| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    // Each letter counts, one that leaves the box empty as well.
+    for keys in [vec![press('s')], vec![press('s'), Event::Key(ctrl('c'))]] {
+        tui.ctx.typed_at = None;
+        for key in keys {
+            tui.ctx.handle_idle_event(key).await.unwrap();
         }
+        assert!(tui.ctx.typed_at.is_some());
+    }
+    let request = read.iter().find(|m| is_request(m)).unwrap();
+    tui.ctx.take_request(request);
+    assert!(tui.ctx.menu.is_none() && tui.ctx.has_request());
+    // Rested. The turn it belongs to goes on, with what it sent.
+    tui.ctx.typed_at = None;
+    tui.ctx.show_next_request();
+    assert!(!tui.ctx.menu.is_none());
+    tui.ctx.menu = crate::tui_types::MenuContent::None;
+    tui.ctx.held.extend(read);
+    tui.run(async |driver: Driver| {
+        driver.type_keys("my words");
         driver.wait_for_screen("[y]").await;
-        assert!(!driver.project.path().join("a.txt").exists());
         // The input box's own keys, not a yes.
         driver.key(ctrl('y'));
         driver.key(ctrl('a'));
@@ -48,7 +57,7 @@ async fn typing_a_message_answers_no_request() {
         driver.wait_for_screen("Main done.").await;
         assert!(!driver.project.path().join("a.txt").exists());
         let screen = driver.screen();
-        assert!(input_box(&screen).contains(&"say".repeat(21)), "{screen}");
+        assert!(input_box(&screen).contains("mywords"), "{screen}");
         empty_box(&driver).await;
         driver
     })
@@ -72,6 +81,9 @@ async fn a_dialog_gives_the_message_back() {
         driver.model_call(1).await;
         driver.wait_for_screen(BUSY_PROMPT).await;
         driver.type_keys("my message");
+        driver
+            .wait_for_screen_that(|s| input_box(s).contains("mymessage"), "take it")
+            .await;
         go(&driver);
         driver.wait_for_screen("Answer:").await;
         assert!(!input_box(&driver.screen()).contains("mymessage"));
@@ -167,6 +179,10 @@ async fn moving_around_a_message_does_not_lose_it() {
         driver.key(ctrl('r'));
         driver.type_keys("prompt");
         driver.key(esc());
+        driver.type_keys("Z");
+        driver
+            .wait_for_screen_that(|s| input_box(s).contains("lineZ"), "go on after it")
+            .await;
         kept("keep it after the search").await;
         // Emptied, the history is there as before, and a line unchanged goes on through it.
         driver.key(ctrl('c'));
@@ -188,7 +204,44 @@ async fn moving_around_a_message_does_not_lose_it() {
         driver.wait_for_screen("VIM:Normal").await;
         driver.key(esc());
         driver.key(esc());
+        driver.press(KeyCode::Char('A'));
+        driver.wait_for_screen("VIM:Insert").await;
+        driver.type_keys("Z");
+        driver
+            .wait_for_screen_that(|s| input_box(s).contains("lineZ"), "go on after it")
+            .await;
         kept("keep it in vim").await;
+        empty_box(&driver).await;
+        driver
+    })
+    .await;
+}
+
+/// `/side` just as the turn asks for an approval: the request isn't left behind
+/// with the turn, and the question waits in the box.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_side_question_does_not_lose_a_request() {
+    let tui = TestTui::start(vec![
+        text("First answer."),
+        tool_calls(&[("call_1", "Bash", asked_write("a.txt"))]),
+        text("Main done."),
+    ])
+    .await;
+    tui.run(async |driver: Driver| {
+        driver
+            .submit_and_finish("first prompt", "First answer.")
+            .await;
+        driver.submit("go on").await;
+        driver.model_call(2).await;
+        driver.submit("/side why").await;
+        driver.wait_for_screen("[y]").await;
+        driver.press(KeyCode::Char('y'));
+        driver.wait_for_screen("Main done.").await;
+        assert!(driver.project.path().join("a.txt").exists());
+        driver
+            .wait_for_screen_that(|s| input_box(s).contains("/sidewhy"), "keep the question")
+            .await;
         empty_box(&driver).await;
         driver
     })

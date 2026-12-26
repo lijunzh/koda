@@ -31,12 +31,12 @@ impl TuiContext {
             Event::Paste(text) => {
                 let before = self.textarea.text().to_string();
                 self.handle_idle_paste(&input::pasted_lines(&text));
-                self.note_typing(&before);
+                self.note_typing(&before, true);
             }
             Event::Key(key) => {
                 let before = self.textarea.text().to_string();
                 let goes_on = self.handle_idle_key(key).await;
-                self.note_typing(&before);
+                self.note_typing(&before, crate::tui_context::types(&Event::Key(key)));
                 return goes_on;
             }
             Event::FocusGained => crate::notifications::set_focused(true),
@@ -159,7 +159,12 @@ impl TuiContext {
             | (KeyCode::Char('p' | 'n'), KeyModifiers::CONTROL)
                 if self.is_writing() =>
             {
-                self.textarea.input(key);
+                // `↓` on a command's start opens the list of commands.
+                if key.code == KeyCode::Down && self.begins_a_command() {
+                    self.idle_down();
+                } else {
+                    self.textarea.input(key);
+                }
             }
             (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
                 self.history_up();
@@ -649,16 +654,23 @@ impl TuiContext {
 
     // ── History ────────────────────────────────────────────────
 
-    /// Whether the input box has a message of the user's own, which going
-    /// through the history would replace: more than a `/` command's start, and
-    /// not an entry recalled and left as it was, with the cursor at an end of
-    /// it. Codex's rule (`should_handle_navigation`).
+    /// Whether the input box has text of the user's own, which going through
+    /// the history would replace: not an entry recalled and left as it was, with
+    /// the cursor at an end of it. Codex's rule (`should_handle_navigation`).
     fn is_writing(&self) -> bool {
         let text = self.textarea.text();
         let recalled = self.history_idx.and_then(|idx| self.history.get(idx));
         let at_an_end = [0, text.len()].contains(&self.textarea.cursor());
-        let command = text.starts_with('/') && !text.contains(char::is_whitespace);
-        !text.is_empty() && !command && !(at_an_end && recalled.is_some_and(|entry| entry == text))
+        !text.is_empty() && !(at_an_end && recalled.is_some_and(|entry| entry == text))
+    }
+
+    /// Whether the input box has the start of a command, and nothing else.
+    fn begins_a_command(&self) -> bool {
+        let text = self.textarea.text().trim_end();
+        let commands = crate::composer::slash_popup::terminal_commands();
+        text.starts_with('/')
+            && !text.contains(' ')
+            && crate::composer::slash_popup::from_input(&commands, text).is_some()
     }
 
     fn history_up(&mut self) {

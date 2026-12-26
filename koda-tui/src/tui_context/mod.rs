@@ -25,7 +25,7 @@ pub(crate) mod skills;
 mod thread_cmds;
 
 pub(crate) use host_messages::{next_host_event, turn_started};
-pub(crate) use requests::plain;
+pub(crate) use requests::{plain, types};
 
 use crate::input;
 use crate::scroll_buffer::ScrollBuffer;
@@ -1636,11 +1636,11 @@ impl TuiContext {
                 CommandOutcome::Handled
             }
             SlashAction::Compact => CommandOutcome::Compact,
-            SlashAction::Prompt(message) => CommandOutcome::StartInference(TurnInput {
+            SlashAction::Prompt { typed, message } => CommandOutcome::StartInference(TurnInput {
                 message,
                 images: Vec::new(),
                 mentions: Vec::new(),
-                typed: "/diff".to_string(),
+                typed,
                 pastes: Vec::new(),
                 pasted_images: Vec::new(),
             }),

@@ -1799,10 +1799,18 @@ async fn a_second_side_question_does_not_cost_the_first_its_answer() {
         driver.model_call(2).await;
         driver.wait_for_screen(BUSY_PROMPT).await;
         driver.submit("/btw and then").await;
-        driver.wait_for_screen("already open").await;
+        driver.wait_for_screen("Another conversation is open").await;
         go(&driver);
         driver.wait_for_screen("Side answer.").await;
         driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+            .wait_for_screen_that(
+                |s| crate::test_tui::input_box(s).contains("/sideandthen"),
+                "keep the question",
+            )
+            .await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Ask a side question").await;
         driver.key(ctrl('c'));
         driver.wait_for_screen("Back in the main thread").await;
         driver

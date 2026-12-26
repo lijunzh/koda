@@ -438,6 +438,9 @@ async fn handle_loop_cap_key(
     let MenuContent::LoopCap { id } = menu else {
         return;
     };
+    if !crate::tui_context::plain(key) {
+        return;
+    }
     let id = id.clone();
     let decision = match key.code {
         KeyCode::Char('y') | KeyCode::Char('Y') => Some(LoopCapDecision::Continue200),

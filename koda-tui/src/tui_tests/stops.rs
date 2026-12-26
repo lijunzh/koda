@@ -23,7 +23,7 @@ async fn esc_stops_the_turn_at_a_question() {
     .await;
     tui.run(async |driver: Driver| {
         driver.submit("first prompt").await;
-        driver.wait_for_screen("Which one?").await;
+        driver.wait_for_screen("Answer:").await;
         driver.type_keys("half an answer");
         driver.stop_turn(esc()).await;
         let sent = assert_stopped(&driver, 1).await;
