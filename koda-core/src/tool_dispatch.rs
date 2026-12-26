@@ -1049,26 +1049,28 @@ async fn admit(
     Ok(ControlFlow::Continue(asked))
 }
 
-/// Whether the user asked for what a `ScheduleJob` call does to a job, in words
-/// of theirs that it quotes; otherwise they are asked. Breaks for one that can't
-/// be done, before anyone is asked.
+/// Whether the user asked for what a `ScheduleJob` call does to a job
+/// ([`crate::auto_review::job_asked_for`]); otherwise they are asked. Breaks for
+/// one that can't be done, before anyone is asked.
 async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval>> {
-    use crate::auto_review::AskedFor;
-    let Call { tc, args, ctx, .. } = call;
-    let read = match tools::jobs::parse(args) {
-        Ok(ask) => match ctx.tools.job_keeper() {
-            Some(keeper) => keeper.describe(&ask).await.map(|_| ask),
-            None => Ok(ask),
-        },
-        Err(why) => Err(why),
-    };
-    match read {
-        Ok(ask) => Ok(ControlFlow::Continue(
-            match ctx.tools.reviews().asked_for(ask.request.as_deref()) {
-                AskedFor::Typed(_) | AskedFor::Picked => ToolApproval::AutoApprove,
-                AskedFor::No => ToolApproval::NeedsConfirmation,
-            },
-        )),
+    let Call { tc, ctx, .. } = call;
+    match describe_job(call).await {
+        Ok((ask, job)) => {
+            let asked = crate::auto_review::job_asked_for(
+                ctx.config,
+                ctx.tools.reviews(),
+                &tc.id,
+                ask.request.as_deref(),
+                &job,
+                ctx.sink,
+                &ctx.cancel,
+            );
+            Ok(match asked.await {
+                true => ControlFlow::Continue(ToolApproval::AutoApprove),
+                false if ctx.cancel.is_cancelled() => ControlFlow::Break(Exit::Stopped),
+                false => ControlFlow::Continue(ToolApproval::NeedsConfirmation),
+            })
+        }
         Err(why) => {
             record_tool_result(tc, &why, false, None, &[], Ran::default(), ctx).await?;
             Ok(ControlFlow::Break(Exit::Skip))
@@ -1076,12 +1078,15 @@ async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval
     }
 }
 
-/// What a `ScheduleJob` call would do, for the question about it: only its
-/// keeper knows the job it means and says its schedule in words.
-async fn describe_job(call: &Call<'_, '_>) -> Option<String> {
-    let ask = tools::jobs::parse(&call.args).ok()?;
-    let keeper = call.ctx.tools.job_keeper()?;
-    keeper.describe(&ask).await.ok()
+/// A `ScheduleJob` call read, and what it would do, for the question about it:
+/// only its keeper knows the job it means and says its schedule in words. Or why
+/// it can't be done.
+async fn describe_job(call: &Call<'_, '_>) -> Result<(tools::jobs::JobAsk, String), String> {
+    let ask = tools::jobs::parse(&call.args)?;
+    let ctx = call.ctx;
+    let keeper = ctx.tools.job_keeper().ok_or(tools::jobs::NO_KEEPER)?;
+    let job = keeper.describe(&ask, ctx.mode, ctx.project_root).await?;
+    Ok((ask, job))
 }
 
 /// AskUser: pause inference, show the question, wait for the answer.
@@ -1185,6 +1190,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
     let said = crate::auto_review::Said {
         typed,
         scheduled: false,
+        cut: false,
         text,
         pasted: Vec::new(),
         before,
@@ -1391,7 +1397,7 @@ async fn ask_decision(
         ..
     } = **ctx;
     let detail = match tc.function_name.as_str() {
-        tools::jobs::NAME => describe_job(call).await,
+        tools::jobs::NAME => describe_job(call).await.ok().map(|(_, job)| job),
         _ => None,
     };
     let detail = detail.unwrap_or_else(|| tools::describe_action(&tc.function_name, parsed_args));

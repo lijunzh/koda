@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
-import { type Model, type Reply, scriptedModel, useModel } from './model';
+import { type Model, type Reply, scriptedClaude, scriptedModel, useClaude, useModel } from './model';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -30,15 +30,15 @@ const CREATE = {
   },
 };
 
-/** A new thread with its model scripted with `replies`, and `prompt` sent. */
-async function turn(replies: Reply[], prompt: string) {
+/** A new thread with its model scripted with `replies`, a Claude with a second model where `checked`, and `prompt` sent. */
+async function turn(replies: Reply[], prompt: string, checked = false) {
   const home = scratch();
   homes.push(home);
-  model = await scriptedModel(replies);
-  useModel(home, model);
+  if (checked) useClaude(home, (model = await scriptedClaude(replies)));
+  else useModel(home, (model = await scriptedModel(replies)));
   const project = path.join(home, 'project');
   mkdirSync(project);
-  open = await openApp(home);
+  open = await openApp(home, { ANTHROPIC_API_KEY: 'test' });
   const { app, page } = open;
   await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
@@ -53,7 +53,7 @@ async function turn(replies: Reply[], prompt: string) {
 
 describe.skipIf(!koda)('a scheduled job', () => {
   it('asked for in a thread shows as a card, which takes it back', async () => {
-    const { page } = await turn([CREATE, { text: 'Done. It runs in a new thread each time.' }], ASKED);
+    const { page } = await turn([CREATE, { text: 'Done. It runs in a new thread each time.' }], ASKED, true);
     const card = page.getByTestId('job-card');
     await card.waitFor({ timeout: 30_000 });
     await card.getByRole('button', { name: 'Undo' }).waitFor();

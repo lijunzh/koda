@@ -67,6 +67,8 @@ lose work, before it runs. It decides whether the command does what you asked fo
   offer away. In a thread you close, it stays for a day. What a sub-agent was held back
   from isn't offered: it goes on without, or reports it.
 - **If the check fails** or takes longer than 15 seconds, the command is held back too.
+- **It checks [scheduled jobs](./scheduled-jobs.md#what-a-run-may-do) as well:** Koda makes
+  or changes one without asking only if your words ask for it.
 - **After 3 commands held back in a row,** or 20 in a thread, you are asked about the next
   one yourself.
 

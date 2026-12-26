@@ -9,12 +9,14 @@ use std::sync::{Arc, Weak};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use koda_core::tools::jobs::{Asking, Found, JobAction, JobAsk, JobKeeper};
+use koda_core::trust::TrustMode as TurnMode;
 use koda_protocol::job::{
     Job, JobChange, JobCreateParams, JobSchedule, JobStatus, JobUpdateParams,
 };
 use koda_protocol::state::TrustMode;
 
 use super::{ErrorObject, Host};
+use crate::jobs::KeptChange;
 use crate::jobs::schedule::{Schedule, local_time, moment};
 use crate::scheduler::Report;
 use crate::thread::HostSink;
@@ -76,6 +78,76 @@ fn checked_words(schedule: &JobSchedule) -> Result<String, String> {
     Ok(schedule.words(now, &tz))
 }
 
+/// `mode` as the protocol has it.
+fn mode_of(mode: TurnMode) -> TrustMode {
+    match mode {
+        TurnMode::Plan => TrustMode::Plan,
+        TurnMode::Auto => TrustMode::Auto,
+    }
+}
+
+/// What `ask` changes about job `id`.
+fn update_of(ask: &JobAsk, id: &str) -> Result<JobUpdateParams, String> {
+    let mut params = JobUpdateParams {
+        job_id: id.into(),
+        ..Default::default()
+    };
+    match ask.action {
+        JobAction::Pause => params.status = Some(JobStatus::Paused),
+        JobAction::Resume => params.status = Some(JobStatus::Active),
+        JobAction::Change => {
+            params.schedule = schedule_of(ask)?;
+            params.name = ask.name.clone();
+            params.prompt = ask.instructions.clone();
+            params.description = ask.description.clone();
+            params.until = ask.until.clone();
+        }
+        _ => {}
+    }
+    Ok(params)
+}
+
+/// `job` as `params` make it, on a line each, for the user to say yes or no to:
+/// everything that changes, or an error when nothing does.
+fn changes(job: &Job, params: &JobUpdateParams) -> Result<Vec<String>, String> {
+    let mut lines = Vec::new();
+    let mut say = |line: String| lines.push(line);
+    let new = |now: &Option<String>, was: Option<&str>| {
+        let now = now.as_deref().map(str::trim);
+        now.filter(|now| *now != was.unwrap_or_default())
+            .map(str::to_string)
+    };
+    if let Some(name) = new(&params.name, Some(&job.name)) {
+        say(format!("Name: {name}"));
+    }
+    if let Some(schedule) = params.schedule.as_ref().filter(|new| **new != job.schedule) {
+        say(format!(
+            "{} (was {})",
+            checked_words(schedule)?,
+            job.schedule_text
+        ));
+    }
+    if let Some(until) = new(&params.until, job.until.as_deref()) {
+        say(match until.is_empty() {
+            true => "Goes on without an end".into(),
+            false => format!("Goes on until {until}"),
+        });
+    }
+    if let Some(description) = new(&params.description, job.description.as_deref()) {
+        say(match description.is_empty() {
+            true => "No description".into(),
+            false => format!("Description: {description}"),
+        });
+    }
+    if let Some(prompt) = new(&params.prompt, Some(&job.prompt)) {
+        say(format!("New instructions: {prompt}"));
+    }
+    if lines.is_empty() {
+        return Err("that changes nothing about the job".into());
+    }
+    Ok(lines)
+}
+
 fn told(error: ErrorObject) -> String {
     error.message
 }
@@ -116,7 +188,12 @@ fn lines(job: &Job, thread_id: &str) -> String {
 
 #[async_trait::async_trait]
 impl JobKeeper for HostJobs {
-    async fn describe(&self, ask: &JobAsk) -> Result<String, String> {
+    async fn describe(
+        &self,
+        ask: &JobAsk,
+        mode: TurnMode,
+        folder: &Path,
+    ) -> Result<String, String> {
         let schedule = schedule_of(ask)?;
         let words = schedule.as_ref().map(checked_words).transpose()?;
         let until = ask.until.as_deref().filter(|until| !until.is_empty());
@@ -125,20 +202,36 @@ impl JobKeeper for HostJobs {
             let name = needed(ask.name.as_deref(), "name", "create")?;
             let instructions = needed(ask.instructions.as_deref(), "instructions", "create")?;
             let words = needed(words, "cron` or `at", "create")?;
-            let place = match ask.in_this_thread {
-                Some(true) => "in this thread",
-                _ => "in a new thread each time",
+            crate::jobs::check_new(name, instructions, &ask.description, &ask.until)?;
+            let (place, with) = match ask.in_this_thread {
+                Some(true) => ("in this thread", String::new()),
+                _ => {
+                    let folder = self.host()?.lasting_folder(&self.thread_id, folder).await;
+                    let mode = match mode {
+                        TurnMode::Plan => "Plan",
+                        TurnMode::Auto => "Auto",
+                    };
+                    (
+                        "in a new thread each time",
+                        format!("Works in {}, in {mode}\n", folder.display()),
+                    )
+                }
             };
             return Ok(format!(
-                "Schedule \u{201c}{name}\u{201d}: {words}{until}, {place}\n{instructions}"
+                "Schedule \u{201c}{name}\u{201d}: {words}{until}, {place}\n{with}{instructions}"
             ));
         }
         if matches!(ask.action, JobAction::List | JobAction::Report) {
             return Ok(String::new());
         }
         let id = needed(ask.job.as_deref(), "job", "every action on a job")?;
-        let job = crate::jobs::read(&self.host()?.context.db, id).await;
-        let job = job.map_err(told)?.job;
+        let host = self.host()?;
+        let db = &host.context.db;
+        let job = crate::jobs::read(db, id).await.map_err(told)?.job;
+        let params = update_of(ask, id)?;
+        crate::jobs::check_update(db, params.clone())
+            .await
+            .map_err(told)?;
         let verb = match ask.action {
             JobAction::Pause => "Pause",
             JobAction::Resume => "Resume",
@@ -146,15 +239,7 @@ impl JobKeeper for HostJobs {
             JobAction::Remove => "Remove",
             _ => {
                 let mut parts = vec![format!("Change \u{201c}{}\u{201d}", job.name)];
-                if let Some(name) = &ask.name {
-                    parts.push(format!("Name: {name}"));
-                }
-                if let Some(words) = words {
-                    parts.push(format!("{words}{until} (was {})", job.schedule_text));
-                }
-                if let Some(instructions) = &ask.instructions {
-                    parts.push(instructions.clone());
-                }
+                parts.extend(changes(&job, &params)?);
                 return Ok(parts.join("\n"));
             }
         };
@@ -185,10 +270,11 @@ impl JobKeeper for HostJobs {
         let thread_id = self.thread_id.clone();
         let doing = tokio::spawn(async move {
             let done = host.schedule(ask, new).await?;
-            if let ((_, Some(change)), Some(call_id)) = (&done, call_id) {
-                crate::jobs::keep_change(&host.context.db, &thread_id, &call_id, change).await;
+            let (told, change) = done;
+            if let (Some(done), Some(call_id)) = (&change, call_id) {
+                crate::jobs::keep_change(&host.context.db, &thread_id, &call_id, done).await;
             }
-            Ok(done)
+            Ok((told, change.map(|done| done.change)))
         });
         doing
             .await
@@ -202,7 +288,7 @@ struct NewIn {
     /// What the user typed that asks for it, whole.
     words: Option<String>,
     in_run: bool,
-    mode: koda_core::trust::TrustMode,
+    mode: TurnMode,
     folder: PathBuf,
     settings: koda_protocol::thread::ThreadSettings,
 }
@@ -213,7 +299,7 @@ impl Host {
         &self,
         ask: JobAsk,
         by: NewIn,
-    ) -> Result<(String, Option<JobChange>), String> {
+    ) -> Result<(String, Option<KeptChange>), String> {
         let schedule = schedule_of(&ask)?;
         let thread_id = by.thread_id.clone();
         match ask.action {
@@ -225,7 +311,7 @@ impl Host {
                     before: None,
                     after: Some(made),
                 };
-                return Ok((told, Some(change)));
+                return Ok((told, Some(change.into())));
             }
             // The thread may have a run waiting for this very turn to end.
             JobAction::Report if !by.in_run => {
@@ -251,10 +337,7 @@ impl Host {
         let id = needed(ask.job.clone(), "job", "every action on a job")?;
         let before = crate::jobs::read(&self.context.db, &id).await;
         let before = before.map_err(told)?.job;
-        let mut params = JobUpdateParams {
-            job_id: id.clone(),
-            ..Default::default()
-        };
+        let mut params = update_of(&ask, &id)?;
         match ask.action {
             JobAction::Run => {
                 let jobs = self.context.jobs.as_ref();
@@ -263,6 +346,7 @@ impl Host {
                 return Ok((format!("{:?} runs now.", before.name), None));
             }
             JobAction::Remove => {
+                let base_url = crate::jobs::endpoint(&self.context.db, &id).await;
                 let removed = self.remove_job(&id, Some(&thread_id)).await.map_err(told)?;
                 if !removed.deleted {
                     return Err(format!("no job {id:?}"));
@@ -272,24 +356,11 @@ impl Host {
                     before: Some(before),
                     after: None,
                 };
-                return Ok((told, Some(change)));
+                return Ok((told, Some(KeptChange { change, base_url })));
             }
-            JobAction::Pause => params.status = Some(JobStatus::Paused),
-            JobAction::Resume => params.status = Some(JobStatus::Active),
+            JobAction::Pause | JobAction::Resume => {}
             _ => {
-                params.schedule = schedule;
-                params.name = ask.name;
-                params.prompt = ask.instructions;
-                params.description = ask.description;
-                params.until = ask.until;
-                if params
-                    == (JobUpdateParams {
-                        job_id: id,
-                        ..Default::default()
-                    })
-                {
-                    return Err("`change` needs something to change".into());
-                }
+                changes(&before, &params)?;
                 params.request = by.words.map(|words| with_words(&before, words));
             }
         }
@@ -299,7 +370,7 @@ impl Host {
             before: Some(before),
             after: Some(after),
         };
-        Ok((told, Some(change)))
+        Ok((told, Some(change.into())))
     }
 
     async fn jobs_in_words(&self, thread_id: &str) -> Result<String, String> {
@@ -333,10 +404,7 @@ impl Host {
             schedule: needed(schedule, "cron` or `at", "create")?,
             thread_id: (ask.in_this_thread == Some(true)).then(|| by.thread_id.clone()),
             cwd: cwd.to_string_lossy().into_owned(),
-            mode: match by.mode {
-                koda_core::trust::TrustMode::Plan => TrustMode::Plan,
-                koda_core::trust::TrustMode::Auto => TrustMode::Auto,
-            },
+            mode: mode_of(by.mode),
             model_provider: by.settings.model_provider,
             model: by.settings.alias.unwrap_or(by.settings.model),
             effort: by.settings.effort,
@@ -359,11 +427,35 @@ impl Host {
 }
 
 /// The words that asked for `job`, with `more` that change it: what they allowed
-/// or ruled out before still holds.
+/// or ruled out before still holds, and what they said last comes last. "Never
+/// push" said again after "you can push" holds again.
 fn with_words(job: &Job, more: String) -> String {
     match &job.request {
-        Some(said) if said.contains(&more) => said.clone(),
+        Some(said) if *said == more || said.ends_with(&format!("\n{more}")) => said.clone(),
         Some(said) => format!("{said}\n{more}"),
         None => more,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A limit that the user says again is the last word again.
+    #[test]
+    fn what_was_said_last_comes_last() {
+        let mut job = crate::jobs::tests::on_the_wire();
+        let mut say = |words: &str| {
+            job.request = Some(with_words(&job, words.into()));
+            job.request.clone().unwrap()
+        };
+        say("Never push it.");
+        // Once is enough while nothing came between.
+        assert_eq!(say("Never push it."), "Never push it.");
+        say("You can push it now.");
+        assert_eq!(
+            say("Never push it."),
+            "Never push it.\nYou can push it now.\nNever push it."
+        );
     }
 }

@@ -110,7 +110,7 @@ pub(crate) enum Heard {
         report: Report,
         reply: oneshot::Sender<Result<(), ErrorObject>>,
     },
-    /// The user started a turn in `thread_id`, whose run is over.
+    /// The user sent something in `thread_id`, whose run is over.
     Here { thread_id: String },
     /// Run `run_id` works in thread `thread_id`, which offered the user the
     /// commands `offered` before.
@@ -1231,7 +1231,14 @@ pub(crate) fn overheard(
         });
     }
     if !has_run {
-        return (method == "turn/started").then(|| Heard::Here {
+        // What the user sent, not a turn that Koda starts by itself.
+        let item = &params["item"];
+        let theirs = method == "item/completed"
+            && item["type"] == "userMessage"
+            && !item["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "scheduledJob"));
+        return theirs.then(|| Heard::Here {
             thread_id: thread_id(),
         });
     }
@@ -1252,6 +1259,20 @@ pub(crate) fn overheard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run that waits for the user does until they send something: a goal's
+    /// turn starts with nobody there.
+    #[test]
+    fn only_what_the_user_sends_says_they_are_here() {
+        let heard = |method: &str, params: Value| {
+            overheard(false, "t", method, &json!({"params": params})).is_some()
+        };
+        let sent =
+            |part: &str| json!({"item": {"type": "userMessage", "content": [{"type": part}]}});
+        assert!(heard("item/completed", sent("text")));
+        assert!(!heard("item/completed", sent("scheduledJob")));
+        assert!(!heard("turn/started", json!({"turn": {"id": "u"}})));
+    }
 
     fn live() -> Live {
         Live {

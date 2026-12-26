@@ -12,7 +12,7 @@ use koda_protocol::rpc::ErrorObject;
 use koda_protocol::state::TrustMode;
 use koda_state::db::Database;
 use koda_state::db::jobs::{Job, JobRun, JobSchedule, JobStatus, JobUpdate, NewJob, RunStatus};
-use koda_state::thread_store::ThreadStore;
+use koda_state::thread_store::{JOB_CHANGE_KEYS, ThreadStore};
 
 use crate::thread::{internal, invalid};
 use schedule::Schedule;
@@ -64,12 +64,8 @@ pub(crate) async fn create(
     made_in: Option<(String, String)>,
 ) -> Result<wire::JobCreateResponse, ErrorObject> {
     let (now, tz) = (Timestamp::now(), TimeZone::system());
-    let active = db.list_jobs().await.map_err(unread)?;
-    let active = active.iter().filter(|job| job.status == JobStatus::Active);
-    if active.count() >= MAX_ACTIVE {
-        return Err(invalid(format!(
-            "there are {MAX_ACTIVE} scheduled jobs already; pause or remove one first"
-        )));
+    if is_full(db).await? {
+        return Err(invalid(full()));
     }
     let schedule = stored(params.schedule);
     let read = Schedule::read(&schedule).map_err(invalid)?;
@@ -104,6 +100,32 @@ pub(crate) async fn create(
     })
 }
 
+/// Whether as many jobs are active as may be.
+async fn is_full(db: &Database) -> Result<bool, ErrorObject> {
+    let jobs = db.list_jobs().await.map_err(unread)?;
+    let active = jobs.iter().filter(|job| job.status == JobStatus::Active);
+    Ok(active.count() >= MAX_ACTIVE)
+}
+
+fn full() -> String {
+    format!("there are {MAX_ACTIVE} scheduled jobs already; pause or remove one first")
+}
+
+/// Why a new job can't have these, which a client would be told.
+pub(crate) fn check_new(
+    name: &str,
+    prompt: &str,
+    description: &Option<String>,
+    until: &Option<String>,
+) -> Result<(), String> {
+    checked("a job's name", name, MAX_NAME)?;
+    checked("a job's instructions", prompt, MAX_PROMPT)?;
+    for (what, text) in [("a job's description", description), ("a job's end", until)] {
+        words(what, text.clone(), MAX_WORDS).map_err(|e| e.message)?;
+    }
+    Ok(())
+}
+
 /// `text` without the space around it, `None` when there is none, if it has at
 /// most `most` characters.
 fn words(what: &str, text: Option<String>, most: usize) -> Result<Option<String>, ErrorObject> {
@@ -120,8 +142,11 @@ pub(crate) async fn update(
 ) -> Result<JobUpdateResponse, ErrorObject> {
     let (now, tz) = (Timestamp::now(), TimeZone::system());
     let id = params.job_id.clone();
+    let is_full = is_full(db).await?;
     let job = db
-        .update_job(&id, now.as_second(), |job| changed(job, params, now, &tz))
+        .update_job(&id, now.as_second(), |job| {
+            allowed(job, params, is_full, now, &tz)
+        })
         .await
         .map_err(|e| internal(format!("couldn't change the job: {e:#}")))?
         .ok_or_else(|| no_job(&id))?
@@ -131,10 +156,62 @@ pub(crate) async fn update(
     })
 }
 
+/// Why `job/update` would refuse `params`, if it would.
+pub(crate) async fn check_update(
+    db: &Database,
+    params: JobUpdateParams,
+) -> Result<(), ErrorObject> {
+    let (now, tz) = (Timestamp::now(), TimeZone::system());
+    let job = db.get_job(&params.job_id).await.map_err(unread)?;
+    let job = job.ok_or_else(|| no_job(&params.job_id))?;
+    let is_full = is_full(db).await?;
+    allowed(&job, params, is_full, now, &tz).map_err(invalid)?;
+    Ok(())
+}
+
+/// [`changed`], unless it makes one more job active than there may be.
+fn allowed(
+    job: &Job,
+    params: JobUpdateParams,
+    is_full: bool,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> Result<JobUpdate, String> {
+    let update = changed(job, params, now, tz)?;
+    match update.status {
+        Some(JobStatus::Active) if is_full => Err(full()),
+        _ => Ok(update),
+    }
+}
+
+/// What a call did to a job, as the server keeps it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeptChange {
+    pub change: wire::JobChange,
+    /// The endpoint of a removed job's provider, which clients aren't shown.
+    pub base_url: Option<String>,
+}
+
+impl From<wire::JobChange> for KeptChange {
+    fn from(change: wire::JobChange) -> Self {
+        Self {
+            change,
+            base_url: None,
+        }
+    }
+}
+
+/// The endpoint of job `id`'s provider, if it has one of its own.
+pub(crate) async fn endpoint(db: &Database, id: &str) -> Option<String> {
+    let job = db.get_job(id).await.ok().flatten();
+    job.and_then(|job| job.job.base_url)
+}
+
 /// Where a thread keeps what call `item_id` did to a job, for `job/undo`: the
 /// server's own record, so a client can't have a job made it was never shown.
 fn change_key(item_id: &str) -> String {
-    format!("job_change:{item_id}")
+    format!("{JOB_CHANGE_KEYS}{item_id}")
 }
 
 /// Keep what a call did to a job, to take it back.
@@ -142,7 +219,7 @@ pub(crate) async fn keep_change(
     db: &Database,
     thread_id: &str,
     item_id: &str,
-    change: &wire::JobChange,
+    change: &KeptChange,
 ) {
     let change = serde_json::to_string(change).unwrap_or_default();
     let key = change_key(item_id);
@@ -156,7 +233,7 @@ pub(crate) async fn kept_change(
     db: &Database,
     thread_id: &str,
     item_id: &str,
-) -> Result<wire::JobChange, ErrorObject> {
+) -> Result<KeptChange, ErrorObject> {
     let kept = db.get_metadata(thread_id, &change_key(item_id)).await;
     kept.map_err(unread)?
         .and_then(|kept| serde_json::from_str(&kept).ok())
@@ -171,12 +248,26 @@ pub(crate) async fn forget_change(db: &Database, thread_id: &str, item_id: &str)
     }
 }
 
+/// Whether two states of a job are the same to whoever made them: all but when
+/// it runs next and was written last. By the time alone, a second change within
+/// the second would pass for the first.
+fn same(one: &wire::Job, other: &wire::Job) -> bool {
+    let bare = |job: &wire::Job| wire::Job {
+        next_run_at: None,
+        updated_at: 0,
+        schedule_text: String::new(),
+        ..job.clone()
+    };
+    bare(one) == bare(other)
+}
+
 /// Make the job as it was `before`, where it still is as `after`; where there is
-/// none after, make it again.
+/// none after, make it again, with its provider at `base_url`.
 pub(crate) async fn put_back(
     db: &Database,
     before: wire::Job,
     after: Option<wire::Job>,
+    base_url: Option<String>,
 ) -> Result<wire::Job, ErrorObject> {
     let (now, tz) = (Timestamp::now(), TimeZone::system());
     let schedule = stored(before.schedule);
@@ -189,10 +280,17 @@ pub(crate) async fn put_back(
     };
     let put = |e: anyhow::Error| internal(format!("couldn't put the job back: {e:#}"));
     let since = || invalid("the job was changed since; change it as you want it");
+    let was_active = after
+        .as_ref()
+        .is_some_and(|after| after.status == wire::JobStatus::Active);
+    if status == JobStatus::Active && !was_active && is_full(db).await? {
+        return Err(invalid(full()));
+    }
     let id = match after {
         Some(after) => {
             let stored = db.get_job(&after.id).await.map_err(unread)?;
-            if stored.ok_or_else(since)?.updated_at != after.updated_at {
+            let stored = on_wire(stored.ok_or_else(since)?, now, &tz);
+            if !same(&stored, &after) {
                 return Err(since());
             }
             after.id
@@ -211,7 +309,7 @@ pub(crate) async fn put_back(
                 folder: before.cwd,
                 mode: before.mode.as_str().into(),
                 provider: before.model_provider,
-                base_url: None,
+                base_url,
                 model: before.model,
                 effort: before.effort,
             };
@@ -456,8 +554,59 @@ pub(crate) fn on_wire(job: Job, now: Timestamp, tz: &TimeZone) -> wire::Job {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A job as clients see it.
+    pub(crate) fn on_the_wire() -> wire::Job {
+        let job = job(JobSchedule::Cron("0 9 * * *".into()), JobStatus::Active);
+        on_wire(job, Timestamp::from_second(NOW).unwrap(), &TimeZone::UTC)
+    }
+
+    /// Taken back once its time has passed, a one-time job's removal leaves it
+    /// finished: it isn't made up for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_time_that_passed_meanwhile_doesnt_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::init(dir.path()).await.unwrap();
+        let removed = wire::Job {
+            schedule: wire::JobSchedule::Once { run_at: 1_000 },
+            ..on_the_wire()
+        };
+        let back = put_back(&db, removed, None, None).await.unwrap();
+        assert_eq!(back.status, wire::JobStatus::Finished);
+        assert_eq!(back.next_run_at, None);
+    }
+
+    /// No more than fifty are active, however one becomes so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_way_leads_past_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::init(dir.path()).await.unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..=MAX_ACTIVE {
+            let new = job(JobSchedule::Cron("0 9 * * *".into()), JobStatus::Active).job;
+            ids.push(db.create_job(new, NOW).await.unwrap().id);
+        }
+        let set = |status| JobUpdateParams {
+            job_id: ids[0].clone(),
+            status: Some(status),
+            ..Default::default()
+        };
+        update(&db, set(wire::JobStatus::Paused)).await.unwrap();
+        let resumed = update(&db, set(wire::JobStatus::Active)).await;
+        assert!(resumed.unwrap_err().message.contains("50 scheduled jobs"));
+        // One that is active already may change.
+        let rename = JobUpdateParams {
+            job_id: ids[1].clone(),
+            name: Some("Look".into()),
+            ..Default::default()
+        };
+        update(&db, rename).await.unwrap();
+        let removed = on_the_wire();
+        let back = put_back(&db, removed, None, None).await;
+        assert!(back.unwrap_err().message.contains("50 scheduled jobs"));
+    }
 
     fn job(schedule: JobSchedule, status: JobStatus) -> Job {
         let next_run_at = (status == JobStatus::Active).then_some(77);

@@ -1,12 +1,12 @@
 // The card a `ScheduleJob` call leaves under the turn: what is scheduled now,
-// when it runs next and where, and a button that takes the change back. As the
-// approved mock-up draws it; Claude Code's desktop app shows its scheduled
-// tasks' calls as a card too, without the button.
+// when it runs next and where, and a button that takes the change back, since a
+// job the user asked for is made without asking again. Claude Code's desktop app
+// shows its scheduled tasks' calls as a card too, without the button.
 import { useState } from 'react';
 import type { Job, JobChange } from '../protocol/types.gen';
 import { call } from './bridge';
 import { ClockIcon } from './Icons';
-import { type Jobs, nextRunText, scheduleText, useJobs, useModelName } from './jobs';
+import { type Jobs, nextRunText, sameJob, scheduleText, useJobs, useModelName } from './jobs';
 import { folderName } from './threads';
 
 /** What the card says and offers, given the job as it is now (`jobs` null: not known). */
@@ -28,7 +28,7 @@ export function cardState(change: JobChange, jobs: Jobs, now?: Date): CardState 
   if (jobs && !live) return { was, state: 'Removed since', button: null };
   const current = live ?? after;
   // Changed again: a later card says how it stands.
-  const same = current.updatedAt === after.updatedAt;
+  const same = sameJob(current, after);
   const state =
     current.status === 'paused'
       ? 'Paused'

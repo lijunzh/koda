@@ -60,13 +60,16 @@ describe('the jobs', () => {
 describe('a job card', () => {
   it('offers to take back what still stands', () => {
     const made = job();
-    const changed = job({ scheduleText: 'Monday to Thursday at 8:30 AM', updatedAt: 2 });
-    const later = job({ updatedAt: 3 });
+    const changed = job({ schedule: { type: 'cron', expression: '30 8 * * 1-4' }, scheduleText: 'Monday to Thursday at 8:30 AM', updatedAt: 1 });
+    // Within the same second; that it ran since is no change.
+    const later = job({ prompt: 'Look again.', updatedAt: 1 });
+    const ran = job({ nextRunAt: 99, updatedAt: 9 });
     const watch = job({ threadId: 't', until: 'the build passes', scheduleText: 'Every 10 minutes' });
     expect(scheduleText(watch)).toBe('Every 10 minutes, until the build passes');
     const next = 'Next run: Monday, 9:00 AM';
     for (const [change, now, expected] of [
       [{ after: made }, jobs(made), { was: null, state: next, button: 'Undo' }],
+      [{ after: ran }, jobs(made), { was: null, state: next, button: 'Undo' }],
       // One that comes back to the thread goes on until it is stopped.
       [{ after: watch }, jobs(watch), { was: null, state: next, button: 'Stop' }],
       // Changed since: a later card says how it stands; removing it takes it back all the same.

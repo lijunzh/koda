@@ -177,6 +177,10 @@ pub const INTERRUPTED_BACKGROUND_KEY: &str = "interrupted_background";
 /// the user can still allow, so that the offer outlives the thread's close.
 pub const HELD_BACK_KEY: &str = "held_back";
 
+/// What the metadata keys start with under which a thread keeps what its
+/// `ScheduleJob` calls did, to take it back; the call's id follows.
+pub const JOB_CHANGE_KEYS: &str = "job_change:";
+
 /// How a thread came to be, as Codex's `SessionSource` says of a thread.
 /// Stored as text; a thread from before it was recorded has none.
 pub mod source {

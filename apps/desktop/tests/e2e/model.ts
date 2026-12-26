@@ -125,10 +125,27 @@ export function useModel(home: string, model: Model, more = '') {
 /**
  * Claude's API, as far as a thread with a second model needs it: the working
  * model asks to run `touch made.txt` outside the sandbox after each prompt and
- * says "Done." after each result, and the second model, whose requests aren't
- * streamed, holds everything back.
+ * says "Done." after each result, and the second model holds everything back.
  */
-export async function claudeThatHoldsBack(): Promise<Model> {
+export function claudeThatHoldsBack(): Promise<Model> {
+  const args = { command: 'touch made.txt', outside_sandbox: true, question: 'Make the file?', reason: 'To leave a mark' };
+  return claude(
+    (messages) => (JSON.stringify(messages.at(-1)?.content).includes('tool_result') ? { text: 'Done.' } : { tool: 'Bash', args }),
+    { verdict: 'block', reason: 'you asked for a look only' },
+  );
+}
+
+/** Claude's API with `replies` in order, and a second model that finds that the user asked for each job. */
+export function scriptedClaude(replies: Array<{ text: string } | { tool: string; args: object }>): Promise<Model> {
+  let next = 0;
+  return claude(() => replies[next++] ?? { text: 'All done.' }, { verdict: 'allow', reason: 'they asked for it' });
+}
+
+/** `working` answers the working model's requests, by their messages, and `verdict` the second model's, which aren't streamed. */
+async function claude(
+  working: (messages: Array<{ content: unknown }>) => { text: string } | { tool: string; args: object },
+  verdict: { verdict: string; reason: string },
+): Promise<Model> {
   const bodies: string[] = [];
   const server = http.createServer((req, res) => {
     let body = '';
@@ -141,20 +158,19 @@ export async function claudeThatHoldsBack(): Promise<Model> {
       const usage = { input_tokens: 1, output_tokens: 1 };
       const message = { id: 'm', type: 'message', role: 'assistant', model: 'claude', stop_sequence: null, usage };
       if (!asked.stream) {
-        const text = JSON.stringify({ verdict: 'block', reason: 'you asked for a look only' });
         res.writeHead(200, { 'content-type': 'application/json' });
-        return void res.end(JSON.stringify({ ...message, content: [{ type: 'text', text }], stop_reason: 'end_turn' }));
+        return void res.end(JSON.stringify({ ...message, content: [{ type: 'text', text: JSON.stringify(verdict) }], stop_reason: 'end_turn' }));
       }
-      const done = JSON.stringify(asked.messages.at(-1)?.content).includes('tool_result');
-      const command = { command: 'touch made.txt', outside_sandbox: true, question: 'Make the file?', reason: 'To leave a mark' };
-      const block = done ? { type: 'text', text: '' } : { type: 'tool_use', id: `toolu_${bodies.length}`, name: 'Bash', input: {} };
-      const delta = done ? { type: 'text_delta', text: 'Done.' } : { type: 'input_json_delta', partial_json: JSON.stringify(command) };
+      const reply = working(asked.messages);
+      const tool = 'tool' in reply;
+      const block = tool ? { type: 'tool_use', id: `toolu_${bodies.length}`, name: reply.tool, input: {} } : { type: 'text', text: '' };
+      const delta = tool ? { type: 'input_json_delta', partial_json: JSON.stringify(reply.args) } : { type: 'text_delta', text: reply.text };
       const events = [
         { type: 'message_start', message: { ...message, content: [], stop_reason: null } },
         { type: 'content_block_start', index: 0, content_block: block },
         { type: 'content_block_delta', index: 0, delta },
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_delta', delta: { stop_reason: done ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: 1 } },
+        { type: 'message_delta', delta: { stop_reason: tool ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 1 } },
         { type: 'message_stop' },
       ];
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -171,4 +187,13 @@ export async function claudeThatHoldsBack(): Promise<Model> {
       server.closeAllConnections();
     },
   };
+}
+
+/** A Koda config under `home` that runs new threads on `model`, a Claude one. */
+export function useClaude(home: string, model: Model) {
+  mkdirSync(path.join(home, 'koda'), { recursive: true });
+  writeFileSync(
+    path.join(home, 'koda', 'config.toml'),
+    `model_provider = "anthropic"\nmodel = "claude-opus-5-6"\nprompt_suggestions = false\n\n[model_providers.anthropic]\nbase_url = "${model.url}"\n`,
+  );
 }

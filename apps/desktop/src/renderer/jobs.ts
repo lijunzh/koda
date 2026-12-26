@@ -76,7 +76,18 @@ export function useJobs(): Jobs {
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** When a job runs next, as the mock-up has it: the time alone today, the weekday in the days ahead, else the date. */
+/** Whether nothing about a job changed but when it runs next and was written last, as the server decides whether it can be put back. */
+export function sameJob(one: Job, other: Job): boolean {
+  const bare = (job: Job) =>
+    JSON.stringify(
+      Object.entries({ ...job, nextRunAt: null, updatedAt: 0, scheduleText: '' })
+        .filter(([, value]) => value != null)
+        .sort(([a], [b]) => (a < b ? -1 : 1)),
+    );
+  return bare(one) === bare(other);
+}
+
+/** When a job runs next: the time alone today, the weekday in the days ahead, else the date. */
 export function nextRunText(at: number, now: Date = new Date()): string {
   const then = new Date(at * 1000);
   const time = then.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });

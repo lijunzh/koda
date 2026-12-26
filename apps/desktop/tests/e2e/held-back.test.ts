@@ -1,11 +1,11 @@
 // A command the second model held back in Auto: a card nothing waits for, which
 // allows it once, leaves it, or takes what to do instead.
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
 import { koda, type OpenApp, openApp, shutDown } from './app';
-import { claudeThatHoldsBack, type Model } from './model';
+import { claudeThatHoldsBack, type Model, useClaude } from './model';
 
 let open: OpenApp | undefined;
 let model: Model | undefined;
@@ -23,11 +23,7 @@ describe.skipIf(!koda)('a held-back command', () => {
     const home = scratch();
     homes.push(home);
     model = await claudeThatHoldsBack();
-    mkdirSync(path.join(home, 'koda'), { recursive: true });
-    writeFileSync(
-      path.join(home, 'koda', 'config.toml'),
-      `model_provider = "anthropic"\nmodel = "claude-opus-5-6"\nprompt_suggestions = false\n\n[model_providers.anthropic]\nbase_url = "${model.url}"\n`,
-    );
+    useClaude(home, model);
     const project = path.join(home, 'project');
     mkdirSync(project);
     const made = path.join(project, 'made.txt');

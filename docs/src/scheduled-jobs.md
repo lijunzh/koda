@@ -42,8 +42,10 @@ be open. While a job is active, the server doesn't stop for being idle. `koda ex
 
 A run works in its mode, as you do in a thread, but **nobody has to be there**:
 
-- **Koda doesn't ask for a job you asked for.** It asks first when it wants to schedule
-  something you didn't ask for, and when a run wants to make or change a job.
+- **Koda doesn't ask for a job you asked for.** On a Claude model over Anthropic's API, the
+  [second model](./approval.md) checks that your words do ask for it. Koda asks first when
+  they don't, when a run wants to make or change a job, and whenever there is no second
+  model.
 - **In [Auto](./approval.md),** what you said when you asked for the job counts each time it
   runs. "Push the fix" allows a push, and what Koda wrote into the job's instructions allows
   nothing.

@@ -294,7 +294,7 @@ pub struct JobChange {
 }
 
 /// `job/undo`: take back what a `ScheduleJob` call did to a job: a new one is
-/// removed, a changed one is as it was before, a removed one is made again,
+/// removed, whatever was changed about it since, a changed one is as it was before, a removed one is made again,
 /// without its runs. Refused for a change when the job was changed since, and
 /// once it was taken back. `job/updated` or `job/deleted` follows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

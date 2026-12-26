@@ -2099,14 +2099,27 @@ impl Host {
         but: Option<&str>,
     ) -> Result<koda_protocol::job::JobDeleteResponse, ErrorObject> {
         let in_order = self.job_changes.lock().await;
-        let threads = crate::jobs::delete(&self.context.db, id).await?;
+        let threads = self.delete_job(id).await?;
+        drop(in_order);
         let deleted = threads.is_some();
-        if deleted {
+        self.archive_runs(threads, but).await;
+        Ok(koda_protocol::job::JobDeleteResponse { deleted })
+    }
+
+    /// Delete job `id` and tell every client, while the caller holds
+    /// `job_changes`: the threads of its runs, `None` when there was no such job.
+    async fn delete_job(&self, id: &str) -> Result<Option<Vec<String>>, ErrorObject> {
+        let threads = crate::jobs::delete(&self.context.db, id).await?;
+        if threads.is_some() {
             let gone = koda_protocol::job::JobDeletedNotification { job_id: id.into() };
             let gone = ServerNotification::JobDeleted(gone);
             let _ = self.context.events.send(Outgoing::Notification(gone));
         }
-        drop(in_order);
+        Ok(threads)
+    }
+
+    /// Put away the threads of a removed job's runs, all but `but`.
+    async fn archive_runs(&self, threads: Option<Vec<String>>, but: Option<&str>) {
         for thread_id in threads.into_iter().flatten() {
             if Some(thread_id.as_str()) != but
                 && let Ok((_, archived)) = self.archive_thread(thread_id, false).await
@@ -2114,7 +2127,6 @@ impl Host {
                 self.tell_archived(archived).await;
             }
         }
-        Ok(koda_protocol::job::JobDeleteResponse { deleted })
     }
 
     /// `job/undo`, and tell every client.
@@ -2124,27 +2136,25 @@ impl Host {
     ) -> Result<koda_protocol::job::JobUndoResponse, ErrorObject> {
         use koda_protocol::job::{JobChange, JobUndoResponse};
         let (db, thread_id, item_id) = (&self.context.db, &params.thread_id, &params.item_id);
-        let change = crate::jobs::kept_change(db, thread_id, item_id).await?;
-        let job = match change {
-            JobChange {
-                before: None,
-                after,
-            } => {
+        // From reading the record until it is gone: two clients that take the
+        // same removal back at once mustn't make two jobs.
+        let in_order = self.job_changes.lock().await;
+        let kept = crate::jobs::kept_change(db, thread_id, item_id).await?;
+        let JobChange { before, after } = kept.change;
+        let (job, threads) = match before {
+            None => {
                 let made = after.map(|job| job.id).unwrap_or_default();
-                self.remove_job(&made, Some(thread_id)).await?;
-                None
+                (None, self.delete_job(&made).await?)
             }
-            JobChange {
-                before: Some(before),
-                after,
-            } => {
-                let _in_order = self.job_changes.lock().await;
-                let back = crate::jobs::put_back(db, before, after).await?;
+            Some(before) => {
+                let back = crate::jobs::put_back(db, before, after, kept.base_url).await?;
                 self.tell_of_job(&back);
-                Some(back)
+                (Some(back), None)
             }
         };
         crate::jobs::forget_change(db, thread_id, item_id).await;
+        drop(in_order);
+        self.archive_runs(threads, Some(thread_id)).await;
         Ok(JobUndoResponse { job })
     }
 

@@ -7,14 +7,12 @@
 //! the shared server, which gives the thread's tools a [`JobKeeper`].
 //!
 //! **A job the user asked for needs no yes; any other does.** The model quotes
-//! their words, and Koda looks for the quote among what they said in the thread
-//! ([`Reviews::asked_for`]): not found, or in a run that Koda started by itself,
-//! the user is asked. The front ends show what was done as a card that can take
-//! it back.
-//!
-//! [`Reviews::asked_for`]: crate::auto_review::Reviews::asked_for
+//! their words, Koda looks for the quote among what they said in the thread, and
+//! the second model judges whether those words ask for this job. If they don't,
+//! where there is no second model, or in a run that Koda started by itself, the
+//! user is asked. The front ends show what was done as a card that can take it
+//! back.
 
-use crate::auto_review::AskedFor;
 use crate::providers::ToolDefinition;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use crate::trust::TrustMode;
@@ -26,6 +24,10 @@ use std::path::Path;
 
 /// The tool's name.
 pub const NAME: &str = "ScheduleJob";
+
+/// What a call answers where no scheduler runs.
+pub(crate) const NO_KEEPER: &str =
+    "Scheduled jobs need Koda's shared server, which this thread isn't on.";
 
 /// What a call does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -97,7 +99,8 @@ pub struct JobAsk {
 pub struct Asking<'a> {
     /// The call's id, by which what it does can be taken back.
     pub call_id: Option<&'a str>,
-    /// The user's own words that ask for it, whole, when they typed them.
+    /// The user's own words that ask for it, whole, when they typed them and
+    /// weren't asked.
     pub words: Option<String>,
     /// Whether a scheduled job's run is what goes on, and not a turn of the
     /// user's.
@@ -113,7 +116,13 @@ pub struct Asking<'a> {
 pub trait JobKeeper: Send + Sync {
     /// What a call would do, for the user to say yes or no to; an error for one
     /// that can't be done, which they aren't asked about.
-    async fn describe(&self, ask: &JobAsk) -> Result<String, String>;
+    /// `mode` and `folder` are the turn's, which a new job takes.
+    async fn describe(
+        &self,
+        ask: &JobAsk,
+        mode: TrustMode,
+        folder: &Path,
+    ) -> Result<String, String>;
 
     /// Do it: what the model reads, and what changed.
     async fn act(
@@ -273,15 +282,12 @@ impl Tool for ScheduleJobTool {
 async fn schedule(ctx: &ToolExecCtx<'_>, args: &Value) -> Result<String, String> {
     let ask = parse(args)?;
     let Some((keeper, reviews)) = &ctx.jobs else {
-        return Err("Scheduled jobs need Koda's shared server, which this thread isn't on.".into());
+        return Err(NO_KEEPER.into());
     };
-    let words = match reviews.asked_for(ask.request.as_deref()) {
-        AskedFor::Typed(words) => Some(words),
-        AskedFor::Picked | AskedFor::No => None,
-    };
+    let call_id = ctx.sink.map(|(_, id)| id);
     let asking = Asking {
-        call_id: ctx.sink.map(|(_, id)| id),
-        words,
+        call_id,
+        words: call_id.and_then(|id| reviews.take_words(id)),
         in_run: reviews.in_run(),
         mode: *ctx.trust,
         folder: ctx.project_root,
