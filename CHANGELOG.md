@@ -19,6 +19,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A queued `/review` or `/compact` in the terminal waits out a goal.** While a goal was active, the goal's next turn could start first; the terminal then refused the command and dropped it. It now stays at the head of the queue and runs once Koda is idle. One that can't start for another reason comes back to the input box.
 - **What you wrote in the desktop app stays when it quits,** also with **Restart now** after an update: drafts, comments and queued prompts, which come back to the prompt box. What was attached has to be attached again.
 - **A new thread starts in the folder the page shows as you type.** It changed to another project when a thread there went to work.
+- **Windows can connect while a background agent waits for its model server.** After an update, a model server that didn't answer kept every window out.
+- **Koda's background server doesn't stop under a background agent** or a command that runs in the background, with a `thread_unload_delay_secs` longer than ten minutes.
+- **A thread you bring back with `koda unarchive` is heard again.** Its replies didn't show if the background server had it open when it was archived.
+- **An MCP server that Koda starts as a program runs in the thread's folder,** unless `cwd` says otherwise. It ran in that of whichever window started the background server.
+- **A project folder with brackets in its name,** such as `app (1)`, works on macOS. Every command in one was refused.
+- **A long download through the sandbox isn't cut off** while data still comes, and a program that closes its side first gets the rest of the answer.
+- **On Linux, a command doesn't run if its sandbox can't be connected to Koda's proxy.** It ran with the network open.
+- **An address with a dot at its end, or an IPv6 address,** goes by the hosts you allow and deny.
+- **`shasum`, `shuf`, `> /dev/stderr` and `> /dev/tty` don't ask as dangerous commands,** and one in brackets after `then` or `do` does.
+- **Koda's Claude model list isn't asked for with a gateway's key.** With a `base_url` of your own for `anthropic`, the key went to `api.anthropic.com` as well.
+- **A reply that writes about a `<tool_call>` tag is shown whole.** The rest of it was dropped.
+- **An empty or relative `XDG_CONFIG_HOME` is ignored.** Koda's folder, keys included, was made in whatever folder it ran in.
+- **`/feedback` leaves out a `KODA_` or `RUST_` variable that is named as a secret,** such as `KODA_API_KEY`.
 - **The desktop app notifies you about a thread you have left** when it needs you or has finished. It said nothing once you had opened another thread.
 - **Saving in Files keeps a file's Windows line endings,** and no longer opens a file that isn't UTF-8 for editing: saving one destroyed its accented letters.
 - **With Auto save off, Files asks before it leaves a file with edits,** and keeps them when its tab closes. They were dropped.

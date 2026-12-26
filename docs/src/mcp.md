@@ -27,7 +27,8 @@ can edit:
 
 | Setting | What it does |
 |---|---|
-| `command`, `args`, `cwd` | A stdio server's program |
+| `command`, `args` | A stdio server's program |
+| `cwd` | The folder a stdio server starts in; the thread's folder if you leave it out |
 | `url`, `http_headers` | An HTTP server's address, and headers for every request |
 | `env`, `env_vars` | A stdio server's [environment](#a-servers-environment) |
 | `bearer_token_env_var` | The name of the variable that holds an HTTP server's token |

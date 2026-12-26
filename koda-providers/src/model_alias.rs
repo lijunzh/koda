@@ -530,6 +530,26 @@ mod tests {
     }
 
     #[test]
+    fn a_gateways_key_is_not_anthropics_to_see() {
+        let base = std::env::temp_dir().join(format!("koda-gateway-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("koda")).unwrap();
+        koda_config::runtime_env::set("XDG_CONFIG_HOME", base.to_string_lossy());
+        let with = |config: &str| {
+            std::fs::write(base.join("koda/config.toml"), config).unwrap();
+            key_is_a_gateways()
+        };
+        assert!(!with(""));
+        let address = |url: &str| format!("[model_providers.anthropic]\nbase_url = \"{url}\"\n");
+        assert!(!with(&address("https://api.anthropic.com")));
+        assert!(!with(&address("https://API.anthropic.com:443/")));
+        assert!(with(&address("https://gateway.example.com/anthropic")));
+        assert!(with(&address("https://example.com/api.anthropic.com")));
+        assert!(with(&address("https://api.anthropic.com.example.com")));
+        koda_config::runtime_env::remove("XDG_CONFIG_HOME");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn resolve_known_alias() {
         let r = resolve("claude-sonnet").unwrap();
         assert_eq!(r.model_id, "claude-sonnet-5-6");

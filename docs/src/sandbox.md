@@ -75,7 +75,7 @@ Six things follow that you may notice:
   command's own, or in some containers the container's.
 
 If the proxy itself can't start, commands run with the network open, and Koda logs a
-warning.
+warning. If it runs but a sandbox on Linux can't be connected to it, commands don't run.
 
 ### Accepted risk
 
