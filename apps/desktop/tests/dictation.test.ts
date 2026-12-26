@@ -158,6 +158,24 @@ describe('dictating', () => {
     }
   });
 
+  it('takes back with Backspace what was typed last, then the end of the words', async () => {
+    for (const [keys, want] of [
+      [['x', 'y', '⌫', 'z'], 'Mine: say hello. xz'],
+      [['⌫'], 'Mine: say hello'],
+      [['⌫', '⌫', '!'], 'Mine: say hell!'],
+      [['é', '⌫', '👍🏽', '⌫', '?'], 'Mine: say hello.?'],
+    ] as Array<[string[], string]>) {
+      const { store, texts, microphones, box } = setUp({ a: 'Mine:' });
+      void store.start(box('a'));
+      await vi.waitFor(() => expect(microphones).toHaveLength(1));
+      await tick();
+      for (const key of keys) key === '⌫' ? store.erase('a') : store.type('a', key);
+      expect(store.listening('a')?.finishing).toBe(true);
+      store.hear({ id: 1, type: 'final', text: 'say hello.' });
+      expect(texts.a, keys.join('')).toBe(want);
+    }
+  });
+
   it('says whether the final words are those that showed', async () => {
     for (const [shown, final, same] of [
       [['open the', 'file'], 'Open the file.', true],

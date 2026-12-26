@@ -73,8 +73,9 @@ interface Session {
   wordAt: number;
   /** The words shown when it was ended. */
   shownAtEnd: string;
-  /** What was typed after it was ended, which goes behind the words. */
+  /** What was typed after it was ended, which goes behind the words, less the last `erased` characters of theirs. */
   typed: string;
+  erased: number;
   /** Its text goes somewhere (`finishWith`): what is typed from then on is for after that. */
   claimed: boolean;
   next: string;
@@ -94,6 +95,13 @@ export function gap(left: string, right: string): '' | ' ' {
   return left && right && !opened && !closes ? ' ' : '';
 }
 const joined = (left: string, right: string) => left + gap(left, right) + right;
+
+/** `text` without its last `count` characters, as a reader counts them. */
+function shortened(text: string, count: number): string {
+  if (!count) return text;
+  const characters = Array.from(new Intl.Segmenter().segment(text), (one) => one.segment);
+  return characters.slice(0, -count).join('');
+}
 
 /**
  * What `text` says, whatever its capitals and the punctuation at the ends of
@@ -173,6 +181,7 @@ export class DictationStore {
       wordAt: now,
       shownAtEnd: '',
       typed: '',
+      erased: 0,
       claimed: false,
       next: '',
       over: false,
@@ -286,6 +295,16 @@ export class DictationStore {
     void this.finish(key);
   }
 
+  /** Backspace, as `type`: it takes back what was typed last, or else the end of the words to come. */
+  erase(key: string): void {
+    const session = this.sessions.get(key);
+    if (!session) return;
+    if (session.claimed) session.next = shortened(session.next, 1);
+    else if (session.typed) session.typed = shortened(session.typed, 1);
+    else session.erased += 1;
+    void this.finish(key);
+  }
+
   /** Box `from` is `to` now, as a side chat's once its fork exists. */
   rename(from: string, to: string): void {
     const session = this.sessions.get(from);
@@ -310,15 +329,16 @@ export class DictationStore {
 
   /** The words are final: they go in the box, where they were said if its text is as it was, else at its end. */
   private put(session: Session, said: string): void {
-    const { box, key, typed } = session;
+    const { box, key, typed, erased } = session;
     const words = said.trim();
     const now = box.read(key);
     const [from, to] = placeIn(now, session.shows);
     const shown = saidBy(words) === saidBy(session.shownAtEnd);
-    if (!words && !typed) return this.end(session, { words, text: now, cursor: from, shown });
-    let head = joined(now.slice(0, from), words);
-    if (typed) head = words ? joined(head, typed) : head + typed;
-    const text = typed ? head + now.slice(to) : joined(head, now.slice(to));
+    if (!words && !typed && !erased) return this.end(session, { words, text: now, cursor: from, shown });
+    let head = shortened(joined(now.slice(0, from), words), erased);
+    const byHand = Boolean(typed || erased);
+    if (typed) head = words && !erased ? joined(head, typed) : head + typed;
+    const text = byHand ? head + now.slice(to) : joined(head, now.slice(to));
     box.write(key, text);
     this.end(session, { words, text, cursor: head.length, shown });
   }

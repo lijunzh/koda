@@ -107,6 +107,18 @@ describe.skipIf(!koda)('dictation', () => {
     );
     const { box, microphone, row, words, end, send, reply, asked } = parts(page);
 
+    await page.evaluate(() => {
+      const devices = navigator.mediaDevices;
+      const real = devices.getUserMedia.bind(devices);
+      const g = globalThis as unknown as { kodaTracks: MediaStreamTrack[] };
+      g.kodaTracks = [];
+      devices.getUserMedia = async (wanted) => {
+        const stream = await real(wanted);
+        g.kodaTracks.push(...stream.getTracks());
+        return stream;
+      };
+    });
+    const tracks = () => page.evaluate(() => (globalThis as unknown as { kodaTracks: MediaStreamTrack[] }).kodaTracks.map((track) => track.readyState));
     await microphone.click();
     await row.waitFor(long);
     // The words come with the first sound: gray ones may still change.
@@ -122,6 +134,8 @@ describe.skipIf(!koda)('dictation', () => {
     await expect.poll(() => box.inputValue(), long).toBe('Open forecast.ts and check it.');
     expect(await row.count()).toBe(0);
     expect(model.calls()).toBe(0);
+    // The microphone is off.
+    expect(await tracks()).toEqual(['ended']);
 
     // The cursor is behind the words, so more can be typed or said there.
     await page.keyboard.type(' ');
@@ -244,7 +258,8 @@ describe.skipIf(!koda)('dictation', () => {
   });
 
   it("takes Esc before a card, whose answer a dictated Enter isn't", async () => {
-    const { page, notes } = await start([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Left it.' }], [{ partials: [['Yes', '']], final: 'Yes.' }]);
+    const yes = { partials: [['Yes', '']] as Array<[string, string]>, final: 'Yes.' };
+    const { page, notes } = await start([{ tool: 'Bash', args: { command: 'rm -f notes.txt' } }, { text: 'Left it.' }], [yes, yes]);
     const { row, words } = parts(page);
     await ask(page, 'Remove the notes');
     const card = page.getByTestId('request');
@@ -255,6 +270,13 @@ describe.skipIf(!koda)('dictation', () => {
     await row.waitFor({ state: 'detached', ...long });
     expect(await card.count()).toBe(1);
     expect(existsSync(notes)).toBe(true);
+    // Nor does it reach the card with the focus on nothing.
+    await page.keyboard.press('Meta+d');
+    await words.getByText('Yes').waitFor(long);
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await page.keyboard.press('Escape');
+    await row.waitFor({ state: 'detached', ...long });
+    expect(await card.count()).toBe(1);
     // The next Esc is the card's.
     await page.keyboard.press('Escape');
     await card.waitFor({ state: 'detached', ...long });
@@ -469,6 +491,110 @@ describe.skipIf(!koda)('dictation', () => {
       ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
       ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
     ]);
+  });
+
+  it('ends when a popped-out pane takes the focus', async () => {
+    const { app, page } = await start([{ text: 'First answer.' }], [{ partials: [['So', 'far']], final: 'So far.' }]);
+    const { box, words, row, reply } = parts(page);
+    await ask(page, 'Alpha question');
+    await reply('First answer.').waitFor(long);
+    await page.keyboard.press('Meta+j');
+    await page.getByTestId('terminal-pane').locator('.xterm').waitFor(long);
+    const opened = app.waitForEvent('window');
+    await page.getByTestId('side-panel').getByRole('button', { name: 'Pop out Terminal' }).click();
+    const terminal = await opened;
+    await terminal.locator('.xterm').waitFor(long);
+    await box.click();
+    await page.keyboard.press('Meta+d');
+    await words.getByText('far').waitFor(long);
+    await terminal.locator('.xterm').click();
+    await row.waitFor({ state: 'detached', ...long });
+    await expect.poll(() => box.inputValue(), long).toBe('So far.');
+  });
+
+  it('takes what is typed and taken back while the last words come, and on the New thread page after Enter', async () => {
+    const { page, home } = await start(
+      [{ text: 'First answer.' }],
+      [
+        { partials: [['Say', 'hello']], final: 'Say hello.', hold: 'ONE' },
+        { partials: [['Say', 'hello']], final: 'Say hello.', hold: 'TWO' },
+      ],
+    );
+    const { box, words, reply, asked } = parts(page);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('hello').waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await page.keyboard.type('therX');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('e');
+    writeFileSync(path.join(home, 'ONE'), '');
+    await expect.poll(() => box.inputValue(), long).toBe('Say hello. there');
+
+    await box.fill('');
+    await page.keyboard.press('Meta+d');
+    await words.getByText('hello').waitFor(long);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('next words');
+    writeFileSync(path.join(home, 'TWO'), '');
+    await reply('First answer.').waitFor(long);
+    expect(await asked('Say hello.').textContent()).toContain('Say hello.');
+    expect(await box.inputValue()).toBe('next words');
+  });
+
+  it('sends what ⌘↩ held in a thread left and come back to, and never a command nobody saw', async () => {
+    const turn = gate();
+    const { app, page, home } = await start(
+      [{ text: 'First answer.', after: turn }, { text: 'Second answer.' }],
+      [{ partials: [['open https', 'example com']], final: 'Open https://example.com.' }, { partials: [['Later', '']], final: 'Later.', hold: 'HOLD' }],
+    );
+    const { box, words, row, reply, stop } = parts(page);
+    const sent = await prompts(app);
+    await ask(page, 'Alpha question');
+    await stop.waitFor(long);
+    await box.fill('/plan ');
+    await page.keyboard.press('Meta+d');
+    await words.getByText('example').waitFor(long);
+    await page.keyboard.press('Meta+Enter');
+    await row.waitFor({ state: 'detached', ...long });
+    expect(await box.inputValue()).toBe('/plan Open https://example.com.');
+    expect(await page.getByTestId('queued').count()).toBe(0);
+
+    await box.fill('');
+    await page.keyboard.press('Meta+d');
+    await words.getByText('Later').waitFor(long);
+    await page.keyboard.press('Meta+Enter');
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor(long);
+    await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click();
+    await stop.or(row).first().waitFor(long);
+    turn.open();
+    await reply('First answer.').waitFor(long);
+    await page.getByTestId('working').waitFor({ state: 'detached', ...long });
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await reply('Second answer.').waitFor(long);
+    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'Later.', typed: true }]);
+    expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
+  it('drops the words of a thread that is archived before they come', async () => {
+    const { app, page, home, heard } = await start([{ text: 'First answer.' }], [{ partials: [['For', 'nobody']], final: 'For nobody.', hold: 'HOLD' }]);
+    const { box, words, reply } = parts(page);
+    await ask(page, 'Alpha question');
+    await reply('First answer.').waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('nobody').waitFor(long);
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor(long);
+    const ask$ = (method: string, params: object) =>
+      app.evaluate((_electron, [m, p]) => (globalThis as unknown as { kodaTestConnection: { request(method: string, params: unknown): Promise<unknown> } }).kodaTestConnection.request(m as string, p), [method, params] as const);
+    const { data } = (await ask$('thread/list', {})) as { data: Array<{ id: string }> };
+    await ask$('thread/archive', { threadId: data[0].id });
+    await expect.poll(() => heard().at(-1)?.type, long).toBe('cancel');
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await ask$('thread/unarchive', { threadId: data[0].id });
+    await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click();
+    await reply('First answer.').waitFor(long);
+    expect(await box.inputValue()).toBe('');
   });
 
   it('ends when the focus goes to another field, which has its own Esc, and keeps the newest words in sight', async () => {

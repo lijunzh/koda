@@ -86,6 +86,14 @@ const DOUBLE_ESC_MS = 1500;
 
 const NO_COMMANDS: readonly Command[] = [];
 
+/** What a prompt box does with dictated words. */
+interface TakesDictated {
+  send(dictated: Dictated): void;
+  queue(dictated: Dictated): void;
+}
+/** The boxes on screen, by thread: one left and come back to is another by the time the last words come. */
+const boxes = new Map<string, TakesDictated>();
+
 /** A setter for one field of a draft, as `useState`'s takes a value or a change. */
 function fieldSetter<K extends keyof Draft>(edit: (change: (d: Draft) => Draft) => void, field: K) {
   return (value: SetStateAction<Draft[K]>) =>
@@ -390,9 +398,20 @@ export function Composer({
   // What dictated words do once they are here: by then the turn may have ended, or another begun.
   const latest = useRef({ send, queue });
   latest.current = { send, queue };
-  const sendDictated = ({ text: whole, shown }: Dictated) => latest.current.send(whole, shown);
-  const queueDictated = ({ text: whole, shown }: Dictated) => {
-    latest.current[runningNow.current ? 'queue' : 'send'](whole, shown);
+  const mine = useRef<TakesDictated>({
+    send: ({ text: whole, shown }) => latest.current.send(whole, shown),
+    queue: ({ text: whole, shown }) => latest.current[runningNow.current ? 'queue' : 'send'](whole, shown),
+  });
+  useEffect(() => {
+    const me = mine.current;
+    boxes.set(key, me);
+    return () => {
+      if (boxes.get(key) === me) boxes.delete(key);
+    };
+  }, [key]);
+  const sendDictated = (dictated: Dictated) => (boxes.get(key) ?? mine.current).send(dictated);
+  const queueDictated = (dictated: Dictated) => {
+    (boxes.get(key) ?? mine.current).queue(dictated);
     // Off the screen by now, nothing here sees its turn end.
     queuedOffScreen(key);
   };

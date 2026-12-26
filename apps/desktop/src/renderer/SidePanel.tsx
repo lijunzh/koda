@@ -31,6 +31,7 @@ import {
 } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { openPaneWindow, type PaneWindow, paneWindowName } from './paneWindow';
+import { useDictationEndsIn } from './PromptDictation';
 import { KEPT_POPPED, keepPoppedWindow, poppedWindow, poppedWindowClosed } from './sidePanels';
 
 export type PaneKind = 'changes' | 'browser' | 'files' | 'terminal' | 'side' | 'background' | 'plan' | 'agent';
@@ -560,6 +561,7 @@ export function PoppedOut({
   children: ReactNode;
 }) {
   const pane = paneOf(kind);
+  useDictationEndsIn(popped.view);
   return createPortal(
     <div className="pane-window-pane" data-testid="popped-out-pane" data-pane={kind}>
       <div className="side-tabs pane-window-head">
