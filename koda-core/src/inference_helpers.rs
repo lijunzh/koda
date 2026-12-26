@@ -469,7 +469,10 @@ pub fn assemble_messages(
         if let Some(text) = summary.take() {
             if is_plain_user {
                 let prompt = msg.content.as_deref().unwrap_or_default();
-                messages.push(ChatMessage::text("user", &format!("{text}\n\n{prompt}")));
+                messages.push(ChatMessage {
+                    images: stored_images(msg),
+                    ..ChatMessage::text("user", &format!("{text}\n\n{prompt}"))
+                });
                 continue;
             }
             messages.push(ChatMessage::text("user", &text));
@@ -738,7 +741,7 @@ pub const MAX_SERVER_DELAY: std::time::Duration = std::time::Duration::from_secs
 /// assert_eq!(rate_limit_backoff(10), Duration::from_secs(32)); // capped
 /// ```
 pub fn rate_limit_backoff(attempt: u32) -> std::time::Duration {
-    let secs = 2u64.pow(attempt).min(32);
+    let secs = 2u64.saturating_pow(attempt).min(32);
     std::time::Duration::from_secs(secs)
 }
 
@@ -785,6 +788,25 @@ pub(crate) struct WholeReply {
     pub first_chunk: Option<std::time::Duration>,
 }
 
+/// A reply that ended in an error, in the middle or in place of one.
+#[derive(Debug)]
+pub(crate) struct StreamBroke(String);
+
+impl std::fmt::Display for StreamBroke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StreamBroke {}
+
+/// Whether `error` is a reply that broke off for no reason of the request's.
+pub(crate) fn broke_off(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<StreamBroke>()
+        .is_some_and(|broke| !crate::providers::error::stream_error_is_final(&broke.0))
+}
+
 /// Start a streamed call with `start` and read its reply to the end, for a
 /// call whose reply is read only once whole (the goal check, the output
 /// schema's retry). `None` when `cancel` fires first, even with chunks
@@ -823,7 +845,7 @@ pub(crate) async fn read_whole_reply(
             Some(StreamChunk::ToolCallReady(call)) => reply.tool_calls.push(call),
             Some(StreamChunk::ToolCalls(calls)) => reply.tool_calls.extend(calls),
             Some(StreamChunk::Done(usage)) => reply.usage = usage,
-            Some(StreamChunk::NetworkError(error)) => anyhow::bail!("{error}"),
+            Some(StreamChunk::NetworkError(error)) => return Err(StreamBroke(error).into()),
             Some(_) => {}
             None => return Ok(Some(reply)),
         }
@@ -1088,6 +1110,18 @@ mod tests {
         let mut stored = msg("user", Some("look"), None);
         stored.images = Some(serde_json::to_string(&vec![image()]).unwrap());
         let out = assemble_messages(&system(), &[stored], "m");
+        assert_eq!(out[1].images.as_ref().map(Vec::len), Some(1));
+
+        // Behind a compaction's summary, too: it is the prompt being worked on.
+        let mut stored = msg("user", Some("look"), None);
+        stored.images = Some(serde_json::to_string(&vec![image()]).unwrap());
+        let history = [stored, msg("system", Some("SUMMARY"), None)];
+        let out = assemble_messages(&system(), &history, "m");
+        let text = out[1].content.as_deref().unwrap();
+        assert!(
+            text.starts_with("SUMMARY") && text.ends_with("look"),
+            "{text}"
+        );
         assert_eq!(out[1].images.as_ref().map(Vec::len), Some(1));
     }
 

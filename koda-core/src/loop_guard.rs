@@ -175,15 +175,12 @@ impl LoopDetector {
     }
 }
 
-/// Stable fingerprint: tool name + the first 200 bytes of args, cut back to
-/// a char boundary so multi-byte text never splits.
+/// Tool name + a hash of the whole arguments: calls that only begin alike,
+/// such as sub-agents' prompts with one preamble, aren't identical.
 fn fingerprint(name: &str, args: &str) -> String {
-    #[expect(
-        clippy::string_slice,
-        reason = "`floor_char_boundary` returns a char boundary"
-    )]
-    let prefix = &args[..args.floor_char_boundary(200)];
-    format!("{name}:{prefix}")
+    let mut hasher = DefaultHasher::new();
+    args.hash(&mut hasher);
+    format!("{name}:{:x}", hasher.finish())
 }
 
 // ── Repetition inside one reply ───────────────────────────────────
@@ -566,16 +563,21 @@ mod tests {
     }
 
     #[test]
-    fn multibyte_char_across_the_200_byte_cut_does_not_panic() {
-        // '─' is 3 bytes; after 199 ASCII bytes it spans bytes 199..202.
-        let args = format!("{}{}", "a".repeat(199), "─".repeat(10));
-        assert_eq!(
-            fingerprint("Bash", &args),
-            format!("Bash:{}", "a".repeat(199))
-        );
-
+    fn calls_that_only_begin_alike_are_not_a_loop() {
+        let preamble = "Review one file of this repository. ".repeat(20);
         let mut d = LoopDetector::new();
-        assert_eq!(d.record(&[call("Bash", &args)]), LoopAction::Ok);
+        for i in 0..20 {
+            let args = format!("{{\"prompt\":\"{preamble}File {i}\"}}");
+            assert_eq!(d.record(&[call("InvokeAgent", &args)]), LoopAction::Ok);
+        }
+        let same = format!("{{\"prompt\":\"{preamble}\"}}");
+        let calls: Vec<_> = (0..CONSECUTIVE_REPEAT_THRESHOLD)
+            .map(|_| call("InvokeAgent", &same))
+            .collect();
+        let LoopAction::InjectFeedback(detail) = d.record(&calls) else {
+            panic!("the same call five times is one");
+        };
+        assert!(detail.contains("'InvokeAgent'"), "{detail}");
     }
 
     #[test]

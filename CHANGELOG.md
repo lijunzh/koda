@@ -30,6 +30,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Saving in Files keeps a file's Windows line endings,** and no longer opens a file that isn't UTF-8 for editing: saving one destroyed its accented letters.
 - **With Auto save off, Files asks before it leaves a file with edits,** and keeps them when its tab closes. They were dropped.
 - **Comments sent from Changes come back when the turn is stopped before it read them,** as messages from the prompt box do.
+- **An approval shows the file that is written.** A `Write` or `Edit` call that named two files could show one and change the other.
+- **`Write` doesn't replace a file you changed since the model read it.** `Edit` already refused to; `Write` overwrote your change.
+- **Editing a file through a link changes the file it links to,** such as `CLAUDE.md` linked to `AGENTS.md`. The link was replaced by a file of its own.
+- **A picture or PDF stays with your prompt when Koda compacts in the middle of the work.** The model went on without it.
+- **A compaction is tried again when the provider is overloaded,** as other calls are, and once more before older messages are dropped without a summary.
+- **Tool results keep apart on servers that reuse a call's ID in every reply,** or send none. The model was told that earlier calls had been aborted.
+- **A tool call cut off at the output limit is reported as that.** The model was told that an argument was missing, and sent the same long call again.
+- **The loop guard stops only calls that are the same,** not ones that begin alike, and not waiting for a background command.
+- **A sub-agent asked again after your next message looks again.** It could give its earlier answer, from before you changed something.
+- **`WriteStdin` no longer hangs the turn** when the program isn't reading its input.
+- **An instruction file that isn't UTF-8, or can't be read, no longer keeps threads from starting.**
+- **A worktree thread is found in its project again after you archive it,** and so is one that `koda exec --worktree` started. Threads already stored are repaired.
+- **`koda exec` fails when the model server's context window is too small for Koda.** It ended with success and no answer.
+- **`RecallContext` marks what it returns as external content,** and checking a worktree for changes runs no program that the repository's own config names.
 
 ## [0.9.14] - 2026-12-26
 

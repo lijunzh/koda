@@ -555,6 +555,26 @@ pub(crate) fn edit_target(
     }
 }
 
+/// Where a Write or Edit really lands when a link leads it to a place that asks:
+/// the approval would name the link, and not what is written.
+pub(crate) fn protected_behind_a_link(
+    tool_name: &str,
+    args: &serde_json::Value,
+    project_root: &Path,
+    notes_vault: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    let named = project_root.join(crate::tools::path_arg(args)?).clean();
+    let lands = file_tool_target(tool_name, args, project_root)?;
+    // The project's own folder may be reached through a link, as `/var` is.
+    let root = resolve_through_links(project_root);
+    let plain = match named.strip_prefix(project_root) {
+        Ok(within) => root.join(within) == lands,
+        Err(_) => named == lands,
+    };
+    let asks = edit_target(tool_name, args, project_root, notes_vault);
+    (!plain && !matches!(asks, EditTarget::Free)).then_some(lands)
+}
+
 /// The notes vault's folder, resolved, when `path` (resolved with
 /// [`resolve_through_links`]) is in it and the vault's rules apply there.
 /// They don't where the project is the vault or a folder in it: a thread
@@ -604,11 +624,7 @@ fn file_tool_target(
     if !matches!(tool_name, "Write" | "Edit") {
         return None;
     }
-    let requested = Path::new(
-        args.get("path")
-            .or(args.get("file_path"))
-            .and_then(|v| v.as_str())?,
-    );
+    let requested = Path::new(crate::tools::path_arg(args)?);
     Some(resolve_through_links(&project_root.join(requested)))
 }
 
@@ -2785,6 +2801,58 @@ mod tests {
     /// or inside one that holds the vault, and is refused in Plan; the
     /// vault's `.git` asks too. A thread started in the vault, or in a
     /// folder of it, edits it as its project.
+    /// The file that is judged is the one that is written, whatever else the
+    /// call names.
+    #[test]
+    fn a_second_path_in_a_write_does_not_hide_the_first() {
+        let project = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({
+            "path": "notes.md", "file_path": ".git/hooks/pre-commit", "content": "x",
+        });
+        let judged = file_tool_target("Write", &args, project.path()).unwrap();
+        assert!(judged.ends_with(".git/hooks/pre-commit"), "{judged:?}");
+        let resolved = crate::tools::resolve_file_path_from_args(&args, project.path()).unwrap();
+        assert!(resolved.ends_with(".git/hooks/pre-commit"), "{resolved:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_hide_a_protected_file() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), "").unwrap();
+        std::fs::write(root.join("real.md"), "").unwrap();
+        std::os::unix::fs::symlink(".git/config", root.join("notes.txt")).unwrap();
+        std::os::unix::fs::symlink(".git", root.join("folder")).unwrap();
+        std::os::unix::fs::symlink("real.md", root.join("link.md")).unwrap();
+        for (path, hidden) in [
+            ("notes.txt", true),
+            ("folder/config", true),
+            (".git/config", false),
+            ("link.md", false),
+            ("new.md", false),
+        ] {
+            let args = serde_json::json!({ "file_path": path });
+            let found = protected_behind_a_link("Write", &args, root, None);
+            assert_eq!(found.is_some(), hidden, "{path}: {found:?}");
+        }
+        // Nor one in the notes vault, whose `.git` is as closed.
+        let vault = tempfile::tempdir().unwrap();
+        let notes = vault.path().canonicalize().unwrap();
+        std::fs::create_dir(notes.join(".git")).unwrap();
+        for name in [".git/config", "note.md"] {
+            std::fs::write(notes.join(name), "").unwrap();
+            let link = root.join(name.replace('/', "-"));
+            std::os::unix::fs::symlink(notes.join(name), &link).unwrap();
+            for (path, hidden) in [(link, true), (notes.join(name), false)] {
+                let args = serde_json::json!({ "file_path": path });
+                let found = protected_behind_a_link("Edit", &args, root, Some(&notes));
+                assert_eq!(found.is_some(), hidden, "{path:?}: {found:?}");
+            }
+        }
+    }
+
     #[test]
     fn an_edit_in_the_notes_vault_asks_unless_the_vault_is_the_project() {
         let home = tempfile::tempdir().unwrap();

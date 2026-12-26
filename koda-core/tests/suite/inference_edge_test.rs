@@ -994,3 +994,104 @@ async fn a_reply_cut_off_while_reasoning_is_asked_to_reason_less() {
         "{nudge:?}"
     );
 }
+
+/// A server that counts its calls from `call_0` in every reply, or gives them
+/// no id: each call keeps its own result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn calls_that_share_an_id_keep_their_own_results() {
+    let env = Env::builder().max_context_tokens(100_000).build().await;
+    env.insert_user_message("read them").await;
+    let read = |id: &str, name: &str| {
+        std::fs::write(env.root.join(name), format!("text of {name}")).unwrap();
+        koda_core::providers::ToolCall {
+            id: id.into(),
+            function_name: "Read".into(),
+            arguments: serde_json::json!({ "file_path": name }).to_string(),
+            thought_signature: None,
+        }
+    };
+    let provider = MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![read("call_0", "a.txt")]),
+        MockResponse::ToolCalls(vec![read("call_0", "b.txt")]),
+        MockResponse::ToolCalls(vec![read("", "c.txt"), read("", "d.txt")]),
+        // Run while the reply streams.
+        MockResponse::ToolCallsEager(vec![read("call_0", "e.txt")]),
+        MockResponse::ToolCallsEager(vec![read("call_1", "f.txt"), read("call_1", "g.txt")]),
+        MockResponse::Text("done".into()),
+    ]);
+    env.run_inference(&provider).await;
+    let calls = provider.recorded_calls();
+    let last = calls.last().unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for name in [
+        "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt",
+    ] {
+        let result = last
+            .iter()
+            .find(|m| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|c| c.contains(&format!("text of {name}")))
+            })
+            .unwrap_or_else(|| panic!("no result of {name}: {last:?}"));
+        let id = result.tool_call_id.clone().unwrap();
+        let asked = last.iter().flat_map(|m| m.tool_calls.iter().flatten());
+        let call = asked.into_iter().find(|call| call.id == id).unwrap();
+        assert!(call.arguments.contains(name), "{name}: {call:?}");
+        assert!(ids.insert(id));
+    }
+    assert!(!format!("{last:?}").contains("aborted"));
+}
+
+/// A call whose arguments are cut off isn't run, and the model is told why,
+/// not that an argument it wrote is missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_with_broken_arguments_is_answered_with_the_reason() {
+    let env = Env::builder().max_context_tokens(100_000).build().await;
+    env.insert_user_message("write it").await;
+    let provider = MockProvider::new(vec![
+        MockResponse::ToolCalls(vec![koda_core::providers::ToolCall {
+            id: "tc_1".into(),
+            function_name: "Write".into(),
+            arguments: r#"{"file_path": "a.txt", "content": "half a li"#.into(),
+            thought_signature: None,
+        }]),
+        MockResponse::Text("done".into()),
+    ]);
+    env.run_inference(&provider).await;
+    let calls = provider.recorded_calls();
+    let last = format!("{:?}", calls.last().unwrap());
+    assert!(last.contains("aren't valid JSON"), "{last}");
+    assert!(!last.contains("Missing"), "{last}");
+    assert!(!env.root.join("a.txt").exists());
+}
+
+/// An overloaded provider doesn't cost the history its summary: the call is
+/// tried again, as any other is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_summary_call_is_retried() {
+    let env = Env::builder().max_context_tokens(100_000).build().await;
+    for i in 0..10 {
+        env.insert_user_message(&format!("question {i}")).await;
+        env.insert_message(&Role::Assistant, &format!("answer {i}"))
+            .await;
+    }
+    let summary = "The user asked ten questions and each one was answered. ".repeat(10);
+    let provider = MockProvider::new(vec![
+        MockResponse::RateLimit,
+        MockResponse::RateLimit,
+        MockResponse::Text(summary),
+    ]);
+    let compacted = koda_core::compact::compact_thread_with_provider(
+        &env.db,
+        &env.thread_id,
+        env.config.max_context_tokens,
+        &env.config.model_settings,
+        &provider,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!compacted.no_summary);
+}

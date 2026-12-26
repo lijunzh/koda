@@ -649,9 +649,50 @@ fn interpret_reply(
     (summary, branch, cut_off)
 }
 
+/// Retries of a summary call after the first try, as many as a turn's own call
+/// has by default (`request_max_retries`).
+const SUMMARY_RETRIES: u32 = 4;
+/// The longest wait before one. Nothing on screen tells of it, so a provider
+/// that asks for more has the compaction fail, which does.
+const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`ask_for_summary`], tried again after a rate limit, an overload or a
+/// network failure, as every other call is.
+async fn call_summary_model(
+    provider: &dyn LlmProvider,
+    model_settings: &ModelSettings,
+    request: &SummaryRequest<'_>,
+    usage: &mut crate::providers::TokenUsage,
+    context_tokens: &mut i64,
+) -> Result<Option<crate::providers::LlmResponse>> {
+    let mut attempt = 0;
+    loop {
+        let answer =
+            ask_for_summary(provider, model_settings, request, usage, context_tokens).await;
+        let error = match answer {
+            Err(e)
+                if attempt < SUMMARY_RETRIES
+                    && (crate::providers::error::ProviderError::kind_of(&e).is_retryable()
+                        || crate::inference_helpers::broke_off(&e)) =>
+            {
+                e
+            }
+            answer => return answer,
+        };
+        let delay = crate::inference::retry_delay(&error, attempt);
+        let Some(delay) = delay.filter(|delay| *delay <= LONGEST_WAIT) else {
+            return Err(error);
+        };
+        attempt += 1;
+        tracing::warn!("The summary call failed, try {attempt}, again in {delay:?}: {error:#}");
+        // A stop drops the whole compaction, this wait included.
+        tokio::time::sleep(delay).await;
+    }
+}
+
 /// One model call for the summary, with its usage added to the totals.
 /// `None` when the conversation overflowed the window.
-async fn call_summary_model(
+async fn ask_for_summary(
     provider: &dyn LlmProvider,
     model_settings: &ModelSettings,
     request: &SummaryRequest<'_>,

@@ -357,13 +357,14 @@ async fn preflight_compact_if_needed(
             .map(Step::Go);
     }
 
-    // Circuit breaker: stop wasting API calls after repeated failures. It only
-    // stops the summary call; a context past the window is still shrunk below.
-    if crate::compact::is_compact_circuit_broken(turn.thread_id) {
+    // Circuit breaker: stop wasting API calls after repeated failures. Past
+    // the window one more is worth it: the provider may have recovered, and
+    // without a summary the older history is dropped.
+    if context_used <= turn.max_context_tokens
+        && crate::compact::is_compact_circuit_broken(turn.thread_id)
+    {
         tracing::warn!("Pre-flight: context at {ctx_pct}% but circuit breaker tripped — skipping");
-        return shrink_if_over_window(turn, messages, context_used)
-            .await
-            .map(Step::Go);
+        return Ok(Step::Go(messages));
     }
 
     tracing::warn!("Pre-flight: context at {ctx_pct}%, attempting auto-compact");
@@ -687,7 +688,7 @@ async fn shrink_if_over_window(
 
 /// How long to wait before retrying `err`, or `None` if the server asked for
 /// longer than Koda will wait.
-fn retry_delay(err: &anyhow::Error, attempt: u32) -> Option<std::time::Duration> {
+pub(crate) fn retry_delay(err: &anyhow::Error, attempt: u32) -> Option<std::time::Duration> {
     match ProviderError::of(err).and_then(|e| e.retry_after) {
         Some(delay) => (delay <= MAX_SERVER_DELAY).then_some(delay),
         None => Some(rate_limit_backoff(attempt)),
@@ -966,8 +967,9 @@ async fn collect_stream(
     mode: impl Fn() -> TrustMode,
     project_root: &Path,
     watch_repetition: bool,
+    call_ids: std::collections::HashSet<String>,
 ) -> StreamResult {
-    let mut collector = StreamCollector::new(watch_repetition);
+    let mut collector = StreamCollector::new(watch_repetition, call_ids);
     let mut interrupted = false;
 
     loop {
@@ -1018,6 +1020,8 @@ async fn collect_stream(
 struct StreamCollector {
     full_text: String,
     tool_calls: Vec<ToolCall>,
+    /// The ids of the thread's calls so far, this reply's among them.
+    call_ids: std::collections::HashSet<String>,
     eager_results: Vec<EagerResult>,
     usage: TokenUsage,
     first_token: bool,
@@ -1034,10 +1038,11 @@ struct StreamCollector {
 }
 
 impl StreamCollector {
-    fn new(watch_repetition: bool) -> Self {
+    fn new(watch_repetition: bool, call_ids: std::collections::HashSet<String>) -> Self {
         Self {
             full_text: String::new(),
             tool_calls: Vec::new(),
+            call_ids,
             eager_results: Vec::new(),
             usage: TokenUsage::default(),
             first_token: true,
@@ -1134,6 +1139,16 @@ impl StreamCollector {
             .and_then(|r| r.push_reasoning(&delta));
     }
 
+    /// `call` with an id of Koda's own if it has none, or one that an earlier
+    /// call has: some OpenAI-compatible servers count from `call_0` in every
+    /// reply. History keeps one result per id, so the earlier one would be lost.
+    fn with_own_id(&mut self, mut call: ToolCall) -> ToolCall {
+        if call.id.is_empty() || !self.call_ids.insert(call.id.clone()) {
+            call.id = format!("call_{}", uuid::Uuid::new_v4().simple());
+        }
+        call
+    }
+
     /// A single tool call finished streaming (Anthropic content_block_stop).
     /// If it's offered, valid, read-only and auto-approved, execute it now while
     /// subsequent tool calls are still being streamed.
@@ -1146,6 +1161,7 @@ impl StreamCollector {
         project_root: &Path,
         tc: ToolCall,
     ) {
+        let tc = self.with_own_id(tc);
         self.end_thinking_block(sink);
         let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
         // A background agent's call runs in its thread's mode as it
@@ -1232,7 +1248,10 @@ impl StreamCollector {
         self.end_thinking_block(sink);
         sink.emit(EngineEvent::SpinnerStop);
         // Append — some tool calls may already be in the list from ToolCallReady
-        self.tool_calls.extend(tcs);
+        for tc in tcs {
+            let tc = self.with_own_id(tc);
+            self.tool_calls.push(tc);
+        }
     }
 
     fn on_done(&mut self, sink: &dyn EngineSink, usage: TokenUsage) {
@@ -2360,10 +2379,12 @@ async fn recover_from_stream_error(
                     // Checked whether or not the limit is new: a probe
                     // may already have reported the same small window.
                     sink.emit(EngineEvent::SpinnerStop);
+                    let message = context_too_small_message(limit, floor.total_tokens);
                     sink.emit(EngineEvent::Warn {
-                        message: context_too_small_message(limit, floor.total_tokens),
+                        message: message.clone(),
                     });
-                    return Ok(Step::Stop);
+                    // Nothing was answered: not a turn that completed.
+                    return Err(TurnAborted(message).into());
                 }
             }
             // A shorter reply didn't help, and neither would compacting: the
@@ -2478,6 +2499,7 @@ async fn read_reply(
         || env.follows.map_or(mode, crate::trust::FollowedMode::now),
         project_root,
         watch_repetition,
+        call_ids(messages),
     )
     .await;
     record_call(
@@ -2555,6 +2577,12 @@ async fn read_reply(
         usage: stream_result.usage,
         eager_results: stream_result.eager_results,
     }))
+}
+
+/// The ids of the calls in `messages`.
+fn call_ids(messages: &[ChatMessage]) -> std::collections::HashSet<String> {
+    let calls = messages.iter().flat_map(|m| m.tool_calls.iter().flatten());
+    calls.map(|call| call.id.clone()).collect()
 }
 
 /// The usage of a reply that isn't kept. The row is never marked complete,
@@ -3221,13 +3249,20 @@ async fn run_tools(
         .collect();
 
     let remaining_tools = refuse_unoffered_tools(turn_ctx, tool_defs, remaining_tools).await?;
+    let cut_off = reply.usage.stop_reason == "max_tokens";
+    let remaining_tools = refuse_unreadable_calls(turn_ctx, cut_off, remaining_tools).await?;
 
     run_batch(&remaining_tools, turn_ctx, tool_ctx, cmd_rx).await?;
 
     // Loop detection: consecutive identical tool calls → feedback or stop.
     // Modeled after Gemini CLI: first detection injects a nudge message,
     // second detection (model ignored feedback) hard-stops.
-    if let Step::Stop = apply_loop_guard(env, st, stats, tool_calls).await? {
+    let counted: Vec<ToolCall> = tool_calls
+        .iter()
+        .filter(|tc| !waits_for_running_command(tc, turn_ctx.tools))
+        .cloned()
+        .collect();
+    if let Step::Stop = apply_loop_guard(env, st, stats, &counted).await? {
         return Ok(Step::Stop);
     }
 
@@ -3344,6 +3379,68 @@ async fn refuse_unoffered_tools(
         .await?;
     }
     Ok(allowed)
+}
+
+/// Whether `tc` waited for more output of a background command that still
+/// runs. Such waits can only look alike, and they aren't a loop.
+fn waits_for_running_command(tc: &ToolCall, tools: &crate::tools::ToolRegistry) -> bool {
+    let args = || serde_json::from_str::<serde_json::Value>(&tc.arguments).ok();
+    tc.function_name == "WriteStdin"
+        && args().is_some_and(|args| {
+            let pid = args["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+            crate::tools::write_stdin::chars(&args).is_empty()
+                && pid.is_some_and(|pid| {
+                    tools.bg_registry.status(pid)
+                        == Some(crate::tools::bg_process::BgProcessStatus::Running)
+                })
+        })
+}
+
+/// The calls whose arguments can be read; one with broken JSON gets an error
+/// result that says so. A reply that hit the output limit inside a call leaves
+/// one, and "missing argument" had the model send the same long call again.
+async fn refuse_unreadable_calls(
+    turn_ctx: &crate::turn_context::TurnContext<'_>,
+    cut_off: bool,
+    calls: Vec<ToolCall>,
+) -> Result<Vec<ToolCall>> {
+    let mut readable = Vec::with_capacity(calls.len());
+    for tc in calls {
+        // No arguments at all is how some servers call a tool that takes none.
+        let error = match serde_json::from_str::<serde_json::Value>(&tc.arguments) {
+            Err(e) if !tc.arguments.trim().is_empty() => e,
+            _ => {
+                readable.push(tc);
+                continue;
+            }
+        };
+        let why = if cut_off {
+            "Your reply hit the output limit inside this call, so its arguments are incomplete \
+             and it didn't run. Make a shorter call: write a long file in parts, the first with \
+             Write and the rest with Edit."
+                .to_string()
+        } else {
+            format!("The call's arguments aren't valid JSON, so it didn't run: {error}")
+        };
+        turn_ctx.sink.emit(EngineEvent::ToolCallStart {
+            id: tc.id.clone(),
+            name: tc.function_name.clone(),
+            args: serde_json::Value::default(),
+            is_sub_agent: false,
+            preview: None,
+        });
+        crate::tool_dispatch::record_tool_result(
+            &tc,
+            &why,
+            crate::engine::event::ToolOutcome::Error,
+            None,
+            &[],
+            crate::tool_dispatch::Ran::default(),
+            turn_ctx,
+        )
+        .await?;
+    }
+    Ok(readable)
 }
 
 /// Loop detection: consecutive identical tool calls get feedback, then stop.
@@ -3539,6 +3636,7 @@ mod tests {
             || TrustMode::Auto,
             tmp.path(),
             true,
+            Default::default(),
         )
         .await
     }
@@ -3616,6 +3714,36 @@ mod tests {
 
     // ── Tool calls ───────────────────────────────────────────────
 
+    /// Waiting for a running command is no loop; waiting for one that has
+    /// ended, or typing the same, can be.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_a_wait_for_a_running_command_is_left_out_of_the_loop_guard() {
+        let tools = crate::tools::ToolRegistry::new(std::env::temp_dir(), 100_000);
+        let start = |script: &str| {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.arg("-c").arg(script);
+            koda_sandbox::process_group::isolate(&mut command);
+            command.kill_on_drop(true).spawn().unwrap()
+        };
+        let running = start("sleep 60");
+        let pid = running.id().unwrap();
+        tools
+            .bg_registry
+            .insert(pid, "sleep 60".into(), running, None);
+        let call = |args: serde_json::Value| ToolCall {
+            id: "c".into(),
+            function_name: "WriteStdin".into(),
+            arguments: args.to_string(),
+            thought_signature: None,
+        };
+        let waits = |args| waits_for_running_command(&call(args), &tools);
+        assert!(waits(serde_json::json!({ "pid": pid })));
+        assert!(!waits(serde_json::json!({ "pid": pid, "chars": "y\n" })));
+        assert!(!waits(serde_json::json!({ "pid": 1 })));
+        tools.bg_registry.kill(pid);
+        assert!(!waits(serde_json::json!({ "pid": pid })));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collect_stream_tool_calls_batch() {
         let tc = ToolCall {
@@ -3672,6 +3800,7 @@ mod tests {
             || TrustMode::Auto,
             tmp.path(),
             true,
+            Default::default(),
         )
         .await;
 
@@ -3714,6 +3843,7 @@ mod tests {
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
+                Default::default(),
             )
             .await;
             assert_eq!(result.tool_calls.len(), 1, "{name} is recorded");
@@ -3749,6 +3879,7 @@ mod tests {
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
+                Default::default(),
             )
             .await;
             assert_eq!(result.tool_calls.len(), 1, "offered {allowed}");
@@ -3842,6 +3973,7 @@ mod tests {
             || TrustMode::Auto,
             tmp.path(),
             true,
+            Default::default(),
         )
         .await;
 

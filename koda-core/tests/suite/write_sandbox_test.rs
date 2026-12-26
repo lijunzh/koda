@@ -124,8 +124,14 @@ fn swap_setup(trigger: &str, on_read: bool, skip: usize) -> Swap {
     }
 }
 
+/// The tool looks once more just before it writes, and the sandbox refuses what
+/// is swapped after that.
+fn refused(output: &str) -> bool {
+    output.contains("leads through a link") || output.contains("sandbox refused")
+}
+
 /// An `Edit` whose folder becomes a link out of the project after the
-/// tool checked the path: the sandbox refuses the write, and the file the
+/// tool checked the path: the write is refused, and the file the
 /// link points at keeps its text. Before, Koda's own process wrote it.
 #[tokio::test]
 async fn an_edit_cannot_follow_a_folder_swapped_after_its_check() {
@@ -155,11 +161,7 @@ async fn an_edit_cannot_follow_a_folder_swapped_after_its_check() {
         )
         .await;
     assert!(!edit.success, "the edit must fail: {}", edit.output);
-    assert!(
-        edit.output.contains("sandbox refused"),
-        "refused by the sandbox: {}",
-        edit.output
-    );
+    assert!(refused(&edit.output), "{}", edit.output);
     assert_eq!(
         std::fs::read_to_string(s.outside.path().join("notes.md")).unwrap(),
         "hello\n"
@@ -189,7 +191,7 @@ async fn a_write_cannot_follow_a_folder_swapped_after_its_check() {
         )
         .await;
     assert!(!write.success, "the write must fail: {}", write.output);
-    assert!(write.output.contains("sandbox refused"), "{}", write.output);
+    assert!(refused(&write.output), "{}", write.output);
     assert!(!s.outside.path().join("agent.plist").exists());
 }
 

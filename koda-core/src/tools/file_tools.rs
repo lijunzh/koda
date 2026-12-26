@@ -31,7 +31,7 @@ use crate::providers::ToolDefinition;
 use anyhow::Result;
 use koda_sandbox::fs::FileSystem;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// Return tool definitions for the LLM.
@@ -224,10 +224,8 @@ pub async fn read_text_or_image(
     fs: &dyn FileSystem,
     max_bytes: usize,
 ) -> Result<ReadOutput> {
-    let path_str = args["file_path"]
-        .as_str()
-        .or_else(|| args["path"].as_str())
-        .ok_or_else(|| anyhow::anyhow!("Missing 'file_path' argument"))?;
+    let path_str =
+        super::path_arg(args).ok_or_else(|| anyhow::anyhow!("Missing 'file_path' argument"))?;
     let resolved = resolve_read_path(project_root, path_str)?;
 
     // No symlink traversal check — reads are unrestricted (docs/src/sandbox.md).
@@ -304,7 +302,7 @@ pub async fn read_text_or_image(
         && num_lines.is_none()
         && let Some(notebook) = super::notebook::parse(path_str, &raw_bytes)
     {
-        let hash = format!("{:x}", Sha256::digest(raw_content.as_bytes()));
+        let hash = format!("{:x}", Sha256::digest(&raw_bytes));
         let mut cache_guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         cache_guard.insert(cache_key, (size, mtime, hash));
         return Ok(ReadOutput::Notebook {
@@ -317,7 +315,7 @@ pub async fn read_text_or_image(
     if start_line.is_none() && num_lines.is_none() {
         // Hash the whole file, even when the window stops short, so
         // edit_file can tell if it changes between this read and a write.
-        content_sha256 = format!("{:x}", Sha256::digest(raw_content.as_bytes()));
+        content_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
     }
 
     // Update the cache after a successful read
@@ -459,7 +457,7 @@ pub(crate) async fn record_own_write(
     cache: &super::FileReadCache,
     fs: &dyn FileSystem,
 ) {
-    let Some(path_str) = args["file_path"].as_str().or_else(|| args["path"].as_str()) else {
+    let Some(path_str) = super::path_arg(args) else {
         return;
     };
     // Same resolution as `edit_file` and `validate_edit`, so the key matches.
@@ -474,10 +472,17 @@ pub(crate) async fn record_own_write(
     };
     let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let hash = format!("{:x}", Sha256::digest(&bytes));
-    cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(own_write_key(&resolved), (bytes.len() as u64, mtime, hash));
+    let entry = (bytes.len() as u64, mtime, hash);
+    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // Through a link, the file it leads to was written as well.
+    if let Some(real) = resolved
+        .canonicalize()
+        .ok()
+        .filter(|real| *real != resolved)
+    {
+        entries.insert(own_write_key(&real), entry.clone());
+    }
+    entries.insert(own_write_key(&resolved), entry);
 }
 
 /// Whether `content` is something the model has already seen or produced: the
@@ -488,16 +493,63 @@ pub(crate) async fn record_own_write(
 pub(crate) fn content_is_known(
     cache: &super::FileReadCache,
     resolved: &Path,
-    content: &str,
+    content: &[u8],
 ) -> bool {
-    let hash = format!("{:x}", Sha256::digest(content.as_bytes()));
+    let hash = format!("{:x}", Sha256::digest(content));
     let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     let full_key = format!("{}:None:None", resolved.display());
-    [full_key, own_write_key(resolved)].iter().any(|key| {
+    // Koda's last write may have gone by the file's own name, and this by a link.
+    let real = resolved.canonicalize().map(|real| own_write_key(&real));
+    let keys = [Some(full_key), Some(own_write_key(resolved)), real.ok()];
+    keys.iter().flatten().any(|key| {
         guard
             .get(key)
             .is_some_and(|(_, _, cached)| !cached.is_empty() && *cached == hash)
     })
+}
+
+/// Whether the file isn't as the model last read it whole, by a change that
+/// isn't Koda's own. Without such a read there is nothing to tell it by.
+///
+/// The read's hash decides, not the mtime: a touch or an identical rewrite
+/// changes nothing the model saw. A read kept without a hash goes by the mtime.
+pub(crate) async fn changed_since_read(cache: &super::FileReadCache, resolved: &Path) -> bool {
+    let full_key = format!("{}:None:None", resolved.display());
+    let read = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&full_key)
+        .map(|(_, mtime, hash)| (*mtime, !hash.is_empty()));
+    match read {
+        None => false,
+        Some((_, true)) => match tokio::fs::read(resolved).await {
+            Ok(now) => !content_is_known(cache, resolved, &now),
+            Err(_) => false,
+        },
+        Some((read_at, false)) => tokio::fs::metadata(resolved)
+            .await
+            .is_ok_and(|now| now.modified().unwrap_or(SystemTime::UNIX_EPOCH) != read_at),
+    }
+}
+
+/// Whether replacing the whole file would lose a change the model hasn't seen:
+/// [`changed_since_read`], or, of a file only Koda's own write is known of, a
+/// change since that. An `Edit` needs less: it finds its own place again.
+pub(crate) async fn overwrites_a_change(cache: &super::FileReadCache, resolved: &Path) -> bool {
+    if changed_since_read(cache, resolved).await {
+        return true;
+    }
+    let known = |key: &str| {
+        let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .get(key)
+            .is_some_and(|(_, _, hash)| !hash.is_empty())
+    };
+    if known(&format!("{}:None:None", resolved.display())) || !known(&own_write_key(resolved)) {
+        return false;
+    }
+    let now = tokio::fs::read(resolved).await;
+    now.is_ok_and(|now| !content_is_known(cache, resolved, &now))
 }
 
 /// Whether the model has seen any of `resolved`: a `Read` of it, whole or a
@@ -561,19 +613,64 @@ pub(crate) async fn read_before_edit(path: &Path) -> std::io::Result<String> {
 /// Write content to a file, creating parent directories as needed.
 /// Refuses to overwrite existing files unless `overwrite=true`.
 pub async fn write_file(project_root: &Path, args: &Value, fs: &dyn FileSystem) -> Result<String> {
-    write_file_in(&WriteScope::project(project_root), args, fs).await
+    write_file_in(&WriteScope::project(project_root), args, None, fs).await
 }
 
-/// [`write_file`] in `scope`, which may take in the notes vault.
+/// Why a change through a link to a file that asks isn't made: the user would
+/// be asked about the link.
+pub(crate) fn refuse_hidden_target(args: &Value, scope: &WriteScope<'_>) -> Option<String> {
+    let lands = crate::trust::protected_behind_a_link(
+        "Write",
+        args,
+        scope.project_root,
+        scope.notes_vault,
+    )?;
+    Some(format!(
+        "'{}' leads through a link to {}, which needs the user's yes. Name that file itself.",
+        super::path_arg(args)?,
+        lands.display()
+    ))
+}
+
+/// Where a change to `resolved` is written: the file itself, or the one it
+/// links to. Writing puts a new file in the path's place, which would leave the
+/// linked file as it was and the link gone.
+///
+/// The link may have been changed since the call was checked, and the call's
+/// approval may let it write outside the sandbox. So where it leads is judged
+/// here, on the path that is then written: only a file that asks nobody.
+fn through_link(resolved: &Path, args: &Value, scope: &WriteScope<'_>) -> Result<PathBuf> {
+    if let Some(why) = refuse_hidden_target(args, scope) {
+        anyhow::bail!(why);
+    }
+    let is_link = std::fs::symlink_metadata(resolved).is_ok_and(|meta| meta.is_symlink());
+    let Some(target) = is_link.then(|| resolved.canonicalize().ok()).flatten() else {
+        return Ok(resolved.to_path_buf());
+    };
+    koda_sandbox::fs::verify_mutation_safe(&target, &write_roots(scope))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let real = json!({ "file_path": target });
+    let place = crate::trust::edit_target("Write", &real, scope.project_root, scope.notes_vault);
+    if !matches!(place, crate::trust::EditTarget::Free) {
+        anyhow::bail!(
+            "{} is a link to {}. Name that file itself.",
+            resolved.display(),
+            target.display()
+        );
+    }
+    Ok(target)
+}
+
+/// [`write_file`] in `scope`, which may take in the notes vault. With `cache`,
+/// a file changed since the model read it isn't overwritten.
 pub async fn write_file_in(
     scope: &WriteScope<'_>,
     args: &Value,
+    cache: Option<&super::FileReadCache>,
     fs: &dyn FileSystem,
 ) -> Result<String> {
-    let path_str = args["file_path"]
-        .as_str()
-        .or_else(|| args["path"].as_str())
-        .ok_or_else(|| anyhow::anyhow!("Missing 'file_path' argument"))?;
+    let path_str =
+        super::path_arg(args).ok_or_else(|| anyhow::anyhow!("Missing 'file_path' argument"))?;
     let content = args["content"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("Missing 'content' argument"))?;
@@ -601,8 +698,19 @@ pub async fn write_file_in(
         );
     }
 
+    // Checked before the approval, which can take a while; so again now.
+    if already_exists
+        && let Some(cache) = cache
+        && overwrites_a_change(cache, &resolved).await
+    {
+        anyhow::bail!(
+            "File '{path_str}' has changed on disk since you last read it. Read it again \
+             before you replace it."
+        );
+    }
+
     // Delegate write (+ parent-dir creation) to the FileSystem impl.
-    fs.write(&resolved, content.as_bytes())
+    fs.write(&through_link(&resolved, args, scope)?, content.as_bytes())
         .await
         .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", resolved.display(), e))?;
 
@@ -775,10 +883,8 @@ pub async fn edit_file_in(
     cache: &super::FileReadCache,
     fs: &dyn FileSystem,
 ) -> Result<String> {
-    let path_str = args["file_path"]
-        .as_str()
-        .or_else(|| args["path"].as_str())
-        .ok_or_else(|| anyhow::anyhow!("Missing 'file_path' argument"))?;
+    let path_str =
+        super::path_arg(args).ok_or_else(|| anyhow::anyhow!("Missing 'file_path' argument"))?;
     let old_str = args["old_str"]
         .as_str()
         .ok_or_else(|| anyhow::anyhow!(MISSING_OLD_STR))?;
@@ -817,7 +923,7 @@ pub async fn edit_file_in(
         .unwrap_or_else(|e| e.into_inner())
         .get(&full_key)
         .is_some_and(|(_, _, hash)| !hash.is_empty());
-    if has_full_read_hash && !content_is_known(cache, &resolved, &content) {
+    if has_full_read_hash && !content_is_known(cache, &resolved, content.as_bytes()) {
         anyhow::bail!(
             "File '{}' has changed on disk since you last read it \
              (SHA-256 mismatch). Re-read the file to get the current \
@@ -829,7 +935,7 @@ pub async fn edit_file_in(
 
     let (content, changes) = apply_edit(&content, old_str, new_str, replace_all, path_str)?;
 
-    fs.write(&resolved, content.as_bytes())
+    fs.write(&through_link(&resolved, args, scope)?, content.as_bytes())
         .await
         .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", resolved.display(), e))?;
 
@@ -867,10 +973,7 @@ pub async fn edit_file_in(
 /// filesystems (pre-#1094 the order was whatever the OS returned
 /// from `read_dir`, which differs between APFS, ext4, and tmpfs).
 pub async fn list_files(project_root: &Path, args: &Value, max_entries: usize) -> Result<String> {
-    let path_str = args["file_path"]
-        .as_str()
-        .or_else(|| args["path"].as_str())
-        .unwrap_or(".");
+    let path_str = super::path_arg(args).unwrap_or(".");
     let recursive = args["recursive"].as_bool().unwrap_or(false);
     let resolved = resolve_read_path(project_root, path_str)?;
     // (is_dir, display_name) pairs so we can sort directories-first,
@@ -1146,7 +1249,7 @@ impl Tool for WriteTool {
         ToolEffect::LocalMutation
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
-        let r = write_file_in(&ctx.write_scope(), args, ctx.fs).await;
+        let r = write_file_in(&ctx.write_scope(), args, Some(ctx.read_cache), ctx.fs).await;
         crate::tools::wrap_result(r)
     }
 }
@@ -1697,6 +1800,34 @@ mod tests {
             std::fs::read_to_string(&f).unwrap(),
             "completely different content\n"
         );
+
+        // Nor does an overwrite, before the approval or after it.
+        let args = json!({"file_path": "staleness.txt", "content": "mine", "overwrite": true});
+        let scope = WriteScope::project(tmp.path());
+        let err = write_file_in(&scope, &args, Some(&c), &fs()).await;
+        assert!(err.unwrap_err().to_string().contains("changed on disk"));
+        let why = crate::tools::validate::validate_write(&args, &scope, Some(&c), None, None).await;
+        assert!(why.is_some_and(|why| why.contains("modified on disk")));
+        assert_eq!(
+            std::fs::read_to_string(&f).unwrap(),
+            "completely different content\n"
+        );
+        // Koda's own last write is known.
+        record_own_write(&scope, &args, &c, &fs()).await;
+        write_file_in(&scope, &args, Some(&c), &fs()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "mine");
+        // Changed since, of a file the model wrote and never read.
+        let c = cache();
+        record_own_write(&scope, &args, &c, &fs()).await;
+        std::fs::write(&f, "the user's").unwrap();
+        assert!(write_file_in(&scope, &args, Some(&c), &fs()).await.is_err());
+        // Text in another encoding, read whole, can be replaced.
+        std::fs::write(&f, b"caf\xe9").unwrap();
+        let read = json!({"file_path": "staleness.txt"});
+        read_file(tmp.path(), &read, &c, &fs(), 1_000)
+            .await
+            .unwrap();
+        write_file_in(&scope, &args, Some(&c), &fs()).await.unwrap();
     }
 
     // ── List ─────────────────────────────────────────────────────
@@ -1986,6 +2117,19 @@ mod tests {
             .await
             .expect("in-project symlink write must succeed");
         assert_eq!(std::fs::read(&real_file).unwrap(), b"new");
+
+        // A linked file: what it links to changes, and it stays a link.
+        let link = project.path().join("link.toml");
+        std::os::unix::fs::symlink("v3/config.toml", &link).unwrap();
+        let args = json!({"file_path": "link.toml", "old_str": "new", "new_str": "edited"});
+        edit_file(project.path(), &args, &cache(), &fs)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&real_file).unwrap(), b"edited");
+        let args = json!({"file_path": "link.toml", "content": "written", "overwrite": true});
+        write_file(project.path(), &args, &fs).await.unwrap();
+        assert_eq!(std::fs::read(&real_file).unwrap(), b"written");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     }
 
     // =========================================================

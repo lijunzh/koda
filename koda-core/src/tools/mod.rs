@@ -1332,9 +1332,16 @@ fn unknown_tool_result(name: &str) -> ToolResult {
     }
 }
 
+/// The path a file tool's call names. Everything that shows, judges or runs the
+/// call takes it from here: were `path` to win in one place and `file_path` in
+/// another, the user could approve one file and have another written.
+pub(crate) fn path_arg(args: &serde_json::Value) -> Option<&str> {
+    args["file_path"].as_str().or_else(|| args["path"].as_str())
+}
+
 /// Extract and resolve a file path from tool call arguments.
 ///
-/// Looks for `"path"` or `"file_path"` in the JSON args, then resolves
+/// Takes [`path_arg`], then resolves
 /// relative paths against `project_root`. The result is cleaned
 /// (normalized) so that `./foo/../bar.txt` and `bar.txt` resolve to
 /// the same path (#474).
@@ -1345,11 +1352,7 @@ pub(crate) fn resolve_file_path_from_args(
     args: &serde_json::Value,
     project_root: &Path,
 ) -> Option<PathBuf> {
-    let path_str = args
-        .get("path")
-        .or(args.get("file_path"))
-        .and_then(|v| v.as_str())?;
-    let requested = Path::new(path_str);
+    let requested = Path::new(path_arg(args)?);
     let abs_path = if requested.is_absolute() {
         requested.to_path_buf()
     } else {
@@ -2801,11 +2804,7 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
             format!("Stop background task {id}")
         }
         "Write" => {
-            let path = args
-                .get("path")
-                .or(args.get("file_path"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("?");
+            let path = path_arg(args).unwrap_or("?");
             let overwrite = args
                 .get("overwrite")
                 .and_then(|v| v.as_bool())
@@ -2817,18 +2816,7 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
             }
         }
         "Edit" => {
-            let path = if let Some(payload) = args.get("payload") {
-                payload
-                    .get("file_path")
-                    .or(payload.get("path"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-            } else {
-                args.get("file_path")
-                    .or(args.get("path"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-            };
+            let path = path_arg(args).unwrap_or("?");
             format!("Edit file: {path}")
         }
         "WebFetch" => {
@@ -2911,7 +2899,7 @@ mod describe_action_tests {
 
     #[test]
     fn test_describe_edit() {
-        let desc = describe_action("Edit", &json!({"payload": {"file_path": "src/main.rs"}}));
+        let desc = describe_action("Edit", &json!({"path": "a.rs", "file_path": "src/main.rs"}));
         assert!(desc.contains("src/main.rs"));
     }
 
@@ -2926,6 +2914,12 @@ mod describe_action_tests {
     fn test_describe_write_overwrite() {
         let desc = describe_action("Write", &json!({"path": "x.rs", "overwrite": true}));
         assert!(desc.contains("Overwrite"));
+        // The file that is written, whatever else the call names.
+        let two = json!({"path": "notes.md", "file_path": ".git/hooks/pre-commit"});
+        assert_eq!(
+            describe_action("Write", &two),
+            "Create file: .git/hooks/pre-commit"
+        );
     }
 
     #[test]
