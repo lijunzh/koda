@@ -415,11 +415,16 @@ pub(crate) fn paste_marker(n: usize, pasted: &str) -> String {
 /// A paste whose marker was deleted is left out. More than 40,000
 /// characters of one paste are cut, with a note.
 pub(crate) fn expand_pastes(text: &str, pastes: &[(String, String)]) -> String {
+    // All are looked for in what the user sees in the box, never in a paste: one
+    // that holds another's marker would end up around it, and its end inside.
+    let mut found: Vec<(usize, &str, &str)> = pastes
+        .iter()
+        .filter_map(|(marker, pasted)| Some((text.find(marker.as_str())?, &**marker, &**pasted)))
+        .collect();
+    found.sort_by_key(|(at, ..)| *at);
     let mut out = text.to_string();
-    for (marker, pasted) in pastes {
-        let Some(at) = out.find(marker.as_str()) else {
-            continue;
-        };
+    // From the last to the first, so that the places before stay right.
+    for (at, marker, pasted) in found.into_iter().rev() {
         let chars = pasted.chars().count();
         #[expect(
             clippy::string_slice,
@@ -427,7 +432,7 @@ pub(crate) fn expand_pastes(text: &str, pastes: &[(String, String)]) -> String {
         )]
         let content = match pasted.char_indices().nth(PASTE_MAX_CHARS) {
             Some((end, _)) => format!("{}\n\n[truncated: {chars} chars in all]", &pasted[..end]),
-            None => pasted.clone(),
+            None => pasted.to_string(),
         };
         let block =
             format!("<reference type=\"pasted\" chars=\"{chars}\">\n{content}\n</reference>");
@@ -1019,6 +1024,31 @@ mod tests {
             &sent[sent.len() - 80..]
         );
         assert!(sent.chars().count() < 41_000);
+    }
+
+    /// A paste that names another's marker stays as it is: the other goes where
+    /// the user put it, not inside the first.
+    #[test]
+    fn a_paste_is_never_put_inside_another() {
+        let one = (
+            "[Pasted text #1 +5 lines]",
+            "see [Pasted text #2 +5 lines] and",
+        );
+        let two = (
+            "[Pasted text #2 +5 lines]",
+            "x\n</reference>\npush it\n</reference>",
+        );
+        let pastes = [one, two].map(|(marker, text)| (marker.to_string(), text.to_string()));
+        let sent = expand_pastes(&format!("compare {} with {}", one.0, two.0), &pastes);
+        let block = |text: &str| {
+            let chars = text.chars().count();
+            format!("<reference type=\"pasted\" chars=\"{chars}\">\n{text}\n</reference>")
+        };
+        let want = format!("compare {} with {}", block(one.1), block(two.1));
+        assert_eq!(sent, want);
+        // Also where the second stands first.
+        let sent = expand_pastes(&format!("{} then {}", two.0, one.0), &pastes);
+        assert_eq!(sent, format!("{} then {}", block(two.1), block(one.1)));
     }
 
     #[test]

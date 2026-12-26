@@ -58,6 +58,7 @@ const MAX_WORDS: usize = 200;
 const MAX_CHARS: usize = 6_000;
 const MAX_BEFORE_CHARS: usize = 1_500;
 const MAX_PASTES: usize = 5;
+const PASTE_LEFT_OUT: &str = "[left out for length]";
 
 /// The most of it that one check is sent, in characters, the newest first.
 const MAX_SENT_CHARS: usize = 40_000;
@@ -252,6 +253,8 @@ impl Reviews {
                 before: cut_start(&said.before, MAX_BEFORE_CHARS),
                 at: said.at,
             });
+            // More than one check is sent never has to be kept.
+            fit_pastes(state.words.iter_mut(), MAX_SENT_CHARS);
             serde_json::to_string(&state.words).unwrap_or_default()
         };
         if let Err(e) = db.set_metadata(session_id, WORDS_KEY, &words).await {
@@ -406,13 +409,23 @@ fn kept_pastes(pasted: &[String]) -> Vec<String> {
     kept
 }
 
+/// Keeps the newest pastes that fit in `room` characters, and says so where one
+/// is left out.
+fn fit_pastes<'a>(words: impl DoubleEndedIterator<Item = &'a mut Said>, mut room: usize) {
+    for pasted in words.rev().flat_map(|said| said.pasted.iter_mut().rev()) {
+        let size = pasted.chars().count();
+        if size > room {
+            *pasted = PASTE_LEFT_OUT.into();
+        }
+        room = room.saturating_sub(size);
+    }
+}
+
 /// The words that go into one check: the first, and as many of the newest as
-/// fit, with how many were left out between them.
-fn sent(words: &VecDeque<Said>) -> (Vec<&Said>, usize) {
-    let size = |said: &Said| -> usize {
-        let pasted: usize = said.pasted.iter().map(|p| p.chars().count()).sum();
-        said.text.chars().count() + said.before.chars().count() + pasted
-    };
+/// fit, with how many were left out between them. Pastes get the room that is
+/// left, so that none pushes out what the user typed.
+fn sent(words: &VecDeque<Said>) -> (Vec<Said>, usize) {
+    let size = |said: &Said| said.text.chars().count() + said.before.chars().count();
     let Some(first) = words.front() else {
         return (Vec::new(), 0);
     };
@@ -428,9 +441,11 @@ fn sent(words: &VecDeque<Said>) -> (Vec<&Said>, usize) {
         })
         .collect();
     newest.push(first);
-    newest.reverse();
     let left_out = words.len() - newest.len();
-    (newest, left_out)
+    let room = MAX_SENT_CHARS.saturating_sub(newest.iter().map(|said| size(said)).sum());
+    let mut kept: Vec<Said> = newest.into_iter().rev().cloned().collect();
+    fit_pastes(kept.iter_mut(), room);
+    (kept, left_out)
 }
 
 fn left_out_note(messages: usize) -> String {
@@ -951,6 +966,50 @@ mod tests {
             let texts: Vec<&str> = state.words.iter().map(|said| said.text.as_str()).collect();
             assert_eq!(texts, ["never push [pasted text]"]);
         }
+    }
+
+    /// However much was pasted, before or after, a limit they typed is sent, and
+    /// so are the newest pastes that fit.
+    #[test]
+    fn pastes_never_push_out_what_was_typed() {
+        let said = |text: &str, pastes: usize| Said {
+            typed: true,
+            text: text.into(),
+            pasted: vec!["p".repeat(MAX_CHARS); pastes],
+            before: String::new(),
+            at: 0,
+        };
+        let request = Request {
+            command: "git push",
+            folder: std::path::Path::new("/work"),
+            question: None,
+            reason: None,
+            outside: true,
+            background: false,
+        };
+        let asked = |words: &[Said]| {
+            let words: VecDeque<Said> = words.iter().cloned().collect();
+            prompt(&words, &request, &reading("git push"))
+        };
+        let newest = asked(&[said("push the fix", 5), said("stop, NEVER PUSH", 2)]);
+        assert!(newest.contains("NEVER PUSH"), "{newest}");
+        assert!(newest.contains(PASTE_LEFT_OUT), "{newest}");
+        assert!(!newest.contains("messages of the user left out"));
+        let mut words = vec![said("hello", 0), said("NEVER PUSH", 0)];
+        words.extend(vec![said("look at this", 1); 12]);
+        let older = asked(&words);
+        assert!(older.contains("NEVER PUSH"), "{older}");
+        let (last, whole) = (older.rfind("<pasted>"), older.rfind(&"p".repeat(MAX_CHARS)));
+        assert!(last < whole, "the newest paste is there");
+    }
+
+    /// Words kept by a version that knew no pastes still load.
+    #[test]
+    fn older_words_still_load() {
+        let old = r#"[{"typed":true,"text":"never push","before":"","at":2}]"#;
+        let words: VecDeque<Said> = serde_json::from_str(old).unwrap();
+        assert_eq!(words[0].text, "never push");
+        assert!(words[0].pasted.is_empty());
     }
 
     /// The newest words are never dropped, in any script, nor without a note.
