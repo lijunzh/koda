@@ -22,9 +22,9 @@ export interface DictationBox {
 
 /** What a prompt box shows of its dictation. */
 export interface Listening {
-  /** The box's text from before, on each side of where the words go. */
-  before: string;
-  after: string;
+  /** The box's text as it began, and what of it was selected: the words go there. */
+  text: string;
+  at: readonly [number, number];
   /** The words so far: those that stay, and those that may still change. */
   settled: string;
   guess: string;
@@ -40,7 +40,7 @@ export interface Dictated {
   text: string;
   /** Where the cursor goes: after the words. */
   cursor: number;
-  /** Whether these are the words that showed when it was ended, but for capitals and punctuation. */
+  /** Whether these are the words that showed when it was ended, but for capitals and the punctuation of a sentence. */
   shown: boolean;
 }
 
@@ -66,9 +66,6 @@ interface Session {
   id: number;
   box: DictationBox;
   key: string;
-  /** The box's text as it began, and what of it was selected. */
-  text: string;
-  at: [number, number];
   shows: Listening;
   microphone: Microphone | null;
   startedAt: number;
@@ -78,10 +75,16 @@ interface Session {
   shownAtEnd: string;
   /** What was typed after it was ended, which goes behind the words. */
   typed: string;
+  /** Its text goes somewhere (`finishWith`): what is typed from then on is for after that. */
+  claimed: boolean;
+  next: string;
   over: boolean;
   result: Promise<Dictated | null>;
   resolve(result: Dictated | null): void;
 }
+
+/** Where the words go in a box whose text is `text` by now: at its end, if that changed meanwhile. */
+export const placeIn = (text: string, shows: Listening): readonly [number, number] => (text === shows.text ? shows.at : [text.length, text.length]);
 
 /** `left` and `right` with a space between, where words need one. */
 function joined(left: string, right: string): string {
@@ -89,7 +92,18 @@ function joined(left: string, right: string): string {
   return apart ? `${left} ${right}` : left + right;
 }
 
-const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(' ') ?? '';
+/**
+ * What `text` says, whatever its capitals and the punctuation at the ends of
+ * its words: that comes with the final text. A sign within a word or before
+ * it counts, since it can make an address (`https://`) or pick a skill (`$`).
+ */
+const saidBy = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/[.,;:!?…]+(?=\s|$)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 export class DictationStore {
   /** The dictations not over yet, by box: the one that listens, and any whose last words are coming. */
@@ -127,10 +141,9 @@ export class DictationStore {
   /** How loud the last moments were (0 to 1), the newest last. */
   levels = (): readonly number[] => this.heard;
 
-  /** The box that listens now, or whose last words are coming. */
+  /** The box that listens now, not one whose last words are only coming. */
   get active(): string | null {
-    const sessions = [...this.sessions.values()];
-    return (sessions.find((s) => !s.shows.finishing) ?? sessions[0])?.key ?? null;
+    return [...this.sessions.values()].find((s) => !s.shows.finishing)?.key ?? null;
   }
 
   /**
@@ -143,7 +156,6 @@ export class DictationStore {
     if (going) return going.result;
     for (const other of this.sessions.keys()) void this.finish(other);
     const text = box.read(key);
-    const [from, to] = at ?? [text.length, text.length];
     const now = this.deps.now();
     let resolve!: (result: Dictated | null) => void;
     const result = new Promise<Dictated | null>((r) => (resolve = r));
@@ -151,14 +163,14 @@ export class DictationStore {
       id: this.nextId++,
       box,
       key,
-      text,
-      at: [from, to],
-      shows: { before: text.slice(0, from), after: text.slice(to), settled: '', guess: '', finishing: false },
+      shows: { text, at: at ?? [text.length, text.length], settled: '', guess: '', finishing: false },
       microphone: null,
       startedAt: now,
       wordAt: now,
       shownAtEnd: '',
       typed: '',
+      claimed: false,
+      next: '',
       over: false,
       result,
       resolve,
@@ -226,6 +238,21 @@ export class DictationStore {
     return session.result;
   }
 
+  /**
+   * As `finish`, then `act` with the box's text, such as sending it: once,
+   * however often it is asked for while the last words are coming.
+   */
+  finishWith(key: string, act: (dictated: Dictated) => void): void {
+    const session = this.sessions.get(key);
+    if (!session || session.claimed) return;
+    session.claimed = true;
+    void this.finish(key).then((dictated) => {
+      if (!dictated) return;
+      act(dictated);
+      if (session.next) session.box.write(session.key, session.box.read(session.key) + session.next);
+    });
+  }
+
   /** Drop what was said in box `key`: its text is as it was. */
   cancel(key: string): void {
     const session = this.sessions.get(key);
@@ -238,7 +265,8 @@ export class DictationStore {
   type(key: string, typed: string): void {
     const session = this.sessions.get(key);
     if (!session) return;
-    session.typed += typed;
+    if (session.claimed) session.next += typed;
+    else session.typed += typed;
     void this.finish(key);
   }
 
@@ -260,7 +288,7 @@ export class DictationStore {
     // It gave up: the words that showed stay.
     if (event.type === 'error') return this.put(session, `${session.shows.settled} ${session.shows.guess}`);
     const { settled, guess } = event;
-    if (wordsOf(settled + guess) !== wordsOf(session.shows.settled + session.shows.guess)) session.wordAt = this.deps.now();
+    if (saidBy(`${settled} ${guess}`) !== saidBy(`${session.shows.settled} ${session.shows.guess}`)) session.wordAt = this.deps.now();
     this.show(session, { settled, guess });
   }
 
@@ -269,8 +297,8 @@ export class DictationStore {
     const { box, key, typed } = session;
     const words = said.trim();
     const now = box.read(key);
-    const [from, to] = now === session.text ? session.at : [now.length, now.length];
-    const shown = wordsOf(words) === wordsOf(session.shownAtEnd);
+    const [from, to] = placeIn(now, session.shows);
+    const shown = saidBy(words) === saidBy(session.shownAtEnd);
     if (!words && !typed) return this.end(session, { words, text: now, cursor: from, shown });
     let head = joined(now.slice(0, from), words);
     if (typed) head = words ? joined(head, typed) : head + typed;

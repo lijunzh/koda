@@ -4,10 +4,10 @@
 // keys and the way from the page to the recognizer and back.
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { Page } from 'playwright-core';
+import type { ElectronApplication, Page } from 'playwright-core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
-import { koda, type OpenApp, openApp, shutDown } from './app';
+import { holdRequests, koda, type OpenApp, openApp, shutDown } from './app';
 import { gate, type Model, type Reply, scriptedModel, useModel } from './model';
 
 let open: OpenApp | undefined;
@@ -67,6 +67,20 @@ const parts = (page: Page) => ({
   asked: (text: string) => page.getByTestId('user-message').filter({ hasText: text }),
 });
 
+/** What the app asks the server from now on, of prompts: each one's method and first part. */
+async function prompts(app: ElectronApplication) {
+  await app.evaluate(() => {
+    const g = globalThis as unknown as { kodaTestConnection: { request(method: string, params: unknown): Promise<unknown> }; kodaPrompts: unknown[] };
+    const real = g.kodaTestConnection.request.bind(g.kodaTestConnection);
+    g.kodaPrompts = [];
+    g.kodaTestConnection.request = (method, params) => {
+      if (method === 'turn/start' || method === 'turn/steer') g.kodaPrompts.push([method, (params as { input: unknown[] }).input[0]]);
+      return real(method, params);
+    };
+  });
+  return () => app.evaluate(() => (globalThis as unknown as { kodaPrompts: unknown[] }).kodaPrompts);
+}
+
 /** Send `prompt` typed. */
 async function ask(page: Page, prompt: string) {
   const { box } = parts(page);
@@ -102,7 +116,8 @@ describe.skipIf(!koda)('dictation', () => {
     await page.getByText('⌘D to stop dictating, Esc to cancel. Audio stays on this Mac.').waitFor(long);
     // The fake microphone beeps: the line moves.
     await expect.poll(() => page.getByTestId('levels').locator('.loud').count(), long).toBeGreaterThan(0);
-    await end.click();
+    // Reached with Tab, Enter presses it, and doesn't send.
+    await end.press('Enter');
     await expect.poll(() => box.inputValue(), long).toBe('Open forecast.ts and check it.');
     expect(await row.count()).toBe(0);
     expect(model.calls()).toBe(0);
@@ -263,6 +278,130 @@ describe.skipIf(!koda)('dictation', () => {
     await reply('Second answer.').waitFor(long);
     expect(await row.count()).toBe(0);
     expect(await box.inputValue()).toBe('');
+  });
+
+  it("leaves another thread's last words alone: Esc and Command+D are this one's", async () => {
+    const held = gate();
+    const { page, home } = await start(
+      [{ text: 'First answer.' }, { text: 'Never said.', after: held }],
+      [{ partials: [['For', 'alpha']], final: 'For alpha.', hold: 'HOLD' }, { partials: [['For', 'beta']], final: 'For beta.' }],
+    );
+    const { box, words, row, reply, stop } = parts(page);
+    await ask(page, 'Alpha question');
+    await reply('First answer.').waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('alpha').waitFor(long);
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor(long);
+    await ask(page, 'Beta question');
+    await stop.waitFor(long);
+    // Alpha's words are still coming: Command+D starts here, Esc cancels that, and the next stops this turn.
+    await page.keyboard.press('Meta+d');
+    await words.getByText('beta').waitFor(long);
+    await page.keyboard.press('Escape');
+    await row.waitFor({ state: 'detached', ...long });
+    await page.keyboard.press('Escape');
+    await page.getByTestId('working').waitFor({ state: 'detached', ...long });
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click();
+    await reply('First answer.').waitFor(long);
+    await expect.poll(() => box.inputValue(), long).toBe('For alpha.');
+    held.open();
+  });
+
+  it('sends once however often Send is pressed, and marks as typed only words that showed', async () => {
+    const { app, page, home } = await start(
+      [{ text: 'First answer.' }, { text: 'Second answer.' }, { text: 'Third answer.' }],
+      [
+        { partials: [['say', 'hello']], final: 'Say hello.', hold: 'HOLD' },
+        { partials: [['open https', 'example com']], final: 'Open https://example.com.' },
+        { partials: [['open https', 'example com']], final: 'Open https://example.com.' },
+      ],
+    );
+    const { box, words, row, reply, send } = parts(page);
+    const sent = await prompts(app);
+    await ask(page, 'Hello?');
+    await reply('First answer.').waitFor(long);
+    await send.waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('hello').waitFor(long);
+    await send.dblclick();
+    await page.keyboard.press('Enter');
+    // For the next prompt: this one is on its way.
+    await page.keyboard.type('and ');
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await reply('Second answer.').waitFor(long);
+    expect(await box.inputValue()).toBe('and ');
+    await box.fill('');
+    await page.keyboard.press('Meta+d');
+    await words.getByText('example').waitFor(long);
+    await page.keyboard.press('Enter');
+    await reply('Third answer.').waitFor(long);
+    expect(await sent()).toEqual([
+      ['turn/start', { type: 'text', text: 'Hello?', typed: true }],
+      ['turn/start', { type: 'text', text: 'Say hello.', typed: true }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+    ]);
+
+    // A command nobody saw as it is doesn't run: it stays, to be read and sent.
+    await box.fill('/plan ');
+    await page.keyboard.press('Meta+d');
+    await words.getByText('example').waitFor(long);
+    await page.keyboard.press('Enter');
+    await row.waitFor({ state: 'detached', ...long });
+    expect(await box.inputValue()).toBe('/plan Open https://example.com.');
+    expect(await sent()).toHaveLength(3);
+  });
+
+  it('sends what ⌘↩ held when the turn ended before its last words came', async () => {
+    const turn = gate();
+    const { page, home } = await start([{ text: 'First answer.', after: turn }, { text: 'Second answer.' }], [{ partials: [['Later', '']], final: 'Later.', hold: 'HOLD' }]);
+    const { words, reply, stop } = parts(page);
+    await ask(page, 'Hello?');
+    await stop.waitFor(long);
+    await page.keyboard.press('Meta+d');
+    await words.getByText('Later').waitFor(long);
+    await page.keyboard.press('Meta+Enter');
+    turn.open();
+    await reply('First answer.').waitFor(long);
+    await page.getByTestId('working').waitFor({ state: 'detached', ...long });
+    writeFileSync(path.join(home, 'HOLD'), '');
+    await reply('Second answer.').waitFor(long);
+    expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
+  it('goes on in a side chat that opens meanwhile, and ends when it is hidden', async () => {
+    const { app, page, heard } = await start(
+      [{ text: 'First answer.' }, { text: 'Side answer.' }],
+      [{ partials: [['open https', 'example com']], final: 'Open https://example.com.' }, { partials: [['Still', 'here']], final: 'Still here.' }],
+    );
+    const { box, reply, row } = parts(page);
+    const sent = await prompts(app);
+    await ask(page, 'Hello?');
+    await reply('First answer.').waitFor(long);
+    const opening = await holdRequests(app, 'thread/fork');
+    await box.click();
+    await page.keyboard.press('Meta+;');
+    const side = page.getByTestId('side-chat');
+    await side.getByRole('button', { name: 'Dictate' }).click();
+    await side.getByTestId('dictated').getByText('example').waitFor(long);
+    await opening.release();
+    await side.getByText('No messages yet').waitFor(long);
+    expect(await side.getByTestId('dictated').textContent()).toBe('open https example com');
+    await page.keyboard.press('Enter');
+    await side.getByTestId('agent-message').filter({ hasText: 'Side answer.' }).waitFor(long);
+    // Not seen as they were sent, so not marked, also behind the side chat's boundary.
+    const [, asked] = (await sent()) as Array<[string, { text: string; typed?: boolean }]>;
+    expect(asked[1].text).toContain('Open https://example.com.');
+    expect(asked[1].typed).toBeUndefined();
+
+    await side.getByRole('button', { name: 'Dictate' }).click();
+    await side.getByTestId('dictated').getByText('here').waitFor(long);
+    await page.keyboard.press('Meta+.');
+    await expect.poll(() => heard().at(-1)?.type, long).toBe('finish');
+    await page.keyboard.press('Meta+.');
+    expect(await row.count()).toBe(0);
+    await expect.poll(() => page.getByRole('textbox', { name: 'Side chat prompt' }).inputValue(), long).toBe('Still here.');
   });
 
   it('listens in one box at a time, the side chat one of them', async () => {

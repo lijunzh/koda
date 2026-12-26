@@ -26,17 +26,24 @@ export function microphoneProblem(error: unknown): MicrophoneProblem | null {
 
 export async function openMicrophone(heard: MicrophoneHeard): Promise<Microphone> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-  const stop = () => stream.getTracks().forEach((track) => track.stop());
+  try {
+    return await listen(stream, heard);
+  } catch (e) {
+    stop(stream);
+    throw e;
+  }
+}
+
+const stop = (stream: MediaStream) => stream.getTracks().forEach((track) => track.stop());
+
+async function listen(stream: MediaStream, heard: MicrophoneHeard): Promise<Microphone> {
   // Nothing is played, so it needs no speaker, nor waits for one.
   // (`sinkId` isn't in TypeScript's types of the page yet.)
   const context = new AudioContext({ sampleRate: 16_000, sinkId: { type: 'none' } } as AudioContextOptions);
-  try {
-    await context.audioWorklet.addModule('/microphone-worklet.js');
-  } catch (e) {
-    stop();
+  await context.audioWorklet.addModule('/microphone-worklet.js').catch((e: unknown) => {
     void context.close();
     throw e;
-  }
+  });
   const node = new AudioWorkletNode(context, 'microphone', { numberOfOutputs: 0 });
   let last = () => {};
   node.port.onmessage = ({ data }: MessageEvent<{ pcm: ArrayBuffer; peak: number; last: boolean }>) => {
@@ -53,7 +60,7 @@ export async function openMicrophone(heard: MicrophoneHeard): Promise<Microphone
         node.port.postMessage('end');
         setTimeout(resolve, 500);
       });
-      stop();
+      stop(stream);
       await context.close();
     },
   };

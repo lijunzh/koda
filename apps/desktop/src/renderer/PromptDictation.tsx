@@ -4,7 +4,7 @@
 // turn's own Stop steps aside meanwhile, so there is one square, and it never
 // stops the turn. What is said is kept in `dictation.ts`.
 import { type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { type Dictated, dictation, type DictationBox, LEVELS, type Listening, useDictationOffered } from './dictation';
+import { type Dictated, dictation, type DictationBox, LEVELS, type Listening, placeIn, useDictationOffered } from './dictation';
 import { MicrophoneIcon, ReturnIcon } from './Icons';
 import type { MicrophoneProblem } from './microphone';
 import { windowOpen } from './useDialog';
@@ -36,7 +36,8 @@ const menuOpen = (doc: Document) => doc.querySelector('[role="menu"], [role="dia
 /** Keys for the whole window, once for each window a box is in. */
 const windows = new Map<Window, number>();
 function onWindowKey(e: globalThis.KeyboardEvent) {
-  const active = dictation().active;
+  const store = dictation();
+  const active = store.active;
   if (e.key.toLowerCase() === 'd' && e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey) {
     // Pressed while it listens, anywhere: it ends.
     const box = active === null && !windowOpen() ? boxAt(e.target) : undefined;
@@ -44,13 +45,18 @@ function onWindowKey(e: globalThis.KeyboardEvent) {
     e.preventDefault();
     e.stopPropagation();
     if (e.repeat) return;
-    if (active !== null) void dictation().finish(active);
+    if (active !== null) void store.finish(active);
     else box!.toggle();
-  } else if (e.key === 'Escape' && active !== null && !e.isComposing && !menuOpen(document) && !menuOpen((e.target as Node | null)?.ownerDocument ?? document)) {
+  } else if (e.key === 'Escape' && !e.isComposing && !menuOpen(document) && !menuOpen((e.target as Node | null)?.ownerDocument ?? document)) {
+    // The box that listens, wherever the key was pressed; or this one, if its
+    // last words are coming. Another box's words, on their way to a thread
+    // that may not be on screen any more, aren't this key's.
+    const key = active ?? boxAt(e.target)?.key;
+    if (key === undefined || !store.listening(key)) return;
     // Before a card's Esc and the turn's: this press ends the dictation and nothing else.
     e.preventDefault();
     e.stopPropagation();
-    if (!e.repeat) dictation().cancel(active);
+    if (!e.repeat) store.cancel(key);
   }
 }
 /** The focus went to another field, or to a window over the page: what was said stays. */
@@ -86,7 +92,7 @@ export interface PromptDictation {
   problem: ReactNode;
   /** For a screen reader. */
   status: ReactNode;
-  /** End it, then do with the box's text what the key or button does. */
+  /** End it, then do with the box's text what the key or button does, once. */
   endWith(act: (dictated: Dictated) => void): void;
   type(typed: string): void;
   stop(): void;
@@ -159,7 +165,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
         {said}
       </span>
     ),
-    endWith: (act) => void store.finish(key).then((dictated) => dictated && act(dictated)),
+    endWith: (act) => store.finishWith(key, act),
     type: (typed) => store.type(key, typed),
     stop: () => void store.finish(key),
   };
@@ -189,6 +195,7 @@ export const DictationHint = ({ running }: { running: boolean }) => (
 export function ListeningRow({
   dictate,
   shows,
+  text,
   label,
   add,
   canSend,
@@ -198,6 +205,8 @@ export function ListeningRow({
 }: {
   dictate: PromptDictation;
   shows: Listening;
+  /** The box's text by now. */
+  text: string;
   label: string;
   add: ReactNode;
   /** There is something to send whatever is said: an attachment, a comment. */
@@ -212,13 +221,30 @@ export function ListeningRow({
   useEffect(() => {
     if (!windowOpen()) row.current?.focus();
   }, []);
-  const { before, after, settled, guess } = shows;
+  // Out of sight, as the side chat is when its panel is hidden: nobody could
+  // see that it listens, so it ends, and the words stay.
+  const stop = useRef(dictate.stop);
+  stop.current = dictate.stop;
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const seen = new ResizeObserver(() => el.checkVisibility() || stop.current());
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
+  const { settled, guess } = shows;
+  const [from, to] = placeIn(text, shows);
+  const [before, after] = [text.slice(0, from), text.slice(to)];
   const words = [settled, guess].filter(Boolean).join(' ');
   const send = () => dictate.endWith(onSend);
+  /** A click leaves the focus on its button; keys typed until the last words come are the box's. */
+  const pressed = (act: () => void) => () => {
+    row.current?.focus();
+    act();
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const button = (e.target as Element).closest('button');
-    // The "+" and its menu have their own keys, and Space presses a button.
-    if (button && (!button.dataset.dictation || e.key === ' ')) return;
+    // They press the button that has the focus; the "+" menu has its own keys.
+    if ((e.target as Element).closest('[role="menu"]') || ((e.target as Element).closest('button') && ['Enter', ' '].includes(e.key))) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (e.repeat) return;
@@ -264,10 +290,10 @@ export function ListeningRow({
       <div className="dictating-row">
         {add}
         <LevelLine />
-        <button className="end-dictation" data-dictation aria-label="Stop dictation" title="Stop dictation (⌘D)" onClick={dictate.stop}>
+        <button className="end-dictation" aria-label="Stop dictation" title="Stop dictation (⌘D)" onClick={pressed(dictate.stop)}>
           <span className="stop-square" aria-hidden />
         </button>
-        <button className="send" data-dictation aria-label="Send" title="Send (Enter)" onClick={send} disabled={!words && !before.trim() && !after.trim() && !canSend}>
+        <button className="send" aria-label="Send" title="Send (Enter)" onClick={pressed(send)} disabled={!words && !before.trim() && !after.trim() && !canSend}>
           <ReturnIcon />
         </button>
       </div>

@@ -15,7 +15,7 @@ import { AttachButton, AttachmentChips, MentionList, useAttachments } from './At
 import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
-import { draftBox } from './dictation';
+import { type Dictated, draftBox } from './dictation';
 import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
@@ -152,7 +152,8 @@ export function Composer({
   const error = draft.error;
   const setError = fieldSetter(edit, 'error');
   // Enter came while the thread was opening: the prompt goes once it is open.
-  const [pending, setPending] = useState(false);
+  // Its words count as typed only if they were seen (`deliver`).
+  const [pending, setPending] = useState<{ seen: boolean } | null>(null);
   // Messages added to a running turn that the model hasn't taken yet.
   const steers = draft.steers;
   const setSteers = fieldSetter(edit, 'steers');
@@ -185,6 +186,12 @@ export function Composer({
   const menu = usePromptMenu(folder, commands, box);
   const dictate = usePromptDictation(draftBox(key), box, true);
   const dictating = dictate.listening !== null;
+  useEffect(() => {
+    if (!dictating) return;
+    // As typing does: it isn't the prompt that was sent any more, and the rewind list goes.
+    setPending(null);
+    onText?.();
+  }, [dictating]);
   // One line, as Claude Code's prompt box, growing with the text to a cap.
   useLayoutEffect(() => {
     const el = box.current;
@@ -268,6 +275,7 @@ export function Composer({
   const queue = (whole = text, seen = true): void => {
     const prompt = whole.trim();
     const typed = attach.any ? null : commandOf(prompt, commands);
+    if (typed && !seen) return;
     // It stops the turn, which ⌘↩ is there not to do, and takes the queue with it.
     if (typed?.command.name === 'archive' && !typed.args) return setError('/archive stops the turn and can\'t be queued. Press Enter to archive now.');
     // A command that runs at any time does so now, and one that can't run says why.
@@ -348,6 +356,8 @@ export function Composer({
     const prompt = whole.trim();
     if (!prompt && !attach.any && !commented) return;
     const typed = attach.any ? null : commandOf(prompt, commands);
+    // A command nobody saw as it is stays in the box, for an Enter of its own.
+    if (typed && !seen) return;
     // One that starts a turn of its own waits for this one's end, as in Codex
     // and Claude Code.
     if (typed && running && waitsForTurn(typed) && !(typed.args && takesNothing(typed.command))) return queue(whole, seen);
@@ -372,11 +382,17 @@ export function Composer({
     }
     if (!ready) {
       // Kept, and sent when the thread is open; one that failed to open keeps the text.
-      if (!failed) setPending(true);
+      if (!failed) setPending({ seen });
       return;
     }
     void deliver(prompt, 'send', seen);
   };
+
+  // What dictated words do once they are here: by then the turn may have ended, or another begun.
+  const latest = useRef({ send, queue });
+  latest.current = { send, queue };
+  const sendDictated = ({ text: whole, shown }: Dictated) => latest.current.send(whole, shown);
+  const queueDictated = ({ text: whole, shown }: Dictated) => latest.current[runningNow.current ? 'queue' : 'send'](whole, shown);
 
   // ⌘↩ in a comment's box sends the comments with what is typed here; a
   // command typed here stays, for its own Enter.
@@ -391,10 +407,10 @@ export function Composer({
   // the text or Esc took `pending` back, so the text is the one Enter was pressed on.
   useEffect(() => {
     if (!pending) return;
-    if (failed) setPending(false);
+    if (failed) setPending(null);
     else if (ready) {
-      setPending(false);
-      void deliver(text.trim());
+      setPending(null);
+      void deliver(text.trim(), 'send', pending.seen);
     }
     // `deliver` and `text` are this render's: the one in which the thread opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -484,11 +500,12 @@ export function Composer({
           <ListeningRow
             dictate={dictate}
             shows={dictate.listening}
+            text={text}
             label={label ?? 'Prompt'}
             add={<AttachButton attach={attach} />}
             canSend={attach.any || commented}
-            onSend={(d) => send(d.text, d.shown)}
-            onQueue={running ? (d) => queue(d.text, d.shown) : undefined}
+            onSend={sendDictated}
+            onQueue={running ? queueDictated : undefined}
             onPasteFiles={attach.onPaste}
           />
         ) : (
@@ -511,7 +528,7 @@ export function Composer({
             attach.typed(e.target.value, e.target.selectionStart);
             menu.typed(e.target.value, e.target.selectionStart);
             // Changed since Enter: it isn't the prompt that was sent any more.
-            setPending(false);
+            setPending(null);
           }}
           onClick={(e) => {
             attach.typed(text, e.currentTarget.selectionStart);
@@ -572,7 +589,7 @@ export function Composer({
               return;
             } else if (e.key === 'Escape' && pending) {
               e.preventDefault();
-              setPending(false);
+              setPending(null);
             } else if (e.key === 'Escape' && running && !waiting && !cardAbove) {
               // While a card waits, Esc is the card's (stop, skip or cancel).
               e.preventDefault();

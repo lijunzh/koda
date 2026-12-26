@@ -206,10 +206,12 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
     const prompt = whole.trim();
     if ((!prompt && !attach.any) || starting) return;
     const typed = attach.any ? null : commandOf(prompt, COMMANDS);
-    if (!typed) return start(prompt, choice?.mode, seen);
+    if (!typed) return start(prompt, choice?.mode, whole, seen);
+    // A command nobody saw as it is stays in the box, for an Enter of its own.
+    if (!seen) return;
     const { command, args } = typed;
     // `/plan` with a prompt: that prompt starts the thread, in Plan.
-    if (command.name === 'plan' && args) return start(args, 'plan', seen);
+    if (command.name === 'plan' && args) return start(args, 'plan', whole, true);
     // What follows a command that takes nothing stays in the box: it may be a prompt.
     if (args && START_COMMANDS.includes(command) && takesNothing(command)) return setError(`/${command.name} takes no arguments.`);
     if (command.name === 'skills' && !folder) return setError('Choose a folder first: /skills lists the skills there.');
@@ -232,8 +234,11 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
     if (!problem) setText((now) => (now === whole ? '' : now));
   };
 
-  /** Start the thread with `prompt`, in `wanted`; not `seen`, its words were dictated and nobody saw them as they are. */
-  const start = async (prompt: string, wanted: Mode | undefined, seen: boolean) => {
+  /**
+   * Start the thread with `prompt`, in `wanted`, from what the box said, `whole`.
+   * Not `seen`, its words were dictated and nobody saw them as they are.
+   */
+  const start = async (prompt: string, wanted: Mode | undefined, whole: string, seen: boolean) => {
     setStarting(true);
     setError(null);
     try {
@@ -256,7 +261,7 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
       if (shown && choice.effort && choice.effort !== started.effort) await call('thread/settings/update', { threadId: thread.id, effort: choice.effort });
       const mode = thread.settings?.mode === 'plan' ? 'plan' : 'auto';
       if (wanted && wanted !== mode) await window.koda.setMode(thread.id, wanted);
-      if (written.current.trim()) recallHistory.remember(written.current.trim(), thread.id);
+      if (whole.trim()) recallHistory.remember(whole.trim(), thread.id);
       const input = [...attach.input(prompt), ...skillParts(prompt, menu.skills)];
       onStarted(thread, seen ? input : unseen(input));
     } catch (e) {
@@ -304,6 +309,7 @@ export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
               <ListeningRow
                 dictate={dictate}
                 shows={dictate.listening}
+                text={text}
                 label="Prompt"
                 add={<AttachButton attach={attach} />}
                 canSend={attach.any}

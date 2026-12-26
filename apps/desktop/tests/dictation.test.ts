@@ -39,7 +39,7 @@ describe('dictating', () => {
   it('shows the words as they come, and leaves the final ones in the box', async () => {
     const { store, texts, log, microphones, box } = setUp({ a: 'Please ' });
     const result = store.start(box('a'));
-    expect(store.listening('a')).toEqual({ before: 'Please ', after: '', settled: '', guess: '', finishing: false });
+    expect(store.listening('a')).toEqual({ text: 'Please ', at: [7, 7], settled: '', guess: '', finishing: false });
     await vi.waitFor(() => expect(microphones).toHaveLength(1));
     microphones[0].sound(new ArrayBuffer(2), 0.5);
     expect(store.levels().at(-1)).toBe(0.5);
@@ -160,6 +160,10 @@ describe('dictating', () => {
       [["don't", 'push'], 'Don’t push!', true],
       [["don't", 'push'], 'Do push.', false],
       [['', ''], 'Delete it.', false],
+      // A sign that makes an address or picks a skill isn't a sentence's punctuation.
+      [['open https', 'example com'], 'Open https://example.com.', false],
+      [['use', 'ship'], 'Use $ship.', false],
+      [['wait', 'then open a b'], 'Wait: then open a.b', false],
       [['', ''], '', true],
     ] as Array<[[string, string], string, boolean]>) {
       const { store, microphones, box } = setUp();
@@ -171,6 +175,36 @@ describe('dictating', () => {
       store.hear({ id: 1, type: 'final', text: final });
       expect((await result)?.shown, final).toBe(same);
     }
+  });
+
+  it('acts on the text once, however often it is asked, and keeps what is typed after that for later', async () => {
+    const { store, texts, microphones, box } = setUp({ a: '' });
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    await tick();
+    const sent: string[] = [];
+    const send = ({ text }: { text: string }) => {
+      sent.push(text);
+      texts.a = '';
+    };
+    store.type('a', '!');
+    store.finishWith('a', send);
+    store.finishWith('a', send);
+    store.type('a', 'nex');
+    store.type('a', 't');
+    store.hear({ id: 1, type: 'final', text: 'go' });
+    await vi.waitFor(() => expect(texts.a).toBe('next'));
+    expect(sent).toEqual(['go!']);
+  });
+
+  it('counts only the box that listens as active, not one whose last words are coming', async () => {
+    const { store, microphones, box } = setUp();
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    expect(store.active).toBe('a');
+    void store.finish('a');
+    expect(store.active).toBeNull();
+    expect(store.listening('a')).not.toBeNull();
   });
 
   it('keeps the words that showed when the recognizer gives up or the microphone goes', async () => {
