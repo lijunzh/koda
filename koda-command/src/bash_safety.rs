@@ -604,11 +604,11 @@ const RAW_DANGER_PATTERNS: &[&str] = &[
     ">(", // process substitution output (#973)
 ];
 
-/// A pipe into a shell, by its whole name (`| shasum` is none), and a write to
-/// a device. Harmless redirects, to `/dev/null` say, are taken out first.
-static RAW_DANGER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\s*(?:ba|z)?sh(?:[\s;&|<>()]|$)|>\s*/dev/").expect("valid regex")
-});
+/// A pipe into a shell, by its whole name (`| shasum` is none, and `(bash|sh)`
+/// in a pattern isn't one either; `x |sh` is seen by its segment), and a write
+/// to a device. Harmless redirects, to `/dev/null` say, are taken out first.
+static RAW_DANGER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|>\s*/dev/").expect("valid regex"));
 
 /// A function definition at the start of a segment: `f() {`, `f ( ) {`,
 /// `function f {`, `function f() {`. The segment is classified by the

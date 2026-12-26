@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **An MCP server that Koda starts as a program runs in the thread's folder,** unless `cwd` says otherwise. It ran in that of whichever window started the background server.
 - **A project folder with brackets in its name,** such as `app (1)`, works on macOS. Every command in one was refused.
 - **A long download through the sandbox isn't cut off** while data still comes, and a program that closes its side first gets the rest of the answer.
+- **`.koda/agents` and `.koda/skills` stay closed to commands on macOS when they are links.** A command could replace the link.
 - **On Linux, a command doesn't run if its sandbox can't be connected to Koda's proxy.** It ran with the network open.
 - **An address with a dot at its end, or an IPv6 address,** goes by the hosts you allow and deny.
 - **`shasum`, `shuf`, `> /dev/stderr` and `> /dev/tty` don't ask as dangerous commands,** and one in brackets after `then` or `do` does.
@@ -39,7 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Compacting works on OpenAI's reasoning models,** and so do the other calls that limit the reply, such as suggested prompts and `--output-schema`. OpenAI refused the parameter for the limit.
 - **A tool name that is too long for the provider no longer costs you the conversation.** Koda took the refusal for a full context, and replaced the older messages with a summary.
 - **`NO_PROXY` names the hosts that Koda reaches without your proxy.** Requests to a model server on your own network went to the proxy.
-- **A reply that writes about a `<tool_call>` tag is shown whole.** The rest of it was dropped.
+- **A reply that writes about a `<tool_call>` tag keeps its text.** What came after the tag was dropped.
 - **An empty or relative `XDG_CONFIG_HOME` is ignored.** Koda's folder, keys included, was made in whatever folder it ran in.
 - **`/feedback` leaves out a `KODA_` or `RUST_` variable that is named as a secret,** such as `KODA_API_KEY`.
 - **The desktop app notifies you about a thread you have left** when it needs you or has finished. It said nothing once you had opened another thread.

@@ -402,8 +402,9 @@ fn try_build_kernel_enforced(
     let uds = bwrap_proxy::proxy_uds_path(std::process::id(), port);
     anyhow::ensure!(
         uds.exists(),
-        "the way to Koda's network proxy, {}, is gone: something removed it from the temp \
-         folder, or it couldn't be made. Close this thread and open it again.",
+        "the way to Koda's network proxy, {}, is missing: it couldn't be made (Koda's log \
+         says why), or something removed it from the temp folder. Then closing this thread and \
+         opening it again makes it anew.",
         uds.display()
     );
     let stage2 = bwrap::stage2_command().context("locate koda-sandbox-stage2")?;

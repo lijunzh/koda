@@ -975,7 +975,6 @@ mod tests {
         assert_eq!(placed_at(Some("/opt/server")), "/opt/server");
     }
 
-    /// Started, and started again by a reload that changes nothing.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_started_server_runs_in_the_threads_folder() {

@@ -148,21 +148,40 @@ struct ThinkTags {
     stale_close: bool,
 }
 
-/// Whether what follows an opened tool-call tag is a call: JSON or XML, or a
-/// lone name. `None` while there is too little of it to say. Anything else is
-/// the model writing about the tag.
-fn is_call(content: &str, closed: bool) -> Option<bool> {
+/// Whether what follows an opened tool-call tag is a call: JSON, also in a code
+/// fence, XML, or a name, alone or with its arguments behind it (`name(…)`, or
+/// GLM's `name` and a line of `<arg_key>`). `None` while there is too little of
+/// it to say. Anything else is the model writing about the tag.
+fn is_call(content: &str, close_tag: &str, closed: bool) -> Option<bool> {
     let content = content.trim_start();
+    if let Some(fenced) = content.strip_prefix("```") {
+        let body = fenced
+            .trim_start_matches(char::is_alphanumeric)
+            .trim_start();
+        return match body.chars().next() {
+            Some(first) => Some(matches!(first, '{' | '[' | '<')),
+            None => closed.then_some(false),
+        };
+    }
+    if matches!(content, "`" | "``") && !closed {
+        return None;
+    }
     if content.starts_with(['{', '[', '<']) {
         return Some(true);
     }
-    // A tag in backticks, or a sentence that goes on.
-    let prose = content.starts_with('`') || content.trim_end().contains(char::is_whitespace);
-    match (prose, closed) {
-        (true, _) => Some(false),
-        (false, true) => Some(true),
-        (false, false) => None,
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/');
+    let rest = content.trim_start_matches(in_name);
+    let named = content.len() > rest.len() && content.contains(char::is_alphanumeric);
+    let behind = rest.trim_start();
+    if closed && behind.is_empty() {
+        return Some(named || content.is_empty());
     }
+    if behind.is_empty() || (rest.len() > behind.len() && close_tag.starts_with(behind)) {
+        // Nothing but a name so far, or what may be the close tag's start.
+        return None;
+    }
+    let on_a_line = rest.starts_with(['\n', '\r']) && behind.starts_with('<');
+    Some(named && (rest.starts_with(['(', '<']) || on_a_line))
 }
 
 /// Scan `buffer` for the earliest open tag, stale close tag, or special token.
@@ -341,6 +360,9 @@ impl StreamTagFilter {
                 ..
             } => {
                 // It never closed: what came after the tag may be the answer.
+                let remaining = SPECIAL_TOKENS
+                    .iter()
+                    .fold(remaining, |text, token| text.replace(token, ""));
                 vec![StreamChunk::TextDelta(format!("{open_tag}{remaining}"))]
             }
             FilterState::Normal => {
@@ -367,7 +389,7 @@ impl StreamTagFilter {
     ) -> bool {
         let closed = self.buffer.split_once(close_tag);
         let content = closed.map_or(self.buffer.as_str(), |(content, _)| content);
-        match (is_call(content, closed.is_some()), closed) {
+        match (is_call(content, close_tag, closed.is_some()), closed) {
             (Some(false), _) => {
                 // Written about: the tag is text, and so is the rest.
                 self.call_tags = false;
@@ -799,6 +821,32 @@ mod tests {
             let letters: Vec<String> = reply.chars().map(String::from).collect();
             let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
             assert_eq!(collect_text(&run_filter(&letters)), reply);
+        }
+    }
+
+    /// The calls of models that were given no native way to make one are
+    /// dropped, wherever the stream is cut.
+    #[test]
+    fn every_shape_of_a_call_is_dropped() {
+        for call in [
+            "{\"name\": \"List\", \"arguments\": {}}",
+            "\n```json\n{\"name\": \"List\"}\n```\n",
+            "\n<function=List>\n</function>\n",
+            "get_weather\n<arg_key>city</arg_key>\n<arg_value>New York</arg_value>",
+            "get_weather(city=\"New York\")",
+            "\nget_time\n",
+            "get_time ",
+            "",
+        ] {
+            let reply = format!("Before.<tool_call>{call}</tool_call>After.");
+            for (at, _) in reply.char_indices() {
+                let (start, end) = reply.split_at(at);
+                let shown = collect_text(&run_filter(&[start, end]));
+                assert_eq!(shown, "Before.After.", "{call:?}, cut at {at}");
+            }
+            let letters: Vec<String> = reply.chars().map(String::from).collect();
+            let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+            assert_eq!(collect_text(&run_filter(&letters)), "Before.After.");
         }
     }
 

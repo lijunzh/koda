@@ -359,6 +359,7 @@ async fn serve_on(
             .max(Duration::from_millis(10)),
     );
     let mut idle_since: Option<std::time::Instant> = None;
+    let mut asked_background = false;
     let ended = loop {
         // In this order: a stop, then a client connecting or leaving, and
         // the idle check last, so a client that connects as the idle limit
@@ -398,10 +399,15 @@ async fn serve_on(
             _ = idle_check.tick(), if options.idle_exit.is_some() => {
                 // What runs in the background only the host knows. Asked each
                 // time: its last answer stands until the thread's unload delay
-                // is up, which can be a day.
-                if connections.is_empty() {
+                // is up, which can be a day. Then round once more, for a client
+                // that connected meanwhile.
+                if connections.is_empty() && !asked_background {
                     router.ask_about_background().await;
+                    asked_background = true;
+                    idle_check.reset_immediately();
+                    continue;
                 }
+                asked_background = false;
                 let idle = connections.is_empty() && router.busy_reason(None).is_none();
                 if idle_limit_passed(idle, &mut idle_since, options.idle_exit) {
                     break Ended::Stopped;
@@ -859,9 +865,10 @@ fn working(state: &RouterState) -> u32 {
 fn reopening_error() -> ErrorObject {
     ErrorObject {
         code: codes::INVALID_REQUEST,
-        message: "Koda is opening this thread to go on with its background agents, and waits for \
-                  its model server or an MCP server. Try again in a moment."
-            .to_string(),
+        message: format!(
+            "{} and waits for its model server or an MCP server. Try again in a moment.",
+            koda_protocol::thread::REOPENING
+        ),
         data: None,
     }
 }
@@ -1831,13 +1838,14 @@ impl Connection {
             })
             .flatten();
         if let Some(thread) = resuming {
-            if let Some(token) = self.router.begin_join(self.id, &thread, request_id.clone()) {
-                return self.join(thread, token, request_id).await;
-            }
+            // First, since it stops as the thread becomes one to join.
             if self.router.lock().reopening.contains(&thread) {
                 self.outbox
                     .push(error_line(Some(request_id), reopening_error()).unwrap_or_default());
                 return ControlFlow::Continue(());
+            }
+            if let Some(token) = self.router.begin_join(self.id, &thread, request_id.clone()) {
+                return self.join(thread, token, request_id).await;
             }
         }
         self.forward(request).await

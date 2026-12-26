@@ -52,10 +52,8 @@ impl BuiltInProxy {
 
         // Linux-only: also bind a UDS bridge that the bwrap
         // kernel-enforced sandbox (Phase 3c.1) can `connect()` through
-        // after `--unshare-net` cuts host TCP. Bridge failure is not
-        // fatal — the env-var enforcement tier still works for
-        // well-behaved clients on every backend; we just lose the
-        // kernel-enforced tier on Linux for this thread.
+        // after `--unshare-net` cuts host TCP. Without it a sandboxed
+        // command doesn't run.
         #[cfg(target_os = "linux")]
         let handle = attach_uds_bridge(handle, port).await;
 
@@ -66,8 +64,8 @@ impl BuiltInProxy {
 /// Attach the Linux UDS bridge to a freshly-spawned `ProxyHandle`.
 ///
 /// Returns the decorated handle, or the original handle unchanged if
-/// the bridge fails to spawn. The failure is logged here and the thread
-/// degrades instead of failing. Handling it in place (rather than
+/// the bridge fails to spawn. The failure is logged here, and each sandboxed
+/// command of the thread is refused. Handling it in place (rather than
 /// returning `Err((handle, error))` to the caller) also keeps the large
 /// handle out of an error type (clippy `result_large_err`).
 #[cfg(target_os = "linux")]
@@ -78,9 +76,9 @@ async fn attach_uds_bridge(handle: ProxyHandle, tcp_port: u16) -> ProxyHandle {
         Ok(task) => handle.with_uds_bridge(uds_path, task),
         Err(e) => {
             tracing::warn!(
-                "koda-sandbox: UDS bridge spawn failed: {e}. Linux kernel-enforced \
-                 egress unavailable for this thread; well-behaved clients still \
-                 route through the env-var tier."
+                "koda-sandbox: couldn't make the way to the network proxy, {}: {e:#}. \
+                 This thread's sandboxed commands won't run.",
+                uds_path.display()
             );
             handle
         }

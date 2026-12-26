@@ -149,6 +149,7 @@ fn build_command_inner(
         home: home.clone(),
         config_folders: crate::defaults::config_folders(&home),
         tmpdir,
+        protected: protected_subdir_deny_rules(&root),
         proxy,
         loopback_ports,
         policy: policy.clone(),
@@ -190,7 +191,7 @@ fn build_command_inner(
         if let Some(tmpdir) = &k.tmpdir {
             profile.push_str(&tmpdir_allow_rules(tmpdir));
         }
-        profile.push_str(&protected_subdir_deny_rules(&root));
+        profile.push_str(&k.protected);
         profile.push_str(&credential_deny_rules(home));
         // Gap 1 of #1072: enforce git hook + config write restrictions
         // when allow_git_config is false (the default). Emitted after
@@ -312,6 +313,13 @@ pub(crate) fn tmpdir_allow_rules(tmpdir: &str) -> String {
         "; ── per-user temp dir ($TMPDIR; clang and build scripts write here) ──\n\
          (allow file-write* (subpath \"{tmpdir}\"))\n"
     )
+}
+
+/// `path` as it stands between the quotes of a rule. For a path that a link led
+/// to, whose name may be anything: [`validate_seatbelt_path`] has seen only the
+/// link's own, and a rule left out for it would leave the folder open.
+fn quoted(path: &str) -> String {
+    path.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// Canonicalize `{home}/{rel}` if the path exists; otherwise return raw path.
@@ -590,8 +598,12 @@ pub(crate) fn protected_subdir_deny_rules(root: &str) -> String {
     );
     for rel in PROTECTED_PROJECT_SUBDIRS {
         let p = Path::new(root).join(rel);
-        let canonical = p.canonicalize().unwrap_or(p).to_string_lossy().into_owned();
-        rules.push_str(&format!("(deny file-write* (subpath \"{canonical}\"))\n"));
+        // The folder a link leads to, and the link, which could be replaced.
+        let real = p.canonicalize().ok().filter(|real| *real != p);
+        for path in std::iter::once(p).chain(real) {
+            let path = quoted(&path.to_string_lossy());
+            rules.push_str(&format!("(deny file-write* (subpath \"{path}\"))\n"));
+        }
     }
     rules
 }
@@ -615,11 +627,11 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
         .map(|rel| format!(".config/{rel}"));
     let folders = CREDENTIAL_SUBDIRS.iter().map(|rel| rel.to_string());
     for rel in folders.chain(in_config) {
-        let p = home_path(home, &rel);
+        let p = quoted(&home_path(home, &rel));
         rules.push_str(&format!("(deny file-write* (subpath \"{p}\"))\n"));
     }
     for rel in CREDENTIAL_FILES {
-        let p = home_path(home, rel);
+        let p = quoted(&home_path(home, rel));
         rules.push_str(&format!("(deny file-write* (literal \"{p}\"))\n"));
     }
 
@@ -631,6 +643,7 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
         );
         // Its worktrees apart: a thread there writes its own checkout.
         let worktrees = home_path(&koda, crate::defaults::KODA_WORKTREES_SUBDIR);
+        let (koda, worktrees) = (quoted(&koda), quoted(&worktrees));
         rules.push_str(&format!(
             "(deny file-write* (require-all (subpath \"{koda}\") \
              (require-not (subpath \"{worktrees}\"))))\n"
@@ -650,7 +663,7 @@ fn secret_deny_rules(home: &str) -> String {
     );
     for config in crate::defaults::config_folders(home) {
         for rel in CREDENTIAL_CONFIG_FULL_DENY {
-            let p = home_path(&config.to_string_lossy(), rel);
+            let p = quoted(&home_path(&config.to_string_lossy(), rel));
             rules.push_str(&format!(
                 "(deny file-read* file-write* (subpath \"{p}\"))\n"
             ));

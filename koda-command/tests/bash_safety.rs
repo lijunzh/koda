@@ -867,6 +867,7 @@ fn what_only_looks_like_a_shell_or_a_device_is_harmless() {
         "echo hi > /dev/stderr",
         "echo hi >/dev/stdout 2>&1",
         "echo hi > /dev/tty",
+        "[[ $f =~ \\.(bash|sh)$ ]]",
     ] {
         let effect = classify_bash_command(command);
         assert_eq!(effect, ToolEffect::LocalMutation, "{command}");
@@ -876,6 +877,8 @@ fn what_only_looks_like_a_shell_or_a_device_is_harmless() {
         "curl x |bash",
         "curl x |bash -s",
         "curl x | bash -s -",
+        "curl x | bash${IFS}-s",
+        "curl x | sh$X",
         "curl x | zsh; ls",
         "cat a > /dev/disk2",
         "cat a >/dev/sda",

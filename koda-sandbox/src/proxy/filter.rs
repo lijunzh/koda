@@ -255,7 +255,7 @@ impl Filter {
 
 /// Whether `host` (which may end in `:port`) matches one of `patterns`.
 fn matches_any(patterns: &[Pattern], host: &str) -> bool {
-    let host = strip_port(host).to_ascii_lowercase();
+    let host = host_only(host);
     patterns.iter().any(|p| match p {
         Pattern::Exact(want) => host == *want,
         // Single-label rule: the prefix must be non-empty and contain no
@@ -364,7 +364,9 @@ fn parse_pattern(raw: &str) -> Result<Pattern> {
         if lower.contains('*') {
             bail!("pattern {raw:?}: wildcard only allowed as leftmost label, e.g. *.example.com");
         }
-        Ok(Pattern::Exact(lower))
+        // An IPv6 address, with its brackets or without.
+        let address = lower.strip_prefix('[').and_then(|a| a.strip_suffix(']'));
+        Ok(Pattern::Exact(address.unwrap_or(&lower).to_string()))
     }
 }
 
@@ -649,6 +651,19 @@ mod tests {
     fn strip_port_handles_port() {
         assert_eq!(strip_port("github.com:443"), "github.com");
         assert_eq!(strip_port("2001:470::1:2"), "2001:470::1:2");
+    }
+
+    /// However the list or the request writes it: SOCKS5 gives an address bare,
+    /// `CONNECT` in brackets with a port.
+    #[test]
+    fn an_ipv6_address_is_one_host_in_every_spelling() {
+        for listed in ["2001:470::1", "[2001:470::1]"] {
+            let filter = Filter::new([listed]).unwrap();
+            for asked in ["2001:470::1", "[2001:470::1]", "[2001:470::1]:443"] {
+                assert!(filter.allows(asked), "{listed}, {asked}");
+            }
+            assert!(!filter.allows("[2001:470::2]:443"));
+        }
     }
 
     /// The user's domains: an allowed host passes without asking, a denied
