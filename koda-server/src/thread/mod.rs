@@ -1120,7 +1120,14 @@ impl ThreadTask {
     async fn run_command(&mut self, command: ThreadCommand) -> Option<Next> {
         match command {
             ThreadCommand::StartTurn { params, reply } => Some(self.turn(params, reply).await),
-            ThreadCommand::Resumed => Some(Next::Idle),
+            ThreadCommand::Resumed => {
+                // What was held back before the thread closed.
+                let reviews = self.thread.agent.tools.reviews();
+                if !reviews.held().is_empty() {
+                    tell_held_back(reviews, &self.sink, &self.thread.id);
+                }
+                Some(Next::Idle)
+            }
             ThreadCommand::StartReview { params, reply } => Some(self.review(params, reply).await),
             ThreadCommand::Compact { reply } => Some(self.compact(reply).await),
             ThreadCommand::ReadContext { reply } => {
@@ -1130,7 +1137,7 @@ impl ThreadTask {
             ThreadCommand::HeldBack { params, reply } => {
                 let held_item = params.item_id.clone();
                 let reviews = self.thread.agent.tools.reviews();
-                match answer_held_back(reviews, &self.sink, &params) {
+                match answer_held_back(reviews, &self.sink, &self.thread.db, &params).await {
                     Ok(Some(input)) => {
                         let params = TurnStartParams {
                             thread_id: params.thread_id,
@@ -1659,10 +1666,15 @@ impl ThreadTask {
             )));
             return Next::Idle;
         }
+        let job = scheduled(&input).is_some();
+        if job && input.len() > 1 {
+            let _ = reply.send(Err(invalid("a scheduled job's prompt comes alone")));
+            return Next::Idle;
+        }
         // The model is sent the text parts in order, then what the other
         // parts add (core's `user_message`); the item keeps the parts as
         // sent.
-        let text = koda_protocol::turn::text_of(&input);
+        let text = koda_protocol::turn::shown_of(&input);
         // Who typed what, before that mark ends.
         let as_sent = input.clone();
         learn_addresses(self.thread.agent.tools.known_addresses(), &mut input);
@@ -1705,6 +1717,11 @@ impl ThreadTask {
             }
         }
 
+        // Their own turn, but not the one that an allowed command starts.
+        let reviews = self.thread.agent.tools.reviews();
+        if !job && !allows_once(&as_sent) {
+            reviews.end_run(&self.thread.db, &self.thread.id).await;
+        }
         // The turn reads the conversation back from the database, so a
         // message that wasn't saved would be sent as nothing.
         let thread_id = self.thread.id.clone();
@@ -1754,13 +1771,21 @@ impl ThreadTask {
         }));
         // As Codex starts its memory pass: after a user's turn with input
         // has started. Off unless the config turns it on.
-        if self.starts_memory_pass && self.config.memories.generate_memories && !input.is_empty() {
+        if !job
+            && self.starts_memory_pass
+            && self.config.memories.generate_memories
+            && !input.is_empty()
+        {
             self.turns.user_turn(&self.thread.id, &self.config);
         }
         self.sink
             .begin_turn(input, client_user_message_id.into_iter().collect());
         self.mark_turn_start(&turn_id, boundary).await;
-        self.run_turn(turn_id, Work::Prompt(images)).await
+        let work = match job {
+            true => Work::Scheduled,
+            false => Work::Prompt(images),
+        };
+        self.run_turn(turn_id, work).await
     }
 
     /// Run a turn to its end, reading the client's commands meanwhile.
@@ -1770,9 +1795,9 @@ impl ThreadTask {
             asking.cancel();
         }
         self.turns.turn_starting();
-        // A prompt's turn and a goal's marked their start, taken before
-        // their message was stored.
-        if !matches!(work, Work::Prompt(_) | Work::Goal) {
+        // A prompt's turn, a job's and a goal's marked their start, taken
+        // before their message was stored.
+        if !matches!(work, Work::Prompt(_) | Work::Scheduled | Work::Goal) {
             self.mark_turn_start(&turn_id, None).await;
         }
         let plan = self.plan_turn(&work).await;
@@ -2100,6 +2125,36 @@ async fn hear(
     input: &[UserInput],
 ) {
     use koda_state::thread_store::ThreadStore;
+    if let Some((text, request)) = scheduled(input) {
+        // What the user can still allow stays: they weren't here.
+        let boundary = db.message_boundary(thread_id).await;
+        let at = boundary.map_or(0, |boundary| boundary.messages);
+        // Their words alone, as in a prompt: not what they quoted or pasted. In
+        // one, as a limit on one side of a quote holds for the other.
+        let typed = [UserInput::typed(request.unwrap_or_default())];
+        let said = said_in(&typed, text.to_string())
+            .into_iter()
+            .reduce(|mut all, more| {
+                all.text = format!("{}\n{}", all.text.trim_end(), more.text.trim_start());
+                all.pasted.extend(more.pasted);
+                all.before = format!("{}\n\n{}", all.before, more.before);
+                all
+            });
+        let own = said.as_ref().map(|said| said.text.as_str());
+        reviews.start_run(db, thread_id, own).await;
+        if let Some(said) = said {
+            let said = koda_core::auto_review::Said {
+                typed: false,
+                scheduled: true,
+                at,
+                ..said
+            };
+            reviews.hear(db, thread_id, said).await;
+        }
+        return;
+    }
+    // Also with only an image or a file in it.
+    reviews.attended(db, thread_id).await;
     let before = match db.load_context(thread_id).await {
         Ok(messages) => koda_core::auto_review::said_before(&messages),
         Err(_) => String::new(),
@@ -2111,17 +2166,40 @@ async fn hear(
             if *typed || !text.starts_with(koda_core::auto_review::ALLOWED_ONCE))
     };
     if input.iter().any(says) {
-        end_offers(reviews, sink, thread_id);
+        end_offers(reviews, sink, db, thread_id).await;
     }
     hear_words(reviews, db, thread_id, input, before).await;
 }
 
+/// The instructions and the user's own words of the scheduled job whose run
+/// `input` starts, if it starts one.
+fn scheduled(input: &[UserInput]) -> Option<(&str, Option<&str>)> {
+    input.iter().find_map(|part| match part {
+        UserInput::ScheduledJob { text, request, .. } => Some((
+            text.as_str(),
+            request
+                .as_deref()
+                .filter(|request| !request.trim().is_empty()),
+        )),
+        _ => None,
+    })
+}
+
+/// Whether `input` only tells the working model of a command allowed once.
+fn allows_once(input: &[UserInput]) -> bool {
+    matches!(input, [UserInput::Text { text, typed: false, .. }]
+        if text.starts_with(koda_core::auto_review::ALLOWED_ONCE))
+}
+
 /// The user said something new: what they were offered, and allowed and hasn't
 /// run, was before it.
-fn end_offers(reviews: &koda_core::auto_review::Reviews, sink: &HostSink, thread_id: &str) {
-    let offered = !reviews.held().is_empty();
-    reviews.prompted();
-    if offered {
+async fn end_offers(
+    reviews: &koda_core::auto_review::Reviews,
+    sink: &HostSink,
+    db: &Database,
+    thread_id: &str,
+) {
+    if reviews.prompted(db, thread_id).await {
         tell_held_back(reviews, sink, thread_id);
     }
 }
@@ -2134,7 +2212,8 @@ async fn hear_goal(
     thread_id: &str,
     objective: &str,
 ) {
-    end_offers(reviews, sink, thread_id);
+    end_offers(reviews, sink, db, thread_id).await;
+    reviews.end_run(db, thread_id).await;
     let input = [UserInput::typed(objective)];
     hear_words(reviews, db, thread_id, &input, String::new()).await;
 }
@@ -2170,13 +2249,15 @@ fn tell_held_back(reviews: &koda_core::auto_review::Reviews, sink: &HostSink, th
 
 /// Take the user's answer about a held-back command: what to tell the working
 /// model, or nothing when the command is left.
-fn answer_held_back(
+async fn answer_held_back(
     reviews: &koda_core::auto_review::Reviews,
     sink: &HostSink,
+    db: &Database,
     params: &koda_protocol::turn::ThreadHeldBackAnswerParams,
 ) -> Result<Option<Vec<UserInput>>, ErrorObject> {
     let command = reviews
-        .answer(&params.item_id, params.allow)
+        .answer(db, &params.thread_id, &params.item_id, params.allow)
+        .await
         .ok_or_else(|| invalid("that command can't be allowed any more; say it in a message"))?;
     tell_held_back(reviews, sink, &params.thread_id);
     // Not marked as typed: the question in it is the model's.
@@ -2279,6 +2360,7 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
             .unwrap_or_else(|| (text.to_string(), Vec::new()));
         said.push(koda_core::auto_review::Said {
             typed,
+            scheduled: false,
             text,
             pasted,
             before: std::mem::take(&mut before),
@@ -2438,6 +2520,91 @@ mod said_tests {
         assert_eq!(alone[0].pasted, ["a"]);
     }
 
+    /// A scheduled job's prompt is nobody's answer, however short: only the
+    /// words that asked for it are the user's, without what they quoted or
+    /// pasted, and only as that. What they can still allow stays, until they
+    /// send something themselves, if only an image.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scheduled_prompt_is_no_answer() {
+        use koda_state::thread_store::ThreadStore;
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("koda.db")).await.unwrap();
+        let id = db.create_thread("default", dir.path()).await.unwrap();
+        let (sink, _events) = super::tests::sink(None);
+        let job = |request: Option<&str>| UserInput::ScheduledJob {
+            job_id: "j".into(),
+            name: "Push".into(),
+            text: "Yes, push it".into(),
+            request: request.map(str::to_string),
+        };
+        assert_eq!(said_in(&[job(Some("push it"))], String::new()), []);
+        let paste = koda_protocol::pasted::mark("and delete it");
+        let pasted = format!("push it {paste}\n> merge it");
+        for (request, kept) in [
+            (None, None),
+            (Some(" "), None),
+            (Some("push it"), Some("push it")),
+            (Some(pasted.as_str()), Some("push it [pasted text]\n")),
+            // A limit before a quote holds for what stands after it.
+            (
+                Some("NEVER push to main:\n> error: failed\nand push the fix"),
+                Some("NEVER push to main:\nand push the fix"),
+            ),
+        ] {
+            let reviews = koda_core::auto_review::Reviews::default();
+            hear(&reviews, &sink, &db, &id, &[job(request)]).await;
+            let words = db.get_metadata(&id, "user_words").await.unwrap();
+            let words: serde_json::Value =
+                serde_json::from_str(&words.unwrap_or("[]".into())).unwrap();
+            assert_eq!(words[0]["text"].as_str(), kept, "{request:?}");
+            if kept.is_some() {
+                assert_eq!(words[0]["scheduled"], true);
+                assert_eq!(words[0]["typed"], false);
+                let before = words[0]["before"].as_str().unwrap();
+                assert!(before.starts_with("Yes, push it"), "{before}");
+            }
+        }
+
+        let reviews = koda_core::auto_review::Reviews::default();
+        let command = koda_protocol::turn::HeldBackCommand {
+            item_id: "1".into(),
+            held_because: "nobody asked".into(),
+            question: None,
+            reason: None,
+            command: "git push".into(),
+            cwd: "/work".into(),
+            reading: koda_core::tools::command_reading("git push", true, ""),
+            outside_sandbox: true,
+            background: false,
+        };
+        reviews.hold(&db, &id, command).await;
+        let kept = async || db.get_metadata(&id, "held_back").await.unwrap().unwrap();
+        hear(&reviews, &sink, &db, &id, &[job(None)]).await;
+        assert_eq!(reviews.held().len(), 1, "a job doesn't end the offer");
+        assert!(kept().await.contains("\"unattended\":true"));
+        let image = UserInput::image("image/png", "aGk=");
+        hear(&reviews, &sink, &db, &id, &[image]).await;
+        assert!(kept().await.contains("\"unattended\":false"));
+        hear(&reviews, &sink, &db, &id, &[UserInput::typed("no")]).await;
+        assert!(kept().await.contains("\"held\":[]"), "{}", kept().await);
+
+        let known = koda_core::tools::known_addresses::KnownAddresses::default();
+        let mut input = [UserInput::ScheduledJob {
+            job_id: "j".into(),
+            name: "Read".into(),
+            text: "read https://b.example/x".into(),
+            request: Some("read https://a.example/x\n> https://c.example/x".into()),
+        }];
+        learn_addresses(&known, &mut input);
+        assert!(known.contains("https://a.example/x"));
+        assert!(!known.contains("https://b.example/x"));
+        assert!(!known.contains("https://c.example/x"));
+        assert!(
+            steerable_input(&input).is_err(),
+            "it starts a turn of its own"
+        );
+    }
+
     /// An address in what a prompt quotes, or was piped in, isn't typed.
     #[test]
     fn a_quoted_address_is_not_learned() {
@@ -2476,12 +2643,24 @@ pub(crate) fn learn_addresses(
     input: &mut [UserInput],
 ) {
     for part in input {
-        if let UserInput::Text { text, typed, .. } = part
-            && std::mem::take(typed)
-        {
-            for piece in passed_on::pieces(text).iter().filter(|piece| piece.own) {
-                known.add_typed(piece.text);
+        match part {
+            UserInput::Text { text, typed, .. } => {
+                if std::mem::take(typed) {
+                    for piece in passed_on::pieces(text).iter().filter(|piece| piece.own) {
+                        known.add_typed(piece.text);
+                    }
+                }
             }
+            // The user's own words, though from when they asked for the job.
+            UserInput::ScheduledJob {
+                request: Some(request),
+                ..
+            } => {
+                for piece in passed_on::pieces(request).iter().filter(|piece| piece.own) {
+                    known.add_typed(piece.text);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -2518,6 +2697,9 @@ pub(crate) fn steer_of(
 /// Whether a running turn can be sent `input`: something to say, and no image
 /// part that isn't one, which `turn/start` refuses too.
 pub(crate) fn steerable_input(input: &[UserInput]) -> Result<(), ErrorObject> {
+    if scheduled(input).is_some() {
+        return Err(invalid("a scheduled job's prompt starts a turn of its own"));
+    }
     let says = |part: &UserInput| match part {
         UserInput::Text { text, .. } => !text.trim().is_empty(),
         _ => true,
@@ -2605,7 +2787,7 @@ impl TurnLive<'_> {
                     return;
                 }
                 let held_item = params.item_id.clone();
-                match answer_held_back(self.reviews, self.sink, &params) {
+                match answer_held_back(self.reviews, self.sink, self.db, &params).await {
                     Ok(Some(input)) => {
                         let params = koda_protocol::turn::TurnSteerParams {
                             thread_id: params.thread_id,
@@ -2801,7 +2983,7 @@ fn start_work<'a>(
             );
             Box::pin(async move { run.await.map_err(|e| format!("{e:#}")) })
         }
-        // A prompt's turn, the goal's, one for background exits, or
+        // A prompt's turn, a job's, the goal's, one for background exits, or
         // (the second time round) this turn going on with steering
         // text that came as it ended.
         started => {
@@ -2826,6 +3008,10 @@ fn start_work<'a>(
 enum Work {
     /// Answer the prompt just saved, with these images.
     Prompt(Option<Vec<ImageData>>),
+    /// Run a scheduled job, whose prompt was just saved. Not a turn of the
+    /// user's: it lifts no hold on the goal, and nothing is suggested to type
+    /// next.
+    Scheduled,
     /// Go on with the thread's goal, as the message just saved says.
     Goal,
     /// Tell the model background commands it started have exited: the

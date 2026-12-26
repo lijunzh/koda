@@ -633,9 +633,9 @@ impl TuiRenderer {
             return;
         }
         match &stored.item {
-            Item::UserMessage { content, .. } => {
-                buffer.push_lines(prompt_lines(&koda_client::protocol::turn::text_of(content)))
-            }
+            Item::UserMessage { content, .. } => buffer.push_lines(prompt_lines(
+                &koda_client::protocol::turn::shown_of(content),
+            )),
             item => {
                 let parent = self.review_parent(item);
                 self.item_started(parent.as_deref(), item, stored.started_at_ms, buffer)

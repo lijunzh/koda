@@ -3401,16 +3401,16 @@ async fn metadata_taken_is_taken_once() {
 }
 
 /// A fork doesn't take the background work an earlier process left its
-/// source: the source takes it up, and the fork would run it twice.
+/// source, which takes it up itself, nor the commands its source offers to
+/// allow.
 #[tokio::test]
-async fn a_fork_leaves_interrupted_background_work_to_its_source() {
-    use crate::thread_store::INTERRUPTED_BACKGROUND_KEY;
+async fn a_fork_leaves_what_waits_in_its_source_to_it() {
+    use crate::thread_store::{HELD_BACK_KEY, INTERRUPTED_BACKGROUND_KEY};
     let (db, _tmp) = setup().await;
     let source = db.create_thread("default", _tmp.path()).await.unwrap();
-    db.set_metadata(&source, INTERRUPTED_BACKGROUND_KEY, "{}")
-        .await
-        .unwrap();
-    db.set_metadata(&source, "kept", "yes").await.unwrap();
+    for key in [INTERRUPTED_BACKGROUND_KEY, HELD_BACK_KEY, "kept"] {
+        db.set_metadata(&source, key, "{}").await.unwrap();
+    }
     let fork = db
         .fork_thread(
             &source,
@@ -3420,14 +3420,12 @@ async fn a_fork_leaves_interrupted_background_work_to_its_source() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        db.get_metadata(&fork, INTERRUPTED_BACKGROUND_KEY)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        db.get_metadata(&fork, "kept").await.unwrap().as_deref(),
-        Some("yes")
-    );
+    for (key, expected) in [
+        (INTERRUPTED_BACKGROUND_KEY, None),
+        (HELD_BACK_KEY, None),
+        ("kept", Some("{}")),
+    ] {
+        let copied = db.get_metadata(&fork, key).await.unwrap();
+        assert_eq!(copied.as_deref(), expected, "{key}");
+    }
 }

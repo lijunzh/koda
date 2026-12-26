@@ -759,16 +759,18 @@ impl ThreadStore for Database {
         .execute(&mut *tx)
         .await?;
         // Background work an earlier process left is the source's to take
-        // up: a fork taking it too would run the same agents twice.
+        // up: a fork taking it too would run the same agents twice. So are
+        // the commands it offers to allow.
         sqlx::query(
             "INSERT INTO session_metadata (session_id, key, value, updated_at) \
              SELECT ?, key, value, updated_at FROM session_metadata \
-             WHERE session_id = ? AND key != ? AND key != ?",
+             WHERE session_id = ? AND key != ? AND key != ? AND key != ?",
         )
         .bind(&id)
         .bind(source)
         .bind(crate::thread_store::PARENT_THREAD_KEY)
         .bind(crate::thread_store::INTERRUPTED_BACKGROUND_KEY)
+        .bind(crate::thread_store::HELD_BACK_KEY)
         .execute(&mut *tx)
         .await?;
         sqlx::query(

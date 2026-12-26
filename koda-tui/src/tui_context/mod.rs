@@ -431,7 +431,7 @@ pub(crate) fn replay_turns(
         let unanswered = match last.items.as_slice() {
             [only] => match &only.item {
                 Item::UserMessage { content, .. } => {
-                    Some(koda_client::protocol::turn::text_of(content))
+                    Some(koda_client::protocol::turn::shown_of(content))
                 }
                 _ => None,
             },

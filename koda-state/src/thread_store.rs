@@ -173,6 +173,10 @@ pub const EFFORT_KEY: &str = "reasoning_effort";
 /// when the thread next opens.
 pub const INTERRUPTED_BACKGROUND_KEY: &str = "interrupted_background";
 
+/// Metadata key on a thread with commands that the second model held back and
+/// the user can still allow, so that the offer outlives the thread's close.
+pub const HELD_BACK_KEY: &str = "held_back";
+
 /// How a thread came to be, as Codex's `SessionSource` says of a thread.
 /// Stored as text; a thread from before it was recorded has none.
 pub mod source {

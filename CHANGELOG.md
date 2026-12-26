@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A command that the second model held back can still be allowed after the thread was closed,** for a day. The offer was lost a minute after the thread's last window closed.
+- **An offer to allow a held-back command ends once that command runs** or you answer a question of Koda's. It could stay, and a yes to it ran the command a second time.
+
 ## [0.10.0] - 2026-12-26
 
 ### Breaking

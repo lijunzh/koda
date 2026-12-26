@@ -372,15 +372,9 @@ impl Cron {
                 let through = runs_at(hour - 1) && runs_at(hour + 1);
                 let [first, second] = match at.offset() {
                     AmbiguousOffset::Unambiguous { .. } => [at.compatible().ok(), None],
-                    // Skipped: moved on, unless the job runs then anyway.
+                    // Skipped: moved on, unless the job runs right through.
                     AmbiguousOffset::Gap { .. } => {
-                        let moved = at.compatible().ok();
-                        let runs_anyway =
-                            moved.is_some_and(|moved| match tz.to_datetime(moved).hour() {
-                                into if into == hour => through,
-                                into => runs_at(into),
-                            });
-                        [moved.filter(|_| !runs_anyway), None]
+                        [at.compatible().ok().filter(|_| !through), None]
                     }
                     // Twice: both only for a job that runs right through.
                     AmbiguousOffset::Fold { .. } => {
@@ -706,6 +700,13 @@ mod tests {
                 at("2026-11-01T02:00:00-06:00")
             ]
         );
+        assert_eq!(
+            due("0 0,1 * * *", "2026-11-01T00:55:00-05:00", 2),
+            [
+                at("2026-11-01T01:00:00-05:00"),
+                at("2026-11-02T00:00:00-06:00")
+            ]
+        );
     }
 
     /// Clocks that move by half an hour, and at midnight.
@@ -736,6 +737,11 @@ mod tests {
                 "{after}"
             );
         }
+        // Moved into a day that isn't one of the job's.
+        assert_eq!(
+            next(&nuuk, "30 0,23 * * 6", "2026-03-28T22:00:00-02:00"),
+            Some(at("2026-03-29T00:30:00-01:00"))
+        );
     }
 
     /// The same job in another time zone is due at that zone's hour.

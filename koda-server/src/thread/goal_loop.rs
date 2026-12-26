@@ -150,6 +150,9 @@ impl ThreadTask {
     /// It says first what the user stopped, which nothing else tells the
     /// model.
     pub(super) async fn start_goal_turn(&mut self, message: &str) -> Option<Next> {
+        // The goal's, not a scheduled job's that ran before it.
+        let reviews = self.thread.agent.tools.reviews();
+        reviews.end_run(&self.thread.db, &self.thread.id).await;
         let stopped = self.background().agents().take_user_stopped();
         let message = &if stopped.is_empty() {
             message.to_string()

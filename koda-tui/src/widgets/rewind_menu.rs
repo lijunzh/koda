@@ -49,7 +49,8 @@ pub fn typed(content: &[UserInput]) -> String {
 
 /// The prompts to list, from the thread's turns newest first: each turn
 /// that a prompt of yours started, as Codex's backtrack offers only a
-/// turn's first message. A turn the goal started (whose first message may
+/// turn's first message. A turn a scheduled job started, which is nobody's
+/// prompt to send again, one the goal started (whose first message may
 /// be text you added while it ran), a review (which starts with entering
 /// review mode), and a prompt with nothing to show aren't listed, nor are
 /// prompts from before a compaction, whose summary replaced them.
@@ -130,6 +131,19 @@ mod tests {
         }
     }
 
+    fn job(text: &str) -> Item {
+        Item::UserMessage {
+            id: format!("j-{text}"),
+            content: vec![UserInput::ScheduledJob {
+                job_id: "j".into(),
+                name: "Push".into(),
+                text: text.into(),
+                request: None,
+            }],
+            client_user_message_ids: Vec::new(),
+        }
+    }
+
     fn compaction(status: CompactionStatus) -> Item {
         Item::ContextCompaction {
             id: "c".into(),
@@ -152,7 +166,8 @@ mod tests {
 
     /// Each turn a prompt started is listed, newest first, with how many
     /// later turns go with it; a goal's turn, even with text added while it
-    /// ran, and a blank prompt aren't, though they're counted as going. A
+    /// ran, a scheduled job's and a blank prompt aren't, though they're counted
+    /// as going. A
     /// failed compaction changed nothing; nothing from a completed one back
     /// is listed.
     #[test]
@@ -161,6 +176,7 @@ mod tests {
             turn("t5", vec![user("newest\nsecond line"), reply("ok")]),
             turn("t4", vec![reply("goal work"), user("added while it ran")]),
             turn("t3", vec![user("   "), reply("blank")]),
+            turn("job", vec![job("Yes, push it"), reply("pushed")]),
             turn(
                 "t2",
                 vec![user("middle"), compaction(CompactionStatus::Failed)],
@@ -195,13 +211,13 @@ mod tests {
                 (
                     "t2".into(),
                     "middle".into(),
-                    "and the 3 after it".into(),
+                    "and the 4 after it".into(),
                     "middle".into()
                 ),
                 (
                     "t1".into(),
                     "oldest".into(),
-                    "and the 4 after it".into(),
+                    "and the 5 after it".into(),
                     "oldest".into()
                 ),
             ]

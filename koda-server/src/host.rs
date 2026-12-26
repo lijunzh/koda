@@ -308,6 +308,9 @@ struct Host {
     searches: crate::fuzzy_file_search::PendingSearches,
     /// The passes that extract memory from past threads.
     memories: memories::Memories,
+    /// Held from a change to a job until every client is told of it, so that
+    /// they hear of two in the order they were made.
+    job_changes: Mutex<()>,
 }
 
 /// The host as its threads' tasks reach it ([`thread::TurnWatch`]).
@@ -516,6 +519,7 @@ impl Host {
             ended,
             searches: crate::fuzzy_file_search::PendingSearches::default(),
             memories: memories::Memories::default(),
+            job_changes: Mutex::default(),
         })
     }
 
@@ -949,6 +953,7 @@ impl Host {
                 return;
             }
             ClientRequest::JobUpdate { params, .. } => {
+                let _in_order = self.job_changes.lock().await;
                 let updated = crate::jobs::update(&self.context.db, params).await;
                 let told = updated.as_ref().ok().map(|updated| {
                     ServerNotification::JobUpdated(koda_protocol::job::JobUpdatedNotification {
@@ -959,6 +964,7 @@ impl Host {
                 return;
             }
             ClientRequest::JobDelete { params, .. } => {
+                let _in_order = self.job_changes.lock().await;
                 let deleted = crate::jobs::delete(&self.context.db, &params.job_id).await;
                 let gone =
                     ServerNotification::JobDeleted(koda_protocol::job::JobDeletedNotification {
@@ -2770,6 +2776,18 @@ impl Host {
             tracing::debug!("an answer to request {id}, which isn't open");
             return;
         };
+        // Whatever a scheduled job's run asked, someone is here now. An error is
+        // Koda's own no, to what nobody answered.
+        if result.is_ok()
+            && let Some(handles) = self
+                .handles
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&thread_id)
+        {
+            let reviews = handles.agent.tools.reviews();
+            reviews.answered(&self.context.db, &thread_id);
+        }
         if let Some(thread) = self.threads.lock().await.get(&thread_id) {
             let _ = thread.send(ThreadCommand::Respond { id, result });
         }
@@ -3246,26 +3264,10 @@ mod tests {
     /// every client hears of a change, but not of one that didn't happen.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_client_reads_changes_and_removes_a_job() {
-        use koda_state::db::jobs::{JobSchedule, NewJob};
         let (tx, host, dir, mut events) = host_with_events().await;
         ask(&tx, "initialize", initialize()).await.unwrap();
         let db = Database::init(dir.path()).await.unwrap();
-        let new = NewJob {
-            name: "Check the build".into(),
-            prompt: "Look at the last build.".into(),
-            request: Some("check the build on workdays".into()),
-            schedule: JobSchedule::Cron("0 9 * * 1-5".into()),
-            next_run_at: Some(4_000_000_000),
-            thread_id: None,
-            created_by: None,
-            folder: "/work".into(),
-            mode: "plan".into(),
-            provider: "anthropic".into(),
-            base_url: None,
-            model: "claude-opus".into(),
-            effort: None,
-        };
-        let id = db.create_job(new, 1_000).await.unwrap().id;
+        let id = db.create_job(weekday_job(), 1_000).await.unwrap().id;
 
         let listed = ask(&tx, "job/list", json!({})).await.unwrap();
         assert_eq!(listed["data"][0]["scheduleText"], "Weekdays at 9:00 AM");
@@ -3290,6 +3292,17 @@ mod tests {
 
         drop(tx);
         host.await.unwrap();
+        let told = told_of_jobs(&mut events).await;
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0]["params"]["job"], paused["job"]);
+        assert_eq!(
+            told[1],
+            json!({ "method": "job/deleted", "params": { "jobId": id } })
+        );
+    }
+
+    /// What clients were told of jobs until the host stopped.
+    async fn told_of_jobs(events: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<Value> {
         let mut told = Vec::new();
         while let Some(message) = events.recv().await {
             if let Outgoing::Notification(notice) = message
@@ -3298,12 +3311,25 @@ mod tests {
                 told.push(serde_json::to_value(&notice).unwrap());
             }
         }
-        assert_eq!(told.len(), 2, "{told:?}");
-        assert_eq!(told[0]["params"]["job"], paused["job"]);
-        assert_eq!(
-            told[1],
-            json!({ "method": "job/deleted", "params": { "jobId": id } })
-        );
+        told
+    }
+
+    fn weekday_job() -> koda_state::db::jobs::NewJob {
+        koda_state::db::jobs::NewJob {
+            name: "Check the build".into(),
+            prompt: "Look at the last build.".into(),
+            request: Some("check the build on workdays".into()),
+            schedule: koda_state::db::jobs::JobSchedule::Cron("0 9 * * 1-5".into()),
+            next_run_at: Some(4_000_000_000),
+            thread_id: None,
+            created_by: None,
+            folder: "/work".into(),
+            mode: "plan".into(),
+            provider: "anthropic".into(),
+            base_url: None,
+            model: "claude-opus".into(),
+            effort: None,
+        }
     }
 
     async fn ask(tx: &mpsc::Sender<HostCommand>, method: &str, params: Value) -> Answer {

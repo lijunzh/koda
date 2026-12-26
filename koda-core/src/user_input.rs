@@ -58,6 +58,28 @@ pub struct InputContext<'a> {
     pub output_schema: Option<&'a serde_json::Value>,
 }
 
+/// The words of a prompt in which a `$name` picks a skill: what the user sent,
+/// or said when they asked for the scheduled job. The job's instructions, which
+/// the model wrote, pick none.
+fn picks_in(input: &[UserInput]) -> String {
+    let asked = input.iter().find_map(|part| match part {
+        UserInput::ScheduledJob { request, .. } => request.clone(),
+        _ => None,
+    });
+    asked.unwrap_or_else(|| koda_protocol::turn::text_of(input))
+}
+
+/// What stands before the instructions of the scheduled job `name`, for the
+/// model to know that nobody just asked for this.
+fn scheduled_run(name: &str) -> String {
+    format!(
+        "[Koda started this by itself: the scheduled job \"{}\" is due. Nobody typed this now, \
+         and the user may not be here to answer. Do what the job says, as far as you can without \
+         them. End with what they need to know, or say in one line that there is nothing.]",
+        name.replace(['\n', '\r'], " ")
+    )
+}
+
 /// The subfolders' instruction files a conversation has been sent with a
 /// mentioned path, each once.
 pub type SentFolderInstructions = std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>;
@@ -80,8 +102,9 @@ impl KodaThread {
         if let Some(refused) = refused.into_iter().next() {
             return Err(refused);
         }
-        let text = koda_protocol::turn::text_of(input);
-        Ok(reader.message(input, &text, images, &context).await)
+        Ok(reader
+            .message(input, &picks_in(input), images, &context)
+            .await)
     }
 }
 
@@ -138,7 +161,10 @@ impl InputReader<'_> {
                     Mentioned::Image(image) => images.push(image),
                     _ => refused.push(InputError::NotAnImage(path.clone())),
                 },
-                UserInput::Text { .. } | UserInput::Skill { .. } | UserInput::Mention { .. } => {}
+                UserInput::Text { .. }
+                | UserInput::Skill { .. }
+                | UserInput::Mention { .. }
+                | UserInput::ScheduledJob { .. } => {}
             }
         }
         (images, refused)
@@ -153,13 +179,18 @@ impl InputReader<'_> {
         mut images: Vec<ImageData>,
         context: &InputContext<'_>,
     ) -> UserMessage {
-        let text = koda_protocol::turn::text_of(input);
+        let mut text = koda_protocol::turn::text_of(input);
         let mut mentions: Vec<String> = Vec::new();
         let mut skills: Vec<&str> = Vec::new();
         for part in input {
             match part {
                 UserInput::Skill { name, .. } => skills.push(name),
                 UserInput::Mention { path, .. } => mentions.push(path.clone()),
+                UserInput::ScheduledJob {
+                    name,
+                    text: instructions,
+                    ..
+                } => text = format!("{}\n\n{instructions}", scheduled_run(name)),
                 UserInput::Text { .. } | UserInput::Image { .. } | UserInput::LocalImage { .. } => {
                 }
             }
@@ -394,5 +425,26 @@ mod tests {
         let others = Steer::untyped(vec![UserInput::text("use $ship")]);
         let sent = reader.steered(&[quoted, others], &context).await;
         assert_eq!(sent.text, "> use $ship\n\nwhy?\n\nuse $ship");
+
+        for (instructions, request, picks) in [
+            ("use $ship", "check the build", false),
+            ("ship it", "run $ship every night", true),
+        ] {
+            let job = [UserInput::ScheduledJob {
+                job_id: "j".into(),
+                name: "Nightly".into(),
+                text: instructions.into(),
+                request: Some(request.into()),
+            }];
+            let words = picks_in(&job);
+            let made = reader.message(&job, &words, Vec::new(), &context);
+            let made = made.await.text;
+            assert_eq!(made.contains("Push the button."), picks, "{made}");
+            assert!(
+                made.contains("the scheduled job \"Nightly\" is due"),
+                "{made}"
+            );
+            assert!(made.contains(instructions), "{made}");
+        }
     }
 }
