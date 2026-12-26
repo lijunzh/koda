@@ -223,14 +223,14 @@ export function takesNothing(command: Command): boolean {
 }
 
 /**
- * Whether a command is for after the running turn: it starts one of its own, or
- * puts the session away. Codex and Claude Code queue these; others, such as
- * `/status` and `/model`, run at any time.
+ * Whether a command is for after the running turn: it starts one of its own.
+ * Codex and Claude Code queue these; others, such as `/status` and `/model`,
+ * run at any time.
  */
 export function waitsForTurn({ command, args }: { command: Command; args: string }): boolean {
   if (command.name === 'plan') return args !== '';
   if (command.name === 'diff') return args === 'commit';
-  return ['archive', 'compact', 'init', 'review'].includes(command.name);
+  return ['compact', 'init', 'review'].includes(command.name);
 }
 
 /** The commands that work before a session has started, on the New session page. */

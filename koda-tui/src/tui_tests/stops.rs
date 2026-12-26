@@ -167,6 +167,38 @@ async fn tab_queues_text_for_after_the_turn() {
     .await;
 }
 
+/// Enter on a command that starts a turn of its own queues it: it runs once
+/// the turn is over, in its place, and never reaches the model as text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn enter_queues_a_command_for_after_the_turn() {
+    let held = tool_calls(&[("call_0", "Bash", wait_for_go())]);
+    let replies = vec![held, text("All done."), text("No findings."), text("Bye.")];
+    let tui = TestTui::start(replies).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("first prompt").await;
+        driver.model_call(1).await;
+        driver.type_keys("/review look at the wording");
+        driver.press(KeyCode::Enter);
+        driver
+            .wait_for_screen("Queued: /review look at the wording")
+            .await;
+        driver.type_keys("queued text");
+        driver.press(KeyCode::Tab);
+        driver.wait_for_screen("Queued: queued text").await;
+        go(&driver);
+        let review = driver.model_call(3).await;
+        assert!(review.contains("look at the wording"), "{review}");
+        let last = driver.model_call(4).await;
+        assert!(last.contains("queued text"), "{last}");
+        for sent in [driver.model_call(2).await, review, last] {
+            assert!(!sent.contains("/review look"), "{sent}");
+        }
+        driver
+    })
+    .await;
+}
+
 /// A stop sends nothing queued: the queued text comes back to the input box.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]

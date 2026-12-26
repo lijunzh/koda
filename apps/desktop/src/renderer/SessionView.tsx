@@ -535,8 +535,8 @@ export function SessionView({
   };
   /**
    * Run a command queued during a turn (`waitsForTurn`), with the comments it
-   * was queued with. Resolves once its own turn has started, or the session is
-   * put away; rejects with why it couldn't.
+   * was queued with. Resolves once its own turn has started; rejects with why
+   * it couldn't.
    */
   const runQueued = async (command: Command, args: string, comments: Comment[]): Promise<void> => {
     const id = selected.id;
@@ -544,7 +544,6 @@ export function SessionView({
     else if (command.name === 'review') await window.koda.startReview(id, args);
     else if (command.name === 'plan') await startPlan(args, comments);
     else if (command.name === 'diff') await startCommitMessage();
-    else if (command.name === 'archive') await window.koda.archiveSession(id);
     else if (instructionFile) throw new Error(`${instructionFile} already exists; /init leaves it as it is.`);
     else await startInit();
   };

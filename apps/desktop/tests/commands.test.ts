@@ -138,10 +138,10 @@ describe('commandOf', () => {
 describe('during a turn', () => {
   const typed = (text: string) => commandOf(text, COMMANDS)!;
 
-  it('holds what starts a turn of its own or puts the session away', () => {
-    const waiting = ['/compact', '/review', '/review main', '/init', '/plan sort it', '/diff commit', '/archive'];
+  it('holds what starts a turn of its own', () => {
+    const waiting = ['/compact', '/review', '/review main', '/init', '/plan sort it', '/diff commit'];
     for (const text of waiting) expect(waitsForTurn(typed(text)), text).toBe(true);
-    for (const text of ['/status', '/model', '/plan', '/diff', '/goal pause', '/new']) expect(waitsForTurn(typed(text)), text).toBe(false);
+    for (const text of ['/status', '/model', '/plan', '/diff', '/goal pause', '/new', '/archive']) expect(waitsForTurn(typed(text)), text).toBe(false);
   });
 
   it('knows which commands would lose what follows them', () => {

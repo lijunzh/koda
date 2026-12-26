@@ -256,9 +256,11 @@ export function Composer({
   };
 
   /** ⌘↩: hold what is typed for after the running turn. */
-  const queue = () => {
+  const queue = (): void => {
     const prompt = text.trim();
     const typed = attach.any ? null : commandOf(prompt, commands);
+    // It stops the turn, which ⌘↩ is there not to do, and takes the queue with it.
+    if (typed?.command.name === 'archive' && !typed.args) return setError('/archive stops the turn and can\'t be queued. Press Enter to archive now.');
     // A command that runs at any time does so now, and one that can't run says why.
     if (typed && (!waitsForTurn(typed) || (typed.args && takesNothing(typed.command)))) return send();
     if (prompt) recallHistory.remember(prompt, sessionId);
@@ -279,12 +281,6 @@ export function Composer({
     starting.current = true;
     const typed = next.command ? commandOf(next.text, commands) : null;
     if (typed) {
-      // Putting the session away takes the queue with it: that goes last.
-      if (typed.command.name === 'archive' && rest.some((q) => !q.command)) {
-        starting.current = false;
-        setQueued([...rest, next]);
-        return sendNext();
-      }
       setQueued(rest);
       void onQueuedCommand?.(typed.command, typed.args, next.comments ?? []).catch((e: Error) => {
         starting.current = false;
@@ -320,13 +316,9 @@ export function Composer({
     const last = turns.at(-1);
     // Not over yet as the transcript has it: wait for its status.
     if (running || last?.status === 'inProgress') return;
-    // As the session opens here: a command was left for this box, if its turn
-    // ended with the session off screen.
-    if (!before) {
-      if (queued[0]?.command && !error && last?.status === 'completed') sendNext();
-      return;
-    }
-    if (!last || before.has(last.id)) return;
+    // As the session opens here, what is queued was left for this box: a
+    // command, or a message whose turn ended as the session came back.
+    if (!last || before?.has(last.id)) return;
     starting.current = false;
     if (!queued.length) return;
     if (last.status === 'completed') sendNext();
@@ -343,11 +335,14 @@ export function Composer({
     edit((d) => withBack(d, dropped));
   }, [steers, turns]);
 
-  const send = () => {
+  const send = (): void => {
     const prompt = text.trim();
     if (!prompt && !attach.any && !commented) return;
-    if (prompt) recallHistory.remember(prompt, sessionId);
     const typed = attach.any ? null : commandOf(prompt, commands);
+    // One that starts a turn of its own waits for this one's end, as in Codex
+    // and Claude Code.
+    if (typed && running && waitsForTurn(typed) && !(typed.args && takesNothing(typed.command))) return queue();
+    if (prompt) recallHistory.remember(prompt, sessionId);
     if (typed?.args && takesNothing(typed.command)) return setError(`/${typed.command.name} takes no arguments.`);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
       // The menu itself: every command, or every skill.

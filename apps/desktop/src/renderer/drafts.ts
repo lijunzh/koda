@@ -216,7 +216,8 @@ async function sendQueued(id: string, deps: QueueDeps): Promise<void> {
   try {
     // Idle says the turn ended, not how: the session's last turn does.
     const last = (await deps.turns(id)).at(-1);
-    if (!last || last.status === 'inProgress' || !draftOf(id).queued.length) return;
+    // Back on screen meanwhile: its box sends what is queued.
+    if (!last || last.status === 'inProgress' || !draftOf(id).queued.length || shown.has(id)) return;
     if (last.status !== 'completed') {
       // Stopped or failed: the queue goes back to the box, as it does on screen.
       editDraft(id, withQueuedBack);
