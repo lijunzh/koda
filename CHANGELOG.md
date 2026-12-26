@@ -48,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The desktop app notifies you about a thread you have left** when it needs you or has finished. It said nothing once you had opened another thread.
 - **Saving in Files keeps a file's Windows line endings,** and no longer opens a file that isn't UTF-8 for editing: saving one destroyed its accented letters.
 - **With Auto save off, Files asks before it leaves a file with edits,** and keeps them when its tab closes. They were dropped.
-- **An HTML file opened in the desktop app's Browser has the rights of any web page,** and can't read other files.
+- **An HTML file opened in the desktop app's Browser has the rights of any web page:** its scripts can't read other files.
 - **Comments sent from Changes come back when the turn is stopped before it read them,** as messages from the prompt box do.
 - **An approval shows the file that is written.** A `Write` or `Edit` call that named two files could show one and change the other.
 - **`Write` doesn't replace a file you changed since the model read it.** `Edit` already refused to; `Write` overwrote your change.
