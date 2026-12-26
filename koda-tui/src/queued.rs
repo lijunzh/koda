@@ -20,6 +20,9 @@ pub(crate) struct QueuedMessage {
     pub pastes: Vec<(String, String)>,
     /// The image behind each `[Image #N]` marker in `text`.
     pub images: Vec<(String, ImageData)>,
+    /// A command that has already waited for a turn Koda started, and was
+    /// shown then: it isn't shown again each time it waits for another.
+    pub waited: bool,
 }
 
 impl QueuedMessage {
@@ -42,6 +45,7 @@ impl QueuedMessage {
             text,
             pastes: mine,
             images: mine_images,
+            waited: false,
         }
     }
 
@@ -65,6 +69,11 @@ pub(crate) struct Queue {
 impl Queue {
     pub(crate) fn push(&mut self, message: QueuedMessage) {
         self.messages.push_back(message);
+    }
+
+    /// Put `message` ahead of the others.
+    pub(crate) fn push_first(&mut self, message: QueuedMessage) {
+        self.messages.push_front(message);
     }
 
     /// The next message to send.
@@ -127,6 +136,7 @@ mod tests {
             text: "see [Pasted text #1], @src/a.rs and [Image #1]".into(),
             pastes: vec![("[Pasted text #1]".into(), "a long paste".into())],
             images: vec![("[Image #1]".into(), image())],
+            waited: false,
         };
         let input = message.input();
         let [UserInput::Text { text, typed, .. }, rest @ ..] = input.as_slice() else {
