@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Breaking
+
+- **A session is now called a thread,** in the desktop app, the terminal, the manual, the settings and the protocol, which now has Codex's names. Threads you already have are kept, with the same IDs, and commands such as `koda resume`, `koda fork` and `/resume` stay as they are.
+  - **Programs that read `koda exec --json` or speak to `koda serve`:** `session/start` is `thread/start`, and so on for every `session/…` method and notification; `sessionId` is `threadId`, `session` in an answer is `thread`, and `parentSessionId`, `reviewSessionId`, `receiverSessionIds`, `agentSessionId`, `sessionName` and `sessionSettings` change the same way. `acceptForSession`, `allowForSession` and `sessionCommands` stay.
+  - **`config.toml`:** `session_unload_delay_secs` is `thread_unload_delay_secs`, `max_web_searches_per_session` is `max_web_searches_per_thread`, and in `[memories]` `max_sessions_per_startup`, `max_session_age_days` and `min_session_idle_hours` are `max_threads_per_startup`, `max_thread_age_days` and `min_thread_idle_hours`. An old name is reported as unknown and not used.
+  - **Flags:** `koda --session <id>` is gone; use `koda --resume <id>`. `koda-logs --session` is `--thread`, and `--sessionless` is `--threadless`.
+  - **The model's tools:** `SearchSessions` and `ReadSession` are `SearchThreads` and `ReadThread`.
+
 ### Changed
 
 - **A question in the terminal is a list to pick from,** with `↑`/`↓` and Enter or by number, and what you type instead goes to its last row. You had to type the answer, and a number reached the model as the number alone, which didn't tell it the choice. Enter now takes the marked choice; with nothing typed it used to go on without an answer.
