@@ -119,6 +119,9 @@ command** in the desktop app.
 
 ## Answering
 
+In the terminal, a request that comes while you type waits until you have paused for a second,
+and only a plain letter answers it.
+
 | Key | What it does |
 |-------|-------------------------------------------------------------------|
 | `y` | Yes, this once |

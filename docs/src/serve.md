@@ -125,7 +125,9 @@ unix://PATH` names. Only its owner can connect. `nc -U
   `thread/status/changed`, go to every client, so a list stays right.
 - **Coming back:** `thread/resume` on an open thread joins it. The answer has
   the running turn as it stands; the token counts, the plan, the diff and any
-  waiting request follow, then everything new, once.
+  waiting request follow, then everything new, once. After an update the server
+  opens threads with an interrupted background agent by itself; until one is open,
+  resuming it is refused with "Try again in a moment".
 - **Leaving:** a client that disconnects or sends `thread/unsubscribe` stops
   nothing. A thread with no client closes a minute after the last of its work
   ends: no turn, no waiting request, no background agent or command. (On stdio,

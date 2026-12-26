@@ -78,9 +78,9 @@ back, and the side conversation is deleted.
 | `Tab` | Complete a command, a file or a skill; during a turn, queue the message |
 | `/`, `@`, `$` | A list of commands, files, or skills |
 | `Shift+Tab` | Switch between Auto and Plan |
-| `Esc` | Stop the turn. With no turn running, clear the input |
+| `Esc` | Stop the turn. With no turn running, clear the input, unless vim's Normal mode is on |
 | `Esc Esc` | On an empty prompt: go back to an earlier one |
-| `↑/↓` | Your earlier prompts |
+| `↑/↓` | In an empty box: your earlier prompts. In a message: move the cursor |
 | `Ctrl+R` | Search your earlier prompts |
 | `Ctrl+O` | Every step in full, or folded |
 | `Ctrl+T` | During a turn: hide or show the plan |
