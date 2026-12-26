@@ -1,6 +1,6 @@
 //! The model's tools for MCP resources, as Codex's `list_mcp_resources`,
 //! `list_mcp_resource_templates` and `read_mcp_resource`: offered whenever a
-//! session has an MCP server. Before these, only the user could bring a
+//! thread has an MCP server. Before these, only the user could bring a
 //! resource in, with `@server:uri`.
 //!
 //! What a resource holds is the server's, not the user's: its text comes

@@ -1,5 +1,5 @@
 // A sub-agent's run against a real `koda serve`: its turn is its own
-// session's, as a Codex child thread's is, and the app shows its calls under
+// thread's, as a Codex child thread's is, and the app shows its calls under
 // the call that started it, summed up when it ends, as Claude Code's app.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -20,7 +20,7 @@ afterEach(async () => {
 });
 
 describe.skipIf(!koda)('sub-agents', () => {
-  it("shows a sub-agent's calls, from its own session, under its call", async () => {
+  it("shows a sub-agent's calls, from its own thread, under its call", async () => {
     const home = scratch();
     homes.push(home);
     mkdirSync(path.join(home, 'project'));
@@ -31,23 +31,23 @@ describe.skipIf(!koda)('sub-agents', () => {
       // The sub-agent.
       { tool: 'Read', args: { file_path: path.join(project, 'notes.txt') } },
       { text: 'It says 42.' },
-      // The session again.
+      // The thread again.
       { text: 'The notes say 42.' },
     ]);
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, project);
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.waitFor({ timeout: 30_000 });
     await box.fill('Ask a sub-agent about the notes');
     await box.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'The notes say 42.' }).waitFor({ timeout: 30_000 });
-    // Its reply is the sub-agent's session's, not this conversation's.
+    // Its reply is the sub-agent's thread's, not this conversation's.
     expect(await page.getByTestId('agent-message').filter({ hasText: 'It says 42.' }).count()).toBe(0);
 
     // Verbose shows each call: the agent's, with its one call summed up.
@@ -72,7 +72,7 @@ describe.skipIf(!koda)('sub-agents', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByTestId('new-session').waitFor({ timeout: 30_000 });
+    await page.getByTestId('new-thread').waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, project);
@@ -81,7 +81,7 @@ describe.skipIf(!koda)('sub-agents', () => {
     await box.press('Enter');
     // The sub-agent has read the file and waits for the model.
     await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(3);
-    await page.getByTestId('session-view').getByRole('textbox', { name: 'Prompt' }).press('Escape');
+    await page.getByTestId('thread-view').getByRole('textbox', { name: 'Prompt' }).press('Escape');
     await page.getByTestId('turn-note').filter({ hasText: 'Stopped' }).waitFor({ timeout: 30_000 });
     never.open();
     await page.keyboard.press('Control+o');

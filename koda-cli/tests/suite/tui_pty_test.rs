@@ -348,7 +348,7 @@ fn spawn_on_pty(home: &Path, flags: &[&str], model: Option<&str>, pinned: bool) 
 }
 
 /// [`spawn_on_pty`] for `command`: koda itself, or a shell that runs it (in
-/// a terminal, the shell leads the session and koda is one of its programs).
+/// a terminal, the shell leads the thread and koda is one of its programs).
 fn spawn_on_pty_from(
     mut command: Command,
     home: &Path,
@@ -609,7 +609,7 @@ fn bash(command: &str) -> ResponseTemplate {
 }
 
 /// A `Bash` call asking to leave the sandbox, offering `prefix_rule` for the
-/// session's answer.
+/// thread's answer.
 fn outside_bash(command: &str, prefix_rule: &[&str]) -> ResponseTemplate {
     tool_calls(&[(
         "Bash",
@@ -620,12 +620,12 @@ fn outside_bash(command: &str, prefix_rule: &[&str]) -> ResponseTemplate {
     )])
 }
 
-/// `s` allows a command's prefix for the rest of the session, as Codex's
+/// `s` allows a command's prefix for the rest of the thread, as Codex's
 /// prefix rule does: a later command starting with it leaves the sandbox
 /// without a prompt, while another command still asks. A destructive
 /// command doesn't offer `s`, and pressing it there does nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
+async fn s_allows_a_prefix_for_the_thread_but_not_a_destructive_command() {
     let server = scripted_model(vec![
         outside_bash("make a.txt", &["make"]),
         outside_bash("make b.txt", &["make"]),
@@ -639,7 +639,7 @@ async fn s_allows_a_prefix_for_the_session_but_not_a_destructive_command() {
     std::fs::write(home.path().join("Makefile"), "%.txt:\n\ttouch $@\n").unwrap();
     tui.submit("first prompt");
     // `s` says what it covers: the prefix.
-    tui.wait_for_screen("[s] `make …` this session");
+    tui.wait_for_screen("[s] `make …` this thread");
     tui.type_text("s");
 
     // `make b.txt` runs unasked, so the next prompt is another prefix's.
@@ -802,20 +802,20 @@ async fn an_outside_sandbox_request_shows_its_warning_and_reason() {
     assert!(sent.contains("User rejected this action."), "{sent}");
 }
 
-/// Quit with Ctrl+D and return the session id Koda prints for `--resume`.
+/// Quit with Ctrl+D and return the thread id Koda prints for `--resume`.
 ///
 /// During a turn Ctrl+D stops the turn before it quits
 /// (`ctrl_d_quits_during_a_turn`), which these tests don't want. So it
 /// waits for the turn to end, not just its last words.
-fn quit_and_read_session_id(tui: &mut Tui) -> String {
+fn quit_and_read_thread_id(tui: &mut Tui) -> String {
     tui.wait_for_screen_without(BUSY_PROMPT);
     tui.type_text(CTRL_D);
     assert!(tui.exits(), "koda stayed up after Ctrl+D");
-    resume_hint_session_id(tui)
+    resume_hint_thread_id(tui)
 }
 
-/// The session id in the resume hint Koda printed as it quit.
-fn resume_hint_session_id(tui: &Tui) -> String {
+/// The thread id in the resume hint Koda printed as it quit.
+fn resume_hint_thread_id(tui: &Tui) -> String {
     let text = tui.output_text();
     text.split("koda --resume ")
         .nth(1)
@@ -833,22 +833,22 @@ async fn typed_prompts_come_back_with_up_after_a_restart() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("remember this prompt");
     wait_for_model_call(&server, 1).await;
-    let session = quit_and_read_session_id(&mut tui);
+    let thread = quit_and_read_thread_id(&mut tui);
 
     let text = std::fs::read_to_string(home.path().join(".config/koda/history.jsonl")).unwrap();
     let entry: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
     assert_eq!(entry["text"], "remember this prompt");
-    assert_eq!(entry["session_id"], session.as_str());
+    assert_eq!(entry["thread_id"], thread.as_str());
 
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.type_text("\x1b[A");
     tui.wait_for_screen("remember this prompt");
 }
 
-/// A resumed session shows the earlier conversation, folded as it was live,
+/// A resumed thread shows the earlier conversation, folded as it was live,
 /// and the model gets that history with the next prompt.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_resumed_session_shows_and_keeps_its_history() {
+async fn a_resumed_thread_shows_and_keeps_its_history() {
     let server = scripted_model(vec![tool_calls(&[(
         "Read",
         json!({"file_path": "notes.md"}),
@@ -863,15 +863,15 @@ async fn a_resumed_session_shows_and_keeps_its_history() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("read the notes");
     tui.wait_for_screen("All done.");
-    let session = quit_and_read_session_id(&mut tui);
+    let thread = quit_and_read_thread_id(&mut tui);
 
     let mut tui = Tui::start_with_args(
         home.path(),
         &server.url(),
-        &["--resume", &session],
+        &["--resume", &thread],
         IDLE_HINT,
     );
-    tui.wait_for_screen("session resumed");
+    tui.wait_for_screen("thread resumed");
     let screen = tui.screen();
     assert!(screen.contains("read the notes"), "{screen}");
     assert!(
@@ -898,10 +898,10 @@ async fn a_resumed_session_shows_and_keeps_its_history() {
 }
 
 /// Shift+Tab switches Auto to Plan through the host, which records it with
-/// the session.
+/// the thread.
 #[tokio::test(flavor = "multi_thread")]
 async fn shift_tab_switches_the_mode_through_the_host() {
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     let server = scripted_model(vec![final_text()]).await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
@@ -910,43 +910,43 @@ async fn shift_tab_switches_the_mode_through_the_host() {
     tui.wait_for_screen("PLAN");
     tui.submit("hello");
     tui.wait_for_screen("All done.");
-    let session = quit_and_read_session_id(&mut tui);
+    let thread = quit_and_read_thread_id(&mut tui);
     let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
         .await
         .unwrap();
-    let stored = db.get_session_mode(&session).await.unwrap();
+    let stored = db.get_thread_mode(&thread).await.unwrap();
     assert_eq!(stored.as_deref(), Some("plan"));
 }
 
-/// A session resumed by an id prefix opens in the mode it last ran in, as
+/// A thread resumed by an id prefix opens in the mode it last ran in, as
 /// the host reports it, and `/copy` copies its earlier reply: the TUI keeps
 /// the replies it was sent, as Codex's `/copy` does, and reads no database.
 /// On a pty: `/copy` writes the clipboard, which only the process's own
 /// `SSH_CONNECTION` keeps to the test terminal's OSC 52.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_resumed_session_keeps_its_mode_and_copy_takes_its_reply() {
-    use koda_state::session_store::SessionStore;
+async fn a_resumed_thread_keeps_its_mode_and_copy_takes_its_reply() {
+    use koda_state::thread_store::ThreadStore;
     let server = scripted_model(vec![final_text()]).await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("say something");
     tui.wait_for_screen("All done.");
-    let session = quit_and_read_session_id(&mut tui);
+    let thread = quit_and_read_thread_id(&mut tui);
 
     // Stored in Plan, as `/plan` leaves it: it opens in Plan again.
     let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
         .await
         .unwrap();
-    db.set_session_mode(&session, "plan").await.unwrap();
+    db.set_thread_mode(&thread, "plan").await.unwrap();
     drop(db);
 
     let mut tui = Tui::start_with_args(
         home.path(),
         &server.url(),
-        &["--resume", &session[..8]],
+        &["--resume", &thread[..8]],
         IDLE_HINT,
     );
-    tui.wait_for_screen("session resumed");
+    tui.wait_for_screen("thread resumed");
     tui.wait_for_screen("PLAN");
     run_command(&mut tui, "/copy");
     tui.wait_for_screen("Copied last response");
@@ -956,7 +956,7 @@ async fn a_resumed_session_keeps_its_mode_and_copy_takes_its_reply() {
 
 /// Ctrl+D on an empty composer quits during a turn too, as in Codex. It
 /// used to go to the composer and do nothing. The turn stops first, so its
-/// command ends and the session can be resumed.
+/// command ends and the thread can be resumed.
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_d_quits_during_a_turn() {
     // 33 s: no other test sleeps that long, so pgrep finds only this one.
@@ -972,7 +972,7 @@ async fn ctrl_d_quits_during_a_turn() {
     tui.approve_until(|| running("sleep 33"));
     tui.type_text(CTRL_D);
     assert!(tui.exits(), "koda stayed up after Ctrl+D during a turn");
-    let session = resume_hint_session_id(&tui);
+    let thread = resume_hint_thread_id(&tui);
     // A killed process is gone once it next runs, which a busy machine delays.
     let deadline = Instant::now() + Duration::from_secs(30);
     while running("sleep 33") {
@@ -983,10 +983,10 @@ async fn ctrl_d_quits_during_a_turn() {
     let tui = Tui::start_with_args(
         home.path(),
         &server.url(),
-        &["--resume", &session],
+        &["--resume", &thread],
         IDLE_HINT,
     );
-    tui.wait_for_screen("session resumed");
+    tui.wait_for_screen("thread resumed");
     assert!(tui.screen().contains("run it"), "{}", tui.screen());
 }
 
@@ -1009,7 +1009,7 @@ async fn the_first_run_greets_and_still_answers() {
     let sent = wait_for_model_call(&server, 1).await;
     assert!(sent.contains("hello"), "{sent}");
     tui.wait_for_screen("All done.");
-    let _ = quit_and_read_session_id(&mut tui);
+    let _ = quit_and_read_thread_id(&mut tui);
 
     let tui = Tui::start_with_model(home.path(), &server.url());
     assert!(
@@ -1047,7 +1047,7 @@ async fn a_first_run_that_chose_its_provider_skips_the_picker() {
 }
 
 /// A model picked in `/model` is the next start's choice: the host saves it
-/// (`config/batchWrite`) and a new session starts from it, with the flags
+/// (`config/batchWrite`) and a new thread starts from it, with the flags
 /// winning where they name something.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_choice_is_the_next_starts_choice() {
@@ -1060,11 +1060,11 @@ async fn a_model_choice_is_the_next_starts_choice() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     run_command(&mut tui, "/model");
     tui.wait_for_screen("Select a model");
-    tui.wait_for_screen("enter default \u{00b7} s session");
+    tui.wait_for_screen("enter default \u{00b7} s thread");
     highlight(&mut tui, "stub-local");
     tui.type_text("\r");
     tui.wait_for_screen("Model: stub-local \u{00b7} default");
-    quit_and_read_session_id(&mut tui);
+    quit_and_read_thread_id(&mut tui);
 
     // Only `--base-url`, LM Studio's like the saved one: the saved model.
     let mut tui = Tui::start_without_model(home.path(), &server.url());
@@ -1092,8 +1092,8 @@ async fn a_provider_choice_leaves_a_one_run_address_out_of_the_file() {
     tui.wait_for_screen("llama-cpp URL");
     tui.wait_for_screen(&server.url());
     tui.type_text("\r");
-    tui.wait_for_screen("New session on llama.cpp (stub-local)");
-    quit_and_read_session_id(&mut tui);
+    tui.wait_for_screen("New thread on llama.cpp (stub-local)");
+    quit_and_read_thread_id(&mut tui);
 
     let file = std::fs::read_to_string(&config).unwrap();
     assert!(file.contains("model_provider = \"llama-cpp\""), "{file}");
@@ -1137,7 +1137,7 @@ async fn a_model_choice_leaves_an_agents_address_out_of_the_file() {
         !file.contains(&server.url()),
         "the agent's was saved: {file}"
     );
-    quit_and_read_session_id(&mut tui);
+    quit_and_read_thread_id(&mut tui);
 }
 
 /// Flags are for one run, as Codex's are: a `--base-url` and `--model` given
@@ -1150,7 +1150,7 @@ async fn startup_flags_are_not_saved() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("hi");
     wait_for_model_call(&server, 1).await;
-    quit_and_read_session_id(&mut tui);
+    quit_and_read_thread_id(&mut tui);
     let config = home.path().join(".config/koda/config.toml");
     let saved = std::fs::read_to_string(&config).unwrap_or_default();
     assert!(!saved.contains("stub-model"), "a flag was saved: {saved}");
@@ -1160,11 +1160,11 @@ async fn startup_flags_are_not_saved() {
 /// A message that can't be saved isn't sent. The turn reads the conversation
 /// back from the database, so an unsaved message went out as a request with
 /// no messages, which the API rejected with an error that read like a key
-/// problem. Deleting the session under the running TUI makes the save fail
+/// problem. Deleting the thread under the running TUI makes the save fail
 /// the way a mistyped `--resume` id once did.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_that_cant_be_saved_isnt_sent() {
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     let server = scripted_model(vec![]).await;
     let home = home();
     // Koda stores the project root canonicalized (/var is /private/var on macOS).
@@ -1174,9 +1174,9 @@ async fn a_message_that_cant_be_saved_isnt_sent() {
     let db = koda_state::db::Database::open(&home.path().join(".config/koda/db/koda.db"))
         .await
         .unwrap();
-    let sessions = db.list_sessions(10, &tui_project).await.unwrap();
-    assert_eq!(sessions.len(), 1, "one running session");
-    assert!(db.delete_session(&sessions[0].id).await.unwrap());
+    let threads = db.list_threads(10, &tui_project).await.unwrap();
+    assert_eq!(threads.len(), 1, "one running thread");
+    assert!(db.delete_thread(&threads[0].id).await.unwrap());
 
     tui.submit("this one can't be saved");
     tui.wait_for_screen("Couldn't save your message, so it wasn't sent");
@@ -1292,7 +1292,7 @@ async fn enter_during_a_held_paste_does_not_reach_the_slash_popup() {
 }
 
 /// Picking a model in `/model` changes it on the host, for the same
-/// session and server; another provider's model is refused with the way to
+/// thread and server; another provider's model is refused with the way to
 /// switch provider.
 #[tokio::test(flavor = "multi_thread")]
 async fn model_picker_pick_changes_the_model_on_the_host() {
@@ -1319,23 +1319,23 @@ async fn model_picker_pick_changes_the_model_on_the_host() {
     tui.wait_for_screen("From stub-local.");
 }
 
-/// `/resume` lists earlier sessions; picking one resumes it, and the model
+/// `/resume` lists earlier threads; picking one resumes it, and the model
 /// gets its history.
 #[tokio::test(flavor = "multi_thread")]
-async fn sessions_picker_resumes_an_earlier_session() {
+async fn threads_picker_resumes_an_earlier_thread() {
     let server = scripted_model(vec![]).await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("alpha topic please");
     tui.wait_for_screen("All done.");
-    quit_and_read_session_id(&mut tui);
+    quit_and_read_thread_id(&mut tui);
 
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     run_command(&mut tui, "/resume");
-    tui.wait_for_screen("Sessions");
+    tui.wait_for_screen("Threads");
     highlight(&mut tui, "alpha topic");
     tui.type_text("\r");
-    tui.wait_for_screen("Resumed session");
+    tui.wait_for_screen("Resumed thread");
 
     tui.submit("continue it");
     let sent = wait_for_model_call(&server, 2).await;
@@ -1343,29 +1343,29 @@ async fn sessions_picker_resumes_an_earlier_session() {
     assert!(sent.contains("continue it"), "{sent}");
 }
 
-/// `koda resume` with no session named opens the list, as `codex resume`
+/// `koda resume` with no thread named opens the list, as `codex resume`
 /// does; `koda resume --last "…"` opens the most recent and sends the
 /// prompt in it.
 #[tokio::test(flavor = "multi_thread")]
-async fn koda_resume_opens_the_list_or_the_last_session() {
+async fn koda_resume_opens_the_list_or_the_last_thread() {
     let server = scripted_model(vec![]).await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("delta topic please");
     tui.wait_for_screen("All done.");
-    quit_and_read_session_id(&mut tui);
+    quit_and_read_thread_id(&mut tui);
 
-    let mut tui = Tui::start_with_args(home.path(), &server.url(), &["resume"], "Sessions");
+    let mut tui = Tui::start_with_args(home.path(), &server.url(), &["resume"], "Threads");
     highlight(&mut tui, "delta topic");
     tui.type_text("\r");
-    tui.wait_for_screen("Resumed session");
-    quit_and_read_session_id(&mut tui);
+    tui.wait_for_screen("Resumed thread");
+    quit_and_read_thread_id(&mut tui);
 
     let tui = Tui::start_with_args(
         home.path(),
         &server.url(),
         &["resume", "--last", "carry it on"],
-        "session resumed",
+        "thread resumed",
     );
     let sent = wait_for_model_call(&server, 2).await;
     assert!(sent.contains("delta topic please"), "history lost: {sent}");
@@ -1373,17 +1373,17 @@ async fn koda_resume_opens_the_list_or_the_last_session() {
     tui.wait_for_screen("All done.");
 }
 
-/// `--mode` on a resume wins over the session's own mode, for a session
-/// named and for one picked from the list; without it the session keeps its
+/// `--mode` on a resume wins over the thread's own mode, for a thread
+/// named and for one picked from the list; without it the thread keeps its
 /// own.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_mode_flag_wins_over_the_resumed_sessions_own() {
+async fn a_mode_flag_wins_over_the_resumed_threads_own() {
     let server = scripted_model(vec![]).await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("delta topic please");
     tui.wait_for_screen("All done.");
-    quit_and_read_session_id(&mut tui);
+    quit_and_read_thread_id(&mut tui);
 
     for (args, mode) in [
         (&["resume", "--last", "--mode", "plan"][..], "PLAN"),
@@ -1392,9 +1392,9 @@ async fn a_mode_flag_wins_over_the_resumed_sessions_own() {
         (&["fork", "--last", "--mode", "plan"], "PLAN"),
         (&["resume", "--last", "--mode", "auto"], "AUTO"),
     ] {
-        let mut tui = Tui::start_with_args(home.path(), &server.url(), args, "session resumed");
+        let mut tui = Tui::start_with_args(home.path(), &server.url(), args, "thread resumed");
         tui.wait_for_screen(mode);
-        quit_and_read_session_id(&mut tui);
+        quit_and_read_thread_id(&mut tui);
     }
 
     for (args, mode) in [
@@ -1405,9 +1405,9 @@ async fn a_mode_flag_wins_over_the_resumed_sessions_own() {
     ] {
         let fork = args[0] == "fork";
         let title = if fork {
-            "Fork which session?"
+            "Fork which thread?"
         } else {
-            "Sessions"
+            "Threads"
         };
         let mut tui = Tui::start_with_args(home.path(), &server.url(), args, title);
         highlight(&mut tui, "delta topic");
@@ -1415,10 +1415,10 @@ async fn a_mode_flag_wins_over_the_resumed_sessions_own() {
         tui.wait_for_screen(if fork {
             "Forked into"
         } else {
-            "session resumed"
+            "thread resumed"
         });
         tui.wait_for_screen(mode);
-        quit_and_read_session_id(&mut tui);
+        quit_and_read_thread_id(&mut tui);
     }
 }
 
@@ -1479,7 +1479,7 @@ fn koda_mcp(home: &Path, args: &[&str]) -> String {
 }
 
 /// Servers are added and removed with `koda mcp` from a terminal, as with
-/// `codex mcp`; `/mcp reconnect` has the open session take the change, the
+/// `codex mcp`; `/mcp reconnect` has the open thread take the change, the
 /// next turn waits for a server still starting so its tools reach the
 /// model, `/mcp` lists it, and the status bar counts it.
 #[tokio::test(flavor = "multi_thread")]
@@ -1525,7 +1525,7 @@ async fn koda_mcp_and_reconnect_change_the_tools_the_model_gets() {
     );
 }
 
-/// A server stored before the TUI starts starts with its session, and the
+/// A server stored before the TUI starts starts with its thread, and the
 /// first turn waits for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stored_server_starts_with_the_tui() {
@@ -1547,7 +1547,7 @@ async fn a_stored_server_starts_with_the_tui() {
     tui.wait_for_screen("\u{26a1}1/1");
 }
 
-/// `/memory` lists the instruction files the session reads, from the host
+/// `/memory` lists the instruction files the thread reads, from the host
 /// (`instructionSources`).
 #[tokio::test(flavor = "multi_thread")]
 async fn memory_lists_the_instruction_files() {
@@ -2130,9 +2130,9 @@ fn proposed_plan() -> ResponseTemplate {
     ])
 }
 
-/// The messages session `id` has stored, as one string.
+/// The messages thread `id` has stored, as one string.
 async fn stored_messages(home: &Path, id: &str) -> String {
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     let db = koda_state::db::Database::init(&home.join(".config/koda"))
         .await
         .unwrap();
@@ -2145,7 +2145,7 @@ async fn stored_messages(home: &Path, id: &str) -> String {
         .join("\n")
 }
 
-/// `/fork` copies the session and switches to the copy, as Codex's `/fork`
+/// `/fork` copies the thread and switches to the copy, as Codex's `/fork`
 /// does: the next prompt goes with the earlier history, and the original
 /// doesn't get it.
 #[tokio::test(flavor = "multi_thread")]
@@ -2155,19 +2155,19 @@ async fn fork_continues_in_a_copy() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit_and_finish("pick a colour", "All done.");
     let source = {
-        use koda_state::session_store::SessionStore;
+        use koda_state::thread_store::ThreadStore;
         let project = std::fs::canonicalize(home.path()).unwrap();
         let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
             .await
             .unwrap();
-        db.list_sessions(10, &project).await.unwrap()[0].id.clone()
+        db.list_threads(10, &project).await.unwrap()[0].id.clone()
     };
     run_command(&mut tui, "/fork");
     tui.wait_for_screen("Forked into \"Fork of pick a colour\"");
     tui.submit_and_finish("and another", "All done.");
     let sent = wait_for_model_call(&server, 2).await;
     assert!(sent.contains("pick a colour"), "history lost: {sent}");
-    let fork = quit_and_read_session_id(&mut tui);
+    let fork = quit_and_read_thread_id(&mut tui);
     assert_ne!(fork, source);
     let original = stored_messages(home.path(), &source).await;
     assert!(!original.contains("and another"), "{original}");
@@ -2178,30 +2178,30 @@ async fn fork_continues_in_a_copy() {
     );
 }
 
-/// `koda fork --last "prompt"` forks the latest session and sends the
+/// `koda fork --last "prompt"` forks the latest thread and sends the
 /// prompt in the copy, as `codex fork --last` does; `koda fork` alone
-/// opens the list, and the session picked is forked.
+/// opens the list, and the thread picked is forked.
 #[tokio::test(flavor = "multi_thread")]
-async fn koda_fork_opens_a_copy_of_the_last_or_the_picked_session() {
+async fn koda_fork_opens_a_copy_of_the_last_or_the_picked_thread() {
     let server = scripted_model(vec![]).await;
     let home = home();
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("delta topic please");
     tui.wait_for_screen("All done.");
-    let source = quit_and_read_session_id(&mut tui);
+    let source = quit_and_read_thread_id(&mut tui);
 
     let tui = Tui::start_with_args(
         home.path(),
         &server.url(),
         &["fork", "--last", "carry it on"],
-        "session resumed",
+        "thread resumed",
     );
     let sent = wait_for_model_call(&server, 2).await;
     assert!(sent.contains("delta topic please"), "history lost: {sent}");
     assert!(sent.contains("carry it on"), "{sent}");
     tui.wait_for_screen("All done.");
     let mut tui = tui;
-    let fork = quit_and_read_session_id(&mut tui);
+    let fork = quit_and_read_thread_id(&mut tui);
     assert_ne!(fork, source);
     assert!(
         !stored_messages(home.path(), &source)
@@ -2209,8 +2209,7 @@ async fn koda_fork_opens_a_copy_of_the_last_or_the_picked_session() {
             .contains("carry it on")
     );
 
-    let mut tui =
-        Tui::start_with_args(home.path(), &server.url(), &["fork"], "Fork which session?");
+    let mut tui = Tui::start_with_args(home.path(), &server.url(), &["fork"], "Fork which thread?");
     highlight(&mut tui, "Fork of delta");
     tui.type_text("\r");
     tui.wait_for_screen("Forked into \"Fork of Fork of delta");
@@ -2261,7 +2260,7 @@ async fn notifications_go_out_only_while_the_terminal_is_unfocused() {
 }
 
 /// `koda --worktree` opens the TUI in a new managed worktree, records the
-/// session in it, and says on exit where it stays.
+/// thread in it, and says on exit where it stays.
 #[tokio::test(flavor = "multi_thread")]
 async fn worktree_opens_the_tui_in_a_new_checkout() {
     let server = scripted_model(vec![]).await;
@@ -2299,14 +2298,14 @@ async fn worktree_opens_the_tui_in_a_new_checkout() {
         .join(home.path().file_name().unwrap());
     assert!(
         koda_git::worktree::owner(&checkout).unwrap().is_some(),
-        "no session recorded"
+        "no thread recorded"
     );
     tui.type_text("/exit\r");
     assert!(tui.exits());
     tui.wait_for_output("The worktree stays at");
 }
 
-/// `koda fork <id> --worktree` opens a copy of the session in a new managed
+/// `koda fork <id> --worktree` opens a copy of the thread in a new managed
 /// worktree of the repository it worked in, as `codex fork <id>
 /// --worktree` does: the copy keeps the history, belongs to the checkout,
 /// and is recorded in it; the original stays where it was.
@@ -2339,20 +2338,20 @@ async fn fork_worktree_opens_the_copy_in_a_new_checkout() {
     let mut tui = Tui::start_with_model(home.path(), &server.url());
     tui.submit("delta topic please");
     tui.wait_for_screen("All done.");
-    let source = quit_and_read_session_id(&mut tui);
+    let source = quit_and_read_thread_id(&mut tui);
 
     // The start of the id, as `koda fork` takes one.
     let mut tui = Tui::start_with_args(
         home.path(),
         &server.url(),
         &["fork", &source[..8], "--worktree", "carry it on"],
-        "session resumed",
+        "thread resumed",
     );
     let sent = wait_for_model_call(&server, 2).await;
     assert!(sent.contains("delta topic please"), "history lost: {sent}");
     assert!(sent.contains("carry it on"), "{sent}");
     tui.wait_for_screen("All done.");
-    let fork = quit_and_read_session_id(&mut tui);
+    let fork = quit_and_read_thread_id(&mut tui);
     assert_ne!(fork, source);
     tui.wait_for_output("The worktree stays at");
 
@@ -2367,19 +2366,19 @@ async fn fork_worktree_opens_the_copy_in_a_new_checkout() {
         koda_git::worktree::owner(&checkout).unwrap().as_deref(),
         Some(fork.as_str())
     );
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
         .await
         .unwrap();
-    let project_of = |info: Option<koda_state::session_store::SessionInfo>| {
+    let project_of = |info: Option<koda_state::thread_store::ThreadInfo>| {
         std::fs::canonicalize(info.unwrap().project_root.unwrap()).unwrap()
     };
     assert_eq!(
-        project_of(db.get_session(&fork).await.unwrap()),
+        project_of(db.get_thread(&fork).await.unwrap()),
         std::fs::canonicalize(&checkout).unwrap()
     );
     assert_eq!(
-        project_of(db.get_session(&source).await.unwrap()),
+        project_of(db.get_thread(&source).await.unwrap()),
         std::fs::canonicalize(home.path()).unwrap()
     );
     assert!(
@@ -2415,7 +2414,7 @@ fn run_koda_serve_stop(home: &Path) {
 
 /// The TUI works on the shared server by default, as Codex's TUI uses its
 /// daemon: it starts `koda serve` when none answers, the server outlives the
-/// TUI, and the next TUI resumes the session there. `--no-daemon` keeps the
+/// TUI, and the next TUI resumes the thread there. `--no-daemon` keeps the
 /// host in the TUI's process, as do `-c` values.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tui_works_on_the_shared_server() {
@@ -2437,12 +2436,12 @@ async fn the_tui_works_on_the_shared_server() {
     assert!(tui.exits());
     assert!(socket.exists(), "the server outlives the TUI");
 
-    // The next TUI resumes the session on the server.
+    // The next TUI resumes the thread on the server.
     let mut tui = Tui::start_shared(
         home.path(),
         &server.url(),
         &["resume", "--last", "and again"],
-        "session resumed",
+        "thread resumed",
     );
     let sent = wait_for_model_call(&server, 3).await;
     assert!(
@@ -2461,32 +2460,32 @@ async fn the_tui_works_on_the_shared_server() {
     assert!(tui.exits());
 }
 
-/// `koda archive` from another terminal while a window has the session
+/// `koda archive` from another terminal while a window has the thread
 /// open on the shared server: the command reaches that server, the window
-/// says the session was archived, and its next prompt isn't sent to it but
+/// says the thread was archived, and its next prompt isn't sent to it but
 /// comes back with the way to unarchive it. After `koda unarchive`, the
-/// same window goes on with the session. Only the running TUI on the
-/// shared server hears another client's `session/archived`.
+/// same window goes on with the thread. Only the running TUI on the
+/// shared server hears another client's `thread/archived`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_window_is_told_its_session_was_archived_and_goes_on_once_unarchived() {
+async fn a_window_is_told_its_thread_was_archived_and_goes_on_once_unarchived() {
     let server = scripted_model(vec![]).await;
     let home = home();
     let _stop = StopServer(home.path());
     let mut tui = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
     tui.submit_and_finish("remember the colour", "All done.");
-    let session = {
-        use koda_state::session_store::SessionStore;
+    let thread = {
+        use koda_state::thread_store::ThreadStore;
         let project = std::fs::canonicalize(home.path()).unwrap();
         let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
             .await
             .unwrap();
-        db.list_sessions(10, &project).await.unwrap()[0].id.clone()
+        db.list_threads(10, &project).await.unwrap()[0].id.clone()
     };
     let koda = |command: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_koda"))
             .arg("--project-root")
             .arg(home.path())
-            .args([command, &session[..8]])
+            .args([command, &thread[..8]])
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path().join(".config"))
             .stdin(Stdio::null())
@@ -2500,14 +2499,14 @@ async fn a_window_is_told_its_session_was_archived_and_goes_on_once_unarchived()
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     };
 
-    assert_eq!(koda("archive"), format!("Archived session {session}."));
-    tui.wait_for_screen("This session was archived");
+    assert_eq!(koda("archive"), format!("Archived thread {thread}."));
+    tui.wait_for_screen("This thread was archived");
     tui.submit("and the shape");
     tui.wait_for_screen("is archived. Run `koda unarchive");
     assert_eq!(
         model_calls(&server).await.len(),
         1,
-        "nothing went to the archived session"
+        "nothing went to the archived thread"
     );
     // The refusal is higher on the screen than the input box, and a frame
     // can arrive in pieces: wait for the box itself.
@@ -2518,7 +2517,7 @@ async fn a_window_is_told_its_session_was_archived_and_goes_on_once_unarchived()
 
     let restored = koda("unarchive");
     assert!(
-        restored.starts_with("Unarchived session ") && restored.contains(&session),
+        restored.starts_with("Unarchived thread ") && restored.contains(&thread),
         "{restored}"
     );
     // The prompt is still in the input box.
@@ -2538,14 +2537,14 @@ async fn a_window_is_told_its_session_was_archived_and_goes_on_once_unarchived()
     assert!(tui.exits());
 }
 
-/// `koda resume` of a session whose turn runs on the shared server, in
+/// `koda resume` of a thread whose turn runs on the shared server, in
 /// another window, as a goal's does: the TUI opens it at once, from what
-/// the resume answer says the session runs with, and follows that turn. It
+/// the resume answer says the thread runs with, and follows that turn. It
 /// waited for a settings report the host sends only once the turn has
 /// ended, and gave up after 15 s without starting. Only the shared server
-/// can have a session's turn running when a TUI opens it.
+/// can have a thread's turn running when a TUI opens it.
 #[tokio::test(flavor = "multi_thread")]
-async fn resuming_a_session_with_a_running_turn_follows_it() {
+async fn resuming_a_thread_with_a_running_turn_follows_it() {
     // A turn that runs until the test lets it end.
     let wait = (
         "Bash",
@@ -2564,7 +2563,7 @@ async fn resuming_a_session_with_a_running_turn_follows_it() {
         home.path(),
         &server.url(),
         &["resume", "--last"],
-        "session resumed",
+        "thread resumed",
     );
     second.wait_for_screen(BUSY_PROMPT);
     std::fs::write(home.path().join("go"), "").unwrap();
@@ -2580,11 +2579,11 @@ async fn resuming_a_session_with_a_running_turn_follows_it() {
     }
 }
 
-/// A session at work in another window keeps its mode when `/resume` looks in
-/// on it from Plan, as in Codex. Only the shared server can have a session's
+/// A thread at work in another window keeps its mode when `/resume` looks in
+/// on it from Plan, as in Codex. Only the shared server can have a thread's
 /// turn running when a TUI opens it.
 #[tokio::test(flavor = "multi_thread")]
-async fn resuming_a_session_at_work_keeps_its_mode() {
+async fn resuming_a_thread_at_work_keeps_its_mode() {
     let wait = (
         "Bash",
         json!({"command": "while [ ! -e go ]; do sleep 0.05; done"}),
@@ -2597,19 +2596,19 @@ async fn resuming_a_session_at_work_keeps_its_mode() {
     first.submit("keep going");
     wait_for_model_call(&server, 1).await;
     first.wait_for_screen(BUSY_PROMPT);
-    let session = {
-        use koda_state::session_store::SessionStore;
+    let thread = {
+        use koda_state::thread_store::ThreadStore;
         let project = std::fs::canonicalize(home.path()).unwrap();
         let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
             .await
             .unwrap();
-        db.list_sessions(10, &project).await.unwrap()[0].id.clone()
+        db.list_threads(10, &project).await.unwrap()[0].id.clone()
     };
 
     let mut second = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
     second.submit("/plan");
     second.wait_for_screen("PLAN");
-    second.submit(&format!("/resume {session}"));
+    second.submit(&format!("/resume {thread}"));
     second.wait_for_screen("AUTO");
     std::fs::write(home.path().join("go"), "").unwrap();
     for tui in [&first, &second] {
@@ -2625,10 +2624,10 @@ async fn resuming_a_session_at_work_keeps_its_mode() {
     }
 }
 
-/// Plan chosen while the session was archived holds for the next prompt, also
-/// when another window opened the session first, so that the prompt joins it.
+/// Plan chosen while the thread was archived holds for the next prompt, also
+/// when another window opened the thread first, so that the prompt joins it.
 #[tokio::test(flavor = "multi_thread")]
-async fn plan_chosen_while_archived_holds_in_a_session_opened_elsewhere() {
+async fn plan_chosen_while_archived_holds_in_a_thread_opened_elsewhere() {
     let server = scripted_model(vec![]).await;
     let home = home();
     let _stop = StopServer(home.path());
@@ -2646,24 +2645,24 @@ async fn plan_chosen_while_archived_holds_in_a_session_opened_elsewhere() {
     };
     let mut first = Tui::start_shared(home.path(), &server.url(), &[], IDLE_HINT);
     first.submit_and_finish("remember the colour", "All done.");
-    let session = {
-        use koda_state::session_store::SessionStore;
+    let thread = {
+        use koda_state::thread_store::ThreadStore;
         let project = std::fs::canonicalize(home.path()).unwrap();
         let db = koda_state::db::Database::init(&home.path().join(".config/koda"))
             .await
             .unwrap();
-        db.list_sessions(10, &project).await.unwrap()[0].id.clone()
+        db.list_threads(10, &project).await.unwrap()[0].id.clone()
     };
-    koda(&["archive", &session[..8]]);
-    first.wait_for_screen("This session was archived");
+    koda(&["archive", &thread[..8]]);
+    first.wait_for_screen("This thread was archived");
     first.type_text("\x1b[Z");
     first.wait_for_screen("PLAN");
-    koda(&["unarchive", &session[..8]]);
+    koda(&["unarchive", &thread[..8]]);
     let mut second = Tui::start_shared(
         home.path(),
         &server.url(),
         &["resume", "--last"],
-        "session resumed",
+        "thread resumed",
     );
     second.wait_for_screen("AUTO");
 
@@ -2671,7 +2670,7 @@ async fn plan_chosen_while_archived_holds_in_a_session_opened_elsewhere() {
     let before = [&first, &second].map(replies);
     first.submit("only look around");
     let sent = wait_for_model_call(&server, 2).await;
-    assert!(sent.contains("Read-only session"), "{sent}");
+    assert!(sent.contains("Read-only thread"), "{sent}");
     // Both windows show the turn, and take `/exit` once it has ended there.
     for (tui, before) in [&first, &second].into_iter().zip(before) {
         tui.wait_for_screen("PLAN");
@@ -2758,7 +2757,7 @@ async fn only_a_server_of_this_version_is_used() {
         "Restart Koda's server? [W/r/q]",
     );
     tui.type_text("\r");
-    tui.wait_for_output("Waiting for 1 working session(s)");
+    tui.wait_for_output("Waiting for 1 working thread(s)");
     tui.wait_for_output(IDLE_HINT);
     let _ = busy.await;
     assert_eq!(
@@ -2818,7 +2817,7 @@ async fn side_mid_turn_leaves_the_turn_running() {
     );
 
     tui.type_text(CTRL_C);
-    tui.wait_for_screen("Back in the main session");
+    tui.wait_for_screen("Back in the main thread");
     tui.wait_for_screen("Main finished.");
     tui.wait_for_screen_without(BUSY_PROMPT);
     tui.type_text("/exit\r");
@@ -2956,7 +2955,7 @@ async fn goal_pause_mid_turn_stops_the_goal() {
 }
 
 /// Ctrl+D during a goal's turn pauses the goal before Koda quits, as Codex
-/// pauses it before it exits, so the session resumed doesn't go on with it.
+/// pauses it before it exits, so the thread resumed doesn't go on with it.
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_d_during_a_goals_turn_pauses_the_goal() {
     let server = scripted_model(vec![text_reply("Never read.")]).await;
@@ -2971,11 +2970,10 @@ async fn ctrl_d_during_a_goals_turn_pauses_the_goal() {
     tui.wait_for_screen(BUSY_PROMPT);
     tui.type_text(CTRL_D);
     assert!(tui.exits(), "koda stayed up after Ctrl+D during a turn");
-    let session = resume_hint_session_id(&tui);
+    let thread = resume_hint_thread_id(&tui);
 
-    let mut tui =
-        Tui::start_with_args(home.path(), &gate.url(), &["--resume", &session], IDLE_HINT);
-    tui.wait_for_screen("session resumed");
+    let mut tui = Tui::start_with_args(home.path(), &gate.url(), &["--resume", &thread], IDLE_HINT);
+    tui.wait_for_screen("thread resumed");
     tui.submit("/goal");
     tui.wait_for_screen("paused");
 }
@@ -3249,7 +3247,7 @@ impl Busy {
 
 /// A closed terminal or a `kill` ends the command Koda runs, and its jobs,
 /// with Koda: the TUI with its host in this process, and `koda exec`. The
-/// commands have a session of their own, so nothing else would end them.
+/// commands have a thread of their own, so nothing else would end them.
 /// (`koda exec` on signals alone is in `headless_interrupt_test.rs`. On the
 /// shared server a command goes on when a TUI closes.)
 #[tokio::test(flavor = "multi_thread")]
@@ -3276,7 +3274,7 @@ async fn a_closed_terminal_or_a_kill_ends_the_running_command() {
 fn koda_ends_on_sigterm_while_its_terminal_takes_no_output() {
     use std::os::fd::AsRawFd;
     let home = home();
-    // Run by a shell, as in a terminal: the shell leads the session, so
+    // Run by a shell, as in a terminal: the shell leads the thread, so
     // koda leaving doesn't wait on the terminal as its leader would.
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", "\"$@\"; exit $?", "sh", env!("CARGO_BIN_EXE_koda")]);
@@ -3303,7 +3301,7 @@ fn koda_ends_on_sigterm_while_its_terminal_takes_no_output() {
     // SAFETY: sending a signal to koda.
     unsafe { libc::kill(koda, libc::SIGTERM) };
     // Gone once the shell has reaped it. (The shell itself, leading the
-    // session, then waits for the terminal's output to drain as it leaves,
+    // thread, then waits for the terminal's output to drain as it leaves,
     // until the terminal closes.)
     let deadline = Instant::now() + Duration::from_secs(10);
     // SAFETY: signal 0 only asks whether `koda` is there.

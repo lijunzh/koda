@@ -99,7 +99,7 @@ async fn a_saved_address_is_offered_and_kept() {
             }
             driver.press(KeyCode::Enter);
             driver
-                .wait_for_screen("New session on llama.cpp (stub-saved)")
+                .wait_for_screen("New thread on llama.cpp (stub-saved)")
                 .await;
             kept(&driver, "/provider");
 
@@ -132,7 +132,7 @@ async fn a_saved_address_is_kept_when_the_key_is_given() {
             driver.wait_for_screen("API key for mistral").await;
             driver.paste("not-a-real-key");
             driver.press(KeyCode::Enter);
-            driver.wait_for_screen("New session on Mistral").await;
+            driver.wait_for_screen("New thread on Mistral").await;
             // Nothing asked about the address, so the message names it.
             driver
                 .wait_for_screen(&format!(") at {}.", saved.url()))
@@ -151,11 +151,11 @@ async fn a_saved_address_is_kept_when_the_key_is_given() {
     assert!(file.contains(&saved.url()), "{file}");
 }
 
-/// `s` in `/model` changes only this session, as Codex's does: its next
+/// `s` in `/model` changes only this thread, as Codex's does: its next
 /// request asks for the model, and `config.toml` doesn't name it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn s_in_the_model_picker_is_this_session_only() {
+async fn s_in_the_model_picker_is_this_thread_only() {
     let server = model(vec![text("All done.")]).await;
     server
         .mount_ok("GET", r".*/models$", models_listing("stub-local"))
@@ -168,7 +168,7 @@ async fn s_in_the_model_picker_is_this_session_only() {
             driver.highlight("stub-local").await;
             driver.press(KeyCode::Char('s'));
             driver
-                .wait_for_screen("Model: stub-local \u{00b7} this session")
+                .wait_for_screen("Model: stub-local \u{00b7} this thread")
                 .await;
             // The input box is still empty: the `s` was the picker's.
             driver.wait_for_screen(IDLE_HINT).await;
@@ -183,16 +183,16 @@ async fn s_in_the_model_picker_is_this_session_only() {
     let saved = std::fs::read_to_string(&config).unwrap_or_default();
     assert!(
         !saved.contains("stub-local"),
-        "a session choice was saved: {saved}"
+        "a thread choice was saved: {saved}"
     );
 }
 
-/// `/model` lists the session's provider's models, as Codex's `/model`
+/// `/model` lists the thread's provider's models, as Codex's `/model`
 /// lists its thread's: the local server's, and no other provider's alias.
 /// Esc changes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn model_picker_lists_the_sessions_provider_and_esc_changes_nothing() {
+async fn model_picker_lists_the_threads_provider_and_esc_changes_nothing() {
     let server = model(vec![text("All done.")]).await;
     server
         .mount_ok("GET", r".*/models$", models_listing("stub-local"))
@@ -215,7 +215,7 @@ async fn model_picker_lists_the_sessions_provider_and_esc_changes_nothing() {
     .await;
 }
 
-/// `/provider <url>` moves the session to the server at that address: the
+/// `/provider <url>` moves the thread to the server at that address: the
 /// next request goes there, not to the one Koda started with.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
@@ -228,8 +228,8 @@ async fn provider_with_an_address_moves_the_next_turn_there() {
     let tui = TestTui::start_on(first).await;
     tui.run(async |driver: Driver| {
         driver.submit(&format!("/provider {}", second.url())).await;
-        // A session's provider and server don't change: this is a new one.
-        driver.wait_for_screen("New session on").await;
+        // A thread's provider and server don't change: this is a new one.
+        driver.wait_for_screen("New thread on").await;
         driver.submit("where are you").await;
         let sent = model_call_on(&second, 1).await;
         assert!(sent.contains("where are you"), "{sent}");

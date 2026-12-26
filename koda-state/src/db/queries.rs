@@ -1,6 +1,6 @@
-//! `SessionStore` trait implementation for `Database`.
+//! `ThreadStore` trait implementation for `Database`.
 //!
-//! All SQL queries that fulfill the `SessionStore` contract live here,
+//! All SQL queries that fulfill the `ThreadStore` contract live here,
 //! along with message sanitisation helpers that run on every `load_context`
 //! call: orphan tool-result pruning, null-content cleanup, and whitespace-only
 //! message removal.
@@ -9,8 +9,8 @@ use crate::busy_retry::{PoolWriteExt as _, WriteQueryExt as _};
 use anyhow::Result;
 use std::path::Path;
 
-use super::{Database, MessageRow, SessionEventRow, SessionInfoRow};
-use crate::session_store::{Message, Role, SessionEvent, SessionInfo, SessionStore, SessionUsage};
+use super::{Database, MessageRow, ThreadEventRow, ThreadInfoRow};
+use crate::thread_store::{Message, Role, ThreadEvent, ThreadInfo, ThreadStore, ThreadUsage};
 
 // ── Private helpers ─────────────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ impl HistoryEdit {
     /// The rows stay in the database, so without this line a pass that hides
     /// text from the model leaves no trace: repeated call ids once hid every
     /// tool result but the newest for whole runs (#1454).
-    fn log(&self, session_id: &str) {
+    fn log(&self, thread_id: &str) {
         let Self {
             pass,
             ids,
@@ -74,7 +74,7 @@ impl HistoryEdit {
         let rows = ids.len();
         if *chars > 0 {
             tracing::warn!(
-                session_id,
+                thread_id,
                 pass,
                 rows,
                 tool_rows,
@@ -84,7 +84,7 @@ impl HistoryEdit {
             );
         } else {
             tracing::info!(
-                session_id,
+                thread_id,
                 pass,
                 rows,
                 tool_rows,
@@ -153,10 +153,10 @@ impl Database {
     /// Archive the rows `keep` leaves out and store `summary` in their place.
     async fn archive_into_summary(
         &self,
-        session_id: &str,
+        thread_id: &str,
         summary: &str,
         keep: KeepRows,
-        usage: Option<&crate::session_store::MessageUsage>,
+        usage: Option<&crate::thread_store::MessageUsage>,
     ) -> Result<usize> {
         // `BEGIN IMMEDIATE`, not the default deferred `BEGIN`: this
         // transaction reads first and writes later. In WAL mode a
@@ -172,7 +172,7 @@ impl Database {
         let all_ids: Vec<(i64, String)> = sqlx::query_as(
             "SELECT id, role FROM messages WHERE session_id = ? AND compacted_at IS NULL ORDER BY id ASC",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_all(&mut *tx)
         .await?;
 
@@ -206,7 +206,7 @@ impl Database {
                 "UPDATE messages SET compacted_at = datetime('now') \
                  WHERE session_id = ? AND id IN ({placeholders})"
             );
-            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(session_id);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(thread_id);
             for id in chunk {
                 query = query.bind(id);
             }
@@ -220,7 +220,7 @@ impl Database {
                  thinking_tokens)
              VALUES (?, 'system', ?, NULL, NULL, ?, ?, ?, ?, ?)",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(summary)
         .bind(usage.map(|u| u.prompt_tokens))
         .bind(usage.map(|u| u.completion_tokens))
@@ -256,7 +256,7 @@ const LEGACY_COMPACTION_HINT: &str = "Your context was compacted. The previous m
     a summary of our earlier conversation. Do not mention the summary or that compaction \
     occurred. Continue the conversation naturally based on the summarized context.";
 
-/// Drop the old hint row from sessions compacted before #1444. The model never
+/// Drop the old hint row from threads compacted before #1444. The model never
 /// said it, and the summary now carries its own hint.
 pub(crate) fn prune_legacy_compaction_hint(messages: &mut Vec<Message>) {
     messages.retain(|msg| {
@@ -309,7 +309,7 @@ pub(crate) fn prune_whitespace_only_messages(messages: &mut Vec<Message>) {
 
 /// Dedupe `Role::Tool` rows that share a `tool_call_id`, keeping only the
 /// **latest** (highest `id` — our `created_at` proxy since both are
-/// monotonic per session) for each id.
+/// monotonic per thread) for each id.
 ///
 /// # Why
 ///
@@ -377,22 +377,22 @@ pub(crate) fn dedupe_tool_results_by_call_id(messages: &mut Vec<Message>) {
     });
 }
 
-/// The start of a prompt, as a session's preview.
+/// The start of a prompt, as a thread's preview.
 fn preview_of(text: &str) -> String {
     text.chars()
-        .take(crate::session_store::PREVIEW_CHARS)
+        .take(crate::thread_store::PREVIEW_CHARS)
         .collect()
 }
 
 impl Database {
-    /// Archive session `session_id` and its descendants, or bring them
-    /// back, in one transaction: the ids it changed, `session_id` first,
-    /// then the descendants, the deepest first. Nothing when `session_id`
-    /// already is as asked, or names no session; a descendant that already
+    /// Archive thread `thread_id` and its descendants, or bring them
+    /// back, in one transaction: the ids it changed, `thread_id` first,
+    /// then the descendants, the deepest first. Nothing when `thread_id`
+    /// already is as asked, or names no thread; a descendant that already
     /// is stays as it was.
-    async fn set_archived(&self, session_id: &str, archived: bool) -> Result<Vec<String>> {
+    async fn set_archived(&self, thread_id: &str, archived: bool) -> Result<Vec<String>> {
         let mut tx = self.pool.begin_immediate().await?;
-        // The session and the sub-agents' sessions under it, each with how
+        // The thread and the sub-agents' threads under it, each with how
         // far down it is. `UNION` and a depth limit, so rows that name each
         // other as parent (which nothing writes) can't loop for ever.
         let subtree: Vec<(String, i64, bool)> = sqlx::query_as(
@@ -408,13 +408,13 @@ impl Database {
               GROUP BY t.id
               ORDER BY (t.id = ?) DESC, level DESC, s.rowid",
         )
-        .bind(session_id)
-        .bind(session_id)
+        .bind(thread_id)
+        .bind(thread_id)
         .fetch_all(&mut *tx)
         .await?;
         let root_changes = subtree
             .first()
-            .is_some_and(|(id, _, is)| id == session_id && *is != archived);
+            .is_some_and(|(id, _, is)| id == thread_id && *is != archived);
         if !root_changes {
             return Ok(Vec::new());
         }
@@ -436,12 +436,12 @@ impl Database {
     }
 }
 
-// ── Listing and searching sessions ──────────────────────────────────────────────────
+// ── Listing and searching threads ──────────────────────────────────────────────────
 
-/// A session's summary: [`SessionInfoRow`]'s columns, before a filter, all
-/// from the session's own row, so listing reads no messages. A macro, so
+/// A thread's summary: [`ThreadInfoRow`]'s columns, before a filter, all
+/// from the thread's own row, so listing reads no messages. A macro, so
 /// queries are built with `concat!` and stay static SQL.
-macro_rules! session_info_select {
+macro_rules! thread_info_select {
     () => {
         "SELECT s.id, s.agent_name, s.created_at,
         s.title, s.mode,
@@ -458,24 +458,24 @@ macro_rules! session_info_select {
 }
 
 impl Database {
-    /// One page of sessions for `query`, in its order, narrowed to those
+    /// One page of threads for `query`, in its order, narrowed to those
     /// whose stored text matches every one of `texts`, `within` one item
-    /// or anywhere in the session.
-    async fn sessions_page(
+    /// or anywhere in the thread.
+    async fn threads_page(
         &self,
-        query: &crate::session_store::SessionListQuery,
+        query: &crate::thread_store::ThreadListQuery,
         texts: &[StoredTextPatterns],
-        within: crate::session_store::TermsWithin,
-    ) -> Result<Vec<SessionInfo>> {
-        use crate::session_store::TermsWithin;
-        // The sort time as whole seconds, with the order sessions were made
+        within: crate::thread_store::TermsWithin,
+    ) -> Result<Vec<ThreadInfo>> {
+        use crate::thread_store::TermsWithin;
+        // The sort time as whole seconds, with the order threads were made
         // in for those of one second: what a cursor names.
         let at = if query.by_updated {
             "CAST(strftime('%s', COALESCE(s.last_accessed_at, s.created_at)) AS INTEGER)"
         } else {
             "CAST(strftime('%s', s.created_at) AS INTEGER)"
         };
-        let mut sql = sqlx::QueryBuilder::<sqlx::Sqlite>::new(session_info_select!());
+        let mut sql = sqlx::QueryBuilder::<sqlx::Sqlite>::new(thread_info_select!());
         sql.push(" WHERE s.ephemeral = 0");
         sql.push(if query.archived {
             " AND s.archived_at IS NOT NULL"
@@ -502,7 +502,7 @@ impl Database {
             }
             sql.push("))");
         }
-        if let Some(parent) = &query.parent_session_id {
+        if let Some(parent) = &query.parent_thread_id {
             sql.push(" AND s.parent_session_id = ");
             sql.push_bind(parent.clone());
         }
@@ -522,7 +522,7 @@ impl Database {
             sql.push_bind(pattern);
             sql.push(" ESCAPE '\\')");
         }
-        // A session with turn records is read from them; one without,
+        // A thread with turn records is read from them; one without,
         // from its messages, where the system prompt is no part of the
         // conversation.
         const NO_RECORDS: &str = "NOT EXISTS (SELECT 1 FROM turn_records t \
@@ -557,7 +557,7 @@ impl Database {
             sql.push("))");
         };
         match within {
-            TermsWithin::Session => {
+            TermsWithin::Thread => {
                 for text in texts {
                     sql.push(format!(" AND ({AN_ITEM}"));
                     in_the_item(&mut sql, text);
@@ -594,7 +594,7 @@ impl Database {
         }
         sql.push(format!(" ORDER BY {at} {order}, s.rowid {order} LIMIT "));
         sql.push_bind(query.limit);
-        let rows: Vec<SessionInfoRow> = sql.build_query_as().fetch_all(&self.pool).await?;
+        let rows: Vec<ThreadInfoRow> = sql.build_query_as().fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(Into::into).collect())
     }
 }
@@ -614,7 +614,7 @@ fn like_contains(term: &str) -> String {
     pattern
 }
 
-/// What [`SessionStore::search_candidates_page`] looks for, as `LIKE`
+/// What [`ThreadStore::search_candidates_page`] looks for, as `LIKE`
 /// patterns.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct StoredTextPatterns {
@@ -624,21 +624,21 @@ pub(super) struct StoredTextPatterns {
     records: String,
     /// In a message's text, stored as it is.
     messages: String,
-    /// In a message's tool calls; `None` when any session with a tool call
+    /// In a message's tool calls; `None` when any thread with a tool call
     /// may hold the term.
     tool_calls: Option<String>,
 }
 
 /// The patterns that find every stored text `term` occurs in, compared with
-/// [`search_fold`](crate::session_store::search_fold); `None` when `LIKE`
-/// can't promise that, and the caller is to read every session.
+/// [`search_fold`](crate::thread_store::search_fold); `None` when `LIKE`
+/// can't promise that, and the caller is to read every thread.
 ///
 /// `LIKE` ignores case for ASCII letters only, so a letter outside ASCII
 /// that has another case rules it out. So does a control character: a line
 /// break or a tab may stand between two stored texts in what the caller
 /// reads, where no stored text has it.
 ///
-/// A session from before turn records keeps its tool calls as the provider
+/// A thread from before turn records keeps its tool calls as the provider
 /// sent them, the arguments as the model's own JSON text, which may escape
 /// a character Koda wouldn't (`\u00e9`, Go's `\u003c`) or write a number
 /// another way (`1e3`). There the term is looked for only when no JSON
@@ -646,7 +646,7 @@ pub(super) struct StoredTextPatterns {
 /// `-_.:/`, with `\/` read as `/`) and it isn't all digits and number
 /// signs.
 pub(super) fn stored_text_patterns(term: &str) -> Option<StoredTextPatterns> {
-    use crate::session_store::search_fold;
+    use crate::thread_store::search_fold;
     let like_agrees = |c: char| {
         !c.is_control()
             && (c.is_ascii() || !(c.is_lowercase() || c.is_uppercase() || search_fold(c) != c))
@@ -671,16 +671,16 @@ pub(super) fn stored_text_patterns(term: &str) -> Option<StoredTextPatterns> {
     })
 }
 
-// ── SessionStore trait ──────────────────────────────────────────────────────────────
+// ── ThreadStore trait ──────────────────────────────────────────────────────────────
 
 #[async_trait::async_trait]
-impl SessionStore for Database {
-    /// Create a new session, returning the generated session ID.
-    async fn create_session_from(
+impl ThreadStore for Database {
+    /// Create a new thread, returning the generated thread ID.
+    async fn create_thread_from(
         &self,
         agent_name: &str,
         project_root: &Path,
-        origin: &crate::session_store::SessionOrigin,
+        origin: &crate::thread_store::ThreadOrigin,
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let root = project_root.to_string_lossy().to_string();
@@ -696,20 +696,20 @@ impl SessionStore for Database {
         .bind(origin.source.as_deref())
         .bind(origin.originator.as_deref())
         .bind(env!("CARGO_PKG_VERSION"))
-        .bind(origin.parent_session_id.as_deref())
+        .bind(origin.parent_thread_id.as_deref())
         .bind(origin.ephemeral)
         .execute_write(&self.pool)
         .await?;
-        tracing::info!("Created session: {id} (project: {root})");
+        tracing::info!("Created thread: {id} (project: {root})");
         Ok(id)
     }
 
-    async fn fork_session(
+    async fn fork_thread(
         &self,
         source: &str,
         title: &str,
         project_root: &Path,
-        origin: &crate::session_store::SessionOrigin,
+        origin: &crate::thread_store::ThreadOrigin,
     ) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let root = project_root.to_string_lossy().to_string();
@@ -732,7 +732,7 @@ impl SessionStore for Database {
         .bind(source)
         .execute(&mut *tx)
         .await?;
-        anyhow::ensure!(copied.rows_affected() == 1, "no session {source}");
+        anyhow::ensure!(copied.rows_affected() == 1, "no thread {source}");
         sqlx::query(
             "INSERT INTO messages \
                (session_id, role, content, full_content, tool_calls, tool_call_id, \
@@ -767,8 +767,8 @@ impl SessionStore for Database {
         )
         .bind(&id)
         .bind(source)
-        .bind(crate::session_store::PARENT_SESSION_KEY)
-        .bind(crate::session_store::INTERRUPTED_BACKGROUND_KEY)
+        .bind(crate::thread_store::PARENT_THREAD_KEY)
+        .bind(crate::thread_store::INTERRUPTED_BACKGROUND_KEY)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -781,22 +781,22 @@ impl SessionStore for Database {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        tracing::info!("Forked session {source} as {id}");
+        tracing::info!("Forked thread {source} as {id}");
         Ok(id)
     }
 
     /// Insert a message into the conversation log.
     async fn insert_message(
         &self,
-        session_id: &str,
+        thread_id: &str,
         role: &Role,
         content: Option<&str>,
         tool_calls: Option<&str>,
         tool_call_id: Option<&str>,
-        usage: Option<&crate::session_store::MessageUsage>,
+        usage: Option<&crate::thread_store::MessageUsage>,
     ) -> Result<i64> {
         self.insert_message_with_agent(
-            session_id,
+            thread_id,
             role,
             content,
             tool_calls,
@@ -811,12 +811,12 @@ impl SessionStore for Database {
     #[allow(clippy::too_many_arguments)]
     async fn insert_message_with_agent(
         &self,
-        session_id: &str,
+        thread_id: &str,
         role: &Role,
         content: Option<&str>,
         tool_calls: Option<&str>,
         tool_call_id: Option<&str>,
-        usage: Option<&crate::session_store::MessageUsage>,
+        usage: Option<&crate::thread_store::MessageUsage>,
         agent_name: Option<&str>,
     ) -> Result<i64> {
         let result = sqlx::query(
@@ -825,7 +825,7 @@ impl SessionStore for Database {
              thinking_tokens, agent_name)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(role.as_str())
         .bind(content)
         .bind(tool_calls)
@@ -839,7 +839,7 @@ impl SessionStore for Database {
         .execute_write(&self.pool)
         .await?;
 
-        // The session was written now, and its first prompt is its preview.
+        // The thread was written now, and its first prompt is its preview.
         let preview = (matches!(role, Role::User))
             .then(|| content.map(preview_of))
             .flatten();
@@ -848,7 +848,7 @@ impl SessionStore for Database {
              preview = COALESCE(preview, ?) WHERE id = ?",
         )
         .bind(preview)
-        .bind(session_id)
+        .bind(thread_id)
         .execute_write(&self.pool)
         .await?;
 
@@ -857,7 +857,7 @@ impl SessionStore for Database {
 
     async fn insert_tool_message_with_full(
         &self,
-        session_id: &str,
+        thread_id: &str,
         content: &str,
         tool_call_id: &str,
         full_content: &str,
@@ -866,7 +866,7 @@ impl SessionStore for Database {
             "INSERT INTO messages (session_id, role, content, full_content, tool_call_id) \
              VALUES (?, 'tool', ?, ?, ?)",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(content)
         .bind(full_content)
         .bind(tool_call_id)
@@ -874,7 +874,7 @@ impl SessionStore for Database {
         .await?;
 
         sqlx::query("UPDATE sessions SET last_accessed_at = datetime('now') WHERE id = ?")
-            .bind(session_id)
+            .bind(thread_id)
             .execute_write(&self.pool)
             .await?;
 
@@ -889,7 +889,7 @@ impl SessionStore for Database {
         Ok(())
     }
 
-    /// **#1022 B20**: atomic batch copy of messages into a session.
+    /// **#1022 B20**: atomic batch copy of messages into a thread.
     ///
     /// Replaces the pre-fix per-row loop (`insert_message` x N times,
     /// each a separate UPDATE-last_accessed_at + optional
@@ -899,17 +899,17 @@ impl SessionStore for Database {
     /// UPDATE is needed.
     ///
     /// Errors mid-loop bubble up via `?`; the transaction is dropped
-    /// without `commit()`, so the destination session sees no partial
+    /// without `commit()`, so the destination thread sees no partial
     /// state. Sqlx rolls back on Drop.
-    async fn copy_messages_into_session(
+    async fn copy_messages_into_thread(
         &self,
-        dst_session: &str,
+        dst_thread: &str,
         messages: &[Message],
     ) -> Result<()> {
         // Empty-input shortcut: skip the BEGIN/COMMIT roundtrip
         // entirely. Cheap branch; matches "do nothing if there's
         // nothing to do" intent and avoids touching the WAL for
-        // a no-op fork (fresh session has no history).
+        // a no-op fork (fresh thread has no history).
         if messages.is_empty() {
             return Ok(());
         }
@@ -918,7 +918,7 @@ impl SessionStore for Database {
 
         for msg in messages {
             // Inline `completed_at`: assistant rows are born complete
-            // (they've already been delivered to the parent session),
+            // (they've already been delivered to the parent thread),
             // everything else stays NULL. This eliminates the
             // per-row `mark_message_complete` round-trip from the
             // pre-fix loop. Mirrors the `completed_at = datetime('now')`
@@ -929,7 +929,7 @@ impl SessionStore for Database {
                  VALUES (?, ?, ?, ?, ?, \
                    CASE WHEN ? = 'assistant' THEN datetime('now') ELSE NULL END)",
             )
-            .bind(dst_session)
+            .bind(dst_thread)
             .bind(msg.role.as_str())
             .bind(msg.content.as_deref())
             .bind(msg.tool_calls.as_deref())
@@ -944,7 +944,7 @@ impl SessionStore for Database {
         // monotonic-by-second so collapsing to one update is
         // observationally identical.
         sqlx::query("UPDATE sessions SET last_accessed_at = datetime('now') WHERE id = ?")
-            .bind(dst_session)
+            .bind(dst_thread)
             .execute(&mut *tx)
             .await?;
 
@@ -965,36 +965,36 @@ impl SessionStore for Database {
 
     /// Persist the images sent with a message. A user row is complete when
     /// it is inserted, so a cached context may already hold it: drop the
-    /// session's cache.
+    /// thread's cache.
     async fn set_message_images(
         &self,
-        session_id: &str,
+        thread_id: &str,
         message_id: i64,
         images: &str,
     ) -> Result<()> {
         sqlx::query("UPDATE messages SET images = ? WHERE id = ? AND session_id = ?")
             .bind(images)
             .bind(message_id)
-            .bind(session_id)
+            .bind(thread_id)
             .execute_write(&self.pool)
             .await?;
         // A tool row is complete when inserted, so a cached context may
         // already hold it.
-        self.context_cache.invalidate(session_id);
+        self.context_cache.invalidate(thread_id);
         Ok(())
     }
 
-    async fn set_last_user_message_images(&self, session_id: &str, images: &str) -> Result<()> {
+    async fn set_last_user_message_images(&self, thread_id: &str, images: &str) -> Result<()> {
         sqlx::query(
             "UPDATE messages SET images = ? WHERE id = (
                 SELECT MAX(id) FROM messages
                 WHERE session_id = ? AND role = 'user' AND tool_call_id IS NULL)",
         )
         .bind(images)
-        .bind(session_id)
+        .bind(thread_id)
         .execute_write(&self.pool)
         .await?;
-        self.context_cache.invalidate(session_id);
+        self.context_cache.invalidate(thread_id);
         Ok(())
     }
 
@@ -1023,7 +1023,7 @@ impl SessionStore for Database {
         Ok(())
     }
 
-    /// Load active (non-compacted) messages for a session.
+    /// Load active (non-compacted) messages for a thread.
     ///
     /// Returns messages in chronological order. Compacted messages
     /// (archived by `/compact`) are excluded — their summary replaces them.
@@ -1035,8 +1035,8 @@ impl SessionStore for Database {
     /// - Duplicate `Role::Tool` rows sharing a `tool_call_id` are deduped
     ///   to the latest write (#1159 — background sub-agent completion
     ///   updates the original `InvokeAgent` tool_result via append).
-    async fn load_context(&self, session_id: &str) -> Result<Vec<Message>> {
-        // (#1166 audit item A) Per-session delta-fetch cache.
+    async fn load_context(&self, thread_id: &str) -> Result<Vec<Message>> {
+        // (#1166 audit item A) Per-thread delta-fetch cache.
         //
         // Fast path:
         //   - Snapshot cache + current compaction_gen.
@@ -1055,7 +1055,7 @@ impl SessionStore for Database {
         let current_gen = self
             .compaction_gen
             .load(std::sync::atomic::Ordering::Acquire);
-        let snapshot = self.context_cache.snapshot(session_id);
+        let snapshot = self.context_cache.snapshot(thread_id);
 
         let (mut messages, full_reload) = match &snapshot {
             Some(entry) if entry.compaction_gen_snapshot == current_gen => {
@@ -1071,7 +1071,7 @@ impl SessionStore for Database {
                        AND (role != 'assistant' OR completed_at IS NOT NULL)
                      ORDER BY id ASC",
                 )
-                .bind(session_id)
+                .bind(thread_id)
                 .bind(after_id)
                 .fetch_all(&self.pool)
                 .await?
@@ -1095,7 +1095,7 @@ impl SessionStore for Database {
                        AND (role != 'assistant' OR completed_at IS NOT NULL)
                      ORDER BY id ASC",
                 )
-                .bind(session_id)
+                .bind(thread_id)
                 .fetch_all(&self.pool)
                 .await?
                 .into_iter()
@@ -1108,13 +1108,13 @@ impl SessionStore for Database {
 
         // Sanitisation passes: run in order, each sees the output of the previous.
         for edit in sanitize_history(&mut messages) {
-            edit.log(session_id);
+            edit.log(thread_id);
         }
 
         // Cache the freshly-sanitized snapshot.
         let max_id_returned = messages.iter().map(|m| m.id).max();
         self.context_cache.store(
-            session_id,
+            thread_id,
             crate::db::ContextCacheEntry {
                 messages: messages.clone(),
                 max_id_returned,
@@ -1125,9 +1125,9 @@ impl SessionStore for Database {
         Ok(messages)
     }
 
-    /// Load ALL messages for a session (for RecallContext search).
+    /// Load ALL messages for a thread (for RecallContext search).
     /// Returns messages in chronological order, no truncation.
-    async fn load_all_messages(&self, session_id: &str) -> Result<Vec<Message>> {
+    async fn load_all_messages(&self, thread_id: &str) -> Result<Vec<Message>> {
         let rows: Vec<Message> = sqlx::query_as::<_, MessageRow>(
             "SELECT id, session_id, role, content, full_content, tool_calls, tool_call_id,
                     prompt_tokens, completion_tokens,
@@ -1137,7 +1137,7 @@ impl SessionStore for Database {
              WHERE session_id = ?
              ORDER BY id ASC",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_all(&self.pool)
         .await?
         .into_iter()
@@ -1146,8 +1146,8 @@ impl SessionStore for Database {
         Ok(rows)
     }
 
-    /// Get token usage totals for a session.
-    async fn last_call_usage(&self, session_id: &str) -> Result<Option<SessionUsage>> {
+    /// Get token usage totals for a thread.
+    async fn last_call_usage(&self, thread_id: &str) -> Result<Option<ThreadUsage>> {
         let row: Option<(i64, i64, i64, i64, i64)> = sqlx::query_as(
             "SELECT COALESCE(prompt_tokens, 0), COALESCE(completion_tokens, 0),
                     COALESCE(cache_read_tokens, 0), COALESCE(cache_creation_tokens, 0),
@@ -1157,10 +1157,10 @@ impl SessionStore for Database {
                AND (prompt_tokens IS NOT NULL OR completion_tokens IS NOT NULL)
              ORDER BY id DESC LIMIT 1",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.map(|row| SessionUsage {
+        Ok(row.map(|row| ThreadUsage {
             prompt_tokens: row.0,
             completion_tokens: row.1,
             cache_read_tokens: row.2,
@@ -1170,7 +1170,7 @@ impl SessionStore for Database {
         }))
     }
 
-    async fn session_token_usage(&self, session_id: &str) -> Result<SessionUsage> {
+    async fn thread_token_usage(&self, thread_id: &str) -> Result<ThreadUsage> {
         let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
             "SELECT
                 COALESCE(SUM(prompt_tokens), 0),
@@ -1185,12 +1185,12 @@ impl SessionStore for Database {
                                       WHERE key = ? AND value = ?))
                AND (prompt_tokens IS NOT NULL OR completion_tokens IS NOT NULL)",
         )
-        .bind(session_id)
-        .bind(crate::session_store::PARENT_SESSION_KEY)
-        .bind(session_id)
+        .bind(thread_id)
+        .bind(crate::thread_store::PARENT_THREAD_KEY)
+        .bind(thread_id)
         .fetch_one(&self.pool)
         .await?;
-        Ok(SessionUsage {
+        Ok(ThreadUsage {
             prompt_tokens: row.0,
             completion_tokens: row.1,
             cache_read_tokens: row.2,
@@ -1201,11 +1201,8 @@ impl SessionStore for Database {
     }
 
     /// Get token usage broken down by agent name. A sub-agent's calls are
-    /// listed under its name; the session's own are `main`.
-    async fn session_usage_by_agent(
-        &self,
-        session_id: &str,
-    ) -> Result<Vec<(String, SessionUsage)>> {
+    /// listed under its name; the thread's own are `main`.
+    async fn thread_usage_by_agent(&self, thread_id: &str) -> Result<Vec<(String, ThreadUsage)>> {
         let rows: Vec<(String, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
             "SELECT
                 CASE WHEN m.session_id = ? THEN COALESCE(m.agent_name, 'main')
@@ -1225,10 +1222,10 @@ impl SessionStore for Database {
              GROUP BY agent
              ORDER BY COALESCE(SUM(m.prompt_tokens), 0) + COALESCE(SUM(m.completion_tokens), 0) DESC",
         )
-        .bind(session_id)
-        .bind(session_id)
-        .bind(crate::session_store::PARENT_SESSION_KEY)
-        .bind(session_id)
+        .bind(thread_id)
+        .bind(thread_id)
+        .bind(crate::thread_store::PARENT_THREAD_KEY)
+        .bind(thread_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -1236,7 +1233,7 @@ impl SessionStore for Database {
             .map(|r| {
                 (
                     r.0,
-                    SessionUsage {
+                    ThreadUsage {
                         prompt_tokens: r.1,
                         completion_tokens: r.2,
                         cache_read_tokens: r.3,
@@ -1249,16 +1246,16 @@ impl SessionStore for Database {
             .collect())
     }
 
-    /// List recent sessions for a specific project, from `offset` on.
-    async fn list_sessions_from(
+    /// List recent threads for a specific project, from `offset` on.
+    async fn list_threads_from(
         &self,
         limit: i64,
         offset: i64,
         project_root: &Path,
-    ) -> Result<Vec<SessionInfo>> {
+    ) -> Result<Vec<ThreadInfo>> {
         let root = project_root.to_string_lossy().to_string();
-        let rows: Vec<SessionInfoRow> = sqlx::query_as(concat!(
-            session_info_select!(),
+        let rows: Vec<ThreadInfoRow> = sqlx::query_as(concat!(
+            thread_info_select!(),
             " WHERE (s.project_root = ? OR s.project_root IS NULL)
                AND s.archived_at IS NULL
              ORDER BY s.created_at DESC, s.rowid DESC
@@ -1272,44 +1269,44 @@ impl SessionStore for Database {
         Ok(rows.into_iter().map(|r| r.into()).collect())
     }
 
-    async fn list_sessions_page(
+    async fn list_threads_page(
         &self,
-        query: &crate::session_store::SessionListQuery,
-    ) -> Result<Vec<SessionInfo>> {
-        self.sessions_page(query, &[], crate::session_store::TermsWithin::Session)
+        query: &crate::thread_store::ThreadListQuery,
+    ) -> Result<Vec<ThreadInfo>> {
+        self.threads_page(query, &[], crate::thread_store::TermsWithin::Thread)
             .await
     }
 
     async fn search_candidates_page(
         &self,
-        query: &crate::session_store::SessionListQuery,
+        query: &crate::thread_store::ThreadListQuery,
         terms: &[&str],
-        within: crate::session_store::TermsWithin,
-    ) -> Result<Vec<SessionInfo>> {
-        // The longest first: the term fewest sessions hold is the one that
+        within: crate::thread_store::TermsWithin,
+    ) -> Result<Vec<ThreadInfo>> {
+        // The longest first: the term fewest threads hold is the one that
         // spares the others' passes.
         let mut texts: Vec<(usize, StoredTextPatterns)> = terms
             .iter()
             .filter_map(|term| Some((term.chars().count(), stored_text_patterns(term)?)))
             .collect();
         texts.sort_by_key(|(chars, _)| std::cmp::Reverse(*chars));
-        texts.truncate(crate::session_store::MAX_NARROWING_TERMS);
+        texts.truncate(crate::thread_store::MAX_NARROWING_TERMS);
         let texts: Vec<StoredTextPatterns> = texts.into_iter().map(|(_, text)| text).collect();
-        self.sessions_page(query, &texts, within).await
+        self.threads_page(query, &texts, within).await
     }
 
-    async fn get_session(&self, session_id: &str) -> Result<Option<SessionInfo>> {
-        let row: Option<SessionInfoRow> =
-            sqlx::query_as(concat!(session_info_select!(), " WHERE s.id = ?"))
-                .bind(session_id)
+    async fn get_thread(&self, thread_id: &str) -> Result<Option<ThreadInfo>> {
+        let row: Option<ThreadInfoRow> =
+            sqlx::query_as(concat!(thread_info_select!(), " WHERE s.id = ?"))
+                .bind(thread_id)
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.map(Into::into))
     }
 
-    async fn sessions_with_id_prefix(&self, prefix: &str, limit: i64) -> Result<Vec<SessionInfo>> {
-        let rows: Vec<SessionInfoRow> = sqlx::query_as(concat!(
-            session_info_select!(),
+    async fn threads_with_id_prefix(&self, prefix: &str, limit: i64) -> Result<Vec<ThreadInfo>> {
+        let rows: Vec<ThreadInfoRow> = sqlx::query_as(concat!(
+            thread_info_select!(),
             " WHERE substr(s.id, 1, length(?)) = ? LIMIT ?"
         ))
         .bind(prefix)
@@ -1320,14 +1317,14 @@ impl SessionStore for Database {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    async fn sessions_in_folder(&self, folder: &str) -> Result<Vec<SessionInfo>> {
+    async fn threads_in_folder(&self, folder: &str) -> Result<Vec<ThreadInfo>> {
         // A folder inside it starts with the folder and a separator, so
         // `/w/proj` doesn't take in `/w/project`. Compared by bytes, not
         // with LIKE, whose `_` and `%` a path may hold.
         let folder = folder.trim_end_matches('/');
         let inside = format!("{folder}/");
-        let rows: Vec<SessionInfoRow> = sqlx::query_as(concat!(
-            session_info_select!(),
+        let rows: Vec<ThreadInfoRow> = sqlx::query_as(concat!(
+            thread_info_select!(),
             " WHERE s.project_root = ? OR substr(s.project_root, 1, length(?)) = ?"
         ))
         .bind(folder)
@@ -1344,7 +1341,7 @@ impl SessionStore for Database {
     /// Only a row with text and no tool calls counts: text next to a tool call
     /// is narration, not the answer (#1444). Empty when the model finished
     /// without one, so a reader sees that instead of an older row.
-    async fn last_assistant_message(&self, session_id: &str) -> Result<String> {
+    async fn last_assistant_message(&self, thread_id: &str) -> Result<String> {
         let row: Option<(String,)> = sqlx::query_as(
             "SELECT content FROM messages
              WHERE session_id = ? AND role = 'assistant' AND tool_calls IS NULL
@@ -1353,17 +1350,17 @@ impl SessionStore for Database {
                    (SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'user'), 0)
              ORDER BY id DESC LIMIT 1",
         )
-        .bind(session_id)
-        .bind(session_id)
+        .bind(thread_id)
+        .bind(thread_id)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|r| r.0).unwrap_or_default())
     }
 
-    /// Delete a session and everything stored for it, and with it the
-    /// sessions of the sub-agents it ran, and theirs: nothing lists them once
+    /// Delete a thread and everything stored for it, and with it the
+    /// threads of the sub-agents it ran, and theirs: nothing lists them once
     /// their parent is gone. One transaction.
-    async fn delete_session(&self, session_id: &str) -> Result<bool> {
+    async fn delete_thread(&self, thread_id: &str) -> Result<bool> {
         let mut tx = self.pool.begin_immediate().await?;
 
         let doomed: Vec<(String,)> = sqlx::query_as(
@@ -1374,13 +1371,13 @@ impl SessionStore for Database {
              )
              SELECT id FROM doomed",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_all(&mut *tx)
         .await?;
 
         let mut existed = false;
         for (id,) in &doomed {
-            // A session's rows in the other tables hold a foreign key to
+            // A thread's rows in the other tables hold a foreign key to
             // it: all of them go first, or the last delete is refused.
             for delete in [
                 "DELETE FROM messages WHERE session_id = ?",
@@ -1395,14 +1392,14 @@ impl SessionStore for Database {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            existed |= id == session_id && result.rows_affected() > 0;
+            existed |= id == thread_id && result.rows_affected() > 0;
         }
 
         tx.commit().await?;
 
-        // (#1166) Drop any cached context for these sessions so a future
+        // (#1166) Drop any cached context for these threads so a future
         // `load_context` call doesn't return stale data if the same
-        // session_id were ever to be re-created (defensive; sessions
+        // thread_id were ever to be re-created (defensive; threads
         // ids are UUIDs so collision is improbable).
         for (id,) in &doomed {
             self.context_cache.invalidate(id);
@@ -1410,7 +1407,7 @@ impl SessionStore for Database {
 
         // What was extracted from them for memory goes too, as Codex's
         // thread deletion takes a thread's memory rows: after the
-        // sessions, since it is another file, and before anything that
+        // threads, since it is another file, and before anything that
         // can fail and return.
         let ids: Vec<&str> = doomed.iter().map(|(id,)| id.as_str()).collect();
         self.memories.forget_after_write(&ids).await;
@@ -1423,44 +1420,44 @@ impl SessionStore for Database {
         Ok(existed)
     }
 
-    async fn archive_session(&self, session_id: &str) -> Result<Vec<String>> {
-        self.set_archived(session_id, true).await
+    async fn archive_thread(&self, thread_id: &str) -> Result<Vec<String>> {
+        self.set_archived(thread_id, true).await
     }
 
-    async fn unarchive_session(&self, session_id: &str) -> Result<Vec<String>> {
-        self.set_archived(session_id, false).await
+    async fn unarchive_thread(&self, thread_id: &str) -> Result<Vec<String>> {
+        self.set_archived(thread_id, false).await
     }
 
-    async fn set_session_title(&self, session_id: &str, title: &str) -> Result<()> {
+    async fn set_thread_title(&self, thread_id: &str, title: &str) -> Result<()> {
         sqlx::query("UPDATE sessions SET title = ? WHERE id = ?")
             .bind(title)
-            .bind(session_id)
+            .bind(thread_id)
             .execute_write(&self.pool)
             .await?;
         Ok(())
     }
 
-    async fn set_session_project_root(&self, session_id: &str, project_root: &str) -> Result<()> {
+    async fn set_thread_project_root(&self, thread_id: &str, project_root: &str) -> Result<()> {
         sqlx::query("UPDATE sessions SET project_root = ? WHERE id = ?")
             .bind(project_root)
-            .bind(session_id)
+            .bind(thread_id)
             .execute_write(&self.pool)
             .await?;
         Ok(())
     }
 
-    async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<()> {
+    async fn set_thread_mode(&self, thread_id: &str, mode: &str) -> Result<()> {
         sqlx::query("UPDATE sessions SET mode = ? WHERE id = ?")
             .bind(mode)
-            .bind(session_id)
+            .bind(thread_id)
             .execute_write(&self.pool)
             .await?;
         Ok(())
     }
 
-    async fn set_session_model(
+    async fn set_thread_model(
         &self,
-        session_id: &str,
+        thread_id: &str,
         provider: &str,
         base_url: &str,
         model: &str,
@@ -1469,22 +1466,22 @@ impl SessionStore for Database {
             .bind(provider)
             .bind(base_url)
             .bind(model)
-            .bind(session_id)
+            .bind(thread_id)
             .execute_write(&self.pool)
             .await?;
         Ok(())
     }
 
-    async fn get_session_mode(&self, session_id: &str) -> Result<Option<String>> {
+    async fn get_thread_mode(&self, thread_id: &str) -> Result<Option<String>> {
         let row: Option<(Option<String>,)> =
             sqlx::query_as("SELECT mode FROM sessions WHERE id = ?")
-                .bind(session_id)
+                .bind(thread_id)
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.and_then(|r| r.0))
     }
 
-    /// Compact a session: summarize old messages while preserving the most recent ones.
+    /// Compact a thread: summarize old messages while preserving the most recent ones.
     ///
     /// Keeps the last `preserve_count` messages intact, archives the rest, and
     /// inserts `summary` as a `system` row. That row is engine bookkeeping, so
@@ -1493,54 +1490,54 @@ impl SessionStore for Database {
     /// it to the model as a user message ahead of the preserved tail.
     ///
     /// Returns the number of messages that were deleted/replaced.
-    async fn compact_session(
+    async fn compact_thread(
         &self,
-        session_id: &str,
+        thread_id: &str,
         summary: &str,
         preserve_count: usize,
     ) -> Result<usize> {
-        self.archive_into_summary(session_id, summary, KeepRows::Last(preserve_count), None)
+        self.archive_into_summary(thread_id, summary, KeepRows::Last(preserve_count), None)
             .await
     }
 
-    async fn compact_session_before(
+    async fn compact_thread_before(
         &self,
-        session_id: &str,
+        thread_id: &str,
         summary: &str,
         keep_from_id: i64,
-        usage: Option<&crate::session_store::MessageUsage>,
+        usage: Option<&crate::thread_store::MessageUsage>,
     ) -> Result<usize> {
-        self.archive_into_summary(session_id, summary, KeepRows::From(keep_from_id), usage)
+        self.archive_into_summary(thread_id, summary, KeepRows::From(keep_from_id), usage)
             .await
     }
 
-    /// Check if the last message in a session is a tool call awaiting a response.
+    /// Check if the last message in a thread is a tool call awaiting a response.
     /// Used to defer compaction during active tool execution.
-    async fn has_pending_tool_calls(&self, session_id: &str) -> Result<bool> {
+    async fn has_pending_tool_calls(&self, thread_id: &str) -> Result<bool> {
         let last_msg: Option<(String, Option<String>)> = sqlx::query_as(
             "SELECT role, tool_calls FROM messages
              WHERE session_id = ? AND compacted_at IS NULL
              ORDER BY id DESC LIMIT 1",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_optional(&self.pool)
         .await?;
 
         Ok(matches!(last_msg, Some((role, Some(_))) if role == "assistant"))
     }
 
-    /// Get a session metadata value by key.
-    async fn get_metadata(&self, session_id: &str, key: &str) -> Result<Option<String>> {
+    /// Get a thread metadata value by key.
+    async fn get_metadata(&self, thread_id: &str, key: &str) -> Result<Option<String>> {
         let row: Option<(String,)> =
             sqlx::query_as("SELECT value FROM session_metadata WHERE session_id = ? AND key = ?")
-                .bind(session_id)
+                .bind(thread_id)
                 .bind(key)
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.map(|r| r.0))
     }
 
-    async fn sessions_with_metadata(&self, key: &str) -> Result<Vec<String>> {
+    async fn threads_with_metadata(&self, key: &str) -> Result<Vec<String>> {
         let rows: Vec<(String,)> =
             sqlx::query_as("SELECT session_id FROM session_metadata WHERE key = ?")
                 .bind(key)
@@ -1549,38 +1546,38 @@ impl SessionStore for Database {
         Ok(rows.into_iter().map(|r| r.0).collect())
     }
 
-    async fn take_metadata(&self, session_id: &str, key: &str) -> Result<Option<String>> {
+    async fn take_metadata(&self, thread_id: &str, key: &str) -> Result<Option<String>> {
         let row: Option<(String,)> = sqlx::query_as(
             "DELETE FROM session_metadata WHERE session_id = ? AND key = ? RETURNING value",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(key)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|r| r.0))
     }
 
-    async fn child_session_ids(&self, parent: &str) -> Result<Vec<String>> {
+    async fn child_thread_ids(&self, parent: &str) -> Result<Vec<String>> {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT m.session_id FROM session_metadata m \
              JOIN sessions s ON s.id = m.session_id \
              WHERE m.key = ? AND m.value = ? ORDER BY s.created_at, s.id",
         )
-        .bind(crate::session_store::PARENT_SESSION_KEY)
+        .bind(crate::thread_store::PARENT_THREAD_KEY)
         .bind(parent)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(|r| r.0).collect())
     }
 
-    async fn export_session(&self, session_id: &str) -> Result<serde_json::Value> {
-        // The tables that hold a session's own rows, by the column naming it.
+    async fn export_thread(&self, thread_id: &str) -> Result<serde_json::Value> {
+        // The tables that hold a thread's own rows, by the column naming it.
         const TABLES: [(&str, &str); 5] = [
-            ("sessions", "id"),
-            ("session_metadata", "session_id"),
-            ("messages", "session_id"),
-            ("turn_records", "session_id"),
-            ("session_events", "session_id"),
+            ("threads", "id"),
+            ("thread_metadata", "thread_id"),
+            ("messages", "thread_id"),
+            ("turn_records", "thread_id"),
+            ("thread_events", "thread_id"),
         ];
         let mut export = serde_json::Map::new();
         for (table, column) in TABLES {
@@ -1588,7 +1585,7 @@ impl SessionStore for Database {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT * FROM {table} WHERE {column} = ? ORDER BY rowid"
             )))
-            .bind(session_id)
+            .bind(thread_id)
             .fetch_all(&self.pool)
             .await?;
             export.insert(
@@ -1601,8 +1598,8 @@ impl SessionStore for Database {
 
     async fn append_turn_records(
         &self,
-        session_id: &str,
-        records: &[crate::session_store::TurnRecord],
+        thread_id: &str,
+        records: &[crate::thread_store::TurnRecord],
     ) -> Result<()> {
         if records.is_empty() {
             return Ok(());
@@ -1612,7 +1609,7 @@ impl SessionStore for Database {
             sqlx::query(
                 "INSERT INTO turn_records (session_id, turn_id, kind, payload) VALUES (?, ?, ?, ?)",
             )
-            .bind(session_id)
+            .bind(thread_id)
             .bind(&record.turn_id)
             .bind(&record.kind)
             .bind(&record.payload)
@@ -1625,15 +1622,15 @@ impl SessionStore for Database {
 
     async fn message_boundary(
         &self,
-        session_id: &str,
-    ) -> Result<crate::session_store::MessageBoundary> {
+        thread_id: &str,
+    ) -> Result<crate::thread_store::MessageBoundary> {
         let (messages, compacted): (i64, i64) = sqlx::query_as(
             "SELECT COUNT(*), COUNT(compacted_at) FROM messages WHERE session_id = ?",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_one(&self.pool)
         .await?;
-        Ok(crate::session_store::MessageBoundary {
+        Ok(crate::thread_store::MessageBoundary {
             messages,
             compacted,
         })
@@ -1641,18 +1638,18 @@ impl SessionStore for Database {
 
     async fn rewind(
         &self,
-        session_id: &str,
+        thread_id: &str,
         turn_id: &str,
-        boundary: crate::session_store::MessageBoundary,
+        boundary: crate::thread_store::MessageBoundary,
     ) -> Result<()> {
         let mut tx = self.pool.begin_immediate().await?;
-        // The last of the messages the session held then, counted from its
+        // The last of the messages the thread held then, counted from its
         // first: 0 when it held none.
         let (last, compacted): (i64, i64) = sqlx::query_as(
             "SELECT COALESCE(MAX(id), 0), COUNT(compacted_at) FROM \
                (SELECT id, compacted_at FROM messages WHERE session_id = ? ORDER BY id LIMIT ?)",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(boundary.messages)
         .fetch_one(&mut *tx)
         .await?;
@@ -1663,70 +1660,68 @@ impl SessionStore for Database {
         let first: Option<(i64,)> = sqlx::query_as(
             "SELECT MIN(id) FROM turn_records WHERE session_id = ? AND turn_id = ?              HAVING MIN(id) IS NOT NULL",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(turn_id)
         .fetch_optional(&mut *tx)
         .await?;
         let Some((first,)) = first else {
-            anyhow::bail!("no turn {turn_id} in session {session_id}");
+            anyhow::bail!("no turn {turn_id} in thread {thread_id}");
         };
         sqlx::query("DELETE FROM messages WHERE session_id = ? AND id > ?")
-            .bind(session_id)
+            .bind(thread_id)
             .bind(last)
             .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM turn_records WHERE session_id = ? AND id >= ?")
-            .bind(session_id)
+            .bind(thread_id)
             .bind(first)
             .execute(&mut *tx)
             .await?;
-        // The session was written now, as by any message: what reads
+        // The thread was written now, as by any message: what reads
         // "changed since" from its updated time (the memory pipeline, a
         // list by last use) sees the rewind, as Codex's rollback changes
         // a thread.
         sqlx::query("UPDATE sessions SET last_accessed_at = datetime('now') WHERE id = ?")
-            .bind(session_id)
+            .bind(thread_id)
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
         // Rows the cache returned are gone: it assumes an append-only log.
-        self.context_cache.invalidate(session_id);
+        self.context_cache.invalidate(thread_id);
         // A summary made before describes turns that are gone: it goes
-        // now, and the session is extracted afresh once it is idle again.
-        self.memories.forget_after_write(&[session_id]).await;
+        // now, and the thread is extracted afresh once it is idle again.
+        self.memories.forget_after_write(&[thread_id]).await;
         Ok(())
     }
 
     async fn load_turn_records(
         &self,
-        session_id: &str,
-    ) -> Result<Vec<crate::session_store::TurnRecord>> {
+        thread_id: &str,
+    ) -> Result<Vec<crate::thread_store::TurnRecord>> {
         let rows: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT turn_id, kind, payload FROM turn_records WHERE session_id = ? ORDER BY id ASC",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .into_iter()
-            .map(
-                |(turn_id, kind, payload)| crate::session_store::TurnRecord {
-                    turn_id,
-                    kind,
-                    payload,
-                },
-            )
+            .map(|(turn_id, kind, payload)| crate::thread_store::TurnRecord {
+                turn_id,
+                kind,
+                payload,
+            })
             .collect())
     }
 
-    /// Set a session metadata value (upsert).
-    async fn set_metadata(&self, session_id: &str, key: &str, value: &str) -> Result<()> {
+    /// Set a thread metadata value (upsert).
+    async fn set_metadata(&self, thread_id: &str, key: &str, value: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO session_metadata (session_id, key, value, updated_at)
              VALUES (?, ?, ?, CURRENT_TIMESTAMP)
              ON CONFLICT(session_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(key)
         .bind(value)
         .execute_write(&self.pool)
@@ -1734,21 +1729,21 @@ impl SessionStore for Database {
         Ok(())
     }
 
-    /// Get the todo list for a session (convenience wrapper).
-    async fn get_todo(&self, session_id: &str) -> Result<Option<String>> {
-        self.get_metadata(session_id, "todo").await
+    /// Get the todo list for a thread (convenience wrapper).
+    async fn get_todo(&self, thread_id: &str) -> Result<Option<String>> {
+        self.get_metadata(thread_id, "todo").await
     }
 
-    /// Set the todo list for a session (convenience wrapper).
-    async fn set_todo(&self, session_id: &str, content: &str) -> Result<()> {
-        self.set_metadata(session_id, "todo", content).await
+    /// Set the todo list for a thread (convenience wrapper).
+    async fn set_todo(&self, thread_id: &str, content: &str) -> Result<()> {
+        self.set_metadata(thread_id, "todo", content).await
     }
 
-    // ── Session events (#1108 P1b/P2a) ─────────────────────────────
+    // ── Thread events (#1108 P1b/P2a) ─────────────────────────────
 
-    async fn insert_session_event(
+    async fn insert_thread_event(
         &self,
-        session_id: &str,
+        thread_id: &str,
         kind: &str,
         payload: &str,
         parent_tool_call_id: Option<&str>,
@@ -1757,7 +1752,7 @@ impl SessionStore for Database {
             "INSERT INTO session_events (session_id, kind, payload, parent_tool_call_id) \
              VALUES (?, ?, ?, ?)",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(kind)
         .bind(payload)
         .bind(parent_tool_call_id)
@@ -1766,19 +1761,19 @@ impl SessionStore for Database {
         Ok(result.last_insert_rowid())
     }
 
-    async fn load_session_events(&self, session_id: &str) -> Result<Vec<SessionEvent>> {
+    async fn load_thread_events(&self, thread_id: &str) -> Result<Vec<ThreadEvent>> {
         // Order by id (auto-increment) gives append order, which is
         // semantically what we want — created_at has 1-second
-        // resolution and a busy session emits dozens of events per
+        // resolution and a busy thread emits dozens of events per
         // second. Id is monotonic and gap-free per insert.
-        let rows = sqlx::query_as::<_, SessionEventRow>(
+        let rows = sqlx::query_as::<_, ThreadEventRow>(
             "SELECT id, session_id, kind, payload, parent_tool_call_id, created_at \
              FROM session_events WHERE session_id = ? ORDER BY id ASC",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(SessionEvent::from).collect())
+        Ok(rows.into_iter().map(ThreadEvent::from).collect())
     }
 }
 

@@ -338,8 +338,8 @@ async fn stop_works_during_a_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn stopping_a_goal_turn_pauses_the_goal() {
-    use koda_client::protocol::goal::{GoalStatus, SessionGoalGetParams, SessionGoalSetParams};
-    use koda_client::protocol::methods::{SessionGoalGet, SessionGoalSet};
+    use koda_client::protocol::goal::{GoalStatus, ThreadGoalGetParams, ThreadGoalSetParams};
+    use koda_client::protocol::methods::{ThreadGoalGet, ThreadGoalSet};
     for key in [esc(), ctrl('c')] {
         let tui = TestTui::start(vec![
             tool_calls(&[("call_1", "Bash", wait_for_go())]),
@@ -347,10 +347,10 @@ async fn stopping_a_goal_turn_pauses_the_goal() {
         ])
         .await;
         let requests = tui.ctx.client.request_handle();
-        let session = tui.ctx.session.id.clone();
+        let thread = tui.ctx.thread.id.clone();
         requests
-            .request::<SessionGoalSet>(SessionGoalSetParams {
-                session_id: session.clone(),
+            .request::<ThreadGoalSet>(ThreadGoalSetParams {
+                thread_id: thread.clone(),
                 objective: Some("Ship it".to_string()),
                 ..Default::default()
             })
@@ -363,8 +363,8 @@ async fn stopping_a_goal_turn_pauses_the_goal() {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let goal = requests
-                    .request::<SessionGoalGet>(SessionGoalGetParams {
-                        session_id: session.clone(),
+                    .request::<ThreadGoalGet>(ThreadGoalGetParams {
+                        thread_id: thread.clone(),
                     })
                     .await
                     .unwrap()
@@ -390,20 +390,20 @@ async fn stopping_a_goal_turn_pauses_the_goal() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_prompt_that_joined_a_goals_turn_comes_back_on_a_stop() {
-    use koda_client::protocol::goal::SessionGoalSetParams;
-    use koda_client::protocol::methods::SessionGoalSet;
+    use koda_client::protocol::goal::ThreadGoalSetParams;
+    use koda_client::protocol::methods::ThreadGoalSet;
     let mut tui = TestTui::start(vec![
         tool_calls(&[("call_1", "Bash", wait_for_go())]),
         text("(no more replies)"),
     ])
     .await;
-    let set = SessionGoalSetParams {
-        session_id: tui.ctx.session.id.clone(),
+    let set = ThreadGoalSetParams {
+        thread_id: tui.ctx.thread.id.clone(),
         objective: Some("Ship it".to_string()),
         ..Default::default()
     };
     let requests = tui.ctx.client.request_handle();
-    requests.request::<SessionGoalSet>(set).await.unwrap();
+    requests.request::<ThreadGoalSet>(set).await.unwrap();
     // Koda's turn runs, unseen by the TUI yet, as the prompt is sent.
     tui.driver.model_call(1).await;
     tui.ctx.attach_image(crate::input::ImageData {

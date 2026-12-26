@@ -53,12 +53,12 @@ pub mod protocol_text;
 pub mod providers;
 pub(crate) mod queued;
 pub(crate) mod scroll_buffer;
-pub mod session_id;
-pub(crate) mod session_search;
 pub(crate) mod startup;
 #[cfg(test)]
 mod test_tui;
 pub(crate) mod theme;
+pub mod thread_id;
+pub(crate) mod thread_search;
 pub(crate) mod tool_header;
 pub(crate) mod tool_history;
 pub(crate) mod tool_output_lines;

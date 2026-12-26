@@ -19,10 +19,10 @@ mod plan;
 mod reconnect;
 mod requests;
 pub(crate) mod review;
-mod session_cmds;
 pub(crate) mod settings;
 pub(crate) mod side;
 pub(crate) mod skills;
+mod thread_cmds;
 
 pub(crate) use host_messages::{next_host_event, turn_started};
 
@@ -57,12 +57,12 @@ pub(crate) struct TuiContext {
     // ── UI state ────────────────────────────────────────────
     pub terminal: Term,
     pub textarea: TextArea,
-    /// The session whose input box `textarea` is: Codex builds each
-    /// session's composer anew, so another session's starts as
+    /// The thread whose input box `textarea` is: Codex builds each
+    /// thread's composer anew, so another thread's starts as
     /// `[tui] vim_mode_default` says ([`Self::input_box_for`]).
-    pub(crate) input_session: String,
-    /// The input boxes of the sub-agents' sessions shown this run, by the
-    /// session: going back to one gives its box back, as Codex keeps each
+    pub(crate) input_thread: String,
+    /// The input boxes of the sub-agents' threads shown this run, by the
+    /// thread: going back to one gives its box back, as Codex keeps each
     /// agent's thread view.
     pub(crate) agent_vim: std::collections::HashMap<String, crate::composer::textarea::VimState>,
     pub renderer: TuiRenderer,
@@ -85,7 +85,7 @@ pub(crate) struct TuiContext {
     /// Images pasted or dropped into the input box, each with its
     /// `[Image #N]` marker; sent with the prompt while the marker stays.
     pub pasted_images: Vec<(String, input::ImageData)>,
-    /// Images attached this session, so each marker's number is new.
+    /// Images attached this thread, so each marker's number is new.
     pub image_count: usize,
     pub pending_command: Option<String>,
     /// Messages queued with `Tab` during a turn, sent one per turn once the
@@ -95,7 +95,7 @@ pub(crate) struct TuiContext {
     /// #1216: Ctrl+C-arm timestamp. When the user presses Ctrl+C at
     /// idle with nothing to interrupt (empty composer, no bg work),
     /// we *don't* exit immediately — that's a one-keystroke loss of
-    /// session state, easy to fat-finger. Instead we record the press
+    /// thread state, easy to fat-finger. Instead we record the press
     /// here and show a hint; a second Ctrl+C within
     /// [`QUIT_ARM_WINDOW`] confirms exit. Reset on any other action.
     pub quit_armed_at: Option<std::time::Instant>,
@@ -118,7 +118,7 @@ pub(crate) struct TuiContext {
     /// line; Ctrl+T hides and shows it, as Claude Code's task list.
     pub plan_shown: bool,
     /// How much of the context window is left, in percent, from the last
-    /// `session/tokenUsage/updated` (Codex's reading).
+    /// `thread/tokenUsage/updated` (Codex's reading).
     pub context_left: u32,
     /// The context window the host reports when it differs from the
     /// config's, as after an overflow taught it the server's real one. The
@@ -136,8 +136,8 @@ pub(crate) struct TuiContext {
     pub completer: crate::completer::InputCompleter,
     /// The files `@` mentions offer, found by the host.
     pub(crate) file_search: crate::file_search::FileSearch,
-    /// What was said in the project's sessions, for the `/resume` picker.
-    pub(crate) session_search: crate::session_search::SessionSearch,
+    /// What was said in the project's threads, for the `/resume` picker.
+    pub(crate) thread_search: crate::thread_search::ThreadSearch,
     pub mouse_selection: Option<crate::mouse_select::Selection>,
     /// Y-coordinate of the history area top edge (for mouse mapping).
     pub history_area_y: u16,
@@ -155,55 +155,55 @@ pub(crate) struct TuiContext {
     /// are involved.
     pub paste_burst: crate::composer::paste_burst::PasteBurst,
 
-    // ── Session state (shared references) ────────────────────
-    /// What the session runs with, as the host reports it.
-    pub settings: koda_client::protocol::session::SessionSettings,
+    // ── Thread state (shared references) ────────────────────
+    /// What the thread runs with, as the host reports it.
+    pub settings: koda_client::protocol::thread::ThreadSettings,
     /// The host's providers, for `/provider` and `/key`.
     pub providers: crate::providers::Providers,
     /// The skills a person can load with `$name`, for the `$` and `@`
-    /// dropdowns. Skills are found when the session starts.
+    /// dropdowns. Skills are found when the thread starts.
     pub skills: Vec<koda_client::protocol::skills::SkillMetadata>,
-    pub session: TuiSession,
-    /// Koda's host, in process: it runs the session's turns.
+    pub thread: TuiThread,
+    /// Koda's host, in process: it runs the thread's turns.
     pub client: koda_client::InProcessClient,
     /// The host's messages a wait set aside, oldest first: every reader
     /// takes these before the client's next ([`host_messages`]).
     pub(crate) held: std::collections::VecDeque<koda_client::ServerEvent>,
-    /// A turn running in the session when the TUI opened it, on the
+    /// A turn running in the thread when the TUI opened it, on the
     /// shared server: followed before anything else.
     pub(crate) follow_first: Option<String>,
     /// The completer's model names are for settings since replaced.
     pub(crate) model_names_stale: bool,
-    /// The session open on the host. When a command has switched
-    /// `session.id`, the TUI then opens that one.
-    pub(crate) host_session: String,
-    /// The session the host closed as another client archived it, with
-    /// `host_session` empty from then on: the next prompt or a `/resume` of
+    /// The thread open on the host. When a command has switched
+    /// `thread.id`, the TUI then opens that one.
+    pub(crate) host_thread: String,
+    /// The thread the host closed as another client archived it, with
+    /// `host_thread` empty from then on: the next prompt or a `/resume` of
     /// it opens it again, not every pass of the event loop.
     pub(crate) archived_in: String,
-    /// The sessions picker forks the session picked rather than resuming
-    /// it (`koda fork` without a session).
+    /// The threads picker forks the thread picked rather than resuming
+    /// it (`koda fork` without a thread).
     pub(crate) fork_on_pick: bool,
-    /// The mode the flags gave for the session picked from the list
+    /// The mode the flags gave for the thread picked from the list
     /// `koda resume` or `koda fork` opens, instead of its own. That list
     /// takes it; a pick that couldn't be opened gives it back, for the next
     /// one.
     pub(crate) mode_on_pick: Option<koda_client::protocol::state::TrustMode>,
     /// The mode the launch flags named (`--mode`, `-c mode=`): every
-    /// session a sessions list opens later in this run goes on in it, as
+    /// thread a threads list opens later in this run goes on in it, as
     /// Codex applies its launch flags to each resume.
     pub(crate) launch_mode: Option<koda_client::protocol::state::TrustMode>,
-    /// The mode the session `/resume` or the list chose opens in, instead
+    /// The mode the thread `/resume` or the list chose opens in, instead
     /// of its own: taken as the TUI opens it.
     pub(crate) resume_in: Option<koda_client::protocol::state::TrustMode>,
-    /// The session in `archived_in` was asked for again: opened at once,
+    /// The thread in `archived_in` was asked for again: opened at once,
     /// not with the next prompt.
     pub(crate) reopen_archived: bool,
     /// A mode switched while the connection was down was dropped on
     /// reconnecting: the prompt that reconnected waits in the input box, as
     /// Codex keeps it, for the user to check the mode first.
     pub(crate) mode_dropped: bool,
-    /// The mode the host last reported the session running in (its
+    /// The mode the host last reported the thread running in (its
     /// settings, as applied: a switch queued behind a running turn isn't in
     /// them yet). A reconnect says a mode it drops only when the TUI's is
     /// neither the server's nor this, as Codex compares with the permissions
@@ -211,9 +211,9 @@ pub(crate) struct TuiContext {
     /// another window's.
     pub(crate) confirmed_mode: koda_client::protocol::state::TrustMode,
     /// The side conversation the TUI is in (`/side`), with the main
-    /// session it left.
+    /// thread it left.
     pub(crate) side: Option<side::SideState>,
-    /// `/archive` put the session away: the TUI quits saying so, with how
+    /// `/archive` put the thread away: the TUI quits saying so, with how
     /// to bring it back, rather than how to resume it.
     pub(crate) archived: bool,
     /// `/side` typed while a turn ran: its question and the turn left
@@ -224,7 +224,7 @@ pub(crate) struct TuiContext {
     pub(crate) agent_from_turn: Option<(crate::child_activity::PanelTarget, String)>,
     /// Ctrl+C on an empty prompt in a side conversation: go back.
     pub(crate) leave_side_requested: bool,
-    /// The session's mode, as the host reports it.
+    /// The thread's mode, as the host reports it.
     pub mode: TrustMode,
     /// The host's sandbox, from `state/read`: whether Auto is possible.
     pub sandbox: koda_client::protocol::state::SandboxState,
@@ -244,17 +244,17 @@ pub(crate) struct TuiContext {
     /// What the activity overlay above the status bar shows (#1210): the
     /// turn's sub-agents, from its `ChildTaskUpdate` and
     /// `ChildAgentActivity` events, and the background processes, from
-    /// `session/backgroundTerminals/list`. See
+    /// `thread/backgroundTerminals/list`. See
     /// [`crate::child_activity::ChildActivityTracker`].
     pub child_activity: crate::child_activity::ChildActivityTracker,
-    /// The session's MCP servers as the host reports them, for the status
+    /// The thread's MCP servers as the host reports them, for the status
     /// bar.
     pub(crate) mcp: mcp::McpView,
-    /// The MCP view is for a session no longer open: list again.
+    /// The MCP view is for a thread no longer open: list again.
     pub(crate) mcp_stale: bool,
     /// The commands held back that Ctrl+X can still allow.
     pub(crate) held_back: crate::held_back::Offered,
-    /// The session's goal as the host last reported it.
+    /// The thread's goal as the host last reported it.
     pub(crate) goal: Option<koda_client::protocol::goal::Goal>,
     /// Where the host is, for reconnecting to it.
     pub(crate) backend: crate::backend::Backend,
@@ -270,42 +270,42 @@ pub(crate) struct TuiContext {
     pub(crate) updated_to: Option<String>,
 }
 
-/// The TUI's view of its session. The host owns the session and runs its
+/// The TUI's view of its thread. The host owns the thread and runs its
 /// turns; the TUI keeps what it still reads and writes directly while idle
 /// (history, `/compact`, resume, titles), as the 5c plan settled.
 #[derive(Clone)]
-pub struct TuiSession {
-    /// The open session's id. A command that switches sessions changes it,
-    /// and the TUI then opens that session on the host.
+pub struct TuiThread {
+    /// The open thread's id. A command that switches threads changes it,
+    /// and the TUI then opens that thread on the host.
     pub id: String,
     /// The instruction files the host loaded for it, in order, as of its
     /// opening (`instructionSources`), for `/memory`.
     pub instruction_sources: Vec<String>,
 }
 
-/// Open session `resume`, or a new one, on the host, with what `named`
+/// Open thread `resume`, or a new one, on the host, with what `named`
 /// gives; the host fills in the rest (the saved choice, or a resumed
-/// session's own). A resumed session comes with its earlier turns. Returns
+/// thread's own). A resumed thread comes with its earlier turns. Returns
 /// the mode it opened in, too.
-pub(crate) async fn open_host_session(
+pub(crate) async fn open_host_thread(
     client: &koda_client::InProcessClient,
     resume: Option<String>,
     named: &settings::Named,
 ) -> Result<(
-    TuiSession,
+    TuiThread,
     Vec<koda_client::protocol::turn::Turn>,
-    Option<Box<koda_client::protocol::session::SessionSettings>>,
+    Option<Box<koda_client::protocol::thread::ThreadSettings>>,
 )> {
     use koda_client::protocol::methods;
-    use koda_client::protocol::session::{SessionResumeParams, SessionStartParams};
+    use koda_client::protocol::thread::{ThreadResumeParams, ThreadStartParams};
     // This client's folder: on the shared server, the server's own is
     // another's. The run's `-c` values keep a run in-process.
     let cwd = Some(client.project_root().display().to_string());
     let opened = match resume {
-        // Codex's `thread/resume`: the session keeps its provider.
-        Some(session_id) => client
-            .request::<methods::SessionResume>(SessionResumeParams {
-                session_id,
+        // Codex's `thread/resume`: the thread keeps its provider.
+        Some(thread_id) => client
+            .request::<methods::ThreadResume>(ThreadResumeParams {
+                thread_id,
                 base_url: named.base_url.clone(),
                 model: named.model.clone(),
                 cwd,
@@ -313,9 +313,9 @@ pub(crate) async fn open_host_session(
                 ..Default::default()
             })
             .await
-            .map(|resumed| resumed.session),
+            .map(|resumed| resumed.thread),
         None => client
-            .request::<methods::SessionStart>(SessionStartParams {
+            .request::<methods::ThreadStart>(ThreadStartParams {
                 model_provider: named.provider.clone(),
                 base_url: named.base_url.clone(),
                 model: named.model.clone(),
@@ -323,21 +323,21 @@ pub(crate) async fn open_host_session(
                 ..Default::default()
             })
             .await
-            .map(|started| started.session),
+            .map(|started| started.thread),
     };
-    let session = opened.map_err(|e| anyhow::anyhow!("{}", opening_refused(e)))?;
-    let instruction_sources = session.instruction_sources.unwrap_or_default();
+    let thread = opened.map_err(|e| anyhow::anyhow!("{}", opening_refused(e)))?;
+    let instruction_sources = thread.instruction_sources.unwrap_or_default();
     Ok((
-        TuiSession {
-            id: session.id,
+        TuiThread {
+            id: thread.id,
             instruction_sources,
         },
-        session.turns,
-        session.settings,
+        thread.turns,
+        thread.settings,
     ))
 }
 
-/// Why the host didn't open a session, in words for the person: a session
+/// Why the host didn't open a thread, in words for the person: a thread
 /// another Koda process writes is said as Codex's TUI says it ("open in
 /// another app"), with what to do.
 fn opening_refused(e: koda_client::RequestError) -> String {
@@ -346,8 +346,8 @@ fn opening_refused(e: koda_client::RequestError) -> String {
             if koda_state::writer_lock::is_active_writer(&error.message) =>
         {
             format!(
-                "This session is open in another Koda process: the background server, which \
-                 keeps a session for a minute after its TUI closes, a `koda exec` run, or a \
+                "This thread is open in another Koda process: the background server, which \
+                 keeps a thread for a minute after its TUI closes, a `koda exec` run, or a \
                  TUI started with --no-daemon or --oss. Wait a minute or close it there, then \
                  try again. ({})",
                 error.message
@@ -357,22 +357,22 @@ fn opening_refused(e: koda_client::RequestError) -> String {
     }
 }
 
-/// Fork session `source` on the host (`session/fork`) and open the copy,
-/// for `koda fork`, as [`open_host_session`] opens one, with what `named`
+/// Fork thread `source` on the host (`thread/fork`) and open the copy,
+/// for `koda fork`, as [`open_host_thread`] opens one, with what `named`
 /// gives over the source's own, as `codex fork` takes `-m`.
-pub(crate) async fn fork_host_session(
+pub(crate) async fn fork_host_thread(
     client: &koda_client::InProcessClient,
     source: &str,
     named: &settings::Named,
 ) -> Result<(
-    TuiSession,
+    TuiThread,
     Vec<koda_client::protocol::turn::Turn>,
-    Option<Box<koda_client::protocol::session::SessionSettings>>,
+    Option<Box<koda_client::protocol::thread::ThreadSettings>>,
 )> {
-    use koda_client::protocol::{methods, session::SessionForkParams};
+    use koda_client::protocol::{methods, thread::ThreadForkParams};
     let forked = client
-        .request::<methods::SessionFork>(SessionForkParams {
-            session_id: source.to_string(),
+        .request::<methods::ThreadFork>(ThreadForkParams {
+            thread_id: source.to_string(),
             approval_policy: None,
             model_provider: named.provider.clone(),
             base_url: named.base_url.clone(),
@@ -384,19 +384,19 @@ pub(crate) async fn fork_host_session(
             ..Default::default()
         })
         .await
-        .map_err(|e| anyhow::anyhow!("couldn't fork session {source}: {e}"))?;
-    let instruction_sources = forked.session.instruction_sources.unwrap_or_default();
+        .map_err(|e| anyhow::anyhow!("couldn't fork thread {source}: {e}"))?;
+    let instruction_sources = forked.thread.instruction_sources.unwrap_or_default();
     Ok((
-        TuiSession {
-            id: forked.session.id,
+        TuiThread {
+            id: forked.thread.id,
             instruction_sources,
         },
-        forked.session.turns,
-        forked.session.settings,
+        forked.thread.turns,
+        forked.thread.settings,
     ))
 }
 
-/// Draw `turns`, a session's earlier turns, through the live renderer, and
+/// Draw `turns`, a thread's earlier turns, through the live renderer, and
 /// say so if the last was interrupted.
 pub(crate) fn replay_turns(
     renderer: &mut TuiRenderer,
@@ -415,7 +415,7 @@ pub(crate) fn replay_turns(
     buffer.push_lines([
         ratatui::text::Line::default(),
         ratatui::text::Line::styled(
-            "  \u{2500}\u{2500}\u{2500} session resumed \u{2500}\u{2500}\u{2500}",
+            "  \u{2500}\u{2500}\u{2500} thread resumed \u{2500}\u{2500}\u{2500}",
             crate::tui_output::DIM,
         ),
         ratatui::text::Line::default(),
@@ -437,26 +437,26 @@ pub(crate) fn replay_turns(
     }
 }
 
-/// Draw session `session_id`'s earlier turns, read with `session/read`, as
-/// `/resume` and the sessions picker switch to it; as Codex's picker
+/// Draw thread `thread_id`'s earlier turns, read with `thread/read`, as
+/// `/resume` and the threads picker switch to it; as Codex's picker
 /// replays the thread it opens.
 pub(crate) async fn show_earlier_turns(
     client: &koda_client::InProcessClient,
-    session_id: &str,
+    thread_id: &str,
     renderer: &mut TuiRenderer,
     buffer: &mut ScrollBuffer,
 ) {
-    use koda_client::protocol::{methods, session::SessionReadParams};
-    // Another session's replies, for `/copy`, come with its turns.
+    use koda_client::protocol::{methods, thread::ThreadReadParams};
+    // Another thread's replies, for `/copy`, come with its turns.
     renderer.forget_replies();
     let read = client
-        .request::<methods::SessionRead>(SessionReadParams {
-            session_id: session_id.to_string(),
+        .request::<methods::ThreadRead>(ThreadReadParams {
+            thread_id: thread_id.to_string(),
             include_turns: true,
         })
         .await;
     match read {
-        Ok(read) => replay_turns(renderer, &read.session.turns, buffer),
+        Ok(read) => replay_turns(renderer, &read.thread.turns, buffer),
         Err(e) => {
             crate::tui_output::warn_msg(buffer, format!("Couldn't read its earlier turns: {e}"))
         }
@@ -482,7 +482,7 @@ pub(crate) struct TurnInput {
 pub(crate) enum TurnRequest {
     /// Answer a prompt.
     Prompt(TurnInput),
-    /// Compact the session (`/compact`).
+    /// Compact the thread (`/compact`).
     Compact,
     /// Review the changes (`/review`).
     Review(koda_client::protocol::review::ReviewTarget),
@@ -502,7 +502,7 @@ pub(crate) enum CommandOutcome {
     Handled,
     /// Non-slash input — ready to start an inference turn.
     StartInference(TurnInput),
-    /// `/compact`: the host compacts the session as a turn.
+    /// `/compact`: the host compacts the thread as a turn.
     Compact,
     /// `/review`: the host reviews this as a turn.
     Review(koda_client::protocol::review::ReviewTarget),
@@ -535,11 +535,11 @@ fn drain_startup_events(
     (held, host_warnings)
 }
 
-/// What the banner shows at start-up: the session's settings, the host's
+/// What the banner shows at start-up: the thread's settings, the host's
 /// warnings, the backend's note and a newer version, if one is out.
 async fn startup_banner(
     client: &mut koda_client::InProcessClient,
-    session_settings: &koda_client::protocol::session::SessionSettings,
+    thread_settings: &koda_client::protocol::thread::ThreadSettings,
     providers: &crate::providers::Providers,
     backend_note: Option<String>,
     project_root: &std::path::Path,
@@ -549,7 +549,7 @@ async fn startup_banner(
     Vec<ratatui::text::Line<'static>>,
 ) {
     let (held, host_warnings) = drain_startup_events(client);
-    let mut startup_lines = crate::startup::collect_startup_lines(session_settings, providers);
+    let mut startup_lines = crate::startup::collect_startup_lines(thread_settings, providers);
     for warning in host_warnings {
         startup_lines.push(crate::startup::warning_line(warning));
     }
@@ -583,7 +583,7 @@ fn open_terminal(io: crate::tui_types::TuiIo) -> Result<(Term, crate::tui_types:
 }
 
 /// The scroll buffer at start-up: the view the config names, the banner, and
-/// a resumed session's earlier turns.
+/// a resumed thread's earlier turns.
 fn startup_scroll_buffer(
     startup_lines: Vec<ratatui::text::Line<'static>>,
     renderer: &mut TuiRenderer,
@@ -597,7 +597,7 @@ fn startup_scroll_buffer(
         koda_config::ViewMode::Focus => scroll_buffer.set_turns_folded(true),
     }
     scroll_buffer.push_lines(startup_lines);
-    // A resumed session's earlier turns, drawn as they were live, as
+    // A resumed thread's earlier turns, drawn as they were live, as
     // Codex's TUI replays a resumed thread.
     replay_turns(renderer, earlier_turns, &mut scroll_buffer);
     scroll_buffer
@@ -623,58 +623,58 @@ async fn load_input_history(
     (input_history, history)
 }
 
-/// What opening the host's session gives the TUI to start from.
+/// What opening the host's thread gives the TUI to start from.
 struct HostStart {
     client: koda_client::InProcessClient,
     backend_note: Option<String>,
     providers: crate::providers::Providers,
     named: settings::Named,
-    session: TuiSession,
+    thread: TuiThread,
     earlier_turns: Vec<koda_client::protocol::turn::Turn>,
-    session_settings: koda_client::protocol::session::SessionSettings,
+    thread_settings: koda_client::protocol::thread::ThreadSettings,
     follow_first: Option<String>,
     skills: Vec<koda_client::protocol::skills::SkillMetadata>,
     sandbox: koda_client::protocol::state::SandboxState,
 }
 
-/// Connect to the host, and start, resume or fork the session on it.
-async fn start_host_session(
+/// Connect to the host, and start, resume or fork the thread on it.
+async fn start_host_thread(
     project_root: &std::path::Path,
     named: settings::Named,
-    resume: Option<crate::session_id::Resume>,
+    resume: Option<crate::thread_id::Resume>,
     fork: bool,
     backend: &crate::backend::Backend,
     home: &std::path::Path,
 ) -> Result<HostStart> {
-    // Koda's host runs the session's turns and builds each session's
+    // Koda's host runs the thread's turns and builds each thread's
     // agent (its tools, MCP servers and prompt); the TUI is its client,
     // on the shared server or in this process.
     let (client, backend_note) = crate::backend::client(backend, project_root, home).await?;
     // `named` is what the flags gave, and nothing else: the host fills
-    // in the rest from the saved choice for a new session, or a resumed
+    // in the rest from the saved choice for a new thread, or a resumed
     // one's own. A provider goes by its id.
     let providers = crate::providers::Providers::fetch(&client).await;
     let mut named = named;
     if let Some(typed) = named.provider.take() {
         named.provider = Some(providers.id_for(&typed));
     }
-    // A mistyped id (once, a llama-server pid) used to run a session
+    // A mistyped id (once, a llama-server pid) used to run a thread
     // that didn't exist; now it stops the start.
     let resume = match &resume {
-        Some(resume) => Some(crate::session_id::resolve_target(&client, resume).await?),
+        Some(resume) => Some(crate::thread_id::resolve_target(&client, resume).await?),
         None => None,
     };
     // `koda fork` opens a copy of it instead.
-    let (session, earlier_turns, session_settings) = match resume {
-        Some(source) if fork => fork_host_session(&client, &source, &named).await?,
-        resume => open_host_session(&client, resume, &named).await?,
+    let (thread, earlier_turns, thread_settings) = match resume {
+        Some(source) if fork => fork_host_thread(&client, &source, &named).await?,
+        resume => open_host_thread(&client, resume, &named).await?,
     };
-    // What the session runs with, which the host decided: the saved
-    // choice, a resumed session's own, or the flags, with the mode after
+    // What the thread runs with, which the host decided: the saved
+    // choice, a resumed thread's own, or the flags, with the mode after
     // the host's rule (Auto needs the sandbox). The TUI mirrors it; a
     // turn running there changes nothing about it.
-    let session_settings = *session_settings
-        .ok_or_else(|| anyhow::anyhow!("Koda's host didn't say what the session runs with"))?;
+    let thread_settings = *thread_settings
+        .ok_or_else(|| anyhow::anyhow!("Koda's host didn't say what the thread runs with"))?;
     // On the shared server, a turn may be running in it: followed first.
     let follow_first = earlier_turns
         .last()
@@ -694,9 +694,9 @@ async fn start_host_session(
         backend_note,
         providers,
         named,
-        session,
+        thread,
         earlier_turns,
-        session_settings,
+        thread_settings,
         follow_first,
         skills,
         sandbox,
@@ -704,12 +704,12 @@ async fn start_host_session(
 }
 
 /// A model alias picks its own provider, so it skips onboarding too: the
-/// session says it chose by one.
+/// thread says it chose by one.
 fn chose_by_alias(
     named: &settings::Named,
-    session_settings: &koda_client::protocol::session::SessionSettings,
+    thread_settings: &koda_client::protocol::thread::ThreadSettings,
 ) -> bool {
-    named.model.is_some() && session_settings.alias == named.model
+    named.model.is_some() && thread_settings.alias == named.model
 }
 
 /// Onboarding opens the provider picker on the first run.
@@ -726,13 +726,13 @@ fn onboarding_menu(first_run: bool, providers: &crate::providers::Providers) -> 
     MenuContent::None
 }
 
-/// The renderer for the session's model, in the project's folder.
+/// The renderer for the thread's model, in the project's folder.
 fn new_renderer(
-    session_settings: &koda_client::protocol::session::SessionSettings,
+    thread_settings: &koda_client::protocol::thread::ThreadSettings,
     project_root: &std::path::Path,
 ) -> TuiRenderer {
     let mut renderer = TuiRenderer::new();
-    renderer.model = session_settings.model.clone();
+    renderer.model = thread_settings.model.clone();
     renderer.root = project_root.to_path_buf();
     renderer
 }
@@ -760,34 +760,34 @@ fn new_composer_textarea() -> TextArea {
 }
 
 impl TuiContext {
-    /// The input box for session `id`: as `[tui] vim_mode_default` starts
-    /// it when it is another session's, as Codex builds each session's
-    /// composer anew; as it was when it is the same session's, opened again.
+    /// The input box for thread `id`: as `[tui] vim_mode_default` starts
+    /// it when it is another thread's, as Codex builds each thread's
+    /// composer anew; as it was when it is the same thread's, opened again.
     pub(crate) fn input_box_for(&mut self, id: &str) {
-        if self.input_session != id {
+        if self.input_thread != id {
             start_vim_mode(&mut self.textarea);
-            self.input_session = id.to_string();
+            self.input_thread = id.to_string();
         }
     }
 }
 
-/// The input box's vim editing as a session starts, as Codex's composer
+/// The input box's vim editing as a thread starts, as Codex's composer
 /// takes `tui.vim_mode_default`: on in Insert mode when the config says so,
-/// off otherwise, whatever `/vim` made it in the session before.
+/// off otherwise, whatever `/vim` made it in the thread before.
 pub(crate) fn start_vim_mode(textarea: &mut TextArea) {
     textarea.restore_vim_state(starting_vim_state());
 }
 
-/// The vim editing a session's input box starts with: `[tui]
+/// The vim editing a thread's input box starts with: `[tui]
 /// vim_mode_default`, read again each time, so an edit to the file applies
-/// to the next session.
+/// to the next thread.
 pub(crate) fn starting_vim_state() -> crate::composer::textarea::VimState {
     crate::composer::textarea::VimState::starting(
         crate::user_config::tui().vim_mode_default.unwrap_or(false),
     )
 }
 
-/// The host's file and session search, and the completer that uses the first.
+/// The host's file and thread search, and the completer that uses the first.
 fn host_searches(
     client: &koda_client::InProcessClient,
     project_root: &std::path::Path,
@@ -795,19 +795,19 @@ fn host_searches(
 ) -> (
     crate::file_search::FileSearch,
     crate::completer::InputCompleter,
-    crate::session_search::SessionSearch,
+    crate::thread_search::ThreadSearch,
 ) {
     // `@` mentions' files, found by the host; an answer wakes the loop
     // so the dropdown shows it.
     let file_search = crate::file_search::FileSearch::new(client.request_handle(), project_root)
         .waking(frame_requester.clone());
     let completer = crate::completer::InputCompleter::with_file_search(file_search.clone());
-    let session_search = crate::session_search::SessionSearch::new(
+    let thread_search = crate::thread_search::ThreadSearch::new(
         client.request_handle(),
         client.project_root(),
         frame_requester.clone(),
     );
-    (file_search, completer, session_search)
+    (file_search, completer, thread_search)
 }
 
 impl TuiContext {
@@ -820,7 +820,7 @@ impl TuiContext {
     pub async fn new(
         project_root: PathBuf,
         named: settings::Named,
-        resume: Option<crate::session_id::Resume>,
+        resume: Option<crate::thread_id::Resume>,
         fork: bool,
         version_check: tokio::task::JoinHandle<Option<String>>,
         first_run: bool,
@@ -835,14 +835,14 @@ impl TuiContext {
             backend_note,
             providers,
             named,
-            session,
+            thread,
             earlier_turns,
-            session_settings,
+            thread_settings,
             follow_first,
             skills,
             sandbox,
-        } = start_host_session(&project_root, named, resume, fork, &backend, &home).await?;
-        let initial_mode = session_settings.mode;
+        } = start_host_thread(&project_root, named, resume, fork, &backend, &home).await?;
+        let initial_mode = thread_settings.mode;
 
         // The host's warnings so far (an assumed context window, the
         // config's) go in the banner; the rest of what it has sent is the
@@ -851,7 +851,7 @@ impl TuiContext {
         // `/provider` save a choice into config.toml.
         let (held, startup_lines) = startup_banner(
             &mut client,
-            &session_settings,
+            &thread_settings,
             &providers,
             backend_note,
             &project_root,
@@ -864,15 +864,15 @@ impl TuiContext {
 
         let textarea = new_composer_textarea();
 
-        let mut renderer = new_renderer(&session_settings, &project_root);
+        let mut renderer = new_renderer(&thread_settings, &project_root);
 
-        let first_run = first_run && !chose_by_alias(&named, &session_settings);
+        let first_run = first_run && !chose_by_alias(&named, &thread_settings);
 
         // Spawn the coalescing draw scheduler (#1138). The inference loop's
         // select consumes from `draw_rx`; everywhere else holds clones of
         // `frame_requester` to fire-and-forget redraw requests.
         let (frame_requester, draw_rx) = crate::frame_requester::spawn_frame_scheduler();
-        let (file_search, completer, session_search) =
+        let (file_search, completer, thread_search) =
             host_searches(&client, &project_root, &frame_requester);
 
         let scroll_buffer = startup_scroll_buffer(startup_lines, &mut renderer, &earlier_turns);
@@ -910,15 +910,15 @@ impl TuiContext {
             history_idx: None,
             completer,
             file_search,
-            session_search,
+            thread_search,
             mouse_selection: None,
             history_area_y: 0,
             history_area_height: 0,
             paste_burst: crate::composer::paste_burst::PasteBurst::default(),
-            settings: session_settings,
+            settings: thread_settings,
             providers,
             skills,
-            host_session: session.id.clone(),
+            host_thread: thread.id.clone(),
             archived_in: String::new(),
             fork_on_pick: false,
             mode_on_pick: None,
@@ -932,9 +932,9 @@ impl TuiContext {
             side_from_turn: None,
             agent_from_turn: None,
             leave_side_requested: false,
-            input_session: session.id.clone(),
+            input_thread: thread.id.clone(),
             agent_vim: Default::default(),
-            session,
+            thread,
             client,
             held,
             follow_first,
@@ -959,7 +959,7 @@ impl TuiContext {
         Ok(ctx)
     }
 
-    /// The completer's model names, from `model/list` for the session's
+    /// The completer's model names, from `model/list` for the thread's
     /// provider: the host's list, aliases and ids, as `/model` offers them.
     pub(crate) async fn refresh_model_names(&mut self) {
         let models = self
@@ -1010,7 +1010,7 @@ impl TuiContext {
         let mcp_info = self.mcp.status_bar();
         let project_root = self.project_root.clone();
         // #1210: the overlay above the status bar shows the turn's
-        // sub-agents and the session's background processes, and what
+        // sub-agents and the thread's background processes, and what
         // stops them.
         let (child_activity_rows, child_activity_total) = self.child_activity.build_rows();
         let child_activity_hint = self.child_activity.hint();
@@ -1072,10 +1072,10 @@ impl TuiContext {
         if self.archived {
             println!(
                 "{}",
-                crate::widgets::archive_menu::exit_message(&self.session.id)
+                crate::widgets::archive_menu::exit_message(&self.thread.id)
             );
         } else {
-            crate::startup::print_resume_hint(&self.session.id);
+            crate::startup::print_resume_hint(&self.thread.id);
         }
     }
 
@@ -1089,14 +1089,14 @@ impl TuiContext {
             if self.should_quit {
                 break;
             }
-            self.open_resumed_session().await;
+            self.open_resumed_thread().await;
             if self.mcp_stale {
                 self.refresh_mcp().await;
             }
             if std::mem::take(&mut self.model_names_stale) {
                 self.refresh_model_names().await;
             }
-            // Once for a session the TUI has just come to; its `changed`
+            // Once for a thread the TUI has just come to; its `changed`
             // notifications keep the overlay current from then on.
             self.list_background_once().await;
 
@@ -1112,14 +1112,14 @@ impl TuiContext {
     }
 
     /// A turn to follow before the idle loop goes on: one running when the TUI
-    /// opened the session, the way back from a side conversation, a sub-agent
+    /// opened the thread, the way back from a side conversation, a sub-agent
     /// opened from the panel, or a side question. True when one ran.
     async fn follow_other_turn(
         &mut self,
         cmd_tx: &mpsc::Sender<crate::inference::TurnCommand>,
         cmd_rx: &mut mpsc::Receiver<crate::inference::TurnCommand>,
     ) -> Result<bool> {
-        // ── A turn running in the session when the TUI opened it ──
+        // ── A turn running in the thread when the TUI opened it ──
         if let Some(turn_id) = self.follow_first.take() {
             self.run_inference_turn(
                 TurnRequest::Watch {
@@ -1141,7 +1141,7 @@ impl TuiContext {
                 .await?;
             return Ok(true);
         }
-        // ── A sub-agent's session, opened from the panel mid-turn ──
+        // ── A sub-agent's thread, opened from the panel mid-turn ──
         if let Some((target, turn)) = self.agent_from_turn.take() {
             let request = match self.enter_agent(target, Some(turn.clone())).await {
                 Some(running) => TurnRequest::Watch {
@@ -1283,8 +1283,8 @@ impl TuiContext {
             self.refresh_mention_menu();
         }
         // The host answered the `/resume` picker's search.
-        if let Some((term, found)) = self.session_search.take_fresh() {
-            self.show_found_sessions(&term, found);
+        if let Some((term, found)) = self.thread_search.take_fresh() {
+            self.show_found_threads(&term, found);
         }
         // Redraw viewport (resize if textarea grew/shrank)
         self.draw()?;
@@ -1323,9 +1323,9 @@ impl TuiContext {
                     }
                     return Ok(());
                 };
-                // A turn the host started by itself, on the session's
+                // A turn the host started by itself, on the thread's
                 // goal: follow it as one of ours.
-                if let Some(turn_id) = host_messages::turn_started(&message, &self.session.id) {
+                if let Some(turn_id) = host_messages::turn_started(&message, &self.thread.id) {
                     let turn_id = turn_id.to_string();
                     self.run_inference_turn(
                         TurnRequest::Watch {
@@ -1371,13 +1371,13 @@ impl TuiContext {
         if input.is_empty() {
             return CommandOutcome::NoInput;
         }
-        // In a sub-agent's session no turn runs here now: nothing takes a
+        // In a sub-agent's thread no turn runs here now: nothing takes a
         // prompt, and commands wait for the return.
         if self.in_agent_view() {
             if input.starts_with('/') {
                 crate::tui_output::warn_msg(
                     &mut self.scroll_buffer,
-                    "Commands work in the main session: Ctrl+C on an empty prompt returns."
+                    "Commands work in the main thread: Ctrl+C on an empty prompt returns."
                         .to_string(),
                 );
                 return CommandOutcome::Handled;
@@ -1394,25 +1394,25 @@ impl TuiContext {
         if self.refuse_in_side(input) {
             return CommandOutcome::Handled;
         }
-        // The archived session it is in, asked for by name: opened again.
+        // The archived thread it is in, asked for by name: opened again.
         if let Some(id) = input.strip_prefix("/resume ")
-            && self.host_session.is_empty()
+            && self.host_thread.is_empty()
             && self.archived_in.starts_with(id.trim())
         {
             self.reopen_archived = true;
         }
-        if let Some(outcome) = self.dispatch_session_slash(input).await {
+        if let Some(outcome) = self.dispatch_thread_slash(input).await {
             return outcome;
         }
         if let Some(outcome) = self.dispatch_settings_slash(input).await {
             return outcome;
         }
 
-        let before = self.session.id.clone();
+        let before = self.thread.id.clone();
         let action = tui_commands::handle_slash_command(
             &mut self.scroll_buffer,
             input,
-            &mut self.session,
+            &mut self.thread,
             &mut self.renderer,
             &self.project_root,
             &mut self.pending_command,
@@ -1421,9 +1421,9 @@ impl TuiContext {
             &self.client,
         )
         .await;
-        // `/resume <id>` chose another session: it opens in the launch
+        // `/resume <id>` chose another thread: it opens in the launch
         // flags' mode, as one picked from the list does.
-        if input.starts_with("/resume ") && self.session.id != before {
+        if input.starts_with("/resume ") && self.thread.id != before {
             self.resume_in = self.resume_in.or(self.launch_mode);
         }
 
@@ -1432,8 +1432,8 @@ impl TuiContext {
 
     /// The mode a pick that couldn't be opened asked for, kept for the next
     /// one. Not the launch flags' own: every resume applies that again, and
-    /// kept, it would also win over a mode chosen while the TUI's own session
-    /// was archived, when that session opens again.
+    /// kept, it would also win over a mode chosen while the TUI's own thread
+    /// was archived, when that thread opens again.
     pub(crate) fn kept_for_next_pick(
         &self,
         mode: Option<koda_client::protocol::state::TrustMode>,
@@ -1441,9 +1441,9 @@ impl TuiContext {
         mode.filter(|mode| Some(*mode) != self.launch_mode)
     }
 
-    /// The slash commands that edit the composer or work on the session:
+    /// The slash commands that edit the composer or work on the thread:
     /// `/vim` to `/status`. `Some` when one took the input.
-    async fn dispatch_session_slash(&mut self, input: &str) -> Option<CommandOutcome> {
+    async fn dispatch_thread_slash(&mut self, input: &str) -> Option<CommandOutcome> {
         if input.trim() == "/vim" {
             // Toggle vim-mode editing on the textarea (PR 3 of #1178).
             // The textarea owns the mode flag; we just flip it and emit
@@ -1469,11 +1469,11 @@ impl TuiContext {
             return Some(CommandOutcome::Handled);
         }
         if matches!(input.trim(), "/new" | "/clear") {
-            self.start_new_session().await;
+            self.start_new_thread().await;
             return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/fork" {
-            self.fork_session().await;
+            self.fork_thread().await;
             return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/archive" {
@@ -1504,7 +1504,7 @@ impl TuiContext {
     }
 
     /// The slash commands on the goal, the project, the provider, MCP and the
-    /// session picker: `/goal` to `/resume`. `Some` when one took the input.
+    /// thread picker: `/goal` to `/resume`. `Some` when one took the input.
     async fn dispatch_settings_slash(&mut self, input: &str) -> Option<CommandOutcome> {
         if let Some(arg) = input
             .trim()
@@ -1515,7 +1515,7 @@ impl TuiContext {
             let arg = input::expand_pastes(arg, &self.pastes.list);
             goal::command(
                 &self.client.request_handle(),
-                &self.session.id,
+                &self.thread.id,
                 &arg,
                 &mut self.scroll_buffer,
             )
@@ -1527,7 +1527,7 @@ impl TuiContext {
             .strip_prefix("/rename")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
-            self.rename_session(name).await;
+            self.rename_thread(name).await;
             return Some(CommandOutcome::Handled);
         }
         if let Some(count) = input
@@ -1535,7 +1535,7 @@ impl TuiContext {
             .strip_prefix("/rewind")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
-            self.rewind_session(count).await;
+            self.rewind_thread(count).await;
             return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/init" {
@@ -1574,7 +1574,7 @@ impl TuiContext {
             return Some(CommandOutcome::Handled);
         }
         if input.trim() == "/resume" {
-            self.open_session_picker().await;
+            self.open_thread_picker().await;
             return Some(CommandOutcome::Handled);
         }
         None
@@ -1658,7 +1658,7 @@ impl TuiContext {
         // Each paste goes where its marker is.
         user_message = input::expand_pastes(&user_message, &pastes);
 
-        // The host saves the message and titles a new session from it; a
+        // The host saves the message and titles a new thread from it; a
         // message it couldn't save comes back to the input box
         // (`run_inference_turn`).
         CommandOutcome::StartInference(TurnInput {
@@ -1684,16 +1684,16 @@ mod opening_tests {
 
     fn refused(message: &str) -> RequestError {
         RequestError::Server {
-            method: "session/start",
+            method: "thread/start",
             error: ErrorObject::new(codes::INVALID_REQUEST, message),
         }
     }
 
     #[test]
-    fn a_session_written_elsewhere_says_where_and_what_to_do() {
-        let said = opening_refused(refused("session abc already has an active writer"));
+    fn a_thread_written_elsewhere_says_where_and_what_to_do() {
+        let said = opening_refused(refused("thread abc already has an active writer"));
         assert!(
-            said.starts_with("This session is open in another Koda process"),
+            said.starts_with("This thread is open in another Koda process"),
             "{said}"
         );
         assert!(said.contains("the background server"), "{said}");
@@ -1702,7 +1702,7 @@ mod opening_tests {
 
     #[test]
     fn other_refusals_read_as_before() {
-        let said = opening_refused(refused("no session 'abc'"));
-        assert_eq!(said, "session/start failed: no session 'abc' (code -32600)");
+        let said = opening_refused(refused("no thread 'abc'"));
+        assert_eq!(said, "thread/start failed: no thread 'abc' (code -32600)");
     }
 }

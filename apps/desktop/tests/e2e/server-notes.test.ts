@@ -1,4 +1,4 @@
-// What the server says that belongs to no session, against a real
+// What the server says that belongs to no thread, against a real
 // `koda serve`: a config file's warning shows over the panes, as the TUI
 // prints it, until dismissed.
 import { appendFileSync } from 'node:fs';

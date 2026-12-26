@@ -17,7 +17,7 @@ const outPath = join(app, 'src/protocol/types.gen.ts');
 const schema = JSON.parse(readFileSync(schemaPath, 'utf8'));
 
 // A $ref with sibling keys (a description) makes json-schema-to-typescript
-// emit a numbered copy of the type it names (Session1, Turn3…): keep the $ref.
+// emit a numbered copy of the type it names (Thread1, Turn3…): keep the $ref.
 const bareRefs = (v) => {
   if (Array.isArray(v)) return v.map(bareRefs);
   if (v && typeof v === 'object') {

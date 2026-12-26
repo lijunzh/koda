@@ -1,4 +1,4 @@
-//! Sub-agents: their requests in the main session, and stopping one.
+//! Sub-agents: their requests in the main thread, and stopping one.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -83,7 +83,7 @@ async fn a_sub_agent_writes_a_file(background: bool) -> FakeLlmServer {
     model_with_a_sub_agent(vec![delegate(args)], sub).await
 }
 
-/// A sub-agent asks in the main session, as in Claude Code and Codex: the
+/// A sub-agent asks in the main thread, as in Claude Code and Codex: the
 /// request names it, and `y` lets its write run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
@@ -260,7 +260,7 @@ async fn a_background_agents_request_while_joining_a_turn_is_shown() {
     // that can't join (its steer refused) hands it all back to the idle loop.
     assert_eq!(
         sent.first()
-            .and_then(|first| crate::tui_context::turn_started(first, &tui.ctx.session.id)),
+            .and_then(|first| crate::tui_context::turn_started(first, &tui.ctx.thread.id)),
         Some(turn_id.as_str())
     );
     tui.ctx.hold_first(sent);
@@ -301,15 +301,15 @@ async fn a_background_agents_request_kept_in_a_side_conversation_outlives_the_tu
     let request = read.iter().find(|m| is_request(m)).cloned().unwrap();
     let completed = read.iter().find(|m| is_turn_completed(m)).cloned().unwrap();
 
-    let main = tui.ctx.session.clone();
+    let main = tui.ctx.thread.clone();
     let settings = tui.ctx.settings.clone();
     tui.ctx.side = Some(crate::tui_context::side::SideState::new(
         main,
         settings,
         Some("main-turn".to_string()),
     ));
-    assert!(tui.ctx.note_main_session(&request));
-    assert!(tui.ctx.note_main_session(&completed));
+    assert!(tui.ctx.note_main_thread(&request));
+    assert!(tui.ctx.note_main_thread(&completed));
     let side = tui.ctx.side.as_ref().unwrap();
     assert_eq!(side.main_turn, None);
     assert_eq!(side.waiting.len(), 1, "the agent's request was dropped");
@@ -317,9 +317,9 @@ async fn a_background_agents_request_kept_in_a_side_conversation_outlives_the_tu
 
 /// The panel below the prompt, as Claude Code's subagent panel: `↓` on an
 /// empty prompt focuses a running sub-agent's row, Enter opens its own
-/// session, what is typed there goes to it at its next step (as in
+/// thread, what is typed there goes to it at its next step (as in
 /// Claude Code), and Ctrl+C on an empty prompt returns to the
-/// main session, whose turn went on meanwhile.
+/// main thread, whose turn went on meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_running_sub_agent_opens_from_the_panel_and_takes_a_message() {
@@ -333,7 +333,7 @@ async fn a_running_sub_agent_opens_from_the_panel_and_takes_a_message() {
     let tui = TestTui::start_on(server).await;
     tui.run(async |driver: Driver| {
         driver.submit("first prompt").await;
-        // Its row says it runs its command: its session has started.
+        // Its row says it runs its command: its thread has started.
         driver
             .wait_for_screen_that(
                 |screen| screen.contains("explore") && screen.contains("while"),
@@ -357,20 +357,20 @@ async fn a_running_sub_agent_opens_from_the_panel_and_takes_a_message() {
         driver.wait_for_screen("Sub-agent done.").await;
         driver.wait_for_screen_without(BUSY_PROMPT).await;
         driver.key(ctrl('c'));
-        driver.wait_for_screen("Back in the main session.").await;
+        driver.wait_for_screen("Back in the main thread.").await;
         driver.wait_for_screen("All done.").await;
         driver
     })
     .await;
 }
 
-/// Ctrl+C on the empty prompt of a running sub-agent's session goes back to
-/// the main session and stops nothing: the agent and the turn that called
+/// Ctrl+C on the empty prompt of a running sub-agent's thread goes back to
+/// the main thread and stops nothing: the agent and the turn that called
 /// it go on, as after the agent has finished. It used to stop the agent, as
 /// Esc does, so there was no way back while it ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn ctrl_c_in_a_running_sub_agents_session_goes_back_and_stops_nothing() {
+async fn ctrl_c_in_a_running_sub_agents_thread_goes_back_and_stops_nothing() {
     let server = model_with_a_sub_agent(
         vec![delegate(
             json!({"agent_name": "explore", "prompt": "look around"}),
@@ -394,7 +394,7 @@ async fn ctrl_c_in_a_running_sub_agents_session_goes_back_and_stops_nothing() {
         driver.wait_for_screen("Message explore...").await;
         // The agent still waits on its command: its turn runs.
         driver.key(ctrl('c'));
-        driver.wait_for_screen("Back in the main session.").await;
+        driver.wait_for_screen("Back in the main thread.").await;
         // Nothing stopped: the agent finishes and the main turn ends on
         // its own reply.
         go(&driver);
@@ -411,7 +411,7 @@ async fn ctrl_c_in_a_running_sub_agents_session_goes_back_and_stops_nothing() {
     .await;
 }
 
-/// Back in the main session from a running sub-agent's session, `↓` still
+/// Back in the main thread from a running sub-agent's thread, `↓` still
 /// finds the agent and Enter opens it again. The TUI had stopped following
 /// the main turn to open the agent, which dropped the turn's rows, and the
 /// agent had started before it came back, so the panel was empty while the
@@ -443,7 +443,7 @@ async fn back_from_a_running_sub_agent_the_panel_opens_it_again() {
         driver.wait_for_screen("explore (sub-agent)").await;
         driver.wait_for_screen("Message explore...").await;
         driver.key(ctrl('c'));
-        driver.wait_for_screen("Back in the main session.").await;
+        driver.wait_for_screen("Back in the main thread.").await;
         // The agent still runs: its row is back, and opens again.
         driver.press(KeyCode::Down);
         driver.wait_for_screen("Enter to open").await;
@@ -453,7 +453,7 @@ async fn back_from_a_running_sub_agent_the_panel_opens_it_again() {
         driver.wait_for_screen("explore (sub-agent)").await;
         driver.wait_for_screen("Message explore...").await;
         driver.key(ctrl('c'));
-        driver.wait_for_screen("Back in the main session.").await;
+        driver.wait_for_screen("Back in the main thread.").await;
         go(&driver);
         driver.wait_for_screen("All done.").await;
         driver.wait_for_screen_without(BUSY_PROMPT).await;
@@ -462,31 +462,31 @@ async fn back_from_a_running_sub_agent_the_panel_opens_it_again() {
     .await;
 }
 
-/// Whether the host still has session `id`.
+/// Whether the host still has thread `id`.
 pub(super) async fn stored(ctx: &crate::tui_context::TuiContext, id: &str) -> bool {
-    use koda_client::protocol::methods::SessionRead;
-    use koda_client::protocol::session::SessionReadParams;
+    use koda_client::protocol::methods::ThreadRead;
+    use koda_client::protocol::thread::ThreadReadParams;
     ctx.client
-        .request::<SessionRead>(SessionReadParams {
-            session_id: id.to_string(),
+        .request::<ThreadRead>(ThreadReadParams {
+            thread_id: id.to_string(),
             include_turns: false,
         })
         .await
         .is_ok()
 }
 
-/// The connection lost while the TUI shows a running sub-agent's session:
-/// back in the main session, the agent's session is still there, as leaving
+/// The connection lost while the TUI shows a running sub-agent's thread:
+/// back in the main thread, the agent's thread is still there, as leaving
 /// it with Ctrl+C keeps it. Reconnecting took the view for a side
-/// conversation and deleted the agent's session, which the main session's
+/// conversation and deleted the agent's thread, which the main thread's
 /// records point at. The test TUI's host runs in its process, with nothing
 /// to reconnect to, so the test runs what `reconnect` does on either side
 /// of the new connection, on the connection the TUI has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
-    use koda_client::protocol::methods::SessionList;
-    use koda_client::protocol::session::SessionListParams;
+async fn a_reconnect_in_a_sub_agents_thread_goes_back_and_keeps_it() {
+    use koda_client::protocol::methods::ThreadList;
+    use koda_client::protocol::thread::ThreadListParams;
     let server = model_with_a_sub_agent(
         vec![delegate(
             json!({"agent_name": "explore", "prompt": "look around"}),
@@ -495,16 +495,16 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
     )
     .await;
     let mut tui = TestTui::start_on(server).await;
-    let main = tui.ctx.session.id.clone();
+    let main = tui.ctx.thread.id.clone();
     start_turn(&tui.ctx, "first prompt").await;
-    // The agent's session, once the host lists it.
+    // The agent's thread, once the host lists it.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let agent = loop {
         let listed = tui
             .ctx
             .client
-            .request::<SessionList>(SessionListParams {
-                parent_session_id: Some(main.clone()),
+            .request::<ThreadList>(ThreadListParams {
+                parent_thread_id: Some(main.clone()),
                 ..Default::default()
             })
             .await
@@ -512,12 +512,12 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
         if let Some(child) = listed.data.first() {
             break child.id.clone();
         }
-        assert!(std::time::Instant::now() < deadline, "no sub-agent session");
+        assert!(std::time::Instant::now() < deadline, "no sub-agent thread");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     let target = crate::child_activity::PanelTarget::Agent {
         name: "explore".to_string(),
-        session: Some(agent.clone()),
+        thread: Some(agent.clone()),
         id: None,
     };
     // A switch made during the turn, which the host applies as it ends.
@@ -529,7 +529,7 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
         .ctx
         .leave_side_for_reconnect()
         .expect("it left the view");
-    assert_eq!(tui.ctx.session.id, main, "the session to resume");
+    assert_eq!(tui.ctx.thread.id, main, "the thread to resume");
     assert_eq!(
         tui.ctx.mode,
         koda_client::protocol::state::TrustMode::Plan,
@@ -537,15 +537,15 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
     );
     tui.ctx.back_in_main_after_reconnect(left).await;
     assert!(tui.ctx.side.is_none());
-    assert_eq!(tui.ctx.host_session, main);
+    assert_eq!(tui.ctx.host_thread, main);
     assert!(
         stored(&tui.ctx, &agent).await,
-        "the agent's session was deleted"
+        "the agent's thread was deleted"
     );
 
     tui.run(async |driver: Driver| {
         driver
-            .wait_for_screen("while explore's session was open. Back in the main session")
+            .wait_for_screen("while explore's thread was open. Back in the main thread")
             .await;
         go(&driver);
         driver.wait_for_screen("All done.").await;
@@ -554,17 +554,17 @@ async fn a_reconnect_in_a_sub_agents_session_goes_back_and_keeps_it() {
     .await;
 }
 
-/// A sub-agent's session has an input box of its own, as Codex keeps each
+/// A sub-agent's thread has an input box of its own, as Codex keeps each
 /// agent's thread view: it starts as `[tui] vim_mode_default` says, a switch
-/// there (as `/vim` makes) leaves the main session's as it was, and going
+/// there (as `/vim` makes) leaves the main thread's as it was, and going
 /// back to the agent gives its box back as it was left. The test leaves the
 /// view the way a lost connection does, the one this host in the test's
 /// process allows; Ctrl+C takes the same step out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
-async fn a_sub_agents_session_has_its_own_vim_mode() {
-    use koda_client::protocol::methods::SessionList;
-    use koda_client::protocol::session::SessionListParams;
+async fn a_sub_agents_thread_has_its_own_vim_mode() {
+    use koda_client::protocol::methods::ThreadList;
+    use koda_client::protocol::thread::ThreadListParams;
     let server = model_with_a_sub_agent(
         vec![delegate(
             json!({"agent_name": "explore", "prompt": "look around"}),
@@ -578,15 +578,15 @@ async fn a_sub_agents_session_has_its_own_vim_mode() {
         "[tui]\nvim_mode_default = true\n",
     )
     .await;
-    let main = tui.ctx.session.id.clone();
+    let main = tui.ctx.thread.id.clone();
     start_turn(&tui.ctx, "first prompt").await;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let agent = loop {
         let listed = tui
             .ctx
             .client
-            .request::<SessionList>(SessionListParams {
-                parent_session_id: Some(main.clone()),
+            .request::<ThreadList>(ThreadListParams {
+                parent_thread_id: Some(main.clone()),
                 ..Default::default()
             })
             .await
@@ -594,15 +594,15 @@ async fn a_sub_agents_session_has_its_own_vim_mode() {
         if let Some(child) = listed.data.first() {
             break child.id.clone();
         }
-        assert!(std::time::Instant::now() < deadline, "no sub-agent session");
+        assert!(std::time::Instant::now() < deadline, "no sub-agent thread");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     let target = || crate::child_activity::PanelTarget::Agent {
         name: "explore".to_string(),
-        session: Some(agent.clone()),
+        thread: Some(agent.clone()),
         id: None,
     };
-    // The main session's box with vim off, as `/vim` leaves it.
+    // The main thread's box with vim off, as `/vim` leaves it.
     tui.ctx.textarea.set_vim_enabled(false);
     tui.ctx.enter_agent(target(), None).await;
     assert!(tui.ctx.in_agent_view());
@@ -619,7 +619,7 @@ async fn a_sub_agents_session_has_its_own_vim_mode() {
     tui.ctx.back_in_main_after_reconnect(left).await;
     assert!(
         !tui.ctx.textarea.is_vim_enabled(),
-        "the main session's box as it was"
+        "the main thread's box as it was"
     );
     tui.ctx.textarea.set_vim_enabled(true);
     tui.ctx.enter_agent(target(), None).await;
@@ -634,7 +634,7 @@ async fn a_sub_agents_session_has_its_own_vim_mode() {
     tui.ctx.back_in_main_after_reconnect(left).await;
     assert!(
         tui.ctx.textarea.is_vim_enabled(),
-        "the main session's box as it was"
+        "the main thread's box as it was"
     );
 
     tui.run(async |driver: Driver| {
@@ -680,7 +680,7 @@ async fn x_on_a_sub_agents_row_stops_it_and_the_turn_goes_on() {
 }
 
 /// A background agent's row below the prompt comes and goes as the host
-/// says (`session/backgroundTerminals/changed`): the TUI lists the session
+/// says (`thread/backgroundTerminals/changed`): the TUI lists the thread
 /// once when it opens it and never asks again, as Claude Code's panel
 /// follows its `background_tasks_changed`. It asked every second before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

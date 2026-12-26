@@ -1,6 +1,6 @@
 //! Tests for the SQLite persistence layer.
 //!
-//! Covers the `SessionStore` trait methods on `Database`, message pruning
+//! Covers the `ThreadStore` trait methods on `Database`, message pruning
 //! helpers (`prune_orphan_tool_results`, `prune_null_content_messages`,
 //! `prune_whitespace_only_messages`), and interrupted turn detection.
 
@@ -9,7 +9,7 @@ use super::queries::{
     dedupe_tool_results_by_call_id, prune_null_content_messages, prune_whitespace_only_messages,
 };
 use crate::db::Database;
-use crate::session_store::{Message, Role, SessionStore};
+use crate::thread_store::{Message, Role, ThreadStore};
 use tempfile::TempDir;
 
 async fn setup() -> (Database, TempDir) {
@@ -24,12 +24,12 @@ async fn setup() -> (Database, TempDir) {
 /// tests deliberately omit the `mark_message_complete` call.
 async fn insert_complete_assistant(
     db: &Database,
-    session: &str,
+    thread: &str,
     content: Option<&str>,
     tool_calls: Option<&str>,
 ) -> i64 {
     let mid = db
-        .insert_message(session, &Role::Assistant, content, tool_calls, None, None)
+        .insert_message(thread, &Role::Assistant, content, tool_calls, None, None)
         .await
         .unwrap();
     db.mark_message_complete(mid).await.unwrap();
@@ -37,23 +37,23 @@ async fn insert_complete_assistant(
 }
 
 #[tokio::test]
-async fn test_create_session() {
+async fn test_create_thread() {
     let (db, _tmp) = setup().await;
-    let id = db.create_session("default", _tmp.path()).await.unwrap();
+    let id = db.create_thread("default", _tmp.path()).await.unwrap();
     assert!(!id.is_empty());
 }
 
 #[tokio::test]
 async fn test_insert_and_load_messages() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("hi there!"), None).await;
+    insert_complete_assistant(&db, &thread, Some("hi there!"), None).await;
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0].role, Role::User);
     assert_eq!(msgs[1].role, Role::Assistant);
@@ -62,18 +62,18 @@ async fn test_insert_and_load_messages() {
 #[tokio::test]
 async fn test_load_context_returns_all_active_messages() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // Insert many messages
     for i in 0..20 {
         let content = format!("Message number {i}");
-        db.insert_message(&session, &Role::User, Some(&content), None, None, None)
+        db.insert_message(&thread, &Role::User, Some(&content), None, None, None)
             .await
             .unwrap();
     }
 
     // Load all messages — no sliding window, no truncation
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     assert_eq!(msgs.len(), 20, "Should load all 20 messages");
 
     // Messages should be in chronological order
@@ -82,15 +82,15 @@ async fn test_load_context_returns_all_active_messages() {
 }
 
 #[tokio::test]
-async fn test_sessions_are_isolated() {
+async fn test_threads_are_isolated() {
     let (db, _tmp) = setup().await;
-    let s1 = db.create_session("agent-a", _tmp.path()).await.unwrap();
-    let s2 = db.create_session("agent-b", _tmp.path()).await.unwrap();
+    let s1 = db.create_thread("agent-a", _tmp.path()).await.unwrap();
+    let s2 = db.create_thread("agent-b", _tmp.path()).await.unwrap();
 
-    db.insert_message(&s1, &Role::User, Some("session 1"), None, None, None)
+    db.insert_message(&s1, &Role::User, Some("thread 1"), None, None, None)
         .await
         .unwrap();
-    db.insert_message(&s2, &Role::User, Some("session 2"), None, None, None)
+    db.insert_message(&s2, &Role::User, Some("thread 2"), None, None, None)
         .await
         .unwrap();
 
@@ -99,25 +99,25 @@ async fn test_sessions_are_isolated() {
 
     assert_eq!(msgs1.len(), 1);
     assert_eq!(msgs2.len(), 1);
-    assert_eq!(msgs1[0].content.as_deref().unwrap(), "session 1");
-    assert_eq!(msgs2[0].content.as_deref().unwrap(), "session 2");
+    assert_eq!(msgs1[0].content.as_deref().unwrap(), "thread 1");
+    assert_eq!(msgs2[0].content.as_deref().unwrap(), "thread 2");
 }
 
 #[tokio::test]
-async fn test_session_token_usage() {
+async fn test_thread_token_usage() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.insert_message(&session, &Role::User, Some("q1"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("q1"), None, None, None)
         .await
         .unwrap();
-    let usage1 = crate::session_store::MessageUsage {
+    let usage1 = crate::thread_store::MessageUsage {
         prompt_tokens: 100,
         completion_tokens: 50,
         ..Default::default()
     };
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("a1"),
         None,
@@ -126,16 +126,16 @@ async fn test_session_token_usage() {
     )
     .await
     .unwrap();
-    db.insert_message(&session, &Role::User, Some("q2"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("q2"), None, None, None)
         .await
         .unwrap();
-    let usage2 = crate::session_store::MessageUsage {
+    let usage2 = crate::thread_store::MessageUsage {
         prompt_tokens: 200,
         completion_tokens: 80,
         ..Default::default()
     };
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("a2"),
         None,
@@ -145,46 +145,46 @@ async fn test_session_token_usage() {
     .await
     .unwrap();
 
-    let u = db.session_token_usage(&session).await.unwrap();
+    let u = db.thread_token_usage(&thread).await.unwrap();
     assert_eq!(u.prompt_tokens, 300);
     assert_eq!(u.completion_tokens, 130);
     assert_eq!(u.api_calls, 2);
 }
 
 #[tokio::test]
-async fn test_list_sessions() {
+async fn test_list_threads() {
     let (db, _tmp) = setup().await;
-    db.create_session("agent-a", _tmp.path()).await.unwrap();
-    db.create_session("agent-b", _tmp.path()).await.unwrap();
-    db.create_session("agent-c", _tmp.path()).await.unwrap();
+    db.create_thread("agent-a", _tmp.path()).await.unwrap();
+    db.create_thread("agent-b", _tmp.path()).await.unwrap();
+    db.create_thread("agent-c", _tmp.path()).await.unwrap();
 
-    let sessions = db.list_sessions(10, _tmp.path()).await.unwrap();
-    assert_eq!(sessions.len(), 3);
+    let threads = db.list_threads(10, _tmp.path()).await.unwrap();
+    assert_eq!(threads.len(), 3);
     // Most recent first
-    assert_eq!(sessions[0].agent_name, "agent-c");
+    assert_eq!(threads[0].agent_name, "agent-c");
 }
 
 #[tokio::test]
-async fn test_delete_session() {
+async fn test_delete_thread() {
     let (db, _tmp) = setup().await;
-    let s1 = db.create_session("default", _tmp.path()).await.unwrap();
+    let s1 = db.create_thread("default", _tmp.path()).await.unwrap();
     db.insert_message(&s1, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
 
-    assert!(db.delete_session(&s1).await.unwrap());
+    assert!(db.delete_thread(&s1).await.unwrap());
 
-    let sessions = db.list_sessions(10, _tmp.path()).await.unwrap();
-    assert!(sessions.is_empty());
+    let threads = db.list_threads(10, _tmp.path()).await.unwrap();
+    assert!(threads.is_empty());
 
     // Deleting again returns false
-    assert!(!db.delete_session(&s1).await.unwrap());
+    assert!(!db.delete_thread(&s1).await.unwrap());
 }
 
 #[tokio::test]
-async fn test_compact_session() {
+async fn test_compact_thread() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // Insert several messages; assistant messages are marked complete
     // (they represent finished turns that load_context must return).
@@ -195,7 +195,7 @@ async fn test_compact_session() {
             &Role::Assistant
         };
         let mid = db
-            .insert_message(&session, role, Some(&format!("msg {i}")), None, None, None)
+            .insert_message(&thread, role, Some(&format!("msg {i}")), None, None, None)
             .await
             .unwrap();
         if *role == Role::Assistant {
@@ -205,13 +205,13 @@ async fn test_compact_session() {
 
     // Compact preserving the last 2 messages
     let deleted = db
-        .compact_session(&session, "Summary of conversation", 2)
+        .compact_thread(&thread, "Summary of conversation", 2)
         .await
         .unwrap();
     assert_eq!(deleted, 8); // 10 total - 2 preserved = 8 deleted
 
     // Should have: summary(system) + 2 preserved = 3
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     assert_eq!(msgs.len(), 3);
 
     // Check that the summary is a system message
@@ -243,7 +243,7 @@ async fn test_compact_session() {
 #[tokio::test]
 async fn test_compact_preserves_zero() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     for i in 0..6 {
         let role = if i % 2 == 0 {
@@ -251,19 +251,16 @@ async fn test_compact_preserves_zero() {
         } else {
             &Role::Assistant
         };
-        db.insert_message(&session, role, Some(&format!("msg {i}")), None, None, None)
+        db.insert_message(&thread, role, Some(&format!("msg {i}")), None, None, None)
             .await
             .unwrap();
     }
 
     // Compact preserving 0 — deletes everything, inserts summary + continuation
-    let deleted = db
-        .compact_session(&session, "Full summary", 0)
-        .await
-        .unwrap();
+    let deleted = db.compact_thread(&thread, "Full summary", 0).await.unwrap();
     assert_eq!(deleted, 6);
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     assert_eq!(msgs.len(), 1); // summary only
     assert_eq!(msgs[0].role, Role::System);
 }
@@ -271,20 +268,20 @@ async fn test_compact_preserves_zero() {
 #[tokio::test]
 async fn test_has_pending_tool_calls() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // No messages → no pending
-    assert!(!db.has_pending_tool_calls(&session).await.unwrap());
+    assert!(!db.has_pending_tool_calls(&thread).await.unwrap());
 
     // User message → no pending
-    db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
-    assert!(!db.has_pending_tool_calls(&session).await.unwrap());
+    assert!(!db.has_pending_tool_calls(&thread).await.unwrap());
 
     // Assistant with tool_calls → pending!
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         None,
         Some(r#"[{"id":"tc1","name":"Read","arguments":"{}"}]"#),
@@ -293,11 +290,11 @@ async fn test_has_pending_tool_calls() {
     )
     .await
     .unwrap();
-    assert!(db.has_pending_tool_calls(&session).await.unwrap());
+    assert!(db.has_pending_tool_calls(&thread).await.unwrap());
 
     // Tool response → no longer pending
     db.insert_message(
-        &session,
+        &thread,
         &Role::Tool,
         Some("file contents"),
         None,
@@ -306,7 +303,7 @@ async fn test_has_pending_tool_calls() {
     )
     .await
     .unwrap();
-    assert!(!db.has_pending_tool_calls(&session).await.unwrap());
+    assert!(!db.has_pending_tool_calls(&thread).await.unwrap());
 }
 
 /// A reply whose call never got a result stays, with the results of its
@@ -315,15 +312,15 @@ async fn test_has_pending_tool_calls() {
 #[tokio::test]
 async fn load_context_keeps_a_call_without_a_result() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
     // A turn dropped while its second call ran.
     let mid = db
         .insert_message(
-            &session,
+            &thread,
             &Role::Assistant,
             Some("Editing, then testing."),
             Some(r#"[{"id":"tc1","name":"Edit","arguments":"{}"},{"id":"tc2","name":"Bash","arguments":"{}"}]"#),
@@ -334,7 +331,7 @@ async fn load_context_keeps_a_call_without_a_result() {
         .unwrap();
     db.mark_message_complete(mid).await.unwrap();
     db.insert_message(
-        &session,
+        &thread,
         &Role::Tool,
         Some("edited"),
         None,
@@ -345,7 +342,7 @@ async fn load_context_keeps_a_call_without_a_result() {
     .unwrap();
     // A reply cut off mid-stream: never marked complete.
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("I'll edit the file."),
         Some(r#"[{"id":"tc3","name":"Edit","arguments":"{}"}]"#),
@@ -355,7 +352,7 @@ async fn load_context_keeps_a_call_without_a_result() {
     .await
     .unwrap();
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     let rows: Vec<_> = msgs
         .iter()
         .map(|m| (m.role.clone(), m.content.as_deref()))
@@ -380,7 +377,7 @@ fn prune_orphan_tool_results_drops_only_results_with_no_call() {
     ) -> Message {
         Message {
             id: 0,
-            session_id: String::new(),
+            thread_id: String::new(),
             role: role.parse().unwrap_or(Role::User),
             content: content.map(Into::into),
             full_content: None,
@@ -436,7 +433,7 @@ fn prune_orphan_tool_results_drops_only_results_with_no_call() {
 fn msg_with_id(id: i64, role: &str, content: Option<&str>, tool_call_id: Option<&str>) -> Message {
     Message {
         id,
-        session_id: String::new(),
+        thread_id: String::new(),
         role: role.parse().unwrap_or(Role::User),
         content: content.map(Into::into),
         full_content: None,
@@ -624,11 +621,11 @@ fn dedupe_tool_row_without_call_id_is_kept() {
 #[tokio::test]
 async fn dedupe_via_load_context_keeps_only_latest_bg_completion() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // Turn 1: user asks, assistant invokes a bg sub-agent.
     db.insert_message(
-        &session,
+        &thread,
         &Role::User,
         Some("please explore"),
         None,
@@ -639,7 +636,7 @@ async fn dedupe_via_load_context_keeps_only_latest_bg_completion() {
     .unwrap();
     let mid = db
         .insert_message(
-            &session,
+            &thread,
             &Role::Assistant,
             Some("I'll spawn an explorer"),
             Some(r#"[{"id":"tc1","name":"InvokeAgent","arguments":"{}"}]"#),
@@ -652,7 +649,7 @@ async fn dedupe_via_load_context_keeps_only_latest_bg_completion() {
 
     // Synchronous dispatch result: "started (agent:1)" stub keyed on tc1.
     db.insert_tool_message_with_full(
-        &session,
+        &thread,
         "Background agent 'explore' started (agent:1). Results will be injected when complete.",
         "tc1",
         "Background agent 'explore' started (agent:1). Results will be injected when complete.",
@@ -664,7 +661,7 @@ async fn dedupe_via_load_context_keeps_only_latest_bg_completion() {
 
     // Async drain: completion writes a SECOND tool_result keyed on tc1.
     db.insert_tool_message_with_full(
-        &session,
+        &thread,
         "[Background agent 'explore' completed]\nOriginal task: explore\nResult:\nFound 3 issues.",
         "tc1",
         "[Background agent 'explore' completed]\nOriginal task: explore\nResult:\nFound 3 issues.",
@@ -672,7 +669,7 @@ async fn dedupe_via_load_context_keeps_only_latest_bg_completion() {
     .await
     .unwrap();
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
 
     let tool_rows: Vec<&Message> = msgs.iter().filter(|m| m.role == Role::Tool).collect();
     assert_eq!(
@@ -693,7 +690,7 @@ async fn dedupe_via_load_context_keeps_only_latest_bg_completion() {
 
     // The full transcript (load_all_messages) preserves both rows for
     // feedback reports and forensic use.
-    let all = db.load_all_messages(&session).await.unwrap();
+    let all = db.load_all_messages(&thread).await.unwrap();
     let all_tool_rows: Vec<&Message> = all.iter().filter(|m| m.role == Role::Tool).collect();
     assert_eq!(
         all_tool_rows.len(),
@@ -703,40 +700,40 @@ async fn dedupe_via_load_context_keeps_only_latest_bg_completion() {
 }
 
 #[tokio::test]
-async fn test_session_metadata_and_todo() {
+async fn test_thread_metadata_and_todo() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // No metadata initially
-    assert!(db.get_todo(&session).await.unwrap().is_none());
+    assert!(db.get_todo(&thread).await.unwrap().is_none());
     assert!(
-        db.get_metadata(&session, "anything")
+        db.get_metadata(&thread, "anything")
             .await
             .unwrap()
             .is_none()
     );
 
     // Set and get todo
-    db.set_todo(&session, "- [ ] Task 1\n- [x] Task 2")
+    db.set_todo(&thread, "- [ ] Task 1\n- [x] Task 2")
         .await
         .unwrap();
-    let todo = db.get_todo(&session).await.unwrap().unwrap();
+    let todo = db.get_todo(&thread).await.unwrap().unwrap();
     assert!(todo.contains("Task 1"));
     assert!(todo.contains("Task 2"));
 
     // Update (upsert) replaces the value
-    db.set_todo(&session, "- [x] Task 1\n- [x] Task 2")
+    db.set_todo(&thread, "- [x] Task 1\n- [x] Task 2")
         .await
         .unwrap();
-    let todo = db.get_todo(&session).await.unwrap().unwrap();
+    let todo = db.get_todo(&thread).await.unwrap().unwrap();
     assert!(todo.starts_with("- [x] Task 1"));
 
     // Generic metadata works too
-    db.set_metadata(&session, "custom_key", "custom_value")
+    db.set_metadata(&thread, "custom_key", "custom_value")
         .await
         .unwrap();
     assert_eq!(
-        db.get_metadata(&session, "custom_key")
+        db.get_metadata(&thread, "custom_key")
             .await
             .unwrap()
             .unwrap(),
@@ -745,11 +742,11 @@ async fn test_session_metadata_and_todo() {
 }
 
 #[tokio::test]
-async fn test_token_usage_empty_session() {
+async fn test_token_usage_empty_thread() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    let u = db.session_token_usage(&session).await.unwrap();
+    let u = db.thread_token_usage(&thread).await.unwrap();
     assert_eq!(u.prompt_tokens, 0);
     assert_eq!(u.completion_tokens, 0);
     assert_eq!(u.api_calls, 0);
@@ -758,18 +755,18 @@ async fn test_token_usage_empty_session() {
 #[tokio::test]
 async fn test_last_assistant_message() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    // Empty session returns empty string
-    let msg = db.last_assistant_message(&session).await.unwrap();
+    // Empty thread returns empty string
+    let msg = db.last_assistant_message(&thread).await.unwrap();
     assert_eq!(msg, "");
 
     // Insert some messages
-    db.insert_message(&session, &Role::User, Some("question 1"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("question 1"), None, None, None)
         .await
         .unwrap();
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("answer 1"),
         None,
@@ -778,11 +775,11 @@ async fn test_last_assistant_message() {
     )
     .await
     .unwrap();
-    db.insert_message(&session, &Role::User, Some("question 2"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("question 2"), None, None, None)
         .await
         .unwrap();
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("answer 2"),
         None,
@@ -793,28 +790,21 @@ async fn test_last_assistant_message() {
     .unwrap();
 
     // Should return the LAST assistant message
-    let msg = db.last_assistant_message(&session).await.unwrap();
+    let msg = db.last_assistant_message(&thread).await.unwrap();
     assert_eq!(msg, "answer 2");
 }
 
 #[tokio::test]
 async fn test_last_assistant_message_skips_tool_calls() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.insert_message(
-        &session,
-        &Role::User,
-        Some("do something"),
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    db.insert_message(&thread, &Role::User, Some("do something"), None, None, None)
+        .await
+        .unwrap();
     // Assistant with tool calls but no text content
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         None,
         Some("[{\"id\":\"1\"}]"),
@@ -824,7 +814,7 @@ async fn test_last_assistant_message_skips_tool_calls() {
     .await
     .unwrap();
     db.insert_message(
-        &session,
+        &thread,
         &Role::Tool,
         Some("tool result"),
         None,
@@ -834,11 +824,11 @@ async fn test_last_assistant_message_skips_tool_calls() {
     .await
     .unwrap();
     // Final text response
-    db.insert_message(&session, &Role::Assistant, Some("Done!"), None, None, None)
+    db.insert_message(&thread, &Role::Assistant, Some("Done!"), None, None, None)
         .await
         .unwrap();
 
-    let msg = db.last_assistant_message(&session).await.unwrap();
+    let msg = db.last_assistant_message(&thread).await.unwrap();
     assert_eq!(msg, "Done!");
 }
 
@@ -846,73 +836,67 @@ async fn test_last_assistant_message_skips_tool_calls() {
 #[tokio::test]
 async fn test_last_assistant_message_ignores_text_beside_tool_calls() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("go"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("go"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(
-        &db,
-        &session,
-        Some("Let me look."),
-        Some("[{\"id\":\"1\"}]"),
-    )
-    .await;
+    insert_complete_assistant(&db, &thread, Some("Let me look."), Some("[{\"id\":\"1\"}]")).await;
 
-    assert_eq!(db.last_assistant_message(&session).await.unwrap(), "");
+    assert_eq!(db.last_assistant_message(&thread).await.unwrap(), "");
 }
 
 /// A model that ends on nothing leaves `response` empty, and an earlier
-/// answer in the session does not stand in for it (#1444).
+/// answer in the thread does not stand in for it (#1444).
 #[tokio::test]
 async fn test_last_assistant_message_empty_final_is_empty_not_stale() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("first"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("first"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("first answer"), None).await;
-    db.insert_message(&session, &Role::User, Some("second"), None, None, None)
+    insert_complete_assistant(&db, &thread, Some("first answer"), None).await;
+    db.insert_message(&thread, &Role::User, Some("second"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, None, Some("[{\"id\":\"1\"}]")).await;
-    db.insert_message(&session, &Role::Tool, Some("ok"), None, Some("1"), None)
+    insert_complete_assistant(&db, &thread, None, Some("[{\"id\":\"1\"}]")).await;
+    db.insert_message(&thread, &Role::Tool, Some("ok"), None, Some("1"), None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, None, None).await;
-    assert_eq!(db.last_assistant_message(&session).await.unwrap(), "");
+    insert_complete_assistant(&db, &thread, None, None).await;
+    assert_eq!(db.last_assistant_message(&thread).await.unwrap(), "");
 
-    insert_complete_assistant(&db, &session, Some(" \n\t"), None).await;
-    assert_eq!(db.last_assistant_message(&session).await.unwrap(), "");
+    insert_complete_assistant(&db, &thread, Some(" \n\t"), None).await;
+    assert_eq!(db.last_assistant_message(&thread).await.unwrap(), "");
 }
 
-/// A session compacted before #1444 still loads, without the old hint row.
+/// A thread compacted before #1444 still loads, without the old hint row.
 #[tokio::test]
 async fn test_legacy_compaction_hint_row_is_ignored() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("go"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("go"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("answer"), None).await;
+    insert_complete_assistant(&db, &thread, Some("answer"), None).await;
     sqlx::query("INSERT INTO messages (session_id, role, content) VALUES (?, 'system', 'summary')")
-        .bind(&session)
+        .bind(&thread)
         .execute(&db.pool)
         .await
         .unwrap();
     let hint = "Your context was compacted. The previous message contains a summary of our \
                 earlier conversation. Do not mention the summary or that compaction occurred. \
                 Continue the conversation naturally based on the summarized context.";
-    insert_complete_assistant(&db, &session, Some(hint), None).await;
+    insert_complete_assistant(&db, &thread, Some(hint), None).await;
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     let roles: Vec<_> = msgs.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, ["user", "assistant", "system"]);
 
     // A later turn that ends on nothing cannot report it either.
-    db.insert_message(&session, &Role::User, Some("again"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("again"), None, None, None)
         .await
         .unwrap();
-    assert_eq!(db.last_assistant_message(&session).await.unwrap(), "");
+    assert_eq!(db.last_assistant_message(&thread).await.unwrap(), "");
 }
 
 // ── prune_null_content_messages tests (#594) ──────────────────────────────
@@ -922,7 +906,7 @@ fn test_prune_null_content_drops_ghost_assistant() {
     fn msg(role: &str, content: Option<&str>, tool_calls: Option<&str>) -> Message {
         Message {
             id: 0,
-            session_id: String::new(),
+            thread_id: String::new(),
             role: role.parse().unwrap_or(Role::User),
             content: content.map(Into::into),
             full_content: None,
@@ -981,7 +965,7 @@ fn test_prune_whitespace_only_drops_blank_assistant() {
     fn msg(role: &str, content: Option<&str>, tool_calls: Option<&str>) -> Message {
         Message {
             id: 0,
-            session_id: String::new(),
+            thread_id: String::new(),
             role: role.parse().unwrap_or(Role::User),
             content: content.map(Into::into),
             full_content: None,
@@ -1035,10 +1019,10 @@ fn test_prune_whitespace_only_drops_blank_assistant() {
 #[tokio::test]
 async fn test_mark_message_complete_sets_timestamp() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     let msg_id = db
-        .insert_message(&session, &Role::Assistant, Some("hello"), None, None, None)
+        .insert_message(&thread, &Role::Assistant, Some("hello"), None, None, None)
         .await
         .unwrap();
 
@@ -1068,11 +1052,11 @@ async fn test_mark_message_complete_sets_timestamp() {
 #[tokio::test]
 async fn test_insert_message_with_agent() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     let id = db
         .insert_message_with_agent(
-            &session,
+            &thread,
             &Role::Assistant,
             Some("hello from sub-agent"),
             None,
@@ -1085,7 +1069,7 @@ async fn test_insert_message_with_agent() {
     assert!(id > 0);
     db.mark_message_complete(id).await.unwrap();
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     assert_eq!(msgs.len(), 1);
     assert_eq!(msgs[0].content.as_deref(), Some("hello from sub-agent"));
 }
@@ -1093,18 +1077,18 @@ async fn test_insert_message_with_agent() {
 #[tokio::test]
 async fn test_insert_tool_message_with_full() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // Insert an assistant message with a tool call.
     let tc_json = r#"[{"id":"tc_1","function_name":"Read","arguments":"{}"}]"#;
-    db.insert_message(&session, &Role::Assistant, None, Some(tc_json), None, None)
+    db.insert_message(&thread, &Role::Assistant, None, Some(tc_json), None, None)
         .await
         .unwrap();
 
     // Insert tool result with full_output.
     let id = db
         .insert_tool_message_with_full(
-            &session,
+            &thread,
             "short result",
             "tc_1",
             "very long full output that was truncated",
@@ -1114,7 +1098,7 @@ async fn test_insert_tool_message_with_full() {
     assert!(id > 0);
 
     // load_all_messages returns everything (load_context may prune orphans).
-    let msgs = db.load_all_messages(&session).await.unwrap();
+    let msgs = db.load_all_messages(&thread).await.unwrap();
     let tool_msg = msgs.iter().find(|m| m.role == Role::Tool).unwrap();
     assert_eq!(tool_msg.content.as_deref(), Some("short result"));
     assert_eq!(tool_msg.tool_call_id.as_deref(), Some("tc_1"));
@@ -1123,12 +1107,12 @@ async fn test_insert_tool_message_with_full() {
 #[tokio::test]
 async fn test_load_all_messages_includes_compacted() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // Insert several messages.
     for i in 0..5 {
         db.insert_message(
-            &session,
+            &thread,
             &Role::User,
             Some(&format!("msg {i}")),
             None,
@@ -1140,10 +1124,10 @@ async fn test_load_all_messages_includes_compacted() {
     }
 
     // Compact (keep last 2 — means preserve_count=2 messages from the tail).
-    db.compact_session(&session, "summary", 2).await.unwrap();
+    db.compact_thread(&thread, "summary", 2).await.unwrap();
 
     // load_context should return fewer than the original 5.
-    let active = db.load_context(&session).await.unwrap();
+    let active = db.load_context(&thread).await.unwrap();
     assert!(
         active.len() < 5,
         "active should be < 5, got {}",
@@ -1151,7 +1135,7 @@ async fn test_load_all_messages_includes_compacted() {
     );
 
     // load_all_messages should return everything (active + compacted).
-    let all = db.load_all_messages(&session).await.unwrap();
+    let all = db.load_all_messages(&thread).await.unwrap();
     assert!(
         all.len() >= active.len(),
         "all({}) should >= active({})",
@@ -1161,45 +1145,45 @@ async fn test_load_all_messages_includes_compacted() {
 }
 
 #[tokio::test]
-async fn test_session_mode_roundtrip() {
+async fn test_thread_mode_roundtrip() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // Initially None.
-    let mode = db.get_session_mode(&session).await.unwrap();
+    let mode = db.get_thread_mode(&thread).await.unwrap();
     assert!(mode.is_none());
 
     // Set and get.
-    db.set_session_mode(&session, "confirm").await.unwrap();
-    let mode = db.get_session_mode(&session).await.unwrap();
+    db.set_thread_mode(&thread, "confirm").await.unwrap();
+    let mode = db.get_thread_mode(&thread).await.unwrap();
     assert_eq!(mode.as_deref(), Some("confirm"));
 
     // Overwrite.
-    db.set_session_mode(&session, "auto").await.unwrap();
-    let mode = db.get_session_mode(&session).await.unwrap();
+    db.set_thread_mode(&thread, "auto").await.unwrap();
+    let mode = db.get_thread_mode(&thread).await.unwrap();
     assert_eq!(mode.as_deref(), Some("auto"));
 }
 
 #[tokio::test]
-async fn test_set_session_title() {
+async fn test_set_thread_title() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.set_session_title(&session, "My Cool Session")
+    db.set_thread_title(&thread, "My Cool Thread")
         .await
         .unwrap();
 
-    let sessions = db.list_sessions(10, _tmp.path()).await.unwrap();
-    let found = sessions.iter().find(|s| s.id == session).unwrap();
-    assert_eq!(found.title.as_deref(), Some("My Cool Session"));
+    let threads = db.list_threads(10, _tmp.path()).await.unwrap();
+    let found = threads.iter().find(|s| s.id == thread).unwrap();
+    assert_eq!(found.title.as_deref(), Some("My Cool Thread"));
 }
 
 #[tokio::test]
-async fn test_session_usage_by_agent() {
+async fn test_thread_usage_by_agent() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    let usage = crate::session_store::MessageUsage {
+    let usage = crate::thread_store::MessageUsage {
         prompt_tokens: 100,
         completion_tokens: 50,
         ..Default::default()
@@ -1207,7 +1191,7 @@ async fn test_session_usage_by_agent() {
 
     // Insert messages from different agents.
     db.insert_message_with_agent(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("main response"),
         None,
@@ -1219,7 +1203,7 @@ async fn test_session_usage_by_agent() {
     .unwrap();
 
     db.insert_message_with_agent(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("sub response"),
         None,
@@ -1230,35 +1214,35 @@ async fn test_session_usage_by_agent() {
     .await
     .unwrap();
 
-    let by_agent = db.session_usage_by_agent(&session).await.unwrap();
+    let by_agent = db.thread_usage_by_agent(&thread).await.unwrap();
     assert!(
         !by_agent.is_empty(),
         "should track at least 1 agent: {by_agent:?}"
     );
 }
 
-/// A sub-agent's session counts toward the session that started it, under the
-/// agent's name, and an unrelated session doesn't.
+/// A sub-agent's thread counts toward the thread that started it, under the
+/// agent's name, and an unrelated thread doesn't.
 #[tokio::test]
-async fn usage_includes_linked_sub_agent_sessions() {
-    use crate::session_store::PARENT_SESSION_KEY;
+async fn usage_includes_linked_sub_agent_threads() {
+    use crate::thread_store::PARENT_THREAD_KEY;
 
     let (db, _tmp) = setup().await;
-    let parent = db.create_session("default", _tmp.path()).await.unwrap();
-    let child = db.create_session("explore", _tmp.path()).await.unwrap();
-    let other = db.create_session("default", _tmp.path()).await.unwrap();
-    db.set_metadata(&child, PARENT_SESSION_KEY, &parent)
+    let parent = db.create_thread("default", _tmp.path()).await.unwrap();
+    let child = db.create_thread("explore", _tmp.path()).await.unwrap();
+    let other = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.set_metadata(&child, PARENT_THREAD_KEY, &parent)
         .await
         .unwrap();
 
-    let usage = |prompt_tokens| crate::session_store::MessageUsage {
+    let usage = |prompt_tokens| crate::thread_store::MessageUsage {
         prompt_tokens,
         completion_tokens: 1,
         ..Default::default()
     };
-    for (session, tokens) in [(&parent, 100), (&child, 30), (&child, 30), (&other, 7)] {
+    for (thread, tokens) in [(&parent, 100), (&child, 30), (&child, 30), (&other, 7)] {
         db.insert_message(
-            session,
+            thread,
             &Role::Assistant,
             Some("reply"),
             None,
@@ -1269,12 +1253,12 @@ async fn usage_includes_linked_sub_agent_sessions() {
         .unwrap();
     }
 
-    let total = db.session_token_usage(&parent).await.unwrap();
+    let total = db.thread_token_usage(&parent).await.unwrap();
     assert_eq!(total.prompt_tokens, 160);
     assert_eq!(total.api_calls, 3);
 
     let by_agent: std::collections::HashMap<_, _> = db
-        .session_usage_by_agent(&parent)
+        .thread_usage_by_agent(&parent)
         .await
         .unwrap()
         .into_iter()
@@ -1285,7 +1269,7 @@ async fn usage_includes_linked_sub_agent_sessions() {
     assert_eq!(by_agent["explore"].api_calls, 2);
 
     // A child's own totals stay its own.
-    let own = db.session_token_usage(&child).await.unwrap();
+    let own = db.thread_token_usage(&child).await.unwrap();
     assert_eq!(own.prompt_tokens, 60);
 }
 
@@ -1329,10 +1313,10 @@ async fn test_kv_list_prefix() {
 #[tokio::test]
 async fn thinking_content_round_trip() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     let id = db
-        .insert_message(&session, &Role::Assistant, Some("answer"), None, None, None)
+        .insert_message(&thread, &Role::Assistant, Some("answer"), None, None, None)
         .await
         .unwrap();
     db.mark_message_complete(id).await.unwrap();
@@ -1341,7 +1325,7 @@ async fn thinking_content_round_trip() {
         .await
         .unwrap();
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     assert_eq!(msgs.len(), 1);
     assert_eq!(
         msgs[0].thinking_content.as_deref(),
@@ -1354,16 +1338,16 @@ async fn thinking_content_round_trip() {
 async fn thinking_content_null_by_default() {
     // Messages for non-Claude models should have NULL thinking_content.
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
-    db.insert_message(&session, &Role::Assistant, Some("hi"), None, None, None)
+    db.insert_message(&thread, &Role::Assistant, Some("hi"), None, None, None)
         .await
         .unwrap();
 
-    let msgs = db.load_context(&session).await.unwrap();
+    let msgs = db.load_context(&thread).await.unwrap();
     for msg in &msgs {
         assert!(
             msg.thinking_content.is_none(),
@@ -1375,24 +1359,17 @@ async fn thinking_content_null_by_default() {
 
 #[tokio::test]
 async fn thinking_content_persists_and_is_loaded_in_context() {
-    // Simulates session resume: write thinking content, then re-load context.
+    // Simulates thread resume: write thinking content, then re-load context.
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.insert_message(
-        &session,
-        &Role::User,
-        Some("what is 2+2?"),
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
+    db.insert_message(&thread, &Role::User, Some("what is 2+2?"), None, None, None)
+        .await
+        .unwrap();
 
     let assistant_id = db
         .insert_message(
-            &session,
+            &thread,
             &Role::Assistant,
             Some("It is 4."),
             None,
@@ -1407,13 +1384,13 @@ async fn thinking_content_persists_and_is_loaded_in_context() {
         .await
         .unwrap();
 
-    // Reload context (as session resume would).
-    let msgs = db.load_context(&session).await.unwrap();
+    // Reload context (as thread resume would).
+    let msgs = db.load_context(&thread).await.unwrap();
     let assistant = msgs.iter().find(|m| m.role == Role::Assistant).unwrap();
     assert_eq!(
         assistant.thinking_content.as_deref(),
         Some("2+2=4 trivially"),
-        "thinking_content must survive context reload (session resume path)"
+        "thinking_content must survive context reload (thread resume path)"
     );
 }
 
@@ -1426,11 +1403,11 @@ async fn thinking_content_persists_and_is_loaded_in_context() {
 #[tokio::test]
 async fn load_context_excludes_incomplete_assistant_messages() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // User sends a message
     db.insert_message(
-        &session,
+        &thread,
         &Role::User,
         Some("research inference"),
         None,
@@ -1443,7 +1420,7 @@ async fn load_context_excludes_incomplete_assistant_messages() {
     // Assistant starts responding but is interrupted (no mark_message_complete)
     let _incomplete_id = db
         .insert_message(
-            &session,
+            &thread,
             &Role::Assistant,
             Some("I'll start by looking at"),
             None,
@@ -1454,7 +1431,7 @@ async fn load_context_excludes_incomplete_assistant_messages() {
         .unwrap();
 
     // load_context should exclude the incomplete assistant message
-    let context = db.load_context(&session).await.unwrap();
+    let context = db.load_context(&thread).await.unwrap();
     assert_eq!(
         context.len(),
         1,
@@ -1464,7 +1441,7 @@ async fn load_context_excludes_incomplete_assistant_messages() {
     assert_eq!(context[0].content.as_deref(), Some("research inference"));
 
     // load_all_messages should still include it (for history/recall)
-    let all = db.load_all_messages(&session).await.unwrap();
+    let all = db.load_all_messages(&thread).await.unwrap();
     assert_eq!(all.len(), 2, "both messages should be in full history");
 }
 
@@ -1473,15 +1450,15 @@ async fn load_context_excludes_incomplete_assistant_messages() {
 #[tokio::test]
 async fn load_context_includes_completed_assistant_messages() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
 
     let msg_id = db
         .insert_message(
-            &session,
+            &thread,
             &Role::Assistant,
             Some("hi there!"),
             None,
@@ -1492,7 +1469,7 @@ async fn load_context_includes_completed_assistant_messages() {
         .unwrap();
     db.mark_message_complete(msg_id).await.unwrap();
 
-    let context = db.load_context(&session).await.unwrap();
+    let context = db.load_context(&thread).await.unwrap();
     assert_eq!(
         context.len(),
         2,
@@ -1507,21 +1484,21 @@ async fn load_context_includes_completed_assistant_messages() {
 #[tokio::test]
 async fn interrupted_turn_detected_after_incomplete_filtered() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
 
     // Complete first exchange
-    db.insert_message(&session, &Role::User, Some("hello"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
     let mid = db
-        .insert_message(&session, &Role::Assistant, Some("hi!"), None, None, None)
+        .insert_message(&thread, &Role::Assistant, Some("hi!"), None, None, None)
         .await
         .unwrap();
     db.mark_message_complete(mid).await.unwrap();
 
     // Second turn: user sends, assistant interrupted
     db.insert_message(
-        &session,
+        &thread,
         &Role::User,
         Some("research inference"),
         None,
@@ -1531,7 +1508,7 @@ async fn interrupted_turn_detected_after_incomplete_filtered() {
     .await
     .unwrap();
     db.insert_message(
-        &session,
+        &thread,
         &Role::Assistant,
         Some("partial response"),
         None,
@@ -1542,12 +1519,12 @@ async fn interrupted_turn_detected_after_incomplete_filtered() {
     .unwrap();
     // No mark_message_complete — simulates Ctrl+C
 
-    let context = db.load_context(&session).await.unwrap();
+    let context = db.load_context(&thread).await.unwrap();
     // Should be: [user "hello", assistant "hi!", user "research inference"]
     assert_eq!(context.len(), 3, "incomplete assistant should be filtered");
 }
 
-// ── #1022 B20: copy_messages_into_session ────────────────────────────────
+// ── #1022 B20: copy_messages_into_thread ────────────────────────────────
 //
 // Tests the atomic batch-copy method introduced for fork sub-agent
 // dispatch. Covers:
@@ -1559,7 +1536,7 @@ async fn interrupted_turn_detected_after_incomplete_filtered() {
 //   `mark_message_complete` round-trip).
 // - **Order is preserved** (load_context returns them in the same
 //   sequence).
-// - **No usage stats leak across sessions** (parent token usage is
+// - **No usage stats leak across threads** (parent token usage is
 //   not double-counted on the child; matches the pre-fix loop's
 //   `usage = None` policy).
 // - **Tool-call wiring survives the round-trip** (tool_calls JSON
@@ -1569,19 +1546,19 @@ async fn interrupted_turn_detected_after_incomplete_filtered() {
 #[tokio::test]
 async fn test_copy_messages_empty_is_noop() {
     let (db, _tmp) = setup().await;
-    let dst = db.create_session("default", _tmp.path()).await.unwrap();
+    let dst = db.create_thread("default", _tmp.path()).await.unwrap();
 
-    db.copy_messages_into_session(&dst, &[]).await.unwrap();
+    db.copy_messages_into_thread(&dst, &[]).await.unwrap();
 
     let loaded = db.load_context(&dst).await.unwrap();
-    assert!(loaded.is_empty(), "empty copy must leave session empty");
+    assert!(loaded.is_empty(), "empty copy must leave thread empty");
 }
 
 #[tokio::test]
 async fn test_copy_messages_preserves_roles_and_order() {
     let (db, _tmp) = setup().await;
-    let src = db.create_session("default", _tmp.path()).await.unwrap();
-    let dst = db.create_session("default", _tmp.path()).await.unwrap();
+    let src = db.create_thread("default", _tmp.path()).await.unwrap();
+    let dst = db.create_thread("default", _tmp.path()).await.unwrap();
 
     db.insert_message(&src, &Role::User, Some("first"), None, None, None)
         .await
@@ -1595,7 +1572,7 @@ async fn test_copy_messages_preserves_roles_and_order() {
     let history = db.load_context(&src).await.unwrap();
     assert_eq!(history.len(), 4, "src should have 4 messages");
 
-    db.copy_messages_into_session(&dst, &history).await.unwrap();
+    db.copy_messages_into_thread(&dst, &history).await.unwrap();
 
     let copied = db.load_context(&dst).await.unwrap();
     assert_eq!(copied.len(), 4, "dst must contain all 4 messages");
@@ -1621,8 +1598,8 @@ async fn test_copy_messages_assistant_rows_are_born_complete() {
     // test catches it because `load_context` would return only the
     // user rows.
     let (db, _tmp) = setup().await;
-    let src = db.create_session("default", _tmp.path()).await.unwrap();
-    let dst = db.create_session("default", _tmp.path()).await.unwrap();
+    let src = db.create_thread("default", _tmp.path()).await.unwrap();
+    let dst = db.create_thread("default", _tmp.path()).await.unwrap();
 
     db.insert_message(&src, &Role::User, Some("q1"), None, None, None)
         .await
@@ -1634,7 +1611,7 @@ async fn test_copy_messages_assistant_rows_are_born_complete() {
     insert_complete_assistant(&db, &src, Some("a2"), None).await;
 
     let history = db.load_context(&src).await.unwrap();
-    db.copy_messages_into_session(&dst, &history).await.unwrap();
+    db.copy_messages_into_thread(&dst, &history).await.unwrap();
 
     let loaded = db.load_context(&dst).await.unwrap();
     let assistant_count = loaded.iter().filter(|m| m.role == Role::Assistant).count();
@@ -1651,11 +1628,11 @@ async fn test_copy_messages_assistant_rows_are_born_complete() {
 async fn test_copy_messages_preserves_tool_call_wiring() {
     // tool_calls JSON and tool_call_id columns must survive the
     // copy or the model's tool_use/tool_result pairing in the fork
-    // session would be broken (load_context would prune them via
+    // thread would be broken (load_context would prune them via
     // `prune_orphan_tool_results`).
     let (db, _tmp) = setup().await;
-    let src = db.create_session("default", _tmp.path()).await.unwrap();
-    let dst = db.create_session("default", _tmp.path()).await.unwrap();
+    let src = db.create_thread("default", _tmp.path()).await.unwrap();
+    let dst = db.create_thread("default", _tmp.path()).await.unwrap();
 
     let tool_calls_json = r#"[{"id":"tc_1","function":{"name":"Read","arguments":"{}"}}]"#;
 
@@ -1675,7 +1652,7 @@ async fn test_copy_messages_preserves_tool_call_wiring() {
     .unwrap();
 
     let history = db.load_context(&src).await.unwrap();
-    db.copy_messages_into_session(&dst, &history).await.unwrap();
+    db.copy_messages_into_thread(&dst, &history).await.unwrap();
 
     let loaded = db.load_context(&dst).await.unwrap();
     assert_eq!(loaded.len(), 3, "user + assistant + tool must all survive");
@@ -1696,12 +1673,12 @@ async fn test_copy_messages_preserves_tool_call_wiring() {
 }
 
 #[tokio::test]
-async fn test_copy_messages_does_not_touch_source_session() {
+async fn test_copy_messages_does_not_touch_source_thread() {
     // Copying out of `src` must not mutate `src` \u{2014} sanity check
     // for the SQL (no accidental DELETE, no role swap).
     let (db, _tmp) = setup().await;
-    let src = db.create_session("default", _tmp.path()).await.unwrap();
-    let dst = db.create_session("default", _tmp.path()).await.unwrap();
+    let src = db.create_thread("default", _tmp.path()).await.unwrap();
+    let dst = db.create_thread("default", _tmp.path()).await.unwrap();
 
     db.insert_message(&src, &Role::User, Some("hello"), None, None, None)
         .await
@@ -1710,13 +1687,13 @@ async fn test_copy_messages_does_not_touch_source_session() {
 
     let before = db.load_context(&src).await.unwrap();
     let history = before.clone();
-    db.copy_messages_into_session(&dst, &history).await.unwrap();
+    db.copy_messages_into_thread(&dst, &history).await.unwrap();
     let after = db.load_context(&src).await.unwrap();
 
     assert_eq!(
         before.len(),
         after.len(),
-        "source session message count must not change"
+        "source thread message count must not change"
     );
     let before_texts: Vec<_> = before.iter().filter_map(|m| m.content.as_deref()).collect();
     let after_texts: Vec<_> = after.iter().filter_map(|m| m.content.as_deref()).collect();
@@ -1726,77 +1703,77 @@ async fn test_copy_messages_does_not_touch_source_session() {
     );
 }
 
-// ── Session events (#1108 P1b/P2a) ──────────────────────────────────────────
+// ── Thread events (#1108 P1b/P2a) ──────────────────────────────────────────
 //
-// Round-trip the new `session_events` table. The schema lives in
-// `db/mod.rs`; the trait methods (`insert_session_event` /
-// `load_session_events`) live in `db/queries.rs`. These tests pin
+// Round-trip the new `thread_events` table. The schema lives in
+// `db/mod.rs`; the trait methods (`insert_thread_event` /
+// `load_thread_events`) live in `db/queries.rs`. These tests pin
 // the contract end-to-end: insert order is preserved, parent-link
-// is nullable, and unrelated sessions don't leak into each other.
+// is nullable, and unrelated threads don't leak into each other.
 
-use crate::session_store::session_event_kind;
+use crate::thread_store::thread_event_kind;
 
 #[tokio::test]
-async fn session_events_round_trip_preserves_order_and_parent() {
+async fn thread_events_round_trip_preserves_order_and_parent() {
     let (db, _tmp) = setup().await;
-    let session = db
-        .create_session("test-agent", std::path::Path::new("/tmp"))
+    let thread = db
+        .create_thread("test-agent", std::path::Path::new("/tmp"))
         .await
         .unwrap();
 
     // Three events, two top-level + one parented. Insertion order
-    // should equal load order — `load_session_events` orders by id
+    // should equal load order — `load_thread_events` orders by id
     // (auto-increment), which is monotonic per-insert.
-    db.insert_session_event(&session, session_event_kind::INFO, "first", None)
+    db.insert_thread_event(&thread, thread_event_kind::INFO, "first", None)
         .await
         .unwrap();
-    db.insert_session_event(
-        &session,
-        session_event_kind::SUB_AGENT_EVENT,
+    db.insert_thread_event(
+        &thread,
+        thread_event_kind::SUB_AGENT_EVENT,
         "  🔧 Read",
         Some("call_abc"),
     )
     .await
     .unwrap();
-    db.insert_session_event(
-        &session,
-        session_event_kind::BG_TASK_UPDATE,
+    db.insert_thread_event(
+        &thread,
+        thread_event_kind::BG_TASK_UPDATE,
         r#"{"task_id":1,"status":"Pending"}"#,
         None,
     )
     .await
     .unwrap();
 
-    let events = db.load_session_events(&session).await.unwrap();
+    let events = db.load_thread_events(&thread).await.unwrap();
     assert_eq!(events.len(), 3, "all three events must round-trip");
     assert_eq!(events[0].payload, "first");
     assert_eq!(events[0].parent_tool_call_id, None);
-    assert_eq!(events[1].kind, session_event_kind::SUB_AGENT_EVENT);
+    assert_eq!(events[1].kind, thread_event_kind::SUB_AGENT_EVENT);
     assert_eq!(events[1].parent_tool_call_id.as_deref(), Some("call_abc"));
-    assert_eq!(events[2].kind, session_event_kind::BG_TASK_UPDATE);
+    assert_eq!(events[2].kind, thread_event_kind::BG_TASK_UPDATE);
 }
 
 #[tokio::test]
-async fn session_events_isolated_per_session() {
+async fn thread_events_isolated_per_thread() {
     let (db, _tmp) = setup().await;
     let s1 = db
-        .create_session("agent-1", std::path::Path::new("/tmp"))
+        .create_thread("agent-1", std::path::Path::new("/tmp"))
         .await
         .unwrap();
     let s2 = db
-        .create_session("agent-2", std::path::Path::new("/tmp"))
+        .create_thread("agent-2", std::path::Path::new("/tmp"))
         .await
         .unwrap();
 
-    db.insert_session_event(&s1, session_event_kind::INFO, "in s1", None)
+    db.insert_thread_event(&s1, thread_event_kind::INFO, "in s1", None)
         .await
         .unwrap();
-    db.insert_session_event(&s2, session_event_kind::INFO, "in s2", None)
+    db.insert_thread_event(&s2, thread_event_kind::INFO, "in s2", None)
         .await
         .unwrap();
 
-    let s1_events = db.load_session_events(&s1).await.unwrap();
-    let s2_events = db.load_session_events(&s2).await.unwrap();
+    let s1_events = db.load_thread_events(&s1).await.unwrap();
+    let s2_events = db.load_thread_events(&s2).await.unwrap();
     assert_eq!(s1_events.len(), 1);
     assert_eq!(s2_events.len(), 1);
     assert_eq!(s1_events[0].payload, "in s1");
@@ -1804,18 +1781,18 @@ async fn session_events_isolated_per_session() {
 }
 
 #[tokio::test]
-async fn session_events_empty_when_none_inserted() {
+async fn thread_events_empty_when_none_inserted() {
     let (db, _tmp) = setup().await;
-    let session = db
-        .create_session("test-agent", std::path::Path::new("/tmp"))
+    let thread = db
+        .create_thread("test-agent", std::path::Path::new("/tmp"))
         .await
         .unwrap();
-    let events = db.load_session_events(&session).await.unwrap();
-    assert!(events.is_empty(), "fresh session must have no events");
+    let events = db.load_thread_events(&thread).await.unwrap();
+    assert!(events.is_empty(), "fresh thread must have no events");
 }
 
 // ─────────────────────────────────────────────────────────────────────
-// (#1166) Per-session context cache correctness.
+// (#1166) Per-thread context cache correctness.
 //
 // The cache lives in `db/context_cache.rs`. These tests verify that
 // every mutation path which can affect what `load_context` returns is
@@ -1828,14 +1805,14 @@ async fn session_events_empty_when_none_inserted() {
 #[tokio::test]
 async fn ctx_cache_hit_returns_same_data_as_full_load() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("hi"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("hi"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("hello"), None).await;
+    insert_complete_assistant(&db, &thread, Some("hello"), None).await;
 
-    let first = db.load_context(&session).await.unwrap();
-    let second = db.load_context(&session).await.unwrap(); // cache hit
+    let first = db.load_context(&thread).await.unwrap();
+    let second = db.load_context(&thread).await.unwrap(); // cache hit
     assert_eq!(first.len(), second.len());
     for (a, b) in first.iter().zip(second.iter()) {
         assert_eq!(a.id, b.id);
@@ -1849,22 +1826,22 @@ async fn ctx_cache_hit_returns_same_data_as_full_load() {
 #[tokio::test]
 async fn ctx_cache_delta_picks_up_new_tool_results() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("read foo"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("read foo"), None, None, None)
         .await
         .unwrap();
     let tc_json = r#"[{"id":"tc_1","function_name":"Read","arguments":"{}"}]"#;
-    insert_complete_assistant(&db, &session, None, Some(tc_json)).await;
+    insert_complete_assistant(&db, &thread, None, Some(tc_json)).await;
 
     // Prime the cache.
-    let before = db.load_context(&session).await.unwrap();
+    let before = db.load_context(&thread).await.unwrap();
     // The assistant's call has no result yet: it stays, and the request
     // answers it `aborted` until the result comes.
     assert_eq!(before.len(), 2);
 
     // Append a tool result. This is the inference loop's hot path.
     db.insert_message(
-        &session,
+        &thread,
         &Role::Tool,
         Some("file contents"),
         None,
@@ -1875,7 +1852,7 @@ async fn ctx_cache_delta_picks_up_new_tool_results() {
     .unwrap();
 
     // Delta-fetch picks up the result.
-    let after = db.load_context(&session).await.unwrap();
+    let after = db.load_context(&thread).await.unwrap();
     assert_eq!(after.len(), 3);
     assert_eq!(after[0].role, Role::User);
     assert_eq!(after[1].role, Role::Assistant);
@@ -1891,26 +1868,19 @@ async fn ctx_cache_delta_picks_up_new_tool_results() {
 #[tokio::test]
 async fn ctx_cache_delta_picks_up_newly_completed_assistant() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("hi"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("hi"), None, None, None)
         .await
         .unwrap();
     // Insert assistant WITHOUT marking complete (mid-stream state).
     let asst_id = db
-        .insert_message(
-            &session,
-            &Role::Assistant,
-            Some("partial"),
-            None,
-            None,
-            None,
-        )
+        .insert_message(&thread, &Role::Assistant, Some("partial"), None, None, None)
         .await
         .unwrap();
 
     // First load: filters out the incomplete assistant. Cache snapshot
     // captures only the user row.
-    let first = db.load_context(&session).await.unwrap();
+    let first = db.load_context(&thread).await.unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].role, Role::User);
 
@@ -1919,24 +1889,24 @@ async fn ctx_cache_delta_picks_up_newly_completed_assistant() {
 
     // Second load: delta query (id > user_row.id) re-evaluates the
     // assistant — it now passes the filter and is appended.
-    let second = db.load_context(&session).await.unwrap();
+    let second = db.load_context(&thread).await.unwrap();
     assert_eq!(second.len(), 2);
     assert_eq!(second[1].role, Role::Assistant);
     assert_eq!(second[1].content.as_deref(), Some("partial"));
 }
 
-/// `compact_session` sets `compacted_at` on existing rows — a
+/// `compact_thread` sets `compacted_at` on existing rows — a
 /// retroactive filter change that the cached message vector cannot
 /// observe via delta-fetch. The compaction-gen bump must force a full
 /// reload on the next `load_context`.
 #[tokio::test]
 async fn ctx_cache_compaction_forces_full_reload() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    // Pad enough rows to give compact_session something to archive.
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    // Pad enough rows to give compact_thread something to archive.
     for i in 0..10 {
         db.insert_message(
-            &session,
+            &thread,
             &Role::User,
             Some(&format!("msg {i}")),
             None,
@@ -1946,18 +1916,18 @@ async fn ctx_cache_compaction_forces_full_reload() {
         .await
         .unwrap();
     }
-    let before = db.load_context(&session).await.unwrap();
+    let before = db.load_context(&thread).await.unwrap();
     assert_eq!(before.len(), 10);
 
-    // Archive the first 7, keeping the tail of 3. `compact_session`
+    // Archive the first 7, keeping the tail of 3. `compact_thread`
     // inserts TWO synthetic rows (summary + continuation hint) AFTER
     // the kept tail — since rows are ordered by id ASC and the new
     // rows get the highest ids. Post-compaction load returns 5 rows:
     // [3 tail user rows, system summary, assistant continuation].
-    let archived = db.compact_session(&session, "summary", 3).await.unwrap();
+    let archived = db.compact_thread(&thread, "summary", 3).await.unwrap();
     assert_eq!(archived, 7);
 
-    let after = db.load_context(&session).await.unwrap();
+    let after = db.load_context(&thread).await.unwrap();
     assert_eq!(after.len(), 4);
     // Tail of original messages preserved (oldest of these is "msg 7").
     assert_eq!(after[0].role, Role::User);
@@ -1967,13 +1937,13 @@ async fn ctx_cache_compaction_forces_full_reload() {
     assert_eq!(after[3].content.as_deref(), Some("summary"));
 }
 
-/// `delete_session` invalidates only the deleted session's cache entry;
-/// other sessions' caches are untouched.
+/// `delete_thread` invalidates only the deleted thread's cache entry;
+/// other threads' caches are untouched.
 #[tokio::test]
-async fn ctx_cache_delete_session_invalidates_only_target() {
+async fn ctx_cache_delete_thread_invalidates_only_target() {
     let (db, _tmp) = setup().await;
-    let s1 = db.create_session("default", _tmp.path()).await.unwrap();
-    let s2 = db.create_session("default", _tmp.path()).await.unwrap();
+    let s1 = db.create_thread("default", _tmp.path()).await.unwrap();
+    let s2 = db.create_thread("default", _tmp.path()).await.unwrap();
     db.insert_message(&s1, &Role::User, Some("from s1"), None, None, None)
         .await
         .unwrap();
@@ -1985,57 +1955,57 @@ async fn ctx_cache_delete_session_invalidates_only_target() {
     assert_eq!(db.load_context(&s1).await.unwrap().len(), 1);
     assert_eq!(db.load_context(&s2).await.unwrap().len(), 1);
 
-    db.delete_session(&s1).await.unwrap();
+    db.delete_thread(&s1).await.unwrap();
 
-    // s1's session is gone; load returns empty (no cache poisoning).
+    // s1's thread is gone; load returns empty (no cache poisoning).
     assert_eq!(db.load_context(&s1).await.unwrap().len(), 0);
     // s2 still works.
     assert_eq!(db.load_context(&s2).await.unwrap().len(), 1);
 }
 
-/// Another process may rewind or compact a session between two times this
+/// Another process may rewind or compact a thread between two times this
 /// one holds it, so taking its writer lock drops what this process cached
 /// of its context.
 #[tokio::test]
 async fn taking_the_writer_lock_drops_the_cached_context() {
     let (db, tmp) = setup().await;
-    let session = db.create_session("default", tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", tmp.path()).await.unwrap();
     for text in ["kept", "rewound away"] {
-        db.insert_message(&session, &Role::User, Some(text), None, None, None)
+        db.insert_message(&thread, &Role::User, Some(text), None, None, None)
             .await
             .unwrap();
     }
-    assert_eq!(db.load_context(&session).await.unwrap().len(), 2);
+    assert_eq!(db.load_context(&thread).await.unwrap().len(), 2);
 
     // Another process's rewind: this process's cache can't see it.
     let other = Database::open(&tmp.path().join("test.db")).await.unwrap();
     sqlx::query("DELETE FROM messages WHERE session_id = ? AND content = 'rewound away'")
-        .bind(&session)
+        .bind(&thread)
         .execute(other.pool())
         .await
         .unwrap();
 
-    let _writer = db.acquire_writer(&session).await.unwrap();
-    let context = db.load_context(&session).await.unwrap();
+    let _writer = db.acquire_writer(&thread).await.unwrap();
+    let context = db.load_context(&thread).await.unwrap();
     assert_eq!(context.len(), 1, "{context:?}");
 }
 
-/// A session with event rows (every one that used a sub-agent or logged a
+/// A thread with event rows (every one that used a sub-agent or logged a
 /// notice) deletes, its events with it: they hold a foreign key to it.
 #[tokio::test]
-async fn delete_session_removes_its_events() {
+async fn delete_thread_removes_its_events() {
     let (db, tmp) = setup().await;
-    let doomed = db.create_session("default", tmp.path()).await.unwrap();
-    let kept = db.create_session("default", tmp.path()).await.unwrap();
-    for session in [&doomed, &kept] {
-        db.insert_session_event(session, "info", "{}", None)
+    let doomed = db.create_thread("default", tmp.path()).await.unwrap();
+    let kept = db.create_thread("default", tmp.path()).await.unwrap();
+    for thread in [&doomed, &kept] {
+        db.insert_thread_event(thread, "info", "{}", None)
             .await
             .unwrap();
     }
 
-    assert!(db.delete_session(&doomed).await.unwrap());
-    assert!(db.load_session_events(&doomed).await.unwrap().is_empty());
-    assert_eq!(db.load_session_events(&kept).await.unwrap().len(), 1);
+    assert!(db.delete_thread(&doomed).await.unwrap());
+    assert!(db.load_thread_events(&doomed).await.unwrap().is_empty());
+    assert_eq!(db.load_thread_events(&kept).await.unwrap().len(), 1);
 }
 
 /// The file tracker's table goes when a database from before its removal
@@ -2071,12 +2041,12 @@ async fn test_open_drops_the_owned_files_table() {
     assert!(tables.is_empty(), "owned_files should be dropped");
 }
 
-/// The file as Koda 0.7.12 left it: version 0, sessions without the columns
+/// The file as Koda 0.7.12 left it: version 0, threads without the columns
 /// versions 2 and 3 add.
 async fn as_koda_0_7_12_left_it(db: &Database) {
     for sql in [
-        "DROP INDEX idx_sessions_root_recent",
-        "DROP INDEX idx_sessions_recent",
+        "DROP INDEX idx_threads_root_recent",
+        "DROP INDEX idx_threads_recent",
         "ALTER TABLE sessions DROP COLUMN archived_at",
         "ALTER TABLE sessions DROP COLUMN source",
         "ALTER TABLE sessions DROP COLUMN originator",
@@ -2100,13 +2070,13 @@ async fn schema_version(db: &Database) -> i64 {
 }
 
 /// An older Koda's file gains the later versions' columns once: its
-/// sessions get their previews and last-used times from their messages, a
-/// sub-agent's session its parent from its metadata, and none is archived.
+/// threads get their previews and last-used times from their messages, a
+/// sub-agent's thread its parent from its metadata, and none is archived.
 #[tokio::test]
 async fn an_older_file_is_brought_to_the_current_version() {
     let (db, tmp) = setup().await;
     as_koda_0_7_12_left_it(&db).await;
-    let long = "x".repeat(crate::session_store::PREVIEW_CHARS + 50);
+    let long = "x".repeat(crate::thread_store::PREVIEW_CHARS + 50);
     for sql in [
         "INSERT INTO sessions (id, agent_name, project_root, created_at) \
          VALUES ('parent', 'default', '/p', '2026-01-02 03:04:05')",
@@ -2131,19 +2101,19 @@ async fn an_older_file_is_brought_to_the_current_version() {
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
     assert_eq!(schema_version(&db).await, 7);
-    let parent = db.get_session("parent").await.unwrap().unwrap();
+    let parent = db.get_thread("parent").await.unwrap().unwrap();
     assert_eq!(parent.preview.as_deref(), Some("fix the test"));
     assert_eq!(parent.source, None, "who started it was never recorded");
-    assert_eq!(parent.parent_session_id, None);
+    assert_eq!(parent.parent_thread_id, None);
     assert_eq!(parent.updated_unix - parent.created_unix, 115);
-    let child = db.get_session("child").await.unwrap().unwrap();
+    let child = db.get_thread("child").await.unwrap().unwrap();
     assert_eq!(child.source.as_deref(), Some("subAgent"));
-    assert_eq!(child.parent_session_id.as_deref(), Some("parent"));
+    assert_eq!(child.parent_thread_id.as_deref(), Some("parent"));
     assert_eq!(
         child.preview.map(|p| p.chars().count()),
-        Some(crate::session_store::PREVIEW_CHARS)
+        Some(crate::thread_store::PREVIEW_CHARS)
     );
-    let empty = db.get_session("empty").await.unwrap().unwrap();
+    let empty = db.get_thread("empty").await.unwrap().unwrap();
     assert_eq!(empty.preview, None);
     assert_eq!(empty.updated_unix, empty.created_unix);
     assert_eq!(empty.archived_unix, None);
@@ -2180,15 +2150,15 @@ async fn a_newer_file_opens_unchanged() {
     drop(db);
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
     assert_eq!(schema_version(&db).await, 99);
-    db.create_session("default", tmp.path()).await.unwrap();
+    db.create_thread("default", tmp.path()).await.unwrap();
 }
 
-/// A file from before sessions could be archived (version 2) gains the
-/// column: its sessions are listed as before, none archived, and can be.
+/// A file from before threads could be archived (version 2) gains the
+/// column: its threads are listed as before, none archived, and can be.
 #[tokio::test]
 async fn a_version_2_file_gains_the_archive_column() {
     let (db, tmp) = setup().await;
-    let session = db.create_session("default", tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", tmp.path()).await.unwrap();
     for sql in [
         "ALTER TABLE sessions DROP COLUMN archived_at",
         "PRAGMA user_version = 2",
@@ -2199,21 +2169,21 @@ async fn a_version_2_file_gains_the_archive_column() {
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
     assert_eq!(schema_version(&db).await, 7);
-    let listed = db.list_sessions(10, tmp.path()).await.unwrap();
+    let listed = db.list_threads(10, tmp.path()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].archived_unix, None);
-    assert_eq!(db.archive_session(&session).await.unwrap(), [session]);
+    assert_eq!(db.archive_thread(&thread).await.unwrap(), [thread]);
 }
 
 /// A file from Koda 0.8.3 to 0.8.7 (versions 5 and 6) comes to version 7
-/// without the confidential mark's three columns, its sessions whole: a
-/// session that was marked, with a brief and a draft, is listed and read
+/// without the confidential mark's three columns, its threads whole: a
+/// thread that was marked, with a brief and a draft, is listed and read
 /// like the one that wasn't, with its messages, title and preview.
 #[tokio::test]
 async fn a_version_6_files_confidential_columns_are_dropped() {
     let (db, tmp) = setup().await;
-    let marked = db.create_session("default", tmp.path()).await.unwrap();
-    let unmarked = db.create_session("default", tmp.path()).await.unwrap();
+    let marked = db.create_thread("default", tmp.path()).await.unwrap();
+    let unmarked = db.create_thread("default", tmp.path()).await.unwrap();
     for (id, said) in [
         (&marked, "the household budget"),
         (&unmarked, "fix the parser"),
@@ -2226,8 +2196,8 @@ async fn a_version_6_files_confidential_columns_are_dropped() {
             .await
             .unwrap();
     }
-    db.set_session_title(&marked, "Budget").await.unwrap();
-    // As Koda 0.8.3 to 0.8.7 left it: the three columns, one session marked.
+    db.set_thread_title(&marked, "Budget").await.unwrap();
+    // As Koda 0.8.3 to 0.8.7 left it: the three columns, one thread marked.
     for sql in [
         "ALTER TABLE sessions ADD COLUMN confidential INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE sessions ADD COLUMN confidential_brief TEXT",
@@ -2262,119 +2232,119 @@ async fn a_version_6_files_confidential_columns_are_dropped() {
         let messages = db.load_context(id).await.unwrap();
         let texts: Vec<_> = messages.iter().map(|m| m.content.as_deref()).collect();
         assert_eq!(texts, [Some(said), Some("done")], "{said}");
-        let stored = db.get_session(id).await.unwrap().unwrap();
+        let stored = db.get_thread(id).await.unwrap().unwrap();
         assert_eq!(stored.preview.as_deref(), Some(said));
     }
-    let stored = db.get_session(&marked).await.unwrap().unwrap();
+    let stored = db.get_thread(&marked).await.unwrap().unwrap();
     assert_eq!(stored.title.as_deref(), Some("Budget"));
-    let listed = db.list_sessions(10, tmp.path()).await.unwrap();
-    assert_eq!(listed.len(), 2, "both are listed like any session");
+    let listed = db.list_threads(10, tmp.path()).await.unwrap();
+    assert_eq!(listed.len(), 2, "both are listed like any thread");
 }
 
-/// An archived session is left out of every list unless archived ones are
+/// An archived thread is left out of every list unless archived ones are
 /// asked for, as Codex's `thread/list` takes `archived`, and stays readable
 /// by its id; unarchiving puts it back. Archiving twice, or unarchiving
 /// what isn't archived, changes nothing and says so with an empty list.
 #[tokio::test]
-async fn an_archived_session_is_listed_only_when_asked_for() {
-    use crate::session_store::SessionListQuery;
+async fn an_archived_thread_is_listed_only_when_asked_for() {
+    use crate::thread_store::ThreadListQuery;
     let (db, tmp) = setup().await;
-    let kept = db.create_session("default", tmp.path()).await.unwrap();
-    let put_away = db.create_session("default", tmp.path()).await.unwrap();
-    let ids = |sessions: Vec<crate::session_store::SessionInfo>| {
-        sessions.into_iter().map(|s| s.id).collect::<Vec<_>>()
+    let kept = db.create_thread("default", tmp.path()).await.unwrap();
+    let put_away = db.create_thread("default", tmp.path()).await.unwrap();
+    let ids = |threads: Vec<crate::thread_store::ThreadInfo>| {
+        threads.into_iter().map(|s| s.id).collect::<Vec<_>>()
     };
-    let page = |archived: bool| SessionListQuery {
+    let page = |archived: bool| ThreadListQuery {
         archived,
         limit: 50,
         ..Default::default()
     };
 
     assert_eq!(
-        db.archive_session(&put_away).await.unwrap(),
+        db.archive_thread(&put_away).await.unwrap(),
         std::slice::from_ref(&put_away)
     );
     assert_eq!(
-        ids(db.list_sessions_page(&page(false)).await.unwrap()),
+        ids(db.list_threads_page(&page(false)).await.unwrap()),
         std::slice::from_ref(&kept)
     );
     assert_eq!(
-        ids(db.list_sessions_page(&page(true)).await.unwrap()),
+        ids(db.list_threads_page(&page(true)).await.unwrap()),
         std::slice::from_ref(&put_away)
     );
     assert_eq!(
-        ids(db.list_sessions(10, tmp.path()).await.unwrap()),
+        ids(db.list_threads(10, tmp.path()).await.unwrap()),
         std::slice::from_ref(&kept),
         "the folder's own list leaves it out too"
     );
-    let stored = db.get_session(&put_away).await.unwrap().unwrap();
+    let stored = db.get_thread(&put_away).await.unwrap().unwrap();
     assert!(stored.archived_unix.is_some(), "still read by its id");
-    assert!(db.archive_session(&put_away).await.unwrap().is_empty());
+    assert!(db.archive_thread(&put_away).await.unwrap().is_empty());
 
     assert_eq!(
-        db.unarchive_session(&put_away).await.unwrap(),
+        db.unarchive_thread(&put_away).await.unwrap(),
         std::slice::from_ref(&put_away)
     );
     assert_eq!(
-        ids(db.list_sessions_page(&page(false)).await.unwrap()),
+        ids(db.list_threads_page(&page(false)).await.unwrap()),
         [put_away.clone(), kept.clone()]
     );
-    assert!(db.list_sessions_page(&page(true)).await.unwrap().is_empty());
-    let stored = db.get_session(&put_away).await.unwrap().unwrap();
+    assert!(db.list_threads_page(&page(true)).await.unwrap().is_empty());
+    let stored = db.get_thread(&put_away).await.unwrap().unwrap();
     assert_eq!(stored.archived_unix, None);
-    assert!(db.unarchive_session(&put_away).await.unwrap().is_empty());
-    assert!(db.unarchive_session(&kept).await.unwrap().is_empty());
+    assert!(db.unarchive_thread(&put_away).await.unwrap().is_empty());
+    assert!(db.unarchive_thread(&kept).await.unwrap().is_empty());
     assert!(
-        db.archive_session("no-such-session")
+        db.archive_thread("no-such-thread")
             .await
             .unwrap()
             .is_empty()
     );
 }
 
-/// Archiving a session takes the sessions of the sub-agents it ran with
+/// Archiving a thread takes the threads of the sub-agents it ran with
 /// it, and theirs, the deepest first, as Codex archives a thread's spawned
 /// descendants; a fork of it is another conversation and stays. One
 /// already archived isn't archived again, and unarchiving brings the whole
 /// subtree back.
 #[tokio::test]
-async fn archiving_takes_the_sub_agents_sessions_along() {
-    use crate::session_store::{SessionOrigin, source};
+async fn archiving_takes_the_sub_agents_threads_along() {
+    use crate::thread_store::{ThreadOrigin, source};
     let (db, tmp) = setup().await;
-    let parent = db.create_session("default", tmp.path()).await.unwrap();
-    let under = |parent: &str| SessionOrigin {
+    let parent = db.create_thread("default", tmp.path()).await.unwrap();
+    let under = |parent: &str| ThreadOrigin {
         source: Some(source::SUB_AGENT.into()),
-        parent_session_id: Some(parent.to_string()),
+        parent_thread_id: Some(parent.to_string()),
         ..Default::default()
     };
     let child = db
-        .create_session_from("explore", tmp.path(), &under(&parent))
+        .create_thread_from("explore", tmp.path(), &under(&parent))
         .await
         .unwrap();
     let grandchild = db
-        .create_session_from("explore", tmp.path(), &under(&child))
+        .create_thread_from("explore", tmp.path(), &under(&child))
         .await
         .unwrap();
     let other_child = db
-        .create_session_from("explore", tmp.path(), &under(&parent))
+        .create_thread_from("explore", tmp.path(), &under(&parent))
         .await
         .unwrap();
     let fork = db
-        .fork_session(&parent, "a fork", tmp.path(), &SessionOrigin::default())
+        .fork_thread(&parent, "a fork", tmp.path(), &ThreadOrigin::default())
         .await
         .unwrap();
     let archived = async |id: &str| {
-        let stored = db.get_session(id).await.unwrap().unwrap();
+        let stored = db.get_thread(id).await.unwrap().unwrap();
         stored.archived_unix.is_some()
     };
 
-    // One sub-agent's session was archived on its own before.
+    // One sub-agent's thread was archived on its own before.
     assert_eq!(
-        db.archive_session(&other_child).await.unwrap(),
+        db.archive_thread(&other_child).await.unwrap(),
         std::slice::from_ref(&other_child)
     );
     assert_eq!(
-        db.archive_session(&parent).await.unwrap(),
+        db.archive_thread(&parent).await.unwrap(),
         [parent.clone(), grandchild.clone(), child.clone()]
     );
     for id in [&parent, &child, &grandchild, &other_child] {
@@ -2382,15 +2352,15 @@ async fn archiving_takes_the_sub_agents_sessions_along() {
     }
     assert!(!archived(&fork).await, "a fork is not a descendant");
 
-    // A fork of an archived session isn't archived either.
+    // A fork of an archived thread isn't archived either.
     let later_fork = db
-        .fork_session(&parent, "later", tmp.path(), &SessionOrigin::default())
+        .fork_thread(&parent, "later", tmp.path(), &ThreadOrigin::default())
         .await
         .unwrap();
     assert!(!archived(&later_fork).await);
 
     assert_eq!(
-        db.unarchive_session(&parent).await.unwrap(),
+        db.unarchive_thread(&parent).await.unwrap(),
         [
             parent.clone(),
             grandchild.clone(),
@@ -2403,17 +2373,17 @@ async fn archiving_takes_the_sub_agents_sessions_along() {
     }
 }
 
-/// A session records where it came from, its first prompt as its preview,
+/// A thread records where it came from, its first prompt as its preview,
 /// and when it was last written.
 #[tokio::test]
-async fn a_session_records_its_origin_and_its_preview() {
-    use crate::session_store::{SessionOrigin, source};
+async fn a_thread_records_its_origin_and_its_preview() {
+    use crate::thread_store::{ThreadOrigin, source};
     let (db, tmp) = setup().await;
     let parent = db
-        .create_session_from(
+        .create_thread_from(
             "default",
             tmp.path(),
-            &SessionOrigin {
+            &ThreadOrigin {
                 source: Some(source::CLI.into()),
                 originator: Some("koda-tui".into()),
                 ..Default::default()
@@ -2434,18 +2404,18 @@ async fn a_session_records_its_origin_and_its_preview() {
     )
     .await
     .unwrap();
-    let info = db.get_session(&parent).await.unwrap().unwrap();
+    let info = db.get_thread(&parent).await.unwrap().unwrap();
     assert_eq!(info.source.as_deref(), Some("cli"));
     assert_eq!(info.originator.as_deref(), Some("koda-tui"));
     assert_eq!(info.preview.as_deref(), Some("first prompt"));
     assert!(!info.ephemeral);
 
     let fork = db
-        .fork_session(
+        .fork_thread(
             &parent,
             "a fork",
             tmp.path(),
-            &SessionOrigin {
+            &ThreadOrigin {
                 source: Some(source::APP_SERVER.into()),
                 originator: Some("koda-desktop".into()),
                 ephemeral: true,
@@ -2454,21 +2424,21 @@ async fn a_session_records_its_origin_and_its_preview() {
         )
         .await
         .unwrap();
-    let info = db.get_session(&fork).await.unwrap().unwrap();
+    let info = db.get_thread(&fork).await.unwrap().unwrap();
     assert_eq!(info.forked_from_id.as_deref(), Some(parent.as_str()));
     assert_eq!(info.source.as_deref(), Some("appServer"));
     assert_eq!(info.preview.as_deref(), Some("first prompt"));
     assert!(info.ephemeral);
 }
 
-/// A page of sessions is filtered and ordered in the query, and the next
-/// page goes on from the last session, so one made meanwhile doesn't shift
-/// it. Ephemeral sessions are never listed.
+/// A page of threads is filtered and ordered in the query, and the next
+/// page goes on from the last thread, so one made meanwhile doesn't shift
+/// it. Ephemeral threads are never listed.
 #[tokio::test]
-async fn sessions_are_listed_by_folder_source_and_page() {
-    use crate::session_store::{SessionListQuery, SessionOrigin, source};
+async fn threads_are_listed_by_folder_source_and_page() {
+    use crate::thread_store::{ThreadListQuery, ThreadOrigin, source};
     let (db, _tmp) = setup().await;
-    let from = |source: &str, ephemeral: bool| SessionOrigin {
+    let from = |source: &str, ephemeral: bool| ThreadOrigin {
         source: Some(source.to_string()),
         ephemeral,
         ..Default::default()
@@ -2481,13 +2451,13 @@ async fn sessions_are_listed_by_folder_source_and_page() {
         ("/b", from(source::APP_SERVER, false)),
         ("/a", from(source::SUB_AGENT, false)),
         ("/a", from(source::CLI, true)),
-        ("/a", SessionOrigin::default()),
+        ("/a", ThreadOrigin::default()),
     ]
     .into_iter()
     .enumerate()
     {
         let id = db
-            .create_session_from("default", std::path::Path::new(root), &origin)
+            .create_thread_from("default", std::path::Path::new(root), &origin)
             .await
             .unwrap();
         sqlx::query(
@@ -2500,98 +2470,98 @@ async fn sessions_are_listed_by_folder_source_and_page() {
         .unwrap();
         made.push(id);
     }
-    let ids = |sessions: Vec<crate::session_store::SessionInfo>| {
-        sessions.into_iter().map(|s| s.id).collect::<Vec<_>>()
+    let ids = |threads: Vec<crate::thread_store::ThreadInfo>| {
+        threads.into_iter().map(|s| s.id).collect::<Vec<_>>()
     };
-    let everything = SessionListQuery {
+    let everything = ThreadListQuery {
         limit: 50,
         ..Default::default()
     };
 
     // Every folder, every source, newest first; not the ephemeral one.
-    let all = ids(db.list_sessions_page(&everything).await.unwrap());
+    let all = ids(db.list_threads_page(&everything).await.unwrap());
     assert_eq!(
         all,
         [&made[5], &made[3], &made[2], &made[1], &made[0]].map(String::clone)
     );
 
     // One folder, the interactive sources and those never recorded.
-    let interactive = SessionListQuery {
+    let interactive = ThreadListQuery {
         project_roots: Some(vec!["/a".into()]),
         sources: Some(vec![source::CLI.into(), source::APP_SERVER.into()]),
         unknown_source: true,
         ..everything.clone()
     };
-    let listed = ids(db.list_sessions_page(&interactive).await.unwrap());
+    let listed = ids(db.list_threads_page(&interactive).await.unwrap());
     assert_eq!(listed, [&made[5], &made[0]].map(String::clone));
 
-    // Two per page; a session made between pages doesn't repeat or skip one.
-    let page = |after| SessionListQuery {
+    // Two per page; a thread made between pages doesn't repeat or skip one.
+    let page = |after| ThreadListQuery {
         limit: 2,
         after,
         ..everything.clone()
     };
-    let first = db.list_sessions_page(&page(None)).await.unwrap();
+    let first = db.list_threads_page(&page(None)).await.unwrap();
     assert_eq!(first.len(), 2);
-    db.create_session("default", std::path::Path::new("/a"))
+    db.create_thread("default", std::path::Path::new("/a"))
         .await
         .unwrap();
     let last = first.last().unwrap();
     let second = ids(db
-        .list_sessions_page(&page(Some((last.created_unix, last.sequence))))
+        .list_threads_page(&page(Some((last.created_unix, last.sequence))))
         .await
         .unwrap());
     assert_eq!(second, [&made[2], &made[1]].map(String::clone));
 
     // Oldest first.
-    let oldest = SessionListQuery {
+    let oldest = ThreadListQuery {
         ascending: true,
         limit: 1,
         ..everything
     };
     assert_eq!(
-        ids(db.list_sessions_page(&oldest).await.unwrap()),
+        ids(db.list_threads_page(&oldest).await.unwrap()),
         [made[0].clone()]
     );
 }
 
-/// Deleting a session deletes the sessions of the sub-agents it ran, and
-/// theirs; another session's are left.
+/// Deleting a thread deletes the threads of the sub-agents it ran, and
+/// theirs; another thread's are left.
 #[tokio::test]
-async fn deleting_a_session_deletes_its_sub_agents_sessions() {
-    use crate::session_store::{SessionOrigin, source};
+async fn deleting_a_thread_deletes_its_sub_agents_threads() {
+    use crate::thread_store::{ThreadOrigin, source};
     let (db, tmp) = setup().await;
-    let child_of = |parent: &str| SessionOrigin {
+    let child_of = |parent: &str| ThreadOrigin {
         source: Some(source::SUB_AGENT.into()),
-        parent_session_id: Some(parent.to_string()),
+        parent_thread_id: Some(parent.to_string()),
         ..Default::default()
     };
-    let parent = db.create_session("default", tmp.path()).await.unwrap();
+    let parent = db.create_thread("default", tmp.path()).await.unwrap();
     let child = db
-        .create_session_from("explore", tmp.path(), &child_of(&parent))
+        .create_thread_from("explore", tmp.path(), &child_of(&parent))
         .await
         .unwrap();
     let grandchild = db
-        .create_session_from("explore", tmp.path(), &child_of(&child))
+        .create_thread_from("explore", tmp.path(), &child_of(&child))
         .await
         .unwrap();
-    let other = db.create_session("default", tmp.path()).await.unwrap();
+    let other = db.create_thread("default", tmp.path()).await.unwrap();
     let others_child = db
-        .create_session_from("explore", tmp.path(), &child_of(&other))
+        .create_thread_from("explore", tmp.path(), &child_of(&other))
         .await
         .unwrap();
-    db.insert_session_event(&grandchild, "info", "{}", None)
+    db.insert_thread_event(&grandchild, "info", "{}", None)
         .await
         .unwrap();
 
-    assert!(db.delete_session(&parent).await.unwrap());
+    assert!(db.delete_thread(&parent).await.unwrap());
     for gone in [&parent, &child, &grandchild] {
-        assert!(db.get_session(gone).await.unwrap().is_none(), "{gone}");
+        assert!(db.get_thread(gone).await.unwrap().is_none(), "{gone}");
     }
     for kept in [&other, &others_child] {
-        assert!(db.get_session(kept).await.unwrap().is_some(), "{kept}");
+        assert!(db.get_thread(kept).await.unwrap().is_some(), "{kept}");
     }
-    assert!(!db.delete_session(&parent).await.unwrap(), "already gone");
+    assert!(!db.delete_thread(&parent).await.unwrap(), "already gone");
 }
 
 /// A prompt's images are stored on the latest user message and come back
@@ -2600,17 +2570,17 @@ async fn deleting_a_session_deletes_its_sub_agents_sessions() {
 #[tokio::test]
 async fn images_go_on_the_latest_user_message_and_reach_a_cached_context() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("first"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("first"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("ok"), None).await;
-    db.insert_message(&session, &Role::User, Some("look"), None, None, None)
+    insert_complete_assistant(&db, &thread, Some("ok"), None).await;
+    db.insert_message(&thread, &Role::User, Some("look"), None, None, None)
         .await
         .unwrap();
     // Cached now, before the images are stored.
     assert!(
-        db.load_context(&session)
+        db.load_context(&thread)
             .await
             .unwrap()
             .iter()
@@ -2618,10 +2588,10 @@ async fn images_go_on_the_latest_user_message_and_reach_a_cached_context() {
     );
 
     let images = r#"[{"media_type":"image/png","base64":"AAAA"}]"#;
-    db.set_last_user_message_images(&session, images)
+    db.set_last_user_message_images(&thread, images)
         .await
         .unwrap();
-    let context = db.load_context(&session).await.unwrap();
+    let context = db.load_context(&thread).await.unwrap();
     let with: Vec<_> = context
         .iter()
         .filter_map(|m| m.images.as_deref().map(|i| (m.content.clone(), i)))
@@ -2634,15 +2604,15 @@ async fn images_go_on_the_latest_user_message_and_reach_a_cached_context() {
 #[tokio::test]
 async fn a_tool_results_images_are_stored_on_its_message() {
     let (db, _tmp) = setup().await;
-    let session = db.create_session("default", _tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("look"), None, None, None)
+    let thread = db.create_thread("default", _tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("look"), None, None, None)
         .await
         .unwrap();
     let call = r#"[{"id":"c1","function_name":"Read","arguments":"{}"}]"#;
-    insert_complete_assistant(&db, &session, None, Some(call)).await;
+    insert_complete_assistant(&db, &thread, None, Some(call)).await;
     let result = db
         .insert_message(
-            &session,
+            &thread,
             &Role::Tool,
             Some("a.png: an image"),
             None,
@@ -2652,7 +2622,7 @@ async fn a_tool_results_images_are_stored_on_its_message() {
         .await
         .unwrap();
     assert!(
-        db.load_context(&session)
+        db.load_context(&thread)
             .await
             .unwrap()
             .iter()
@@ -2660,28 +2630,28 @@ async fn a_tool_results_images_are_stored_on_its_message() {
     );
 
     let images = r#"[{"media_type":"image/png","base64":"AAAA"}]"#;
-    db.set_message_images(&session, result, images)
+    db.set_message_images(&thread, result, images)
         .await
         .unwrap();
-    let context = db.load_context(&session).await.unwrap();
+    let context = db.load_context(&thread).await.unwrap();
     let tool = context.iter().find(|m| m.id == result).unwrap();
     assert_eq!(tool.images.as_deref(), Some(images));
 }
 
-// ── session/fork: fork_session ──────────────────────────────────────────
+// ── thread/fork: fork_thread ──────────────────────────────────────────
 
 /// A fork is a faithful copy, unlike a sub-agent's: reasoning blocks,
-/// images, turn records and metadata come with the messages, the session's
+/// images, turn records and metadata come with the messages, the thread's
 /// model and mode too; a parent link doesn't, and the source is untouched.
 #[tokio::test]
-async fn fork_session_copies_everything_a_session_holds() {
-    use crate::session_store::{PARENT_SESSION_KEY, TurnRecord};
+async fn fork_thread_copies_everything_a_thread_holds() {
+    use crate::thread_store::{PARENT_THREAD_KEY, TurnRecord};
     let (db, tmp) = setup().await;
-    let src = db.create_session("default", tmp.path()).await.unwrap();
-    db.set_session_model(&src, "anthropic", "https://api", "claude-opus")
+    let src = db.create_thread("default", tmp.path()).await.unwrap();
+    db.set_thread_model(&src, "anthropic", "https://api", "claude-opus")
         .await
         .unwrap();
-    db.set_session_mode(&src, "plan").await.unwrap();
+    db.set_thread_mode(&src, "plan").await.unwrap();
     db.insert_message(&src, &Role::User, Some("look"), None, None, None)
         .await
         .unwrap();
@@ -2703,12 +2673,12 @@ async fn fork_session_copies_everything_a_session_holds() {
     .await
     .unwrap();
     db.set_metadata(&src, "todo_seen", "yes").await.unwrap();
-    db.set_metadata(&src, PARENT_SESSION_KEY, "someone")
+    db.set_metadata(&src, PARENT_THREAD_KEY, "someone")
         .await
         .unwrap();
 
     let fork = db
-        .fork_session(
+        .fork_thread(
             &src,
             "Fork of look",
             std::path::Path::new("/elsewhere/checkout"),
@@ -2717,12 +2687,12 @@ async fn fork_session_copies_everything_a_session_holds() {
         .await
         .unwrap();
     assert_ne!(fork, src);
-    let info = db.get_session(&fork).await.unwrap().unwrap();
+    let info = db.get_thread(&fork).await.unwrap().unwrap();
     assert_eq!(info.title.as_deref(), Some("Fork of look"));
     // The copy belongs to where it opens; the source keeps its project.
     assert_eq!(info.project_root.as_deref(), Some("/elsewhere/checkout"));
     assert_ne!(
-        db.get_session(&src)
+        db.get_thread(&src)
             .await
             .unwrap()
             .unwrap()
@@ -2749,13 +2719,13 @@ async fn fork_session_copies_everything_a_session_holds() {
         Some("yes")
     );
     assert_eq!(
-        db.get_metadata(&fork, PARENT_SESSION_KEY).await.unwrap(),
+        db.get_metadata(&fork, PARENT_THREAD_KEY).await.unwrap(),
         None
     );
     assert_eq!(db.load_all_messages(&src).await.unwrap().len(), 2);
 
     assert!(
-        db.fork_session(
+        db.fork_thread(
             "missing",
             "x",
             std::path::Path::new("/p"),
@@ -2766,70 +2736,70 @@ async fn fork_session_copies_everything_a_session_holds() {
     );
 }
 
-/// A rewind takes a turn and everything after it out of the session, and
+/// A rewind takes a turn and everything after it out of the thread, and
 /// keeps what came before.
 #[tokio::test]
 async fn a_rewind_drops_a_turn_and_what_followed() {
-    use crate::session_store::{MessageBoundary, REWIND_KIND, TurnRecord};
+    use crate::thread_store::{MessageBoundary, REWIND_KIND, TurnRecord};
     let (db, tmp) = setup().await;
-    let session = db.create_session("default", tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", tmp.path()).await.unwrap();
     let record = |turn: &str, kind: &str| TurnRecord {
         turn_id: turn.into(),
         kind: kind.into(),
         payload: "{}".into(),
     };
 
-    let before_one = db.message_boundary(&session).await.unwrap();
+    let before_one = db.message_boundary(&thread).await.unwrap();
     assert_eq!(before_one, MessageBoundary::default());
-    db.append_turn_records(&session, &[record("t1", REWIND_KIND), record("t1", "turn")])
+    db.append_turn_records(&thread, &[record("t1", REWIND_KIND), record("t1", "turn")])
         .await
         .unwrap();
-    db.insert_message(&session, &Role::User, Some("first"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("first"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("one"), None).await;
+    insert_complete_assistant(&db, &thread, Some("one"), None).await;
 
-    let before_two = db.message_boundary(&session).await.unwrap();
+    let before_two = db.message_boundary(&thread).await.unwrap();
     assert_eq!(before_two.messages, 2);
-    db.append_turn_records(&session, &[record("t2", REWIND_KIND), record("t2", "turn")])
+    db.append_turn_records(&thread, &[record("t2", REWIND_KIND), record("t2", "turn")])
         .await
         .unwrap();
-    db.insert_message(&session, &Role::User, Some("second"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("second"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("two"), None).await;
-    db.append_turn_records(&session, &[record("t3", "turn")])
+    insert_complete_assistant(&db, &thread, Some("two"), None).await;
+    db.append_turn_records(&thread, &[record("t3", "turn")])
         .await
         .unwrap();
 
-    db.rewind(&session, "t2", before_two).await.unwrap();
-    let context = db.load_context(&session).await.unwrap();
+    db.rewind(&thread, "t2", before_two).await.unwrap();
+    let context = db.load_context(&thread).await.unwrap();
     let texts: Vec<_> = context.iter().filter_map(|m| m.content.clone()).collect();
     assert_eq!(texts, ["first", "one"]);
     let turns: Vec<String> = db
-        .load_turn_records(&session)
+        .load_turn_records(&thread)
         .await
         .unwrap()
         .into_iter()
         .map(|r| r.turn_id)
         .collect();
     assert_eq!(turns, ["t1", "t1"]);
-    assert!(db.rewind(&session, "t9", before_two).await.is_err());
+    assert!(db.rewind(&thread, "t9", before_two).await.is_err());
 }
 
 /// A compaction after a turn's start refuses a rewind to before it.
 #[tokio::test]
 async fn a_rewind_across_a_compaction_is_refused() {
-    use crate::session_store::{REWIND_KIND, TurnRecord};
+    use crate::thread_store::{REWIND_KIND, TurnRecord};
     let (db, tmp) = setup().await;
-    let session = db.create_session("default", tmp.path()).await.unwrap();
-    db.insert_message(&session, &Role::User, Some("first"), None, None, None)
+    let thread = db.create_thread("default", tmp.path()).await.unwrap();
+    db.insert_message(&thread, &Role::User, Some("first"), None, None, None)
         .await
         .unwrap();
-    insert_complete_assistant(&db, &session, Some("one"), None).await;
-    let boundary = db.message_boundary(&session).await.unwrap();
+    insert_complete_assistant(&db, &thread, Some("one"), None).await;
+    let boundary = db.message_boundary(&thread).await.unwrap();
     db.append_turn_records(
-        &session,
+        &thread,
         &[TurnRecord {
             turn_id: "t2".into(),
             kind: REWIND_KIND.into(),
@@ -2838,25 +2808,25 @@ async fn a_rewind_across_a_compaction_is_refused() {
     )
     .await
     .unwrap();
-    db.insert_message(&session, &Role::User, Some("second"), None, None, None)
+    db.insert_message(&thread, &Role::User, Some("second"), None, None, None)
         .await
         .unwrap();
-    db.compact_session(&session, "summary", 1).await.unwrap();
-    let error = db.rewind(&session, "t2", boundary).await.unwrap_err();
+    db.compact_thread(&thread, "summary", 1).await.unwrap();
+    let error = db.rewind(&thread, "t2", boundary).await.unwrap_err();
     assert!(error.to_string().contains("compacted"), "{error}");
 }
 
 /// A fork's copied turns rewind as the source's do: where a turn starts is
-/// a place in the session's own history, which the copy keeps, though its
+/// a place in the thread's own history, which the copy keeps, though its
 /// messages have new ids. The source is untouched.
 #[tokio::test]
 async fn a_fork_rewinds_to_a_turn_it_copied() {
-    use crate::session_store::{MessageBoundary, REWIND_KIND, TurnRecord};
+    use crate::thread_store::{MessageBoundary, REWIND_KIND, TurnRecord};
     let (db, tmp) = setup().await;
-    // Another session's messages fall among the source's, as they do in a
-    // store that many sessions write to.
-    let other = db.create_session("default", tmp.path()).await.unwrap();
-    let src = db.create_session("default", tmp.path()).await.unwrap();
+    // Another thread's messages fall among the source's, as they do in a
+    // store that many threads write to.
+    let other = db.create_thread("default", tmp.path()).await.unwrap();
+    let src = db.create_thread("default", tmp.path()).await.unwrap();
     for (turn, prompt, reply) in [("t1", "first", "one"), ("t2", "second", "two")] {
         db.insert_message(&other, &Role::User, Some("elsewhere"), None, None, None)
             .await
@@ -2881,7 +2851,7 @@ async fn a_fork_rewinds_to_a_turn_it_copied() {
         insert_complete_assistant(&db, &src, Some(reply), None).await;
     }
     let fork = db
-        .fork_session(&src, "Fork", tmp.path(), &Default::default())
+        .fork_thread(&src, "Fork", tmp.path(), &Default::default())
         .await
         .unwrap();
 
@@ -2925,41 +2895,41 @@ async fn a_fork_rewinds_to_a_turn_it_copied() {
 #[test]
 fn a_turn_start_stored_as_a_message_id_is_not_a_boundary() {
     let stored = r#"{"lastMessageId":4,"compacted":0}"#;
-    let read = serde_json::from_str::<crate::session_store::MessageBoundary>(stored);
+    let read = serde_json::from_str::<crate::thread_store::MessageBoundary>(stored);
     let error = read.unwrap_err().to_string();
     assert!(error.contains("missing field `messages`"), "{error}");
 }
 
-// ── Searching sessions ──────────────────────────────────────────────────
+// ── Searching threads ──────────────────────────────────────────────────
 
 /// A record of a completed item that says `text`, as the host stores one.
-fn said(turn: &str, text: &str) -> crate::session_store::TurnRecord {
-    crate::session_store::TurnRecord {
+fn said(turn: &str, text: &str) -> crate::thread_store::TurnRecord {
+    crate::thread_store::TurnRecord {
         turn_id: turn.into(),
-        kind: crate::session_store::ITEM_KIND.into(),
+        kind: crate::thread_store::ITEM_KIND.into(),
         payload: serde_json::json!({"type": "agentMessage", "id": "m1", "text": text}).to_string(),
     }
 }
 
-/// The ids of the search candidates for `term`, among every session.
+/// The ids of the search candidates for `term`, among every thread.
 async fn candidates(db: &Database, term: &str) -> Vec<String> {
     candidates_with_all(db, &[term]).await
 }
 
 /// The ids of the search candidates for all of `terms`, among every
-/// session.
+/// thread.
 async fn candidates_with_all(db: &Database, terms: &[&str]) -> Vec<String> {
-    candidates_within(db, terms, crate::session_store::TermsWithin::Session).await
+    candidates_within(db, terms, crate::thread_store::TermsWithin::Thread).await
 }
 
 /// The ids of the search candidates that have all of `terms` `within`,
-/// among every session.
+/// among every thread.
 async fn candidates_within(
     db: &Database,
     terms: &[&str],
-    within: crate::session_store::TermsWithin,
+    within: crate::thread_store::TermsWithin,
 ) -> Vec<String> {
-    let everything = crate::session_store::SessionListQuery {
+    let everything = crate::thread_store::ThreadListQuery {
         ascending: true,
         limit: 50,
         ..Default::default()
@@ -2968,21 +2938,21 @@ async fn candidates_within(
         .await
         .unwrap()
         .into_iter()
-        .map(|session| session.id)
+        .map(|thread| thread.id)
         .collect()
 }
 
-/// A search's candidates are the sessions whose stored text has the term,
-/// in either case: an item's record for a session with turn records, its
+/// A search's candidates are the threads whose stored text has the term,
+/// in either case: an item's record for a thread with turn records, its
 /// messages for one without. The system prompt and a turn's context are no
 /// part of the conversation.
 #[tokio::test]
 async fn search_candidates_come_from_records_or_from_messages() {
-    use crate::session_store::{TURN_CONTEXT_KIND, TurnRecord};
+    use crate::thread_store::{TURN_CONTEXT_KIND, TurnRecord};
     let (db, tmp) = setup().await;
     let mut made = Vec::new();
     for _ in 0..6 {
-        made.push(db.create_session("default", tmp.path()).await.unwrap());
+        made.push(db.create_thread("default", tmp.path()).await.unwrap());
     }
     let [
         recorded,
@@ -3022,7 +2992,7 @@ async fn search_candidates_come_from_records_or_from_messages() {
     db.append_turn_records(read_from_records, &[said("t1", "Nothing of the kind.")])
         .await
         .unwrap();
-    // A sub-agent's session has a context record and no turns.
+    // A sub-agent's thread has a context record and no turns.
     db.append_turn_records(
         sub_agent,
         &[TurnRecord {
@@ -3062,17 +3032,17 @@ async fn search_candidates_come_from_records_or_from_messages() {
 /// With several terms, a candidate has every one of them somewhere in its
 /// stored text, in one record or in several, in records or in messages;
 /// or, when asked, all of them in one item's record, a tool call's output
-/// being in its call's. A session from before turn records has no items
+/// being in its call's. A thread from before turn records has no items
 /// and is a candidate either way. A term `LIKE` can't be trusted with
 /// narrows nothing and the others still do; without any term, or with more
-/// than the store narrows by, no session that has them all is left out.
+/// than the store narrows by, no thread that has them all is left out.
 #[tokio::test]
 async fn search_candidates_have_every_term_somewhere_or_in_one_item() {
-    use crate::session_store::{ITEM_KIND, TermsWithin, TurnRecord};
+    use crate::thread_store::{ITEM_KIND, TermsWithin, TurnRecord};
     let (db, tmp) = setup().await;
     let mut made = Vec::new();
     for _ in 0..6 {
-        made.push(db.create_session("default", tmp.path()).await.unwrap());
+        made.push(db.create_thread("default", tmp.path()).await.unwrap());
     }
     let [together, apart, older, one_only, neither, called] = &made[..] else {
         unreachable!()
@@ -3112,9 +3082,8 @@ async fn search_candidates_have_every_term_somewhere_or_in_one_item() {
     };
     db.append_turn_records(called, &[record]).await.unwrap();
 
-    let ids = |sessions: &[&String]| -> Vec<String> {
-        sessions.iter().map(|id| id.to_string()).collect()
-    };
+    let ids =
+        |threads: &[&String]| -> Vec<String> { threads.iter().map(|id| id.to_string()).collect() };
     let all = made.clone();
     let anywhere = ids(&[together, apart, older, called]);
     let in_one = ids(&[together, older, called]);
@@ -3130,7 +3099,7 @@ async fn search_candidates_have_every_term_somewhere_or_in_one_item() {
         (&[][..], &all, &all),
         (&["retry", "helper", "uploader", "warp"][..], &none, &none),
         // Ten terms, of which the eight longest narrow: `it` and `a` are
-        // not looked for, and no session with the others is left out.
+        // not looked for, and no thread with the others is left out.
         (
             &[
                 "it", "a", "retry", "helper", "uploader", "etr", "elp", "ploa", "load", "pload",
@@ -3140,7 +3109,7 @@ async fn search_candidates_have_every_term_somewhere_or_in_one_item() {
         ),
     ] {
         for (within, expected) in [
-            (TermsWithin::Session, somewhere),
+            (TermsWithin::Thread, somewhere),
             (TermsWithin::OneItem, in_one_item),
         ] {
             let found = candidates_within(&db, terms, within).await;
@@ -3159,11 +3128,11 @@ async fn a_search_term_is_literal_in_records_and_in_messages() {
     let lacks = "at 1000 of axb, quoted, in C:dir";
     let mut made = Vec::new();
     for text in [has, lacks] {
-        let recorded = db.create_session("default", tmp.path()).await.unwrap();
+        let recorded = db.create_thread("default", tmp.path()).await.unwrap();
         db.append_turn_records(&recorded, &[said("t1", text)])
             .await
             .unwrap();
-        let older = db.create_session("default", tmp.path()).await.unwrap();
+        let older = db.create_thread("default", tmp.path()).await.unwrap();
         db.insert_message(&older, &Role::User, Some(text), None, None, None)
             .await
             .unwrap();
@@ -3177,16 +3146,16 @@ async fn a_search_term_is_literal_in_records_and_in_messages() {
 /// `LIKE` ignores case for ASCII letters only, and no stored text holds
 /// the line break a reader puts between two: for a term with a letter
 /// outside ASCII that has another case, or a control character, nothing is
-/// narrowed, so no session is missed. Text without case narrows as ASCII
+/// narrowed, so no thread is missed. Text without case narrows as ASCII
 /// does.
 #[tokio::test]
 async fn a_term_like_cant_be_trusted_with_narrows_nothing() {
     let (db, tmp) = setup().await;
-    let upper = db.create_session("default", tmp.path()).await.unwrap();
+    let upper = db.create_thread("default", tmp.path()).await.unwrap();
     db.append_turn_records(&upper, &[said("t1", "L'ÉCOLE est fermée. 中文")])
         .await
         .unwrap();
-    let other = db.create_session("default", tmp.path()).await.unwrap();
+    let other = db.create_thread("default", tmp.path()).await.unwrap();
     db.append_turn_records(&other, &[said("t1", "nothing")])
         .await
         .unwrap();
@@ -3210,7 +3179,7 @@ async fn a_term_like_cant_be_trusted_with_narrows_nothing() {
 #[test]
 fn like_is_trusted_only_where_it_agrees_with_the_fold() {
     use super::queries::stored_text_patterns;
-    use crate::session_store::search_fold;
+    use crate::thread_store::search_fold;
     for c in (0..=u32::from(char::MAX)).filter_map(char::from_u32) {
         let folded = search_fold(c);
         assert_eq!(search_fold(folded), folded, "{c:?} folds twice");
@@ -3227,12 +3196,12 @@ fn like_is_trusted_only_where_it_agrees_with_the_fold() {
     }
 }
 
-/// A session from before turn records keeps tool calls as the provider
+/// A thread from before turn records keeps tool calls as the provider
 /// sent them. A term every JSON writer leaves as it is is looked for
-/// there, `\/` read as `/`; for any other, every such session with a tool
+/// there, `\/` read as `/`; for any other, every such thread with a tool
 /// call is a candidate, since the arguments may spell it another way.
 #[tokio::test]
-async fn an_older_sessions_tool_calls_are_searched_as_the_provider_wrote_them() {
+async fn an_older_threads_tool_calls_are_searched_as_the_provider_wrote_them() {
     let (db, tmp) = setup().await;
     let called = |arguments: &str| {
         serde_json::json!([{"id": "c1", "function_name": "Bash", "arguments": arguments}])
@@ -3244,11 +3213,11 @@ async fn an_older_sessions_tool_calls_are_searched_as_the_provider_wrote_them() 
         r#"{"command": "cat src\/main.rs && test a\u003cb", "timeout": 1e3}"#,
         r#"{"command": "ls"}"#,
     ] {
-        let session = db.create_session("default", tmp.path()).await.unwrap();
-        insert_complete_assistant(&db, &session, None, Some(&called(arguments))).await;
-        made.push(session);
+        let thread = db.create_thread("default", tmp.path()).await.unwrap();
+        insert_complete_assistant(&db, &thread, None, Some(&called(arguments))).await;
+        made.push(thread);
     }
-    let no_calls = db.create_session("default", tmp.path()).await.unwrap();
+    let no_calls = db.create_thread("default", tmp.path()).await.unwrap();
     db.insert_message(&no_calls, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
@@ -3266,17 +3235,17 @@ async fn an_older_sessions_tool_calls_are_searched_as_the_provider_wrote_them() 
     }
 }
 
-/// `session/list`'s `searchTerm`: sessions whose title or preview has the
+/// `thread/list`'s `searchTerm`: threads whose title or preview has the
 /// text, ASCII letters in either case, `%` and `_` as themselves.
 #[tokio::test]
-async fn sessions_are_listed_by_a_term_in_their_title_or_preview() {
-    use crate::session_store::SessionListQuery;
+async fn threads_are_listed_by_a_term_in_their_title_or_preview() {
+    use crate::thread_store::ThreadListQuery;
     let (db, tmp) = setup().await;
-    let titled = db.create_session("default", tmp.path()).await.unwrap();
-    db.set_session_title(&titled, "Fix the Parser")
+    let titled = db.create_thread("default", tmp.path()).await.unwrap();
+    db.set_thread_title(&titled, "Fix the Parser")
         .await
         .unwrap();
-    let previewed = db.create_session("default", tmp.path()).await.unwrap();
+    let previewed = db.create_thread("default", tmp.path()).await.unwrap();
     db.insert_message(
         &previewed,
         &Role::User,
@@ -3287,7 +3256,7 @@ async fn sessions_are_listed_by_a_term_in_their_title_or_preview() {
     )
     .await
     .unwrap();
-    let answered = db.create_session("default", tmp.path()).await.unwrap();
+    let answered = db.create_thread("default", tmp.path()).await.unwrap();
     db.insert_message(&answered, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
@@ -3296,13 +3265,13 @@ async fn sessions_are_listed_by_a_term_in_their_title_or_preview() {
     let listed = |term: &'static str| {
         let db = db.clone();
         async move {
-            let query = SessionListQuery {
+            let query = ThreadListQuery {
                 search_term: Some(term.to_string()),
                 ascending: true,
                 limit: 50,
                 ..Default::default()
             };
-            let page = db.list_sessions_page(&query).await.unwrap();
+            let page = db.list_threads_page(&query).await.unwrap();
             page.into_iter().map(|s| s.id).collect::<Vec<_>>()
         }
     };
@@ -3313,10 +3282,10 @@ async fn sessions_are_listed_by_a_term_in_their_title_or_preview() {
     assert!(listed("fine").await.is_empty(), "a reply is not searched");
 }
 
-/// A shortened id finds the sessions whose id it starts, of every kind,
+/// A shortened id finds the threads whose id it starts, of every kind,
 /// reading `%` and `_` as themselves.
 #[tokio::test]
-async fn a_shortened_id_finds_the_sessions_it_starts() {
+async fn a_shortened_id_finds_the_threads_it_starts() {
     let (db, _tmp) = setup().await;
     for sql in [
         "INSERT INTO sessions (id, agent_name) VALUES ('28545aaa-1', 'default')",
@@ -3335,24 +3304,24 @@ async fn a_shortened_id_finds_the_sessions_it_starts() {
         ("0", 5, vec![]),
     ] {
         let mut found: Vec<String> = db
-            .sessions_with_id_prefix(prefix, limit)
+            .threads_with_id_prefix(prefix, limit)
             .await
             .unwrap()
             .into_iter()
-            .map(|session| session.id)
+            .map(|thread| thread.id)
             .collect();
         found.sort();
         assert_eq!(found, expected, "{prefix:?}");
     }
-    let capped = db.sessions_with_id_prefix("28545", 1).await.unwrap();
+    let capped = db.threads_with_id_prefix("28545", 1).await.unwrap();
     assert_eq!(capped.len(), 1);
 }
 
-/// The sessions in a folder are those recorded in it or a folder inside
+/// The threads in a folder are those recorded in it or a folder inside
 /// it, archived and ephemeral ones too; a folder whose name only starts
 /// the same, or one with `_` or `%` in its name, is told apart.
 #[tokio::test]
-async fn sessions_in_a_folder_are_those_in_it_or_inside_it() {
+async fn threads_in_a_folder_are_those_in_it_or_inside_it() {
     let (db, _tmp) = setup().await;
     for sql in [
         "INSERT INTO sessions (id, agent_name, project_root) VALUES ('a', 'default', '/w/proj')",
@@ -3373,11 +3342,11 @@ async fn sessions_in_a_folder_are_those_in_it_or_inside_it() {
         ("/w", vec!["a", "b", "c", "d"]),
     ] {
         let mut found: Vec<String> = db
-            .sessions_in_folder(folder)
+            .threads_in_folder(folder)
             .await
             .unwrap()
             .into_iter()
-            .map(|session| session.id)
+            .map(|thread| thread.id)
             .collect();
         found.sort();
         assert_eq!(found, expected, "{folder:?}");
@@ -3385,16 +3354,16 @@ async fn sessions_in_a_folder_are_those_in_it_or_inside_it() {
 }
 
 /// Metadata taken is gone: a second take, as by another process, finds
-/// nothing, and the session is no longer among those with the key.
+/// nothing, and the thread is no longer among those with the key.
 #[tokio::test]
 async fn metadata_taken_is_taken_once() {
     let (db, _tmp) = setup().await;
-    let a = db.create_session("default", _tmp.path()).await.unwrap();
-    let b = db.create_session("default", _tmp.path()).await.unwrap();
+    let a = db.create_thread("default", _tmp.path()).await.unwrap();
+    let b = db.create_thread("default", _tmp.path()).await.unwrap();
     db.set_metadata(&a, "k", "one").await.unwrap();
     db.set_metadata(&b, "other", "two").await.unwrap();
     assert_eq!(
-        db.sessions_with_metadata("k").await.unwrap(),
+        db.threads_with_metadata("k").await.unwrap(),
         vec![a.clone()]
     );
     assert_eq!(
@@ -3402,7 +3371,7 @@ async fn metadata_taken_is_taken_once() {
         Some("one")
     );
     assert_eq!(db.take_metadata(&a, "k").await.unwrap(), None);
-    assert!(db.sessions_with_metadata("k").await.unwrap().is_empty());
+    assert!(db.threads_with_metadata("k").await.unwrap().is_empty());
     assert_eq!(
         db.get_metadata(&b, "other").await.unwrap().as_deref(),
         Some("two")
@@ -3413,19 +3382,19 @@ async fn metadata_taken_is_taken_once() {
 /// source: the source takes it up, and the fork would run it twice.
 #[tokio::test]
 async fn a_fork_leaves_interrupted_background_work_to_its_source() {
-    use crate::session_store::INTERRUPTED_BACKGROUND_KEY;
+    use crate::thread_store::INTERRUPTED_BACKGROUND_KEY;
     let (db, _tmp) = setup().await;
-    let source = db.create_session("default", _tmp.path()).await.unwrap();
+    let source = db.create_thread("default", _tmp.path()).await.unwrap();
     db.set_metadata(&source, INTERRUPTED_BACKGROUND_KEY, "{}")
         .await
         .unwrap();
     db.set_metadata(&source, "kept", "yes").await.unwrap();
     let fork = db
-        .fork_session(
+        .fork_thread(
             &source,
             "a fork",
             _tmp.path(),
-            &crate::session_store::SessionOrigin::default(),
+            &crate::thread_store::ThreadOrigin::default(),
         )
         .await
         .unwrap();

@@ -219,7 +219,7 @@ impl TuiContext {
             }
             (KeyCode::BackTab, _) => {
                 // Auto and Plan in turn. The host applies the mode, records
-                // it with the session and reports it back.
+                // it with the thread and reports it back.
                 self.mode = crate::mode::next(self.mode);
                 self.send_mode().await;
             }
@@ -493,7 +493,7 @@ impl TuiContext {
             self.history.push(text.clone());
             self.history_pastes.push(self.pastes.list.clone());
             self.input_history
-                .push_with_pastes(&self.session.id, &text, &self.pastes.list);
+                .push_with_pastes(&self.thread.id, &text, &self.pastes.list);
             self.history_idx = None;
             let icon = crate::mode::icon(self.mode);
             self.scroll_buffer.push(Line::from(vec![
@@ -1047,7 +1047,7 @@ mod tests {
 
     #[test]
     fn plain_char_rejects_modified_chars() {
-        // Ctrl-c, Ctrl-d, etc. are session-control bindings; they MUST NOT
+        // Ctrl-c, Ctrl-d, etc. are thread-control bindings; they MUST NOT
         // route through the paste-burst detector.
         assert_eq!(
             plain_char(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),

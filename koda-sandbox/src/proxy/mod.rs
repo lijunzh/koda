@@ -10,7 +10,7 @@
 //!
 //! **It fails open.** When a proxy can't start, the caller warns and goes on
 //! without it, as Claude Code's `upstreamproxy` does: a broken proxy must
-//! never break an otherwise working session.
+//! never break an otherwise working thread.
 
 pub mod builtin;
 pub mod builtin_socks5;

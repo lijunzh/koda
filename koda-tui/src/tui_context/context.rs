@@ -1,8 +1,8 @@
 //! `/context` through Koda's host: what fills the context window, by
-//! category, from `session/context/read`, as Claude Code's `/context` shows
+//! category, from `thread/context/read`, as Claude Code's `/context` shows
 //! it. `/context all` lists every MCP tool; a bare `/context` the largest.
 
-use koda_client::protocol::context::{ContextBreakdown, ContextItem, SessionContextReadParams};
+use koda_client::protocol::context::{ContextBreakdown, ContextItem, ThreadContextReadParams};
 use koda_client::protocol::methods;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -21,8 +21,8 @@ impl TuiContext {
     pub(crate) async fn context_command(&mut self, arg: Option<&str>) {
         let read = self
             .client
-            .request::<methods::SessionContextRead>(SessionContextReadParams {
-                session_id: self.host_session.clone(),
+            .request::<methods::ThreadContextRead>(ThreadContextReadParams {
+                thread_id: self.host_thread.clone(),
             })
             .await;
         match read {

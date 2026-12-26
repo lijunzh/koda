@@ -1,10 +1,10 @@
 //! A sub-agent declared with `trust: "auto"` can write, and can't run a
 //! destructive command nobody approved; one declared `trust: "plan"` can't
-//! write, whatever the session's mode.
+//! write, whatever the thread's mode.
 //!
-//! A sub-agent's calls are judged in its own trust, capped by the session's
-//! mode, and by the session's rules. What would ask the main agent
-//! asks in the main session (`approval_flow::Approver`); with nobody to ask, as
+//! A sub-agent's calls are judged in its own trust, capped by the thread's
+//! mode, and by the thread's rules. What would ask the main agent
+//! asks in the main thread (`approval_flow::Approver`); with nobody to ask, as
 //! in these tests, it is refused. (#1250 had sub-agents auto-approve edits and
 //! block destructive commands instead, since they couldn't ask.)
 //!
@@ -19,7 +19,7 @@ use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
 /// Helper: write a sub-agent JSON declaring `trust: "auto"`,
 /// matching the post-#1250 built-in `task` agent shape.
 fn write_auto_trust_sub_agent(env: &mut Env, server: &FakeLlmServer, name: &str) {
-    // The sub-agent takes the session\'s provider; a project agent file
+    // The sub-agent takes the thread\'s provider; a project agent file
     // can\'t name its own.
     env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
@@ -40,9 +40,9 @@ fn write_auto_trust_sub_agent(env: &mut Env, server: &FakeLlmServer, name: &str)
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_trust_sub_agent_can_write_files() {
-    // The session is in Auto, so the sub-agent's Write runs without asking,
+    // The thread is in Auto, so the sub-agent's Write runs without asking,
     // whatever the agent declares (Claude Code applies an agent's own mode
-    // only when the session is in its default mode).
+    // only when the thread is in its default mode).
     let _lock = ENV_MUTEX.lock().await;
     let mut env = Env::builder().trust(TrustMode::Auto).build().await;
     let server = FakeLlmServer::spawn().await;
@@ -91,7 +91,7 @@ async fn auto_trust_sub_agent_can_write_files() {
     assert!(
         target_path.exists(),
         "sub-agent's Write must produce the file at {target_str:?} \
-         in an Auto session"
+         in an Auto thread"
     );
     let written = std::fs::read_to_string(&target_path).unwrap();
     assert_eq!(written, "hello from sub-agent");
@@ -183,13 +183,13 @@ async fn auto_trust_sub_agent_destructive_bash_is_still_blocked() {
 }
 
 /// An agent that declares `trust: "plan"`, as the built-in `explore`
-/// does, is read-only in an Auto session too: its calls are judged in Plan
+/// does, is read-only in an Auto thread too: its calls are judged in Plan
 /// and its commands run with the project read-only. Its loop ran in the
-/// session's Auto, so a `Write` went through and a `Bash` write ran under a
+/// thread's Auto, so a `Write` went through and a `Bash` write ran under a
 /// fresh Auto sandbox, though its tools had been built for Plan. Blocking
 /// and background runs both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plan_agent_in_an_auto_session_cant_write() {
+async fn a_plan_agent_in_an_auto_thread_cant_write() {
     for background in [false, true] {
         let _lock = ENV_MUTEX.lock().await;
         let mut env = Env::builder().trust(TrustMode::Auto).build().await;
@@ -283,12 +283,12 @@ async fn a_plan_agent_in_an_auto_session_cant_write() {
     }
 }
 
-/// A session built for Plan and switched to Auto hands its sub-agents
+/// A thread built for Plan and switched to Auto hands its sub-agents
 /// Auto's sandbox, as a Codex child takes its parent turn's: an Auto agent's
-/// command can write. It was handed the Plan policy the session's tools were
+/// command can write. It was handed the Plan policy the thread's tools were
 /// built with, so the agent's own was composed read-only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_auto_agent_of_a_session_switched_to_auto_can_write() {
+async fn an_auto_agent_of_a_thread_switched_to_auto_can_write() {
     let _lock = ENV_MUTEX.lock().await;
     let mut env = Env::builder().trust(TrustMode::Plan).build().await;
     env.trust = TrustMode::Auto;

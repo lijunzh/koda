@@ -178,7 +178,7 @@ pub fn bypasses_proxy(target_host: &str, no_proxy: &[String]) -> bool {
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A direct dial refused because every address `target` resolved to is
-/// loopback or private and the session may not reach it: Codex's
+/// loopback or private and the thread may not reach it: Codex's
 /// `ResolvedTargetsDenied`. The proxies answer it as a refusal (`403`,
 /// SOCKS5 `0x02`), not as a failed connection.
 #[derive(Debug)]

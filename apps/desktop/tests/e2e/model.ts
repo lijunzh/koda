@@ -101,7 +101,7 @@ export async function scriptedModel(replies: Reply[]): Promise<Model> {
   };
 }
 
-/** A Koda config under `home` that runs new sessions on `model`. */
+/** A Koda config under `home` that runs new threads on `model`. */
 export function useModel(home: string, model: Model, more = '') {
   mkdirSync(path.join(home, 'koda'), { recursive: true });
   writeFileSync(
@@ -123,7 +123,7 @@ export function useModel(home: string, model: Model, more = '') {
 }
 
 /**
- * Claude's API, as far as a session with a second model needs it: the working
+ * Claude's API, as far as a thread with a second model needs it: the working
  * model asks to run `touch made.txt` outside the sandbox after each prompt and
  * says "Done." after each result, and the second model, whose requests aren't
  * streamed, holds everything back.

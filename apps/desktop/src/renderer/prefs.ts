@@ -17,7 +17,7 @@ export interface Prefs {
   notifications: boolean;
   /** Keep the computer from idle-sleeping while the app is open. */
   keepAwake: boolean;
-  /** Whether the session list shows (Cmd+B); kept as the user left it. */
+  /** Whether the thread list shows (Cmd+B); kept as the user left it. */
   sidebar: boolean;
 }
 

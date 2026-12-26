@@ -98,7 +98,7 @@ const marks = StateField.define<DecorationSet>({
 const tabs = (size: number): Extension => [EditorState.tabSize.of(size), indentUnit.of(' '.repeat(size))];
 
 interface Props {
-  /** The file's path in the session's folder: a new path starts a new editor (and a new undo history). */
+  /** The file's path in the thread's folder: a new path starts a new editor (and a new undo history). */
   path: string;
   text: string;
   wrap: boolean;

@@ -1,7 +1,7 @@
-//! A session's goal, as the model is told about it: Codex's goal prompts
+//! A thread's goal, as the model is told about it: Codex's goal prompts
 //! (`codex-rs/ext/goal`).
 //!
-//! The goal itself is stored with the session ([`koda_state::db::goals`]);
+//! The goal itself is stored with the thread ([`koda_state::db::goals`]);
 //! the host runs the loop that keeps it going. This module has what the
 //! model reads: the text of each continuation turn, the notice that the
 //! budget is used up, and the notice that the user changed the objective.
@@ -185,7 +185,7 @@ mod tests {
 
     fn goal(budget: Option<i64>, used: i64) -> Goal {
         Goal {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             goal_id: "g".into(),
             objective: "Fix <all> the tests & ship".into(),
             status: GoalStatus::Active,

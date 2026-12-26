@@ -1,6 +1,6 @@
 //! Secrets taken out of text before it is kept as memory.
 //!
-//! A session's rows can hold a key someone pasted or a command printed.
+//! A thread's rows can hold a key someone pasted or a command printed.
 //! What the memory pipeline sends to its model, and what that model writes
 //! back, passes through [`redact_secrets`] first, as Codex's does through
 //! its sanitizer. Best effort, by the shape of well-known secrets: it
@@ -22,7 +22,7 @@
 //!   "…"`). A name that only contains the word isn't one (`max_tokens`,
 //!   `token_limit`), the value is on the same line as its sign, and a
 //!   value that reads as code is left alone (`Option<String>`,
-//!   `read_password()`): a session about code is full of those.
+//!   `read_password()`): a thread about code is full of those.
 //! - **Private key blocks** (`-----BEGIN … PRIVATE KEY-----`) and the
 //!   password in a URL (`scheme://user:password@host`).
 //!

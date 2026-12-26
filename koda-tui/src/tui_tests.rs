@@ -7,9 +7,9 @@ mod pages;
 mod pastes;
 mod plan;
 mod questions;
-mod sessions;
 mod stops;
 mod sub_agents;
+mod threads;
 mod waits;
 
 use std::time::Duration;
@@ -100,14 +100,14 @@ fn go(driver: &Driver) {
     std::fs::write(driver.project.path().join("go"), "").unwrap();
 }
 
-/// Start a turn with `prompt` on the TUI's session from outside the TUI,
+/// Start a turn with `prompt` on the TUI's thread from outside the TUI,
 /// as Koda starts one on a goal: the TUI reads its messages as they come.
 async fn start_turn(ctx: &crate::tui_context::TuiContext, prompt: &str) {
     use koda_client::protocol::methods::TurnStart;
     use koda_client::protocol::turn::{TurnStartParams, UserInput};
     ctx.client
         .request::<TurnStart>(TurnStartParams {
-            session_id: ctx.session.id.clone(),
+            thread_id: ctx.thread.id.clone(),
             input: vec![UserInput::text(prompt.to_string())],
             client_user_message_id: None,
             mode: None,
@@ -137,7 +137,7 @@ async fn read_until(
     }
 }
 
-/// The session's `turn/started`.
+/// The thread's `turn/started`.
 fn is_turn_started(message: &koda_client::ServerEvent) -> bool {
     matches!(
         message,

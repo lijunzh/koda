@@ -326,7 +326,7 @@ I've added 6 unit tests covering:
 1. Basic ownership tracking
 2. Untrack behavior
 3. Persistence across restarts
-4. Session isolation
+4. Thread isolation
 5. Idempotent tracking
 6. No-op untrack"#
             .to_string(),
@@ -346,7 +346,7 @@ running 10 tests
 test file_tracker::tests::test_track_created ... ok
 test file_tracker::tests::test_untrack ... ok
 test file_tracker::tests::test_persistence ... ok
-test file_tracker::tests::test_session_isolation ... ok
+test file_tracker::tests::test_thread_isolation ... ok
 test file_tracker::tests::test_idempotent ... ok
 test file_tracker::tests::test_noop_untrack ... ok
 test approval::tests::test_owned_auto_approve ... ok
@@ -365,14 +365,14 @@ test result: ok. 10 passed; 0 failed; 0 ignored"#
 > Note: This follows the same pattern as the `check_tool()` backward-compat approach.
 
 - Modified `check_tool_with_tracker()` in `approval.rs`
-- Added session wiring through `InferenceContext`
+- Added thread wiring through `InferenceContext`
 - Updated all 3 execution paths: sequential, parallel, split-batch
 
 The changes are minimal and backward-compatible. Existing callers (sub-agents, `can_parallelize`) are unaffected."#
             .to_string(),
     );
 
-    // Repeat to simulate a longer session (typical 30-50 messages)
+    // Repeat to simulate a longer thread (typical 30-50 messages)
     let base = messages.clone();
     for _ in 0..15 {
         messages.extend(base.clone());

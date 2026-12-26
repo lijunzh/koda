@@ -127,6 +127,6 @@ mod tests {
             experimental_required_message("thread/x"),
             "thread/x requires experimentalApi capability"
         );
-        assert_eq!(experimental_reason("session/start"), None);
+        assert_eq!(experimental_reason("thread/start"), None);
     }
 }

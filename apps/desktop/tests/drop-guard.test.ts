@@ -1,6 +1,6 @@
 // A drop where nothing in the page takes it does nothing: a file anywhere,
 // a link or text outside a text field. What a place took (the prompt box's
-// files, a session dragged to split the view) and text dropped in a text
+// files, a thread dragged to split the view) and text dropped in a text
 // field are left to it.
 import { describe, expect, it } from 'vitest';
 import { type DragLike, guardDrops, unclaimed } from '../src/renderer/dropGuard';
@@ -28,7 +28,7 @@ describe('the drop guard', () => {
       ['a file the prompt box took', { defaultPrevented: true, dataTransfer: { types: ['Files'] }, target: element(true) }, false],
       ['a link on the terminal pane', { defaultPrevented: false, dataTransfer: { types: ['text/uri-list'] }, target: element(false) }, true],
       ['a link on a text field', { defaultPrevented: false, dataTransfer: { types: ['text/uri-list', 'text/plain'] }, target: element(true) }, false],
-      ['a session dropped to split', { defaultPrevented: true, dataTransfer: { types: ['application/x-koda-session'] }, target: element(false) }, false],
+      ['a thread dropped to split', { defaultPrevented: true, dataTransfer: { types: ['application/x-koda-thread'] }, target: element(false) }, false],
       ['something with no element', { defaultPrevented: false, dataTransfer: null, target: null }, true],
     ];
     for (const [what, event, expected] of cases) expect(unclaimed(event), what).toBe(expected);

@@ -6,7 +6,7 @@
 //! Run with: `cargo test -p koda-core --test all e2e_safety_test`
 
 use koda_core::engine::EngineEvent;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::{Env, MockProvider, MockResponse};
 
 /// Find the first ToolCallResult output for a given tool name.
@@ -369,10 +369,10 @@ async fn tool_error_feeds_back_to_model_for_retry() {
     );
 }
 
-// ── Session resume after interruption ──────────────────────────────────────
+// ── Thread resume after interruption ──────────────────────────────────────
 
 #[tokio::test]
-async fn resume_interrupted_tool_call_session() {
+async fn resume_interrupted_tool_call_thread() {
     let env = Env::new().await;
 
     // Simulate: user asked, assistant made a tool call, but tool result was
@@ -382,7 +382,7 @@ async fn resume_interrupted_tool_call_session() {
     let tc_json = r#"[{"id":"tc_orphan","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]"#;
     env.db
         .insert_message(
-            &env.session_id,
+            &env.thread_id,
             &koda_state::db::Role::Assistant,
             None,
             Some(tc_json),
@@ -425,7 +425,7 @@ async fn a_call_left_without_a_result_is_answered_aborted_not_dropped() {
     let reply = env
         .db
         .insert_message(
-            &env.session_id,
+            &env.thread_id,
             &koda_state::db::Role::Assistant,
             Some("Fixing it, then testing."),
             Some(calls),
@@ -437,7 +437,7 @@ async fn a_call_left_without_a_result_is_answered_aborted_not_dropped() {
     env.db.mark_message_complete(reply).await.unwrap();
     env.db
         .insert_message(
-            &env.session_id,
+            &env.thread_id,
             &koda_state::db::Role::Tool,
             Some("Edited src/lib.rs"),
             None,
@@ -495,7 +495,7 @@ async fn multi_turn_context_preserved() {
     let events = env.run_inference(&provider2).await;
 
     // Both turns should be persisted correctly.
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     assert!(
         messages.len() >= 4,
         "should have at least 4 messages (2 user + 2 assistant), got {}",

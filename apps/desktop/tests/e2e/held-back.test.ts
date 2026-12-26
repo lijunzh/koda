@@ -33,11 +33,11 @@ describe.skipIf(!koda)('a held-back command', () => {
     const made = path.join(project, 'made.txt');
     open = await openApp(home, { ANTHROPIC_API_KEY: 'test' });
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt' });
     const card = page.getByTestId('held-back');
     const send = async (text: string) => {

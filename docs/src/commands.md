@@ -3,19 +3,19 @@
 Type `/` in the input box for the list. The desktop app has the same commands, but for
 [a few](./desktop-conversation.md#commands-and-skills).
 
-## The session
+## The thread
 
 | Command | What it does |
 |---|---|
-| `/new`, `/clear` | Start a new session with the same model and mode |
-| `/resume [id]` | Open an earlier session. Alone, it lists them: type to search, `Ctrl+A` archives, `Tab` shows the archived ones |
-| `/resume delete <id>` | Delete a session for good |
-| `/rename [name]` | Name this session |
-| `/fork` | Copy this session and go on in the copy |
-| `/archive` | Put this session away and quit |
+| `/new`, `/clear` | Start a new thread with the same model and mode |
+| `/resume [id]` | Open an earlier thread. Alone, it lists them: type to search, `Ctrl+A` archives, `Tab` shows the archived ones |
+| `/resume delete <id>` | Delete a thread for good |
+| `/rename [name]` | Name this thread |
+| `/fork` | Copy this thread and go on in the copy |
+| `/archive` | Put this thread away and quit |
 | `/exit`, `/quit` | Quit |
 
-More in [Sessions](./sessions.md). The start of an ID is enough.
+More in [Threads](./threads.md). The start of an ID is enough.
 
 ## The work
 
@@ -35,12 +35,12 @@ More in [Sessions](./sessions.md). The start of an ID is enough.
 
 | Command | What it does |
 |---|---|
-| `/model [name]` | Pick a model of this provider. It becomes the default for new sessions, unless you pick it with `s`, or the [agent](./configuration.md#precedence) you run as names its own `base_url` and `model` |
-| `/provider [name or URL]` | Pick another provider's model. That starts a new session |
+| `/model [name]` | Pick a model of this provider. It becomes the default for new threads, unless you pick it with `s`, or the [agent](./configuration.md#precedence) you run as names its own `base_url` and `model` |
+| `/provider [name or URL]` | Pick another provider's model. That starts a new thread |
 | `/key`, `/keys` | Save an API key, for a provider or for web search |
 | `/context [all]` | Show what fills the context window |
 | `/compact` | [Summarize](./context.md) the older part of the conversation now |
-| `/status` | Show the session's ID, model, mode, sandbox and instruction files |
+| `/status` | Show the thread's ID, model, mode, sandbox and instruction files |
 
 ## What Koda has
 
@@ -58,7 +58,7 @@ More in [Sessions](./sessions.md). The start of an ID is enough.
 | Command | What it does |
 |---|---|
 | `/verbose [on \| off]` | Show every step in full, as `Ctrl+O` does |
-| `/focus [on \| off]` | Show a finished turn as its prompt, one line and the answer. New sessions keep the choice |
+| `/focus [on \| off]` | Show a finished turn as its prompt, one line and the answer. New threads keep the choice |
 | `/expand [n]` | Show the full output of the last tool call, or the nth from last |
 | `/vim` | Turn [vim editing](./tui.md#vim-mode) on or off |
 
@@ -99,7 +99,7 @@ checked this way.
 
 A separate reviewer reads the changes in Plan, without your conversation, and lists the
 bugs they introduce, ranked P0 to P3. You can then say "fix the P1". It asks you nothing
-and has no web access, whichever agent the session runs.
+and has no web access, whichever agent the thread runs.
 
 | You type | It reviews |
 |----------|------------|
@@ -119,7 +119,7 @@ can't go back past a compaction, or run while a turn does.
 ## `/feedback`
 
 Saves a report as a `.zip` in `~/.config/koda/feedback/` and prints its path. Nothing is
-sent. It asks what kind of report it is, whether to include logs and the session's
+sent. It asks what kind of report it is, whether to include logs and the thread's
 history, and for a note.
 
 With logs, the file can hold your prompts, commands and tool output, so look through it

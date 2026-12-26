@@ -11,8 +11,8 @@ import { pauseActiveGoal } from './stop';
 interface Props {
   requests: Pending[];
   onAnswer(id: number | string, result: unknown): Promise<void>;
-  /** What shows the sub-agent whose session is `sessionId`, if it can be shown. */
-  viewAgent?(sessionId: string): (() => void) | undefined;
+  /** What shows the sub-agent whose thread is `threadId`, if it can be shown. */
+  viewAgent?(threadId: string): (() => void) | undefined;
 }
 
 /** The oldest request first: one at a time, as the TUI asks them. */
@@ -69,7 +69,7 @@ type Send = (result: unknown) => Promise<void>;
 /** The card on screen, so its keys can tell which pane they were pressed in. */
 const CardElement = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
-/** Where a card's keys count: a session's pane, and a side chat inside it. */
+/** Where a card's keys count: a thread's pane, and a side chat inside it. */
 const SCOPE = '[data-request-scope]';
 
 /** Something open over the panes, which a key closes before it reaches a card. */
@@ -86,7 +86,7 @@ function isTextField(el: Element): boolean {
  * Whether a key is the card's to answer. A key belongs to the pane it was
  * pressed in, as keys in Claude Code's split view go to the pane in focus,
  * and the nearest thing that takes it wins: a key from the other pane, from
- * the side chat (or from the session around it), from a text field of its
+ * the side chat (or from the thread around it), from a text field of its
  * own (Find, Rename, the terminal, an editor), or while a menu or dialog is
  * open, isn't the card's; nor is one something nearer already handled (the
  * / and @ lists, the prompt box taking back a prompt). The prompt box
@@ -322,7 +322,7 @@ function Approval({
   return (
     <CommandCard
       agent={agent ?? undefined}
-      onViewAgent={params.agent?.sessionId ? viewAgent?.(params.agent.sessionId) : undefined}
+      onViewAgent={params.agent?.threadId ? viewAgent?.(params.agent.threadId) : undefined}
       question={question}
       why={why}
       reading={params.reading ?? undefined}
@@ -345,7 +345,7 @@ function Approval({
       // for a sub-agent's request it refuses just that call.
       onEscape={() => {
         if (params.agent) return void send({ decision: 'decline' });
-        void pauseActiveGoal(call, params.sessionId).then(() => send({ decision: 'cancel' }));
+        void pauseActiveGoal(call, params.threadId).then(() => send({ decision: 'cancel' }));
       }}
     />
   );
@@ -363,7 +363,7 @@ const HELD_ANSWERS = [
  * once, as "Allow once" in Claude Code's desktop app. The oldest shows first:
  * Koda goes on meanwhile, and the card mustn't change under the pointer.
  */
-export function HeldBack({ sessionId, commands, runningTurn }: { sessionId: string; commands: readonly HeldBackCommand[]; runningTurn?: string }) {
+export function HeldBack({ threadId, commands, runningTurn }: { threadId: string; commands: readonly HeldBackCommand[]; runningTurn?: string }) {
   const [error, setError] = useState<string | null>(null);
   const element = useRef<HTMLDivElement>(null);
   const command = commands[0];
@@ -372,18 +372,18 @@ export function HeldBack({ sessionId, commands, runningTurn }: { sessionId: stri
     setError(null);
     done.catch((e: Error) => setError(e.message));
   };
-  const answer = (allow: boolean) => call('session/heldBack/answer', { sessionId, itemId: command.itemId, allow });
+  const answer = (allow: boolean) => call('thread/heldBack/answer', { threadId, itemId: command.itemId, allow });
   // Their words empty the list, as any prompt does.
   const tell = async (text: string) => {
     const input = [{ type: 'text' as const, text, typed: true }];
     if (runningTurn) {
       try {
-        return void (await call('turn/steer', { sessionId, expectedTurnId: runningTurn, input }));
+        return void (await call('turn/steer', { threadId, expectedTurnId: runningTurn, input }));
       } catch {
         // The turn ended meanwhile: this starts the next one.
       }
     }
-    await call('turn/start', { sessionId, input });
+    await call('turn/start', { threadId, input });
   };
   return (
     <div className="requests" data-testid="held-back">
@@ -509,7 +509,7 @@ function Question({ params, send }: { params: Extract<Pending, { method: 'item/t
 
 function LoopCap({ params, send }: { params: Extract<Pending, { method: 'turn/loopCap/requestDecision' }>['params']; send: Send }) {
   // Esc ends the turn, pausing an active goal first, as the TUI's Esc does.
-  useEscape(() => void pauseActiveGoal(call, params.sessionId).then(() => send({ decision: 'stop' })));
+  useEscape(() => void pauseActiveGoal(call, params.threadId).then(() => send({ decision: 'stop' })));
   return (
     <>
       <div className="request-head">

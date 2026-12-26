@@ -1,4 +1,4 @@
-// The Activity panel beside a session, against a real `koda serve` and a
+// The Activity panel beside a thread, against a real `koda serve` and a
 // scripted model, as Claude Code's desktop app has it: docked beside the
 // conversation while the side panel is closed, and with the side panel open
 // a card over the conversation that only its button shows. The window's width
@@ -37,11 +37,11 @@ describe.skipIf(!koda)('the Activity panel', () => {
         win.setBounds({ ...win.getBounds(), width: w });
       }, w);
     await width(1300);
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.fill('Hello');
     await box.press('Enter');

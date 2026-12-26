@@ -247,7 +247,7 @@ pub(crate) struct TextAreaState {
     scroll: u16,
 }
 
-/// Vim editing on or off, and in Normal mode or not: what a session's input
+/// Vim editing on or off, and in Normal mode or not: what a thread's input
 /// box had, as [`TextArea::vim_state`] reads it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct VimState {
@@ -256,7 +256,7 @@ pub(crate) struct VimState {
 }
 
 impl VimState {
-    /// Vim editing on in Insert mode, or off: how a session's input box
+    /// Vim editing on in Insert mode, or off: how a thread's input box
     /// starts, as Codex's `enable_vim_in_insert_mode` or `set_vim_enabled(false)`.
     pub(crate) fn starting(enabled: bool) -> Self {
         Self {
@@ -412,7 +412,7 @@ impl TextArea {
         };
     }
 
-    /// Vim editing as it stands, for a session's input box the TUI leaves
+    /// Vim editing as it stands, for a thread's input box the TUI leaves
     /// and gives back ([`Self::restore_vim_state`]).
     pub(crate) fn vim_state(&self) -> VimState {
         VimState {

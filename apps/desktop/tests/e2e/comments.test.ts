@@ -20,8 +20,8 @@ afterEach(async () => {
   model = undefined;
 });
 
-/** A session in a folder with `src/count.ts`, whose first prompt got `replies[0]`. */
-async function session(replies: Reply[]) {
+/** A thread in a folder with `src/count.ts`, whose first prompt got `replies[0]`. */
+async function thread(replies: Reply[]) {
   const home = scratch();
   homes.push(home);
   const project = path.join(home, 'project');
@@ -35,11 +35,11 @@ async function session(replies: Reply[]) {
   useModel(home, model);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
   await prompt.fill('Go');
   await prompt.press('Enter');
@@ -114,7 +114,7 @@ const REPLY = 'All 214 tests pass.\n\n- **Fix:** it takes the zone.\n- **Left:**
 
 describe.skipIf(!koda)('comments', () => {
   it('collects comments on a reply in the prompt box and sends them with what is typed', async () => {
-    const { page, prompt, reply, model } = await session([{ text: REPLY }, { text: 'Done.' }]);
+    const { page, prompt, reply, model } = await thread([{ text: REPLY }, { text: 'Done.' }]);
 
     await drag(page, reply, '214 tests');
     await button(page).click();
@@ -158,7 +158,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('offers nothing for words across two messages, and copies a selection as before', async () => {
-    const { page, prompt, reply } = await session([{ text: REPLY }, { text: 'Second answer.' }]);
+    const { page, prompt, reply } = await thread([{ text: REPLY }, { text: 'Second answer.' }]);
     await prompt.fill('More');
     await prompt.press('Enter');
     const second = page.getByTestId('agent-message').filter({ hasText: 'Second answer.' });
@@ -178,7 +178,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('comments on lines of a file, and goes back to the file to edit one', async () => {
-    const { page, prompt, reply, model } = await session([{ text: REPLY }, { text: 'Done.' }]);
+    const { page, prompt, reply, model } = await thread([{ text: REPLY }, { text: 'Done.' }]);
     await reply.getByRole('button', { name: 'src/count.ts' }).click();
     const editor = page.getByTestId('code-editor');
     const line = editor.locator('.cm-line');
@@ -209,7 +209,7 @@ describe.skipIf(!koda)('comments', () => {
 
   it('adds a comment to a running turn with ⌘↵, and has it back when the turn is stopped first', async () => {
     const held = gate();
-    const { page, prompt, reply, model } = await session([{ text: REPLY }, { text: 'Never said.', after: held }, { text: 'Compacted.' }]);
+    const { page, prompt, reply, model } = await thread([{ text: REPLY }, { text: 'Never said.', after: held }, { text: 'Compacted.' }]);
     await prompt.fill('Work');
     await prompt.press('Enter');
     await expect.poll(() => model.calls(), { timeout: 30_000 }).toBe(2);
@@ -246,7 +246,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('keeps a comment and the prompt when a send fails, and sends neither for an empty comment', async () => {
-    const { page, prompt, reply, model, app } = await session([{ text: REPLY }, { text: 'Done.' }]);
+    const { page, prompt, reply, model, app } = await thread([{ text: REPLY }, { text: 'Done.' }]);
     await prompt.fill('half a thought');
     await drag(page, reply, '214 tests');
     await button(page).click();
@@ -269,7 +269,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('leaves the first click on an approval to the approval, and adds the comment', async () => {
-    const { page, prompt, reply } = await session([
+    const { page, prompt, reply } = await thread([
       { text: REPLY },
       { tool: 'Bash', args: { command: 'rm -f other.txt' } },
       { text: 'Removed.' },
@@ -291,7 +291,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('finds a line far down a file again, and says where it has moved to', async () => {
-    const { page, prompt, reply, model, project } = await session([{ text: `${REPLY}\n\nAnd \`long.txt\`.` }, { text: 'Done.' }]);
+    const { page, prompt, reply, model, project } = await thread([{ text: `${REPLY}\n\nAnd \`long.txt\`.` }, { text: 'Done.' }]);
     await reply.getByRole('button', { name: 'long.txt' }).click();
     await lines(page).filter({ hasText: /^row 1$/ }).waitFor({ timeout: 30_000 });
     const deep = lines(page).filter({ hasText: 'the deep one' });
@@ -333,7 +333,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('comments in a Files window of its own, which a click on the comment leaves open', async () => {
-    const { page, reply, app } = await session([{ text: REPLY }]);
+    const { page, reply, app } = await thread([{ text: REPLY }]);
     await reply.getByRole('button', { name: 'src/count.ts' }).click();
     const opened = app.waitForEvent('window');
     await page.getByTestId('side-panel').getByRole('button', { name: 'Pop out Files' }).click();
@@ -353,7 +353,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('keeps a comment on the line it was on, among lines that are the same', async () => {
-    const { page, prompt, reply, model, project } = await session([{ text: 'See `many.ts` and `few.ts`.' }, { text: 'Done.' }]);
+    const { page, prompt, reply, model, project } = await thread([{ text: 'See `many.ts` and `few.ts`.' }, { text: 'Done.' }]);
     const show = async (file: string, first: string) => {
       await reply.getByRole('button', { name: file }).click();
       await expect.poll(() => lines(page).first().textContent(), { timeout: 30_000 }).toBe(first);
@@ -391,11 +391,11 @@ describe.skipIf(!koda)('comments', () => {
     expect(asked(model)).toBe('many.ts:18\n> }\n\nWhy?');
   });
 
-  it('marks the words while their comment waits, in each session, and brings them back into view', async () => {
+  it('marks the words while their comment waits, in each thread, and brings them back into view', async () => {
     // Each its own: a reply that repeats itself is stopped.
     const paragraphs = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}, on ${'abcdefghij'[i % 10]}${i * 7919}.\n\n`).join('');
     const long = `Intro words.\n\n\`\`\`\nconst a = 1;\n\`\`\`\n\nAfter it.\n\n${paragraphs}The end.`;
-    const { page, reply } = await session([{ text: long }, { text: 'Second session.' }]);
+    const { page, reply } = await thread([{ text: long }, { text: 'Second thread.' }]);
     const transcript = page.getByTestId('transcript');
     await transcript.hover();
     await page.mouse.wheel(0, -10_000);
@@ -413,16 +413,16 @@ describe.skipIf(!koda)('comments', () => {
     await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBeLessThan(300);
     await note(page).press('Enter');
 
-    // Another session, with a comment of its own, and back.
-    await page.getByRole('button', { name: 'New session' }).click();
+    // Another thread, with a comment of its own, and back.
+    await page.getByRole('button', { name: 'New thread' }).click();
     await page.getByTestId('agent-message').first().waitFor({ state: 'detached', timeout: 30_000 });
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Other');
     await prompt.press('Enter');
-    const second = page.getByTestId('agent-message').filter({ hasText: 'Second session.' });
+    const second = page.getByTestId('agent-message').filter({ hasText: 'Second thread.' });
     await second.waitFor({ timeout: 30_000 });
     expect(await markedNow(page)).toBe(0);
-    const listed = (name: string) => page.getByRole('navigation', { name: 'Sessions' }).getByText(name, { exact: true });
+    const listed = (name: string) => page.getByRole('navigation', { name: 'Threads' }).getByText(name, { exact: true });
     await listed('Go').click();
     await expect.poll(() => markedNow(page), { timeout: 30_000 }).toBe(1);
     expect(await chips(page).count()).toBe(1);
@@ -441,7 +441,7 @@ describe.skipIf(!koda)('comments', () => {
 
   it('names the lines a file has as the message goes, and says when the file changed them', async () => {
     const held = gate();
-    const { page, prompt, reply, model, project } = await session([{ text: REPLY }, { text: 'First.' }, { text: 'Held.', after: held }, { text: 'Last.' }]);
+    const { page, prompt, reply, model, project } = await thread([{ text: REPLY }, { text: 'First.' }, { text: 'Held.', after: held }, { text: 'Last.' }]);
     const file = path.join(project, 'src', 'count.ts');
     const text = 'const one = 1;\nconst two = 2;\nconst three = 3;\n';
     const commentOn = async (line: string) => {
@@ -496,7 +496,7 @@ describe.skipIf(!koda)('comments', () => {
 
   it('sends the comments that wait on ⌘↵, not the answer to the next step', async () => {
     const step = { tool: 'WrapUp', args: { recap: 'It is counted.', ask: 'Commit it?', answers: ['Yes, commit', 'Not yet'] } };
-    const { page, prompt, reply, model } = await session([step, { text: 'Counted them all.' }, { text: 'Done.' }]);
+    const { page, prompt, reply, model } = await thread([step, { text: 'Counted them all.' }, { text: 'Done.' }]);
     await page.getByTestId('next-step').waitFor({ timeout: 30_000 });
     await drag(page, reply, 'them all');
     await button(page).click();
@@ -508,7 +508,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('sends messages in order, one that waits for its file ahead of the next', async () => {
-    const { page, prompt, reply, model, app } = await session([{ text: REPLY }, { text: 'Done.' }]);
+    const { page, prompt, reply, model, app } = await thread([{ text: REPLY }, { text: 'Done.' }]);
     await reply.getByRole('button', { name: 'src/count.ts' }).click();
     await lines(page).nth(1).waitFor({ timeout: 30_000 });
     await dragLine(page, lines(page).nth(1));
@@ -530,7 +530,7 @@ describe.skipIf(!koda)('comments', () => {
   });
 
   it('goes with the words after /plan, and in a side chat stays in the side chat', async () => {
-    const { page, prompt, reply, model, app } = await session([{ text: REPLY }, { text: 'Side answer.' }, { text: 'Side done.' }, { text: 'Planned.' }]);
+    const { page, prompt, reply, model, app } = await thread([{ text: REPLY }, { text: 'Side answer.' }, { text: 'Side done.' }, { text: 'Planned.' }]);
     await drag(page, reply, '214 tests');
     await button(page).click();
     await note(page).fill('Which ones?');

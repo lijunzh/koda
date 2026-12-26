@@ -5,7 +5,7 @@
 // turns that off (`navigateOnDragDrop`), and `will-navigate` in `main.ts`
 // refuses any address but the app's, but a load the window refuses has
 // still started, and the page shouldn't rest on both staying so. The places
-// that take a drop (the prompt box's files, a session dragged to split the
+// that take a drop (the prompt box's files, a thread dragged to split the
 // view, a side panel tab moved) say so first, with `preventDefault`, and
 // are left to it; so is text dragged into a text field, which the field
 // takes itself.

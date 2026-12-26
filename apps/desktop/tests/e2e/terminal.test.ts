@@ -1,5 +1,5 @@
 // The Terminal pane, as Claude Code's desktop app has one: Cmd+J opens a
-// shell in the session's folder, run by Koda's server in its sandbox
+// shell in the thread's folder, run by Koda's server in its sandbox
 // (Codex's `command/exec`), typed into from the page; one outside the
 // sandbox only after the user confirms it in a system dialog. The shell
 // outlives a load the window refuses, and closes when the page loads again.
@@ -32,11 +32,11 @@ describe.skipIf(!koda)('the terminal', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Hi');
     await prompt.press('Enter');
@@ -86,11 +86,11 @@ describe.skipIf(!koda)('the terminal', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Hi');
     await prompt.press('Enter');
@@ -144,7 +144,7 @@ describe.skipIf(!koda)('the terminal', () => {
 
     // Loaded again (DevTools can still reload it): the old page's shell is closed.
     await page.reload();
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await expect.poll(terminated, { timeout: 15_000 }).toBe(1);
   });
 });

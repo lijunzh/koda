@@ -26,7 +26,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
 
     let tool_defs = env.tool_defs();
     let cache = koda_core::sub_agent_cache::SubAgentCache::new();
-    let allows = koda_core::trust::SessionAllows::default();
+    let allows = koda_core::trust::ThreadAllows::default();
     let git = koda_core::git::GitSnapshot::default();
     let mut steers = Vec::new();
     let sent_folder_instructions = Default::default();
@@ -34,7 +34,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
         project_root: &env.root,
         config: &env.config,
         db: &env.db,
-        session_id: &env.session_id,
+        thread_id: &env.thread_id,
         system_prompt: "You are a test assistant.",
         memory_context: None,
         context_notes: None,
@@ -57,7 +57,7 @@ async fn only_the_matching_decision_resumes_the_turn() {
         output_schema: None,
         caller_spawner: None,
         suggestion: None,
-        session_allows: &allows,
+        thread_allows: &allows,
     });
     tokio::pin!(turn);
 

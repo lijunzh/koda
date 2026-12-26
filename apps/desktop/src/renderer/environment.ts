@@ -1,8 +1,8 @@
 // The rows of the Environment card, as Claude Code's desktop app lists them:
-// the folder the session works in, its branch, and the notes vault. Each
+// the folder the thread works in, its branch, and the notes vault. Each
 // says what its menu offers; the card draws them.
 import type { GitInfo } from '../protocol/types.gen';
-import { folderName } from './sessions';
+import { folderName } from './threads';
 
 export type EnvironmentAction = 'reveal' | 'copy' | 'terminal';
 
@@ -38,7 +38,7 @@ const parent = (folder: string) => {
 };
 
 /**
- * Whether the vault, as written (`~/notes`), is the session's folder. The
+ * Whether the vault, as written (`~/notes`), is the thread's folder. The
  * page doesn't know the home folder, so `~/notes` matches a folder that ends
  * in `/notes` two or more levels down (`/Users/me/notes`).
  */

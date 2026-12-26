@@ -1,8 +1,8 @@
-// What the server says that belongs to no session: a config file's
-// problems (`configWarning`), a warning about no session (a Claude model
+// What the server says that belongs to no thread: a config file's
+// problems (`configWarning`), a warning about no thread (a Claude model
 // this Koda doesn't support yet), and how an MCP sign-in ended. The TUI
 // prints these as lines; the window shows them in a banner over the panes
-// until they are dismissed. A session's own warnings and errors show in its
+// until they are dismissed. A thread's own warnings and errors show in its
 // conversation (`transcript.ts`).
 import type { RpcMessage } from './bridge';
 
@@ -40,7 +40,7 @@ export function withServerNotes(state: ServerNotes, batch: readonly RpcMessage[]
         text: path ? `${p.summary as string} (${path})` : (p.summary as string),
         details: (p.details as string | null | undefined) ?? undefined,
       });
-    } else if (message.method === 'warning' && !p.sessionId) {
+    } else if (message.method === 'warning' && !p.threadId) {
       add({ tone: 'warn', text: p.message as string });
     } else if (message.method === 'mcpServer/oauthLogin/completed') {
       const name = p.name as string;

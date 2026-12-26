@@ -13,7 +13,7 @@ When a request would use **85%** of the window, Koda compacts the conversation f
 
 `/compact` does it now, before a large piece of work for instance. `Esc` stops it and leaves
 everything as it was. The replaced messages stay in the database, so nothing is lost from the
-session's record, and the model can look something up there with `RecallContext`.
+thread's record, and the model can look something up there with `RecallContext`.
 
 **To compact sooner,** give a number of tokens. Lower sends less with each request, but
 summarizes earlier. Koda never waits past 90% of the window:

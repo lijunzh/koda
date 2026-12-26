@@ -215,8 +215,8 @@ fn test_cli_refuses_effort_a_claude_model_does_not_take() {
     );
 }
 
-/// `--resume` with an id no session has stops at startup. It used to run a
-/// session that didn't exist: the prompt couldn't be saved, and the model
+/// `--resume` with an id no thread has stops at startup. It used to run a
+/// thread that didn't exist: the prompt couldn't be saved, and the model
 /// was sent no messages (Anthropic answered 400, which read like a key
 /// problem). Nothing listens on the base URL, so a model call would fail
 /// differently.
@@ -238,7 +238,7 @@ fn resume_with_an_unknown_id_stops_before_running() {
         .expect("failed to run koda");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("no session matches '28545'"), "{stderr}");
+    assert!(stderr.contains("no thread matches '28545'"), "{stderr}");
 }
 
 /// `--provider` takes a provider's id or its name as `/provider` lists it;

@@ -34,7 +34,7 @@ export async function readNetworkHosts(deps: NetworkHostsDeps): Promise<NetworkH
     .sort((a, b) => (a.permission === b.permission ? a.host.localeCompare(b.host) : a.permission === 'allow' ? -1 : 1));
 }
 
-/** Forget `host`: commands ask about it again in sessions that start from now. Resolves with the hosts left. */
+/** Forget `host`: commands ask about it again in threads that start from now. Resolves with the hosts left. */
 export async function removeNetworkHost(deps: NetworkHostsDeps, sent: unknown): Promise<NetworkHost[]> {
   if (typeof sent !== 'string' || !sent) throw new Error('refused: a host');
   const now = await domains(deps);

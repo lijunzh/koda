@@ -83,7 +83,7 @@ pub(crate) fn show_request(
                 detail: params.detail.clone(),
                 about: crate::approval_menu::AboutCommand::of(params),
                 allow_for_session: params.allow_for_session,
-                session_label: session_label(params),
+                thread_label: thread_label(params),
                 session_commands: joined_commands(params).to_vec(),
                 always: params
                     .proposed_network_policy_amendments
@@ -142,16 +142,16 @@ fn joined_commands(params: &koda_client::protocol::item::ToolCallApprovalParams)
 /// prefix, as Claude Code's "don't ask again for `git commit:*`", or the
 /// notes vault an edit is in, as Claude Code's "allow all edits". For
 /// several commands, how many: their rows name them.
-fn session_label(params: &koda_client::protocol::item::ToolCallApprovalParams) -> Option<String> {
+fn thread_label(params: &koda_client::protocol::item::ToolCallApprovalParams) -> Option<String> {
     if let Some(network) = &params.network_approval_context {
-        return Some(format!("{} this session", network.host));
+        return Some(format!("{} this thread", network.host));
     }
     if let Some(root) = &params.grant_root {
-        return Some(format!("edits in {root} this session"));
+        return Some(format!("edits in {root} this thread"));
     }
     match params.session_commands.as_deref()? {
         [] => None,
-        [command] => Some(format!("`{command}` this session")),
-        commands => Some(format!("these {} this session", commands.len())),
+        [command] => Some(format!("`{command}` this thread")),
+        commands => Some(format!("these {} this thread", commands.len())),
     }
 }

@@ -250,12 +250,12 @@ pub struct ChildAgentRegistry {
     ///
     /// **Unbounded** because bg-agent emissions are at human-readable
     /// rates (one per tool call, not per token), the consumer is
-    /// always-on (the session-spawned forwarder), and back-pressuring
+    /// always-on (the thread-spawned forwarder), and back-pressuring
     /// a producer would block sub-agent inference loops mid-turn for
     /// reasons the model can't reason about.
     event_tx: mpsc::UnboundedSender<EngineEvent>,
     /// Receiver half. `Some` until [`Self::take_event_receiver`] hands
-    /// it to the session forwarder, then `None` forever.
+    /// it to the thread forwarder, then `None` forever.
     ///
     /// Held in `Mutex<Option<_>>` so we can move it out exactly once.
     /// While the receiver still lives here (no forwarder attached —
@@ -432,7 +432,7 @@ impl ChildAgentRegistry {
     /// Push an event onto the status channel. Called by
     /// [`ChildStatusEmitter::send`]; not part of the public API.
     ///
-    /// Direct mpsc send — the consumer (either the session-spawned
+    /// Direct mpsc send — the consumer (either the thread-spawned
     /// forwarder or, in headless / test paths, [`Self::drain_status_events`])
     /// observes the event the moment it lands. No queue, no pump,
     /// no per-iteration drain latency.
@@ -448,20 +448,20 @@ impl ChildAgentRegistry {
         }
     }
 
-    /// Move the receiver out of the registry so the session can spawn
+    /// Move the receiver out of the registry so the thread can spawn
     /// a long-lived forwarder task that drives the channel directly.
     ///
     /// Returns `Some(rx)` exactly once over the registry's lifetime;
     /// every subsequent call returns `None`. Mirrors Codex's
     /// `forward_events` pattern (`codex-rs/core/src/codex_delegate.rs`):
     /// one consumer per channel, owned by a dedicated task that runs
-    /// for as long as the registry / session lives.
+    /// for as long as the registry / thread lives.
     ///
     /// **Headless / test paths** that never call this can keep using
     /// [`Self::drain_status_events`] — the receiver stays in the
     /// registry's `Mutex<Option<_>>` and `try_recv`-drain works as
     /// before. Production (the TUI) calls this exactly once at
-    /// session startup so events flow continuously to the user's
+    /// thread startup so events flow continuously to the user's
     /// `EngineSink` regardless of what tool is currently in flight.
     pub fn take_event_receiver(&self) -> Option<mpsc::UnboundedReceiver<EngineEvent>> {
         self.event_rx.lock().take()
@@ -472,7 +472,7 @@ impl ChildAgentRegistry {
     /// **Two modes**, transparent to the caller:
     ///
     /// 1. **Receiver still resident** (no forwarder attached yet —
-    ///    headless, tests, the gap between session construction and
+    ///    headless, tests, the gap between thread construction and
     ///    [`Self::take_event_receiver`]): pulls every queued event via
     ///    `try_recv` until the channel is empty, returns them in FIFO
     ///    order. Cheap: one mutex acquisition + a `try_recv` loop.
@@ -484,7 +484,7 @@ impl ChildAgentRegistry {
     /// Kept in the public API so existing callers (test suites, the
     /// pre-#1321 inference-loop drain we are about to delete) keep
     /// compiling without a rewrite. New code should rely on the
-    /// session forwarder; only call this if you know the receiver
+    /// thread forwarder; only call this if you know the receiver
     /// hasn't been taken.
     pub fn drain_status_events(&self) -> Vec<EngineEvent> {
         let mut guard = self.event_rx.lock();
@@ -1141,7 +1141,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn take_event_receiver_returns_some_then_none() {
         // Contract: the receiver moves out of the registry exactly
-        // once. Production calls this from `KodaSession::attach_event_sink`
+        // once. Production calls this from `KodaThread::attach_event_sink`
         // at TUI startup; a second call must be a safe no-op (returns
         // `None`) so accidental double-attach doesn't deadlock or
         // panic. Mirrors Codex's `forward_events` lifecycle: spawn
@@ -1158,7 +1158,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn drain_status_events_returns_empty_after_take() {
-        // After the session forwarder takes the receiver, the legacy
+        // After the thread forwarder takes the receiver, the legacy
         // synchronous drain path must be a benign no-op rather than
         // panicking or returning stale events. This guarantees the
         // headless-shaped helpers and the (now-removed) per-iteration

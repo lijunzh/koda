@@ -1,7 +1,7 @@
-// The open session's controls, driven as a user would against a real
+// The open thread's controls, driven as a user would against a real
 // `koda serve` and a scripted model: the plan panel while a turn runs (and
 // Ctrl+T), the context card, the mode (Auto only after the system dialog),
-// and renaming the session.
+// and renaming the thread.
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -20,8 +20,8 @@ afterEach(async () => {
   model = undefined;
 });
 
-describe.skipIf(!koda)('session controls', () => {
-  it('shows the plan while a turn runs, the context left, the mode under the prompt box, and renames the session', async () => {
+describe.skipIf(!koda)('thread controls', () => {
+  it('shows the plan while a turn runs, the context left, the mode under the prompt box, and renames the thread', async () => {
     const home = scratch();
     homes.push(home);
     // The plan shows only while the turn runs: the reply waits until the plan is checked.
@@ -43,11 +43,11 @@ describe.skipIf(!koda)('session controls', () => {
     mkdirSync(project);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
 
     // The plan, while the turn runs; Ctrl+T hides and shows it.
     const box = page.getByRole('textbox', { name: 'Prompt' });
@@ -113,7 +113,7 @@ describe.skipIf(!koda)('session controls', () => {
 
     // Renaming, from the title.
     await page.getByRole('heading', { level: 1 }).click();
-    const name = page.getByRole('textbox', { name: 'Session name' });
+    const name = page.getByRole('textbox', { name: 'Thread name' });
     await name.fill('Bug fix');
     await name.press('Enter');
     await page.getByRole('navigation').getByRole('button', { name: /Bug fix/ }).waitFor();

@@ -2,7 +2,7 @@
 //! as Codex's TUI does (`codex-rs/tui/src/app/reconnect.rs`): try right
 //! away, then after 1, 2 and 4 seconds, then every 8, for two minutes in
 //! all. Each try is the caller's: a fresh connection, `initialize`, and the
-//! session opened again, after which the server resends the session's
+//! thread opened again, after which the server resends the thread's
 //! pending approvals.
 
 use std::future::Future;
@@ -62,7 +62,7 @@ where
 }
 
 /// Whether a failed try is worth repeating, as Codex's TUI decides: the
-/// server can't be reached or hung up, or it refused to open the session
+/// server can't be reached or hung up, or it refused to open the thread
 /// because a server that is going away still holds it.
 pub fn worth_retrying(error: &RequestError) -> bool {
     match error {
@@ -153,9 +153,9 @@ mod tests {
     }
 
     #[test]
-    fn retries_a_lost_server_and_a_session_still_held() {
+    fn retries_a_lost_server_and_a_thread_still_held() {
         let refused = |message: &str| RequestError::Server {
-            method: "session/start",
+            method: "thread/start",
             error: koda_protocol::rpc::ErrorObject {
                 code: -32600,
                 message: message.into(),
@@ -167,8 +167,8 @@ mod tests {
             method: "initialize"
         }));
         assert!(worth_retrying(&refused(
-            "session s1 already has an active writer"
+            "thread s1 already has an active writer"
         )));
-        assert!(!worth_retrying(&refused("session s1 not found")));
+        assert!(!worth_retrying(&refused("thread s1 not found")));
     }
 }

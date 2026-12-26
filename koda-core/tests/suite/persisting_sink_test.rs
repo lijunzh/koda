@@ -4,7 +4,7 @@
 //!
 //! `PersistingSink` (`koda-core/src/engine/sink.rs`) is the
 //! decorator that writes `Info` / `ChildTaskUpdate` / sub-agent-trace
-//! events into the `session_events` table on the way to the
+//! events into the `thread_events` table on the way to the
 //! user-facing sink. The routing decision is a single branch:
 //!
 //! - `parent_tool_call_id == None` → top-level event, persist `Info`
@@ -19,14 +19,14 @@
 //! only the inner-decision unit tests at the bottom of `sink.rs`.
 //! A regression that swapped the branches, dropped the parent id, or
 //! quietly stopped persisting one of the kinds would have surfaced
-//! only when someone read a stored session and found a sub-agent's rows
+//! only when someone read a stored thread and found a sub-agent's rows
 //! beside its parent's, which is exactly the kind of slow-burn regression
 //! integration tests are for.
 //!
 //! ## Why the real `Database`, not a mock
 //!
 //! `PersistingSink::persist` queues rows for a writer task that writes
-//! through the `SessionStore` trait. Mocking the trait would prove
+//! through the `ThreadStore` trait. Mocking the trait would prove
 //! the call shape but not the actual SQL — and the `parent_tool_call_id`
 //! column is the bug surface (it's a nullable text column, easy to
 //! mis-route by passing `Some("")` instead of `None`, or dropping the
@@ -57,30 +57,30 @@ use koda_core::engine::EngineEvent;
 use koda_core::engine::sink::{EngineSink, PersistingSink};
 use koda_core::tools::ToolEffect;
 use koda_state::db::Database;
-use koda_state::session_store::{SessionStore, session_event_kind as sek};
+use koda_state::thread_store::{ThreadStore, thread_event_kind as sek};
 use koda_test_utils::TestSink;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // ── Helpers ───────────────────────────────────────────────
 
-/// Spin up an isolated `Database` and a fresh session id. Returns the
-/// db (as both concrete `Database` and `Arc<dyn SessionStore>` so tests
-/// can read back rows without an extra clone) and the session id.
+/// Spin up an isolated `Database` and a fresh thread id. Returns the
+/// db (as both concrete `Database` and `Arc<dyn ThreadStore>` so tests
+/// can read back rows without an extra clone) and the thread id.
 ///
 /// Each call uses a fresh `tempfile::TempDir`; the dir is held by the
 /// returned tuple so the SQLite file outlives the test body.
-async fn fresh_db() -> (tempfile::TempDir, Arc<dyn SessionStore>, String) {
+async fn fresh_db() -> (tempfile::TempDir, Arc<dyn ThreadStore>, String) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let db = Database::init(tmp.path()).await.expect("db init");
-    let session_id = db
-        .create_session("test-agent", tmp.path())
+    let thread_id = db
+        .create_thread("test-agent", tmp.path())
         .await
-        .expect("create session");
-    (tmp, Arc::new(db), session_id)
+        .expect("create thread");
+    (tmp, Arc::new(db), thread_id)
 }
 
-/// Wait up to 20 s for `load_session_events` to return at least
+/// Wait up to 20 s for `load_thread_events` to return at least
 /// `expected` rows. Returns the rows once the count is reached, or
 /// panics with a diagnostic if the budget elapses.
 ///
@@ -90,19 +90,19 @@ async fn fresh_db() -> (tempfile::TempDir, Arc<dyn SessionStore>, String) {
 /// rows are written by a background task, which a busy runner's disk can
 /// hold up for seconds.
 async fn wait_for_events(
-    db: &Arc<dyn SessionStore>,
-    session_id: &str,
+    db: &Arc<dyn ThreadStore>,
+    thread_id: &str,
     expected: usize,
-) -> Vec<koda_state::session_store::SessionEvent> {
+) -> Vec<koda_state::thread_store::ThreadEvent> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        let events = db.load_session_events(session_id).await.expect("load");
+        let events = db.load_thread_events(thread_id).await.expect("load");
         if events.len() >= expected {
             return events;
         }
         if Instant::now() >= deadline {
             panic!(
-                "timed out waiting for {expected} session_events row(s); \
+                "timed out waiting for {expected} thread_events row(s); \
                  last seen: {} row(s) = {events:?}",
                 events.len()
             );
@@ -115,12 +115,12 @@ async fn wait_for_events(
 
 /// A sub-agent's event is stored under the call that started it, as a
 /// sub-agent's trace, and its parent reaches the sink underneath. Until 6h
-/// it was stored as the session's own, so a resumed session lost the link.
+/// it was stored as the thread's own, so a resumed thread lost the link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_event_persists_and_is_forwarded() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), None);
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), None);
 
     sink.emit_child(
         "call-1",
@@ -129,7 +129,7 @@ async fn child_event_persists_and_is_forwarded() {
         },
     );
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events[0].payload, "from a sub-agent");
     assert_eq!(events[0].kind, sek::SUB_AGENT_EVENT);
     assert_eq!(events[0].parent_tool_call_id.as_deref(), Some("call-1"));
@@ -138,12 +138,12 @@ async fn child_event_persists_and_is_forwarded() {
 
 /// A sub-agent's notices are stored in the order they were emitted, as
 /// Codex's rollout recorder writes a thread's items on one ordered writer:
-/// a resumed session replays them from the table in id order.
+/// a resumed thread replays them from the table in id order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn events_are_stored_in_the_order_emitted() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), None);
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), None);
     let sent: Vec<String> = (0..100).map(|i| format!("step {i}")).collect();
     for message in &sent {
         sink.emit_child(
@@ -154,7 +154,7 @@ async fn events_are_stored_in_the_order_emitted() {
         );
     }
 
-    let stored: Vec<String> = wait_for_events(&db, &session_id, sent.len())
+    let stored: Vec<String> = wait_for_events(&db, &thread_id, sent.len())
         .await
         .into_iter()
         .map(|event| event.payload)
@@ -167,9 +167,9 @@ async fn events_are_stored_in_the_order_emitted() {
 async fn typed_state_persists_its_notice() {
     use koda_core::engine::{CompactionStatus, CompactionTrigger, Notice};
 
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), None);
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), None);
 
     sink.emit(EngineEvent::Compaction {
         trigger: CompactionTrigger::Manual,
@@ -180,24 +180,24 @@ async fn typed_state_persists_its_notice() {
         notice: Some(Notice::Info("compacted the history".into())),
     });
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events[0].payload, "compacted the history");
     assert!(matches!(inner.events()[0], EngineEvent::Compaction { .. }));
 }
 
-/// Top-level `Info` events land in `session_events` with `kind = info`,
+/// Top-level `Info` events land in `thread_events` with `kind = info`,
 /// `parent_tool_call_id = NULL`, and the message text as payload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn top_level_info_event_persists_with_null_parent() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), None);
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), None);
 
     sink.emit(EngineEvent::Info {
         message: "compaction completed".into(),
     });
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, sek::INFO);
     assert_eq!(events[0].payload, "compaction completed");
@@ -222,9 +222,9 @@ async fn top_level_info_event_persists_with_null_parent() {
 async fn top_level_bg_task_update_persists_as_json_with_null_parent() {
     use koda_core::child_agent::AgentStatus;
 
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), None);
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), None);
 
     let event = EngineEvent::ChildTaskUpdate {
         task_id: 42,
@@ -235,7 +235,7 @@ async fn top_level_bg_task_update_persists_as_json_with_null_parent() {
     };
     sink.emit(event);
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, sek::BG_TASK_UPDATE);
     assert_eq!(events[0].parent_tool_call_id, None);
@@ -267,9 +267,9 @@ async fn top_level_bg_task_update_persists_as_json_with_null_parent() {
 /// instead of waiting for the *side effect*.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn top_level_forwards_non_persistable_events_unconditionally() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), None);
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), None);
 
     sink.emit(EngineEvent::ResponseStart);
     sink.emit(EngineEvent::TextDelta {
@@ -295,13 +295,13 @@ async fn top_level_forwards_non_persistable_events_unconditionally() {
 /// This is the exact contract that drives `/export` transcript folding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_info_event_persists_with_parent_call_id_and_sub_agent_kind() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
     let parent_id = "invoke-agent-call-abc-123";
     let sink = PersistingSink::new(
         &inner,
         db.clone(),
-        session_id.clone(),
+        thread_id.clone(),
         Some(parent_id.to_string()),
     );
 
@@ -309,7 +309,7 @@ async fn sub_agent_info_event_persists_with_parent_call_id_and_sub_agent_kind() 
         message: "  🔍 explore: scanning workspace".into(),
     });
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0].kind,
@@ -332,12 +332,12 @@ async fn sub_agent_info_event_persists_with_parent_call_id_and_sub_agent_kind() 
 /// contract this test pins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_tool_call_start_persists_with_tool_name_payload() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
     let sink = PersistingSink::new(
         &inner,
         db.clone(),
-        session_id.clone(),
+        thread_id.clone(),
         Some("parent-1".into()),
     );
 
@@ -349,7 +349,7 @@ async fn sub_agent_tool_call_start_persists_with_tool_name_payload() {
         preview: None,
     });
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, sek::SUB_AGENT_EVENT);
     assert!(
@@ -365,12 +365,12 @@ async fn sub_agent_tool_call_start_persists_with_tool_name_payload() {
 /// shape as the other sub-agent events (folded under parent on /export).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_approval_request_persists_as_auto_reject_marker() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
     let sink = PersistingSink::new(
         &inner,
         db.clone(),
-        session_id.clone(),
+        thread_id.clone(),
         Some("parent-2".into()),
     );
 
@@ -386,7 +386,7 @@ async fn sub_agent_approval_request_persists_as_auto_reject_marker() {
         grant_root: None,
     });
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, sek::SUB_AGENT_EVENT);
     assert!(
@@ -404,12 +404,12 @@ async fn sub_agent_approval_request_persists_as_auto_reject_marker() {
 /// chars so a runaway 10K-char prompt doesn't bloat the events table.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_ask_user_request_persists_truncated() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
     let sink = PersistingSink::new(
         &inner,
         db.clone(),
-        session_id.clone(),
+        thread_id.clone(),
         Some("parent-3".into()),
     );
 
@@ -421,7 +421,7 @@ async fn sub_agent_ask_user_request_persists_truncated() {
         options: vec![],
     });
 
-    let events = wait_for_events(&db, &session_id, 1).await;
+    let events = wait_for_events(&db, &thread_id, 1).await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, sek::SUB_AGENT_EVENT);
     assert!(events[0].payload.contains("auto-skipped"));
@@ -446,12 +446,12 @@ async fn sub_agent_ask_user_request_persists_truncated() {
 async fn sub_agent_forwards_child_task_update_unconditionally() {
     use koda_core::child_agent::AgentStatus;
 
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
     let sink = PersistingSink::new(
         &inner,
         db.clone(),
-        session_id.clone(),
+        thread_id.clone(),
         Some("parent-4".into()),
     );
 
@@ -475,10 +475,10 @@ async fn sub_agent_forwards_child_task_update_unconditionally() {
 /// renderer folds under the parent's tool result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sub_agent_multi_event_sequence_preserves_order_and_parent_id() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
     let parent = "invoke-call-multi";
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), Some(parent.into()));
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), Some(parent.into()));
 
     sink.emit(EngineEvent::Info {
         message: "  🔍 starting".into(),
@@ -510,7 +510,7 @@ async fn sub_agent_multi_event_sequence_preserves_order_and_parent_id() {
     // of asserting strict order, because the production renderer
     // already sorts by `id` and so cares only that all four landed
     // with the right parent.
-    let events = wait_for_events(&db, &session_id, 4).await;
+    let events = wait_for_events(&db, &thread_id, 4).await;
     assert_eq!(events.len(), 4, "got: {events:?}");
     for ev in &events {
         assert_eq!(
@@ -546,9 +546,9 @@ async fn sub_agent_multi_event_sequence_preserves_order_and_parent_id() {
 /// previously here was deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwarding_is_unconditional_for_non_persisted_events() {
-    let (_tmp, db, session_id) = fresh_db().await;
+    let (_tmp, db, thread_id) = fresh_db().await;
     let inner = TestSink::new();
-    let sink = PersistingSink::new(&inner, db.clone(), session_id.clone(), Some("p".into()));
+    let sink = PersistingSink::new(&inner, db.clone(), thread_id.clone(), Some("p".into()));
 
     sink.emit(EngineEvent::ResponseStart);
     sink.emit(EngineEvent::TextDone { tools_follow: None });

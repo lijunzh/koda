@@ -11,7 +11,7 @@ export type { Attachment, FoundFile };
 
 /** A file `@` put in the text, sent while its `@path` is still there. */
 export interface Mentioned {
-  /** What `@` wrote: the path below the session's folder. */
+  /** What `@` wrote: the path below the thread's folder. */
   relative: string;
   /** Where it is, absolute. */
   path: string;

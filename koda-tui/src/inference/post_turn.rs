@@ -63,7 +63,7 @@ impl TuiContext {
             ]));
         }
 
-        // Keep the server's real window for the rest of the session, so
+        // Keep the server's real window for the rest of the thread, so
         // the meter and the next turns use it. Not saved:
         // the server may be restarted with another size.
         if let Some(tokens) = self.learned_context_window.take() {

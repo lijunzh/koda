@@ -6,7 +6,7 @@
   },
   {
     "name": "archive",
-    "description": "Archive this session",
+    "description": "Archive this thread",
     "app": "yes"
   },
   {
@@ -51,7 +51,7 @@
   },
   {
     "name": "fork",
-    "description": "Copy this session into a new one and switch to it",
+    "description": "Copy this thread into a new one and switch to it",
     "app": "yes"
   },
   {
@@ -86,7 +86,7 @@
   },
   {
     "name": "memory",
-    "description": "Show the instruction files the session reads",
+    "description": "Show the instruction files the thread reads",
     "app": "yes"
   },
   {
@@ -99,7 +99,7 @@
     "aliases": [
       "clear"
     ],
-    "description": "Start a new session",
+    "description": "Start a new thread",
     "app": "yes"
   },
   {
@@ -115,7 +115,7 @@
   },
   {
     "name": "rename",
-    "description": "Name this session",
+    "description": "Name this thread",
     "argumentHint": "[name]",
     "app": "yes"
   },
@@ -133,7 +133,7 @@
   },
   {
     "name": "resume",
-    "description": "Open or delete an earlier session",
+    "description": "Open or delete an earlier thread",
     "argumentHint": "[id | delete <id>]",
     "app": "yes"
   },
@@ -142,7 +142,7 @@
     "aliases": [
       "btw"
     ],
-    "description": "Ask a side question in a fork while the main session goes on",
+    "description": "Ask a side question in a fork while the main thread goes on",
     "argumentHint": "[question]",
     "app": "yes"
   },
@@ -154,7 +154,7 @@
   },
   {
     "name": "status",
-    "description": "Show the session, model, mode and context",
+    "description": "Show the thread, model, mode and context",
     "app": "yes"
   },
   {

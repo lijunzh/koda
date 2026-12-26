@@ -1,9 +1,9 @@
-//! A session's goal on the host: `session/goal/*`, and the bookkeeping that
+//! A thread's goal on the host: `thread/goal/*`, and the bookkeeping that
 //! keeps an active goal going, as Codex's goal extension does
 //! (`codex-rs/ext/goal`).
 //!
-//! The session's task runs the loop ([`crate::session`]): each time the
-//! session goes idle with its goal active, it starts another turn on the
+//! The thread's task runs the loop ([`crate::thread`]): each time the
+//! thread goes idle with its goal active, it starts another turn on the
 //! goal by itself, unless a client's command is waiting. After every turn
 //! it adds what the turn used to the goal, and stops the goal (`blocked`)
 //! the way Codex does:
@@ -23,12 +23,12 @@
 
 use koda_core::engine::{EngineEvent, ToolOutcome, UsageTotals};
 use koda_core::goal::{Goal, GoalStatus};
-use koda_protocol::goal::{self as wire, SessionGoalSetParams};
+use koda_protocol::goal::{self as wire, ThreadGoalSetParams};
 use koda_protocol::rpc::ErrorObject;
 use koda_state::db::Database;
 use koda_state::db::goals::{self, GoalUpdate};
 
-use crate::session::{internal, invalid};
+use crate::thread::{internal, invalid};
 
 /// Turns in a row, of either kind, after which Codex blocks a goal.
 const STRIKES: u8 = 3;
@@ -42,7 +42,7 @@ pub(crate) const NO_TOOL_TURNS: u8 = 8;
 /// A goal as the protocol sends it.
 pub(crate) fn to_wire(goal: &Goal) -> wire::Goal {
     wire::Goal {
-        session_id: goal.session_id.clone(),
+        thread_id: goal.thread_id.clone(),
         objective: goal.objective.clone(),
         status: match goal.status {
             GoalStatus::Active => wire::GoalStatus::Active,
@@ -69,22 +69,22 @@ fn from_wire(status: wire::GoalStatus) -> GoalStatus {
     }
 }
 
-/// What a `session/goal/set` did.
+/// What a `thread/goal/set` did.
 pub(crate) struct GoalSet {
     /// The goal now.
     pub goal: Goal,
     /// The same goal's objective changed, so a turn on it is told.
     pub objective_changed: bool,
-    /// The session had no goal, or had finished the one it had.
+    /// The thread had no goal, or had finished the one it had.
     pub starts: bool,
 }
 
-/// `session/goal/set`, as Codex's `thread/goal/set`: a new goal when the
-/// session has none, else a change to the one it has.
+/// `thread/goal/set`, as Codex's `thread/goal/set`: a new goal when the
+/// thread has none, else a change to the one it has.
 pub(crate) async fn set(
     db: &Database,
-    session_id: &str,
-    params: SessionGoalSetParams,
+    thread_id: &str,
+    params: ThreadGoalSetParams,
     max_budget: Option<i64>,
 ) -> Result<GoalSet, ErrorObject> {
     let objective = params.objective.as_deref().map(str::trim);
@@ -105,16 +105,16 @@ pub(crate) async fn set(
         ));
     }
     let stored = |e: anyhow::Error| internal(format!("couldn't store the goal: {e:#}"));
-    let existing = db.get_goal(session_id).await.map_err(stored)?;
+    let existing = db.get_goal(thread_id).await.map_err(stored)?;
     let Some(existing) = existing else {
         let Some(objective) = objective else {
             return Err(invalid(
-                "the session has no goal; give an objective to set one",
+                "the thread has no goal; give an objective to set one",
             ));
         };
         let goal = db
             .replace_goal(
-                session_id,
+                thread_id,
                 objective,
                 status.unwrap_or(GoalStatus::Active),
                 match token_budget {
@@ -140,7 +140,7 @@ pub(crate) async fn set(
         expected_goal_id: Some(existing.goal_id),
     };
     let goal = db
-        .update_goal(session_id, update)
+        .update_goal(thread_id, update)
         .await
         .map_err(stored)?
         .ok_or_else(|| invalid("the goal changed meanwhile; try again"))?;
@@ -301,13 +301,13 @@ pub(crate) fn blocked_why(turn: &TurnActivity) -> &'static str {
 /// was added to one.
 pub(crate) async fn after_turn(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     before: Option<&Goal>,
     automatic: bool,
     turn: &TurnActivity,
     strikes: &mut Strikes,
 ) -> anyhow::Result<Option<Goal>> {
-    let Some(now) = db.get_goal(session_id).await? else {
+    let Some(now) = db.get_goal(thread_id).await? else {
         strikes.reset();
         return Ok(None);
     };
@@ -328,7 +328,7 @@ pub(crate) async fn after_turn(
     let tokens = koda_core::budget::charged(&turn.usage) as i64;
     let seconds = (turn.elapsed_ms / 1000) as i64;
     let Some(goal) = db
-        .account_goal(session_id, &now.goal_id, tokens, seconds)
+        .account_goal(thread_id, &now.goal_id, tokens, seconds)
         .await?
     else {
         return Ok(None);
@@ -351,7 +351,7 @@ pub(crate) async fn after_turn(
         expected_goal_id: Some(goal.goal_id.clone()),
         ..Default::default()
     };
-    Ok(db.update_goal(session_id, update).await?.or(Some(goal)))
+    Ok(db.update_goal(thread_id, update).await?.or(Some(goal)))
 }
 
 /// Idle check-ins Koda makes on a goal between the user's turns, as Claude
@@ -534,18 +534,18 @@ impl BudgetWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koda_state::session_store::SessionStore as _;
+    use koda_state::thread_store::ThreadStore as _;
 
     async fn db() -> (tempfile::TempDir, Database, String) {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("koda.db")).await.unwrap();
-        let id = db.create_session("koda", dir.path()).await.unwrap();
+        let id = db.create_thread("koda", dir.path()).await.unwrap();
         (dir, db, id)
     }
 
-    fn params(objective: Option<&str>) -> SessionGoalSetParams {
-        SessionGoalSetParams {
-            session_id: String::new(),
+    fn params(objective: Option<&str>) -> ThreadGoalSetParams {
+        ThreadGoalSetParams {
+            thread_id: String::new(),
             objective: objective.map(str::to_string),
             ..Default::default()
         }
@@ -579,7 +579,7 @@ mod tests {
         let paused = set(
             &db,
             &id,
-            SessionGoalSetParams {
+            ThreadGoalSetParams {
                 status: Some(wire::GoalStatus::Paused),
                 token_budget: Some(Some(1_000)),
                 ..params(None)
@@ -600,7 +600,7 @@ mod tests {
             set(
                 &db,
                 &id,
-                SessionGoalSetParams {
+                ThreadGoalSetParams {
                     status: Some(wire::GoalStatus::BudgetLimited),
                     ..params(None)
                 },
@@ -619,13 +619,13 @@ mod tests {
         let max = Some(50_000);
         let first = set(&db, &id, params(Some("ship it")), max).await.unwrap();
         assert_eq!(first.goal.token_budget, Some(50_000), "the default");
-        let smaller = SessionGoalSetParams {
+        let smaller = ThreadGoalSetParams {
             token_budget: Some(Some(10_000)),
             ..params(None)
         };
         let set_smaller = set(&db, &id, smaller, max).await.unwrap();
         assert_eq!(set_smaller.goal.token_budget, Some(10_000));
-        let off = SessionGoalSetParams {
+        let off = ThreadGoalSetParams {
             token_budget: Some(None),
             ..params(None)
         };
@@ -635,7 +635,7 @@ mod tests {
             Some(50_000),
             "no budget is the max"
         );
-        let over = SessionGoalSetParams {
+        let over = ThreadGoalSetParams {
             token_budget: Some(Some(60_000)),
             ..params(None)
         };
@@ -913,7 +913,7 @@ mod tests {
     #[test]
     fn the_budget_notice_goes_once_when_the_budget_is_reached() {
         let goal = Goal {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             goal_id: "g".into(),
             objective: "o".into(),
             status: GoalStatus::Active,

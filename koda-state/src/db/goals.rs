@@ -1,7 +1,7 @@
-//! A session's goal: one objective Koda keeps working on across turns until
+//! A thread's goal: one objective Koda keeps working on across turns until
 //! it is complete, as Codex keeps a thread's (`codex-rs/state/src/runtime/goals.rs`).
 //!
-//! A session has at most one goal. Each goal has its own id, so a write
+//! A thread has at most one goal. Each goal has its own id, so a write
 //! meant for a goal that has since been replaced (`expected_goal_id`) changes
 //! nothing. What the goal has used, tokens and time, is added as its turns
 //! end; once the tokens reach the goal's budget, an active goal becomes
@@ -20,7 +20,7 @@ pub const MAX_GOAL_OBJECTIVE_CHARS: usize = 4_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalStatus {
-    /// Koda keeps working on it: each time the session goes idle, it starts
+    /// Koda keeps working on it: each time the thread goes idle, it starts
     /// another turn.
     Active,
     /// Stopped by the user; resuming makes it active again.
@@ -59,11 +59,11 @@ impl GoalStatus {
     }
 }
 
-/// A session's goal.
+/// A thread's goal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
-    /// The session it belongs to.
-    pub session_id: String,
+    /// The thread it belongs to.
+    pub thread_id: String,
     /// This goal's own id: a replaced goal gets a new one.
     pub goal_id: String,
     /// What to achieve, as the user or the model wrote it.
@@ -91,7 +91,7 @@ impl Goal {
     }
 }
 
-/// A change to a session's goal.
+/// A change to a thread's goal.
 #[derive(Debug, Clone, Default)]
 pub struct GoalUpdate {
     /// A new objective, or `None` to keep it.
@@ -144,7 +144,7 @@ pub fn budget_within(
 
 #[derive(sqlx::FromRow)]
 struct GoalRow {
-    session_id: String,
+    thread_id: String,
     goal_id: String,
     objective: String,
     status: String,
@@ -162,7 +162,7 @@ impl TryFrom<GoalRow> for Goal {
         Ok(Self {
             status: GoalStatus::parse(&row.status)
                 .with_context(|| format!("unknown goal status {:?}", row.status))?,
-            session_id: row.session_id,
+            thread_id: row.thread_id,
             goal_id: row.goal_id,
             objective: row.objective,
             token_budget: row.token_budget,
@@ -214,24 +214,24 @@ impl Database {
         Ok(())
     }
 
-    /// The session's goal, if it has one.
-    pub async fn get_goal(&self, session_id: &str) -> Result<Option<Goal>> {
+    /// The thread's goal, if it has one.
+    pub async fn get_goal(&self, thread_id: &str) -> Result<Option<Goal>> {
         let row: Option<GoalRow> = sqlx::query_as(
             "SELECT session_id, goal_id, objective, status, token_budget, tokens_used,
                     time_used_seconds, created_at, updated_at
              FROM session_goals WHERE session_id = ?",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .fetch_optional(&self.pool)
         .await?;
         row.map(Goal::try_from).transpose()
     }
 
-    /// Start a new goal for the session, replacing any it has. `status`
+    /// Start a new goal for the thread, replacing any it has. `status`
     /// becomes `budget_limited` if the budget is already reached.
     pub async fn replace_goal(
         &self,
-        session_id: &str,
+        thread_id: &str,
         objective: &str,
         status: GoalStatus,
         token_budget: Option<i64>,
@@ -252,7 +252,7 @@ impl Database {
                  created_at = excluded.created_at,
                  updated_at = excluded.updated_at",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(objective)
         .bind(status.as_str())
@@ -261,17 +261,17 @@ impl Database {
         .bind(now)
         .execute_write(&self.pool)
         .await?;
-        self.get_goal(session_id)
+        self.get_goal(thread_id)
             .await?
             .context("the goal just stored isn't there")
     }
 
-    /// Start a new active goal for the session, as the model's `CreateGoal`
+    /// Start a new active goal for the thread, as the model's `CreateGoal`
     /// does: only when it has none, or its goal is complete. `None` when an
     /// unfinished goal is in the way.
     pub async fn create_goal(
         &self,
-        session_id: &str,
+        thread_id: &str,
         objective: &str,
         token_budget: Option<i64>,
     ) -> Result<Option<Goal>> {
@@ -292,7 +292,7 @@ impl Database {
                  updated_at = excluded.updated_at
              WHERE session_goals.status = 'complete'",
         )
-        .bind(session_id)
+        .bind(thread_id)
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(objective)
         .bind(status.as_str())
@@ -304,17 +304,17 @@ impl Database {
         if result.rows_affected() == 0 {
             return Ok(None);
         }
-        self.get_goal(session_id).await
+        self.get_goal(thread_id).await
     }
 
-    /// Change the session's goal. `None` when it has none, or it isn't the
+    /// Change the thread's goal. `None` when it has none, or it isn't the
     /// expected one.
     ///
     /// Codex's rules for the status: a `budget_limited` goal stays so when
     /// asked to pause or block (the budget takes precedence), and a goal
     /// made active whose tokens have reached its budget is `budget_limited`.
-    pub async fn update_goal(&self, session_id: &str, update: GoalUpdate) -> Result<Option<Goal>> {
-        let Some(goal) = self.get_goal(session_id).await? else {
+    pub async fn update_goal(&self, thread_id: &str, update: GoalUpdate) -> Result<Option<Goal>> {
+        let Some(goal) = self.get_goal(thread_id).await? else {
             return Ok(None);
         };
         if update
@@ -343,22 +343,22 @@ impl Database {
         .bind(status.as_str())
         .bind(token_budget)
         .bind(now())
-        .bind(session_id)
+        .bind(thread_id)
         .bind(&goal.goal_id)
         .execute_write(&self.pool)
         .await?;
         if result.rows_affected() == 0 {
             return Ok(None);
         }
-        self.get_goal(session_id).await
+        self.get_goal(thread_id).await
     }
 
     /// Add a turn's tokens and time to goal `goal_id`, whatever its status,
     /// and mark it `budget_limited` if it is active and the tokens reach its
-    /// budget. `None` when the session's goal is no longer that one.
+    /// budget. `None` when the thread's goal is no longer that one.
     pub async fn account_goal(
         &self,
-        session_id: &str,
+        thread_id: &str,
         goal_id: &str,
         tokens: i64,
         seconds: i64,
@@ -380,23 +380,23 @@ impl Database {
         .bind(seconds)
         .bind(tokens)
         .bind(now())
-        .bind(session_id)
+        .bind(thread_id)
         .bind(goal_id)
         .execute_write(&self.pool)
         .await?;
         if result.rows_affected() == 0 {
             return Ok(None);
         }
-        self.get_goal(session_id).await
+        self.get_goal(thread_id).await
     }
 
-    /// Remove the session's goal, returning it.
-    pub async fn delete_goal(&self, session_id: &str) -> Result<Option<Goal>> {
-        let Some(goal) = self.get_goal(session_id).await? else {
+    /// Remove the thread's goal, returning it.
+    pub async fn delete_goal(&self, thread_id: &str) -> Result<Option<Goal>> {
+        let Some(goal) = self.get_goal(thread_id).await? else {
             return Ok(None);
         };
         sqlx::query("DELETE FROM session_goals WHERE session_id = ? AND goal_id = ?")
-            .bind(session_id)
+            .bind(thread_id)
             .bind(&goal.goal_id)
             .execute_write(&self.pool)
             .await?;
@@ -417,17 +417,17 @@ mod tests {
         assert!(super::budget_within(Some(0), Some(100)).is_err());
     }
     use super::*;
-    use crate::session_store::SessionStore as _;
+    use crate::thread_store::ThreadStore as _;
 
     async fn db() -> (tempfile::TempDir, Database, String) {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("koda.db")).await.unwrap();
-        let id = db.create_session("koda", dir.path()).await.unwrap();
+        let id = db.create_thread("koda", dir.path()).await.unwrap();
         (dir, db, id)
     }
 
     #[tokio::test]
-    async fn a_goal_is_stored_with_the_session_and_replaced_with_a_new_id() {
+    async fn a_goal_is_stored_with_the_thread_and_replaced_with_a_new_id() {
         let (_dir, db, id) = db().await;
         assert_eq!(db.get_goal(&id).await.unwrap(), None);
         let first = db
@@ -563,16 +563,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_goal_goes_with_its_session() {
+    async fn a_goal_goes_with_its_thread() {
         let (_dir, db, id) = db().await;
         db.replace_goal(&id, "a", GoalStatus::Active, None)
             .await
             .unwrap();
-        assert!(db.delete_session(&id).await.unwrap());
+        assert!(db.delete_thread(&id).await.unwrap());
         assert_eq!(db.get_goal(&id).await.unwrap(), None);
         // And clearing one returns what was cleared.
         let other = db
-            .create_session("koda", std::path::Path::new("/tmp"))
+            .create_thread("koda", std::path::Path::new("/tmp"))
             .await
             .unwrap();
         db.replace_goal(&other, "b", GoalStatus::Active, None)

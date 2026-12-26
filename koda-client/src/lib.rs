@@ -8,8 +8,8 @@
 //! form on the way, exactly as it would over stdio or a socket; one contract
 //! by construction. Codex's `app-server-client` is the model.
 //!
-//! A session opens with `session/start` and closes with
-//! `session/unsubscribe`; `turn/start`, `turn/interrupt` and `turn/steer`
+//! A thread opens with `thread/start` and closes with
+//! `thread/unsubscribe`; `turn/start`, `turn/interrupt` and `turn/steer`
 //! drive its turns. What a turn does arrives on one ordered
 //! queue, [`InProcessClient::next_event`], as [`ServerEvent`]s: notifications, and the server
 //! requests (approvals, questions, the loop cap) the client answers with
@@ -22,7 +22,7 @@
 //! the other host modules re-exported here live in `koda-server`, as Codex
 //! keeps `app-server` apart from `app-server-client`.
 //!
-//! The host builds every session's agent; a front end never hands it one.
+//! The host builds every thread's agent; a front end never hands it one.
 //!
 //! **Versioning:** published so that `cargo install koda-cli` builds. It
 //! follows koda-cli's version, and its Rust API makes no semver promise of
@@ -63,7 +63,7 @@ use koda_server::in_process::{HostStart, launch};
 /// What reaches a client from Koda: a notification, or a request the client
 /// answers. Codex's client hands its TUI its own `AppServerEvent`, not the
 /// server's queue type; this is that, so the server's own messages (a
-/// session's answer to a join) never reach a client.
+/// thread's answer to a join) never reach a client.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerEvent {
     /// Something happened.
@@ -79,7 +79,7 @@ impl ServerEvent {
         match message {
             Outgoing::Notification(n) => Some(Self::Notification(n)),
             Outgoing::Request(r) => Some(Self::Request(r)),
-            // A session's answer to a join, which only the host reads.
+            // A thread's answer to a join, which only the host reads.
             _ => None,
         }
     }
@@ -112,7 +112,7 @@ pub struct StartArgs {
     /// ([`ConfigFile::in_dir`] of Koda's config folder). Tests pass a
     /// scratch one.
     pub config_file: ConfigFile,
-    /// The project sessions work in.
+    /// The project threads work in.
     pub project_root: PathBuf,
     /// Koda's folder, `~/.config/koda` in production
     /// ([`koda_config::config_dir`]). The host keeps its database here, as
@@ -129,8 +129,8 @@ pub struct InProcessClient {
     host: JoinHandle<()>,
     events: mpsc::UnboundedReceiver<Outgoing>,
     server: InitializeResponse,
-    /// The folder this client's sessions work in, which it names in
-    /// `session/start` and lists sessions and skills for: one shared server
+    /// The folder this client's threads work in, which it names in
+    /// `thread/start` and lists threads and skills for: one shared server
     /// serves every project.
     project_root: PathBuf,
 }
@@ -152,16 +152,16 @@ impl InProcessClient {
     /// Start the host and run the `initialize` handshake. A config file
     /// that can't be read or isn't valid stops it here, naming the line.
     ///
-    /// What new sessions start with comes from the config file, with this
+    /// What new threads start with comes from the config file, with this
     /// run's `-c` values over it, as Codex's server builds its config from
     /// `config.toml` and the overrides it is given: the agent it names
     /// (`agent`), that agent's model and settings, and the file's model
-    /// choice and settings over them for each new session.
+    /// choice and settings over them for each new thread.
     pub async fn start(args: StartArgs) -> Result<Self, RequestError> {
         Self::start_on(args, None, None).await
     }
 
-    /// [`Self::start`] with new sessions starting from `config` rather
+    /// [`Self::start`] with new threads starting from `config` rather
     /// than the agent the config file names, for tests that need settings
     /// no key gives (a scripted server's address, an iteration cap).
     #[doc(hidden)]
@@ -225,10 +225,10 @@ impl InProcessClient {
     }
 
     /// Connect to the shared server (`koda serve`) at `socket` and
-    /// initialize, for sessions in `project_root`, instead of starting a host
+    /// initialize, for threads in `project_root`, instead of starting a host
     /// in this process: the same
     /// client, its requests and events going over the socket. [`Self::shutdown`]
-    /// only hangs up; the sessions stay on the server.
+    /// only hangs up; the threads stay on the server.
     #[cfg(unix)]
     pub async fn connect(
         socket: &std::path::Path,
@@ -254,7 +254,7 @@ impl InProcessClient {
         Ok(client)
     }
 
-    /// The folder this client's sessions work in.
+    /// The folder this client's threads work in.
     pub fn project_root(&self) -> &std::path::Path {
         &self.project_root
     }
@@ -382,7 +382,7 @@ mod tests {
         assert!(error.to_string().contains("line 2"), "{error}");
     }
 
-    /// So does a `-c` value for a provider Koda doesn't have: every session
+    /// So does a `-c` value for a provider Koda doesn't have: every thread
     /// would be refused for it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_misnamed_provider_in_the_runs_config_stops_the_start() {
@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn state_read_reports_what_a_new_session_starts_with() {
+    async fn state_read_reports_what_a_new_thread_starts_with() {
         let mut config = KodaConfig::default_for_testing(ProviderType::LMStudio);
         config.model = "stub-model".to_string();
         // Never contacted: reading state makes no model call.

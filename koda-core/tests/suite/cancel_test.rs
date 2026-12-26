@@ -20,7 +20,7 @@ use koda_core::{
     trust::TrustMode,
 };
 use koda_state::db::{Database, Role};
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::{
     ChatMessage, ENV_MUTEX, Env, LlmProvider, MockProvider, MockResponse, TestSink, ToolDefinition,
@@ -96,10 +96,10 @@ impl LlmProvider for SlowProvider {
 async fn test_cancel_during_chat_stream_returns_immediately() {
     let tmp = tempfile::tempdir().unwrap();
     let db = Database::init(tmp.path()).await.unwrap();
-    let session_id = db.create_session("test-agent", tmp.path()).await.unwrap();
+    let thread_id = db.create_thread("test-agent", tmp.path()).await.unwrap();
 
     // Insert a user message so inference has something to send
-    db.insert_message(&session_id, &Role::User, Some("hello"), None, None, None)
+    db.insert_message(&thread_id, &Role::User, Some("hello"), None, None, None)
         .await
         .unwrap();
 
@@ -127,7 +127,7 @@ async fn test_cancel_during_chat_stream_returns_immediately() {
         project_root: &PathBuf::from("."),
         config: &config,
         db: &db,
-        session_id: &session_id,
+        thread_id: &thread_id,
         system_prompt: "You are a test assistant.",
         memory_context: None,
         context_notes: None,
@@ -150,7 +150,7 @@ async fn test_cancel_during_chat_stream_returns_immediately() {
         output_schema: None,
         caller_spawner: None,
         suggestion: None,
-        session_allows: &koda_core::trust::SessionAllows::default(),
+        thread_allows: &koda_core::trust::ThreadAllows::default(),
     })
     .await;
 
@@ -246,7 +246,7 @@ fn interrupted(events: &[EngineEvent]) -> usize {
 
 /// What the model reads for each tool call in the history, by its id.
 async fn read_by_the_model(env: &Env) -> BTreeMap<String, String> {
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     history
         .into_iter()
         .filter_map(|m| Some((m.tool_call_id?, m.content?)))
@@ -350,7 +350,7 @@ async fn a_stop_keeps_the_calls_that_had_finished() {
     }
     let env = Env::new().await;
     env.tools
-        .set_session(Arc::new(env.db.clone()), env.session_id.clone());
+        .set_thread(Arc::new(env.db.clone()), env.thread_id.clone());
     let plan = json!({"todos": [{"content": "wait", "status": "pending", "priority": "low"}]});
     let calls = vec![slow("slow", "busy"), call("plan", "TodoWrite", plan)];
     let planned = |e: &EngineEvent| matches!(e, EngineEvent::TodoUpdate { .. });

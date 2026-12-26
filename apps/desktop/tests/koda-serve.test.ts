@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { KodaClient } from '../src/main/koda-client';
 import { refusal } from '../src/main/relay';
-import type { InitializeResponse, SessionListResponse, StateReadResponse } from '../src/protocol/types.gen';
+import type { InitializeResponse, ThreadListResponse, StateReadResponse } from '../src/protocol/types.gen';
 
 const koda = process.env.KODA_BIN;
 const appVersion = (JSON.parse(readFileSync(path.join(__dirname, '../package.json'), 'utf8')) as { version: string })
@@ -48,8 +48,8 @@ describe.skipIf(!koda)('against koda serve', () => {
     const state = await client.request<StateReadResponse>('state/read', {});
     expect(state).toHaveProperty('mode');
 
-    expect(refusal('session/list', {})).toBeNull();
-    const list = await client.request<SessionListResponse>('session/list', {});
+    expect(refusal('thread/list', {})).toBeNull();
+    const list = await client.request<ThreadListResponse>('thread/list', {});
     expect(list.data).toEqual([]);
     client.close();
   });

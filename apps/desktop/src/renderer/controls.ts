@@ -1,12 +1,12 @@
-// What the header and the plan panel show for the open session: its
+// What the header and the plan panel show for the open thread: its
 // settings (model, effort, mode), how full its context is, and the model's
 // plan, kept current from the server's notifications.
-import type { Goal, PlanStep, SessionSettings, TokenUsage } from '../protocol/types.gen';
+import type { Goal, PlanStep, ThreadSettings, TokenUsage } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
 
 export interface ControlsState {
-  sessionId: string;
-  settings: SessionSettings | null;
+  threadId: string;
+  settings: ThreadSettings | null;
   /** Percent of the context window left, once a model call has said. */
   contextLeft: number | null;
   /** The last call's tokens and the model's window, once a model call has said. */
@@ -14,12 +14,12 @@ export interface ControlsState {
   window: number | null;
   /** The plan of the running turn; gone when the turn ends, as the TUI's panel. */
   plan: PlanStep[];
-  /** The session's goal, if it has one. */
+  /** The thread's goal, if it has one. */
   goal: Goal | null;
 }
 
-export function controlsFor(sessionId: string, settings: SessionSettings | null | undefined): ControlsState {
-  return { sessionId, settings: settings ?? null, contextLeft: null, tokens: null, window: null, plan: [], goal: null };
+export function controlsFor(threadId: string, settings: ThreadSettings | null | undefined): ControlsState {
+  return { threadId, settings: settings ?? null, contextLeft: null, tokens: null, window: null, plan: [], goal: null };
 }
 
 /** Tokens always in the context (system prompt, tools), which Codex leaves out of both sides. */
@@ -34,18 +34,18 @@ export function contextLeft(tokens: number, window: number): number {
   return Math.round(Math.min(100, Math.max(0, (left / effective) * 100)));
 }
 
-/** Apply this session's notifications from `batch`; the same state if none was its. */
+/** Apply this thread's notifications from `batch`; the same state if none was its. */
 export function withControls(state: ControlsState, batch: readonly RpcMessage[]): ControlsState {
   let next: ControlsState | null = null;
   const edit = () => (next ??= { ...state });
   for (const message of batch) {
     const p = message.params as Record<string, unknown> | undefined;
-    if (!p || p.sessionId !== state.sessionId) continue;
+    if (!p || p.threadId !== state.threadId) continue;
     switch (message.method) {
-      case 'session/settings/updated':
-        edit().settings = p.sessionSettings as SessionSettings;
+      case 'thread/settings/updated':
+        edit().settings = p.threadSettings as ThreadSettings;
         break;
-      case 'session/tokenUsage/updated': {
+      case 'thread/tokenUsage/updated': {
         const usage = p.tokenUsage as TokenUsage;
         if (usage.modelContextWindow) {
           const next = edit();
@@ -61,10 +61,10 @@ export function withControls(state: ControlsState, batch: readonly RpcMessage[])
       case 'turn/completed':
         if ((next ?? state).plan.length) edit().plan = [];
         break;
-      case 'session/goal/updated':
+      case 'thread/goal/updated':
         edit().goal = p.goal as Goal;
         break;
-      case 'session/goal/cleared':
+      case 'thread/goal/cleared':
         edit().goal = null;
         break;
     }

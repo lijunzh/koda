@@ -2,7 +2,7 @@
 //! lists servers with `mcpServerStatus/list` (`/mcp`, `/mcp verbose`) and
 //! follows `mcpServer/startupStatus/updated`. Servers are added and removed
 //! from a terminal with `koda mcp` (`crate::mcp_cmd`), as with `codex mcp`;
-//! `/mcp reconnect` has open sessions take the change.
+//! `/mcp reconnect` has open threads take the change.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +19,7 @@ use super::TuiContext;
 use crate::tui_output;
 use crate::widgets::status_bar::McpStatusBarInfo;
 
-/// Where each of the session's servers stands, for the status bar.
+/// Where each of the thread's servers stands, for the status bar.
 #[derive(Debug, Default)]
 pub(crate) struct McpView {
     servers: BTreeMap<String, McpServerConnectionStatus>,
@@ -67,14 +67,14 @@ impl McpView {
         found.into_iter().map(|(_, m, about)| (m, about)).collect()
     }
 
-    /// Follow a startup report for session `session_id`. True when a server
+    /// Follow a startup report for thread `thread_id`. True when a server
     /// became ready, whose tools and resources are then worth listing.
-    pub(crate) fn observe(&mut self, session_id: &str, message: &ServerEvent) -> bool {
+    pub(crate) fn observe(&mut self, thread_id: &str, message: &ServerEvent) -> bool {
         let ServerEvent::Notification(ServerNotification::McpServerStatusUpdated(update)) = message
         else {
             return false;
         };
-        if update.session_id != session_id {
+        if update.thread_id != thread_id {
             return false;
         }
         let status = match update.status {
@@ -111,12 +111,12 @@ const MANAGE_HINT: &str = "Add and remove servers from a terminal, then `/mcp re
      koda mcp list";
 
 impl TuiContext {
-    /// The session's servers, fresh from the host, for the status bar.
+    /// The thread's servers, fresh from the host, for the status bar.
     pub(crate) async fn refresh_mcp(&mut self) -> Option<Vec<McpServerStatus>> {
         let listed = self
             .client
             .request::<methods::McpServerStatusList>(ListMcpServerStatusParams {
-                session_id: Some(self.session.id.clone()),
+                thread_id: Some(self.thread.id.clone()),
                 server_name: None,
             })
             .await;
@@ -170,7 +170,7 @@ impl TuiContext {
         }
     }
 
-    /// List the session's servers; `verbose` adds each one's config and
+    /// List the thread's servers; `verbose` adds each one's config and
     /// what its tools do.
     async fn show_mcp(&mut self, verbose: bool) {
         let Some(listed) = self.refresh_mcp().await else {
@@ -217,7 +217,7 @@ fn origin(read: &ConfigReadResponse, name: &str) -> String {
         .find(|(key, _)| key.starts_with(&prefix))
         .map(|(_, origin)| match &origin.name {
             ConfigLayerSource::User { file } => file.clone(),
-            ConfigLayerSource::SessionFlags => "-c (this run only)".to_string(),
+            ConfigLayerSource::ThreadFlags => "-c (this run only)".to_string(),
         })
         .unwrap_or_else(|| "--mcp-config (this run only)".to_string())
 }
@@ -276,10 +276,10 @@ mod tests {
     use super::*;
     use koda_client::protocol::mcp::McpServerStatusUpdatedNotification;
 
-    fn update(session: &str, name: &str, status: McpServerStartupState) -> ServerEvent {
+    fn update(thread: &str, name: &str, status: McpServerStartupState) -> ServerEvent {
         ServerEvent::Notification(ServerNotification::McpServerStatusUpdated(
             McpServerStatusUpdatedNotification {
-                session_id: session.into(),
+                thread_id: thread.into(),
                 name: name.into(),
                 status,
                 error: None,
@@ -288,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_follows_this_sessions_startups() {
+    fn the_pill_follows_this_threads_startups() {
         let mut view = McpView::default();
         assert_eq!(view.status_bar(), None);
         view.observe("s", &update("s", "a", McpServerStartupState::Starting));

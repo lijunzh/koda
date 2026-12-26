@@ -127,13 +127,13 @@ pub enum EngineEvent {
         /// Name of the sub-agent being invoked.
         agent_name: String,
     },
-    /// A sub-agent's run has its session, as a Codex child has its own
-    /// thread: its events from here on are that session's turn, which the
-    /// server sends under the session's own id. Sent once per run, after
+    /// A sub-agent's run has its thread, as a Codex child has its own
+    /// thread: its events from here on are that thread's turn, which the
+    /// server sends under the thread's own id. Sent once per run, after
     /// [`Self::SubAgentStart`]; a run answered from the cache has none.
-    SubAgentSession {
-        /// The sub-agent's own session.
-        session_id: String,
+    SubAgentThread {
+        /// The sub-agent's own thread.
+        thread_id: String,
         /// Its name (`explore`, `task`, ...).
         agent_name: String,
         /// What it was asked, its turn's prompt.
@@ -141,12 +141,12 @@ pub enum EngineEvent {
         /// The call that started a blocking run, whose id its turn has; a
         /// background run outlives its call and has none.
         call_id: Option<String>,
-        /// The context window it runs with, which its session's token usage
+        /// The context window it runs with, which its thread's token usage
         /// reports, as each Codex thread's does: a client can see a
-        /// sub-agent running on a smaller window than its session.
+        /// sub-agent running on a smaller window than its thread.
         context_window: usize,
     },
-    /// A sub-agent's run that had a session ([`Self::SubAgentSession`])
+    /// A sub-agent's run that had a thread ([`Self::SubAgentThread`])
     /// ended: its turn ends with it.
     SubAgentEnd {
         /// How it ended.
@@ -193,11 +193,11 @@ pub enum EngineEvent {
         items: Vec<crate::tools::todo::TodoItem>,
         /// Server-computed diff against the previously persisted list
         /// (matched by `content` string). On the first write of a
-        /// session, every item shows up in `added`.
+        /// thread, every item shows up in `added`.
         diff: crate::tools::todo::TodoDiff,
     },
 
-    /// The model created or changed the session's goal with `CreateGoal`
+    /// The model created or changed the thread's goal with `CreateGoal`
     /// or `UpdateGoal`.
     GoalUpdated {
         /// The goal now.
@@ -233,7 +233,7 @@ pub enum EngineEvent {
     /// Closes the engine/UI boundary leak documented in #1076 — prior to
     /// this variant the TUI was the only client that could see live
     /// status because it shared the process and grabbed
-    /// `Arc<ChildAgentRegistry>` straight out of `KodaSession`.
+    /// `Arc<ChildAgentRegistry>` straight out of `KodaThread`.
     ///
     /// **PR-A0.5 of #1232**: renamed from `BgTaskUpdate`. The wire tag
     /// (`"type":"bg_task_update"`) is preserved via `#[serde(rename)]`
@@ -340,9 +340,9 @@ pub enum EngineEvent {
         effect: crate::tools::ToolEffect,
         /// Whether the client may answer
         /// [`ApprovalDecision::ApproveForSession`]: only for local changes
-        /// inside the project (see [`crate::trust::session_allow_keys`]).
+        /// inside the project (see [`crate::trust::thread_allow_keys`]).
         allow_for_session: bool,
-        /// The folder a "for the session" answer covers: the notes vault,
+        /// The folder a "for the thread" answer covers: the notes vault,
         /// for an edit there, as Codex's `grant_root`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant_root: Option<std::path::PathBuf>,
@@ -376,7 +376,7 @@ pub enum EngineEvent {
         preview: Option<crate::preview::DiffPreview>,
     },
 
-    // ── Session metadata ──────────────────────────────────────────────
+    // ── Thread metadata ──────────────────────────────────────────────
     /// Context window usage updated after assembling messages.
     ///
     /// Emitted once per inference turn so the client can display
@@ -397,7 +397,7 @@ pub enum EngineEvent {
     },
 
     /// What the request about to be sent fills the window with, by
-    /// category, measured as it was assembled: `session/context/read`
+    /// category, measured as it was assembled: `thread/context/read`
     /// answers with the latest during a turn.
     ContextBreakdown {
         /// The request, broken down.
@@ -490,7 +490,7 @@ pub enum EngineEvent {
     /// What a turn used, however it ended. Emitted just before `TurnEnd`.
     ///
     /// Counts this turn only, sub-agents and compaction included, so a
-    /// resumed session's earlier turns aren't in it. A call cut off before
+    /// resumed thread's earlier turns aren't in it. A call cut off before
     /// the provider reported usage counts for nothing.
     TurnSummary {
         /// Matches the `turn_id` from `TurnStart`.
@@ -759,8 +759,8 @@ impl From<&crate::providers::TokenUsage> for UsageTotals {
     }
 }
 
-impl From<&koda_state::session_store::SessionUsage> for UsageTotals {
-    fn from(usage: &koda_state::session_store::SessionUsage) -> Self {
+impl From<&koda_state::thread_store::ThreadUsage> for UsageTotals {
+    fn from(usage: &koda_state::thread_store::ThreadUsage) -> Self {
         Self {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
@@ -944,11 +944,11 @@ pub enum EngineCommand {
     /// **current** turn before the next provider request.
     ///
     /// The engine batches pending `QueueNext` commands with `\n\n` and inserts
-    /// one user message into session history before each provider request,
+    /// one user message into thread history before each provider request,
     /// reading the files, images and skills they name then.
     /// Waits for approval, an answer or a loop decision keep them, and a final
     /// reply with one pending continues the turn.  One a turn can't deliver
-    /// comes back from `KodaSession::take_queued_steers`.  This is the
+    /// comes back from `KodaThread::take_queued_steers`.  This is the
     /// "mid-turn steer" lane — the TUI's `later_queue` handles the separate
     /// "after this turn" lane entirely on the client side.
     QueueNext {
@@ -998,7 +998,7 @@ impl EngineCommand {
 pub enum ApprovalDecision {
     /// Approve and execute the action.
     Approve,
-    /// Approve, and don't ask again this session for the same command or
+    /// Approve, and don't ask again this thread for the same command or
     /// file. Only valid when the request had `allow_for_session`; otherwise
     /// it counts as [`ApprovalDecision::Approve`].
     ApproveForSession,
@@ -1021,7 +1021,7 @@ pub enum ApprovalDecision {
     /// rejected to act intelligently — a human "no" is a signal to
     /// re-plan or ask, but an auto-reject (e.g. headless mode
     /// refusing destructive ops by policy) is a structural constraint
-    /// the model should adapt around for the rest of the session.
+    /// the model should adapt around for the rest of the thread.
     ///
     /// **#1022 B15**: pre-fix, headless mode emitted `Reject` for
     /// auto-blocked destructive tools, which the model saw as `"User

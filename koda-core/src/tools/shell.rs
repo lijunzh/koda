@@ -162,7 +162,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Timeout in seconds (default: 120, max: 600). A command still running then moves to the background and goes on there. One that needs longer than the max belongs in the background from the start. With background=true it's ignored, except in a session with a time limit for background commands (`koda exec`), where it sets how long the command may run (max: 7200)."
+                    "description": "Timeout in seconds (default: 120, max: 600). A command still running then moves to the background and goes on there. One that needs longer than the max belongs in the background from the start. With background=true it's ignored, except in a thread with a time limit for background commands (`koda exec`), where it sets how long the command may run (max: 7200)."
                 },
                 "background": {
                     "type": "boolean",
@@ -206,7 +206,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "With outside_sandbox: the words a command starts with that \
-                        the user may allow for the rest of the session, e.g. [\"git\", \
+                        the user may allow for the rest of the thread, e.g. [\"git\", \
                         \"commit\"]. For plain commands, also joined with &&, ||, ; or | \
                         (then the words one of them starts with), without redirects, \
                         heredocs, wildcards or $; too broad a prefix, such as [\"git\"] \
@@ -227,7 +227,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
 ///
 /// When `args["background"]` is `true`, the process is spawned detached and
 /// this function returns immediately with the PID.  The `BgRegistry` tracks
-/// the child so it is cleaned up (SIGTERM) when the session ends.
+/// the child so it is cleaned up (SIGTERM) when the thread ends.
 //
 // 9 args is over clippy's default 7 — every one is load-bearing context
 // (project root, args, output cap, bg registry, streaming sink, trust
@@ -395,7 +395,7 @@ fn annotate_sandbox_denials(
     // run where no sandbox backend exists (every command asks, and
     // runs unsandboxed).
     if !outside_sandbox && crate::sandbox::is_available() {
-        // Whoever can approve: a sub-agent asks in the main session,
+        // Whoever can approve: a sub-agent asks in the main thread,
         // as Codex's child inherits its approval policy; a run whose
         // client answers approvals itself (headless) can't. With no
         // sink to ask (tests), keep the usual hint.
@@ -483,7 +483,7 @@ fn move_to_background(
     }
 }
 
-/// How long a command moved to the background may go on there, in a session
+/// How long a command moved to the background may go on there, in a thread
 /// with a time limit: `default`, or what is left of a longer timeout the
 /// model asked for, as in Claude Code.
 fn moved_limit(
@@ -554,7 +554,7 @@ async fn background_egress(
     }
 }
 
-/// Only the main session's model is told when a command is stopped at its
+/// Only the main thread's model is told when a command is stopped at its
 /// limit; a sub-agent reads it with `WriteStdin`.
 fn told(caller_spawner: Option<u32>) -> &'static str {
     match caller_spawner {
@@ -564,7 +564,7 @@ fn told(caller_spawner: Option<u32>) -> &'static str {
 }
 
 /// Tell the model what limit a background command runs under: a time limit
-/// when nobody attends the session, or that its `timeout` was ignored.
+/// when nobody attends the thread, or that its `timeout` was ignored.
 fn note_background_limit(
     bg: &BgRegistry,
     pid: u32,
@@ -573,7 +573,7 @@ fn note_background_limit(
     msg: &mut String,
 ) {
     match bg.time_limit() {
-        // Nobody attends the session: the command gets a time limit, as
+        // Nobody attends the thread: the command gets a time limit, as
         // Claude Code's do in `claude -p`.
         Some(default) => {
             let limit = asked
@@ -590,7 +590,7 @@ fn note_background_limit(
         }
         _ if asked.is_some() => msg.push_str(
             "\nThe timeout was ignored: a background command runs until it \
-             exits, is killed, or the session ends.",
+             exits, is killed, or the thread ends.",
         ),
         _ => {}
     }
@@ -675,7 +675,7 @@ async fn read_until_exit(
 
 /// Processes the command left running in its group are Koda's now, as in
 /// Codex: checked and stopped by Koda, reachable through the sandbox,
-/// stopped when the session ends. Returns the group's leader when one is.
+/// stopped when the thread ends. Returns the group's leader when one is.
 async fn adopt_left_running(
     group: &mut ProcessGroup,
     bg: &BgRegistry,
@@ -772,7 +772,7 @@ fn left_running_note(group: u32) -> String {
         "\n\nThe command left processes running (process group {group}). Koda now \
          tracks them as a background process: check it with Bash{{command: \"kill -0 {group}\"}} \
          and stop it with Bash{{command: \"kill {group}\"}}. Koda doesn't \
-         wait for them or tell you when they exit, and they stop when the session ends. Next \
+         wait for them or tell you when they exit, and they stop when the thread ends. Next \
          time, start long-running commands with background=true."
     )
 }
@@ -1028,7 +1028,7 @@ pub(crate) fn wants_outside_sandbox(args: &Value) -> bool {
 /// Where a command's network traffic may go.
 #[derive(Clone)]
 enum Egress {
-    /// The kernel sandbox, with the session's egress proxies when it has them.
+    /// The kernel sandbox, with the thread's egress proxies when it has them.
     Sandboxed {
         proxy_port: Option<u16>,
         socks5_port: Option<u16>,
@@ -1205,7 +1205,7 @@ fn background_started_message(
     caller_spawner: Option<u32>,
     in_terminal: bool,
 ) -> String {
-    // The session tells the model when its own commands exit; a
+    // The thread tells the model when its own commands exit; a
     // sub-agent's are stopped when it ends.
     let told = if caller_spawner.is_none() {
         "You'll be told when it exits, with its exit code and last lines: don't poll it to \
@@ -1220,7 +1220,7 @@ fn background_started_message(
              Type into it with WriteStdin{{pid: {pid}, chars: \"...\"}}: end a line with \
              \"\\n\", and \"\\u0003\" is Ctrl+C. WriteStdin with no chars waits for more \
              output.\n{told}To stop:  Bash{{command: \"kill {pid}\"}}\n\
-             Note: process will be stopped automatically when the session ends."
+             Note: process will be stopped automatically when the thread ends."
         );
     }
     format!(
@@ -1231,7 +1231,7 @@ fn background_started_message(
          To stop:  Bash{{command: \"kill {pid}\"}}\n\
          Send either on its own, not chained with other commands, and Koda \
          checks or stops the process itself.\n\
-         Note: process will be stopped automatically when the session ends."
+         Note: process will be stopped automatically when the thread ends."
     )
 }
 
@@ -1573,7 +1573,7 @@ pub(crate) fn signals_only_own_background(
 /// `None` when there's no such kill, or one names a PID that isn't Koda's.
 ///
 /// Codex stops a running command through its harness too (Ctrl-C to the exec
-/// session), and a shell `kill` there meets the sandbox like any command.
+/// thread), and a shell `kill` there meets the sandbox like any command.
 pub(crate) fn own_kill_in_longer_command(
     args: &Value,
     bg: &BgRegistry,
@@ -2109,7 +2109,7 @@ pub(crate) const GIT_READ_ONLY_HINT: &str = "The sandbox keeps the project's .gi
      .git. Run git commands that change them (add, commit, checkout, stash, merge, rebase; \
      config, init or clone further down) \
      with outside_sandbox=true, a reason, and a prefix_rule such as [\"git\", \"commit\"], \
-     so the user can allow them for the rest of the session.";
+     so the user can allow them for the rest of the thread.";
 
 /// Follows bubblewrap's own failure to set the sandbox up. It binds what it
 /// protects by name, and a repository that something else removes at that very
@@ -2307,7 +2307,7 @@ mod tests {
         );
         assert!(result.summary.ends_with("\nbefore"), "{}", result.summary);
 
-        assert!(registry.any_running(), "a session waits for it");
+        assert!(registry.any_running(), "a thread waits for it");
         let listed = registry.snapshot().remove(0);
         assert_eq!(listed.description.as_deref(), Some("Wait for go"));
         assert!(listed.age.as_secs() >= 5, "counted from its start");
@@ -2513,7 +2513,7 @@ mod tests {
         assert!(!tmp.path().join("forked").exists());
     }
 
-    /// What a moved command started is in its group, so the session's end
+    /// What a moved command started is in its group, so the thread's end
     /// stops it all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_moved_command_stops_with_all_it_started() {
@@ -2533,9 +2533,9 @@ mod tests {
         assert!(!tmp.path().join("forked").exists());
     }
 
-    /// In a session nobody attends, so `koda exec` isn't held by it forever.
+    /// In a thread nobody attends, so `koda exec` isn't held by it forever.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_moved_command_gets_the_sessions_time_limit() {
+    async fn a_moved_command_gets_the_threads_time_limit() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = bg();
         let limit = std::time::Duration::from_secs(2);
@@ -2588,7 +2588,7 @@ mod tests {
         );
     }
 
-    /// Run `args` against `registry`, the session's background registry.
+    /// Run `args` against `registry`, the thread's background registry.
     async fn run_with(
         dir: &std::path::Path,
         registry: &BgRegistry,
@@ -2799,14 +2799,14 @@ mod tests {
         .await;
     }
 
-    /// Koda's background processes stop with the session, taken-over ones too.
+    /// Koda's background processes stop with the thread, taken-over ones too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn left_running_jobs_stop_when_the_session_ends() {
+    async fn left_running_jobs_stop_when_the_thread_ends() {
         let tmp = tempfile::tempdir().unwrap();
         let registry = BgRegistry::new();
         // The job waits for the file `go`, which the test creates only once
-        // the session's end has stopped it: a job that slept a second could
-        // touch its file before a busy runner had ended the session.
+        // the thread's end has stopped it: a job that slept a second could
+        // touch its file before a busy runner had ended the thread.
         let command = "(while [ ! -e go ]; do sleep 0.05; done; touch too_late) > /dev/null 2>&1 &";
         run_with(
             tmp.path(),
@@ -3027,7 +3027,7 @@ mod tests {
 
     /// A stop that comes just after a command has ended, while Koda looks
     /// whether it left something running, ends what it left. Nobody had it
-    /// then, and it outlived the session and Koda.
+    /// then, and it outlived the thread and Koda.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_as_a_command_ends_takes_the_job_it_left() {
         let mut cmd = tokio::process::Command::new("sh");
@@ -3614,7 +3614,7 @@ mod tests {
         assert!(!within.contains("asked for"), "{within}");
     }
 
-    /// Only the main session's model is told of an exit; a sub-agent has to
+    /// Only the main thread's model is told of an exit; a sub-agent has to
     /// wait for it.
     #[test]
     fn a_sub_agent_is_told_to_wait_for_a_moved_command() {
@@ -4336,7 +4336,7 @@ mod tests {
 
     /// A sandbox denial points to `outside_sandbox` only where someone can
     /// approve it: not for a headless run, whose client answers approvals
-    /// itself. A sub-agent asks in the main session, as Codex's child
+    /// itself. A sub-agent asks in the main thread, as Codex's child
     /// inherits its parent's approval policy.
     #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

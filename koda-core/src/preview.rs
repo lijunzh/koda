@@ -144,7 +144,7 @@ pub async fn compute(
     compute_in(tool_name, args, project_root, None).await
 }
 
-/// [`compute`] for a session with a notes vault: an edit there is shown
+/// [`compute`] for a thread with a notes vault: an edit there is shown
 /// as it will be once approved.
 pub async fn compute_in(
     tool_name: &str,

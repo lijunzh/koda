@@ -11,15 +11,15 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// A sub-agent's tool call that needs the person's yes, as Claude Code and
-/// Codex ask in the main session for a sub-agent, naming it.
+/// Codex ask in the main thread for a sub-agent, naming it.
 #[derive(Debug, Clone)]
 pub struct AgentApproval {
     /// Which agent asks (`explore`, `task`, ...).
     pub agent_name: String,
     /// A background agent's id; `None` for one its turn is waiting on.
     pub agent_id: Option<String>,
-    /// The sub-agent's own session, where its turn runs.
-    pub session_id: Option<String>,
+    /// The sub-agent's own thread, where its turn runs.
+    pub thread_id: Option<String>,
     /// The sub-agent's tool call.
     pub tool_call_id: String,
     /// The tool.
@@ -32,14 +32,14 @@ pub struct AgentApproval {
     pub preview: Option<crate::preview::DiffPreview>,
     /// Why it needs a yes.
     pub effect: crate::tools::ToolEffect,
-    /// Whether "allow for session" may be answered.
+    /// Whether "allow for thread" may be answered.
     pub allow_for_session: bool,
-    /// The folder "allow for session" would cover: the notes vault, for an
+    /// The folder "allow for thread" would cover: the notes vault, for an
     /// edit there ([`crate::trust::grant_root`]).
     pub grant_root: Option<std::path::PathBuf>,
 }
 
-/// Where a sub-agent's approval goes: the session's client. Answered on a
+/// Where a sub-agent's approval goes: the thread's client. Answered on a
 /// reply of its own rather than the turn's inbox, so several sub-agents can
 /// ask at once, and a background agent can ask while no turn runs.
 #[async_trait::async_trait]
@@ -63,23 +63,23 @@ pub trait Approver: Send + Sync {
     }
 
     /// Keep `rules` for `repository` for good ([`crate::saved_commands`]);
-    /// whether they were. By default nothing is kept beyond the session.
+    /// whether they were. By default nothing is kept beyond the thread.
     fn save_commands(&self, _repository: &std::path::Path, _rules: Vec<String>) -> bool {
         false
     }
 }
 
-/// The sub-agent a session's turns run for. Its approvals go to the
-/// session's [`Approver`], naming it, as Claude Code and Codex ask in the main
-/// session for a sub-agent, rather than to the turn's own client.
+/// The sub-agent a thread's turns run for. Its approvals go to the
+/// thread's [`Approver`], naming it, as Claude Code and Codex ask in the main
+/// thread for a sub-agent, rather than to the turn's own client.
 #[derive(Debug, Clone)]
 pub struct AskingAgent {
     /// Which agent asks (`explore`, `task`, ...).
     pub name: String,
     /// A background agent's id; `None` for one its caller's turn is waiting on.
     pub id: Option<String>,
-    /// The sub-agent's own session.
-    pub session_id: Option<String>,
+    /// The sub-agent's own thread.
+    pub thread_id: Option<String>,
     /// Set while it waits for an answer, for the background list.
     pub waiting: Option<crate::tools::bg_agents::Waiting>,
 }
@@ -148,7 +148,7 @@ pub(crate) fn nobody_to_ask(tool: &str) -> String {
 /// call and its result. So every read of the channel goes through here and
 /// keeps the text in `steers`, which outlives the turn. What the turn didn't
 /// use reaches the client through
-/// [`KodaSession::take_queued_steers`](crate::session::KodaSession::take_queued_steers).
+/// [`KodaThread::take_queued_steers`](crate::thread::KodaThread::take_queued_steers).
 pub(crate) struct CommandInbox<'a> {
     rx: &'a mut mpsc::Receiver<EngineCommand>,
     steers: &'a mut Vec<Steer>,
@@ -235,7 +235,7 @@ impl<'a> CommandInbox<'a> {
 
 /// Emit an `AskUserRequest` and wait for the user's typed response.
 ///
-/// Returns `None` if the session was interrupted or cancelled.
+/// Returns `None` if the thread was interrupted or cancelled.
 pub(crate) async fn handle_ask_user(
     sink: &dyn crate::engine::EngineSink,
     cmd_rx: &mut CommandInbox<'_>,
@@ -274,8 +274,8 @@ pub(crate) async fn handle_ask_user(
 
 /// Emit an `ApprovalRequest` and wait for the user's decision.
 ///
-/// `allow_for_session` says whether the user may answer "for this session".
-/// Returns `None` if the session was interrupted or cancelled.
+/// `allow_for_session` says whether the user may answer "for this thread".
+/// Returns `None` if the thread was interrupted or cancelled.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn request_approval(
     sink: &dyn crate::engine::EngineSink,

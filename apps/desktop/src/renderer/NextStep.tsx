@@ -1,4 +1,4 @@
-// The next-step box under the session's last turn, as Claude Code's desktop
+// The next-step box under the thread's last turn, as Claude Code's desktop
 // app draws it: the turn's recap, dimmed, the one question, and a button per
 // answer, the recommended one first and primary (Cmd+Enter). A button sends
 // its words as the next prompt. The box goes when another turn starts, or
@@ -10,12 +10,12 @@ import { CloseIcon } from './Icons';
 import type { NextStep } from './transcript';
 
 interface Props {
-  sessionId: string;
+  threadId: string;
   step: NextStep;
   onClose(): void;
 }
 
-export function NextStepBox({ sessionId, step, onClose }: Props) {
+export function NextStepBox({ threadId, step, onClose }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,14 +26,14 @@ export function NextStepBox({ sessionId, step, onClose }: Props) {
     setError(null);
     try {
       // Not marked as typed: the model wrote it, and an address in typed text opens unasked.
-      await call('turn/start', { sessionId, input: [{ type: 'text', text }] });
+      await call('turn/start', { threadId, input: [{ type: 'text', text }] });
     } catch (e) {
       setError((e as Error).message);
       setSending(false);
     }
   };
 
-  // Cmd+Enter takes the recommended answer, from this session's column, while
+  // Cmd+Enter takes the recommended answer, from this thread's column, while
   // its prompt box is empty: with text or comments there, they are what goes.
   const first = step.answers[0];
   useEffect(() => {
@@ -42,7 +42,7 @@ export function NextStepBox({ sessionId, step, onClose }: Props) {
       const column = box.current?.closest('.conversation-column');
       const target = e.target as HTMLElement | null;
       if (!column || !target || !column.contains(target)) return;
-      if (target instanceof HTMLTextAreaElement && (target.value.trim() || draftOf(sessionId).comments.length)) return;
+      if (target instanceof HTMLTextAreaElement && (target.value.trim() || draftOf(threadId).comments.length)) return;
       if (target instanceof HTMLInputElement) return;
       e.preventDefault();
       e.stopPropagation();

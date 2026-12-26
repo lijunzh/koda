@@ -41,13 +41,13 @@ function putBy(el: HTMLElement, words: Place, pane: Place, atEnd: boolean) {
 
 interface OverProps {
   doc: Document;
-  /** The session whose prompt box the comments wait in. */
+  /** The thread whose prompt box the comments wait in. */
   box: string;
   /** Where the words are now, and the pane they are in; null keeps the last place. */
   place(): { words: Place; pane: Place } | null;
 }
 
-/** Whether a press is on session `box`'s own button, box or waiting comments: another pane's are elsewhere. */
+/** Whether a press is on thread `box`'s own button, box or waiting comments: another pane's are elsewhere. */
 const isOurs = (e: PointerEvent, box: string) =>
   (e.target as Element | null)?.closest?.('[data-comment-ui]')?.getAttribute('data-comment-ui') === box;
 
@@ -156,7 +156,7 @@ function CommentBox({ doc, box, place, comment, onNote, onClose, onSend }: BoxPr
   );
 }
 
-/** The comments waiting in session `box`'s prompt box: a click goes back to one's words to edit it. */
+/** The comments waiting in thread `box`'s prompt box: a click goes back to one's words to edit it. */
 export function CommentChips({ box, onFile }: { box: string; onFile?(): void }) {
   const [draft, edit] = useDraft(box);
   if (!draft.comments.length) return null;
@@ -278,7 +278,7 @@ interface ReplyProps {
   scroller: RefObject<HTMLDivElement | null>;
   /** Changes whenever the conversation does. */
   version: unknown;
-  /** The session whose prompt box the comments wait in. */
+  /** The thread whose prompt box the comments wait in. */
   box: string;
   /** A comment's words were brought into view: the conversation stops following new output. */
   onJump(): void;
@@ -433,7 +433,7 @@ interface FileProps {
   /** Called when the editor's selection, text or size changed. */
   heard: RefObject<(() => void) | null>;
   path: string;
-  /** The session whose prompt box the comments wait in. */
+  /** The thread whose prompt box the comments wait in. */
   box: string;
 }
 

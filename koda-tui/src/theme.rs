@@ -15,7 +15,7 @@
 //! | `Bash`    | orange (`tool_call_styles`)  | green (`tool_dot_color`)            |
 //! | `Edit`    | amber                        | yellow                              |
 //!
-//! Sessions resumed from disk rendered the same tool calls in **different
+//! Threads resumed from disk rendered the same tool calls in **different
 //! colors** than they appeared during the live turn. This module makes
 //! [`tool_dot`] the single function both renderers call.
 //!

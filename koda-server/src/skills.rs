@@ -10,7 +10,7 @@ use koda_protocol::skills::{
 };
 
 /// List the skills for each folder asked about, the host's project when
-/// none is: the skills a new session's agent there would find.
+/// none is: the skills a new thread's agent there would find.
 pub(crate) fn list(
     params: SkillsListParams,
     project_root: &Path,

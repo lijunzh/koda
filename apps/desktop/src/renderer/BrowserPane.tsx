@@ -4,13 +4,13 @@
 // Open HTML file, Viewport, Keep cookies, Import cookies…, Manage imported
 // cookies and Clear browsing data; empty, it
 // offers to find a dev server to preview. Keep cookies is Claude's: Until
-// quit, Shared (every session in the project) or Per session
+// quit, Shared (every thread in the project) or Per thread
 // (`main/browser-storage.ts`). The page is the main process's
 // (`browser-views.ts`), laid over this pane's place; it steps aside while
 // a menu or a dialog of the app's is open, since it is drawn above them.
-// It is the session's, as Claude Code's Browser is: kept, hidden, while
-// another session is on screen, and shown again with its pane; it closes
-// with its tab or its session (`sidePanels.ts`).
+// It is the thread's, as Claude Code's Browser is: kept, hidden, while
+// another thread is on screen, and shown again with its pane; it closes
+// with its tab or its thread (`sidePanels.ts`).
 import { useEffect, useRef, useState } from 'react';
 import type { BrowserState } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
@@ -21,12 +21,12 @@ import { browserIdOf, dropBrowserId, onPaneEnd } from './sidePanels';
 
 onPaneEnd('browser', {
   // The Browser's tab closed: its page does.
-  closed: (sessionId) => {
-    const id = dropBrowserId(sessionId);
+  closed: (threadId) => {
+    const id = dropBrowserId(threadId);
     if (id) void window.koda.browserClose(id).catch(() => {});
   },
-  // The session went: the main process closes its page as it hears so.
-  forgotten: (sessionId) => void dropBrowserId(sessionId),
+  // The thread went: the main process closes its page as it hears so.
+  forgotten: (threadId) => void dropBrowserId(threadId),
 });
 
 /** Whether something of the app's is open over the panes: a menu, a dialog. */
@@ -37,8 +37,8 @@ function covered(): boolean {
 /** Claude's labels and hints for Keep cookies, in its order. */
 export const KEEP_COOKIES: ReadonlyArray<{ value: KeepCookies; label: string; hint: string }> = [
   { value: 'none', label: 'Until quit', hint: 'Cookies are cleared when the app quits' },
-  { value: 'shared', label: 'Shared', hint: 'Every session in a project shares cookies' },
-  { value: 'session', label: 'Per session', hint: 'Each session keeps its own cookies' },
+  { value: 'shared', label: 'Shared', hint: 'Every thread in a project shares cookies' },
+  { value: 'thread', label: 'Per thread', hint: 'Each thread keeps its own cookies' },
 ];
 
 /** Where the Browser keeps cookies, kept current. */
@@ -61,14 +61,14 @@ export function useKeepCookies(): [KeepCookies | null, (keep: KeepCookies) => vo
 }
 
 interface Props {
-  /** The session the page belongs to, and its project folder. */
-  sessionId: string;
+  /** The thread the page belongs to, and its project folder. */
+  threadId: string;
   folder: string | null;
 }
 
-export function BrowserPane({ sessionId, folder }: Props) {
-  // The session's page, the same one each time the pane is drawn.
-  const [id] = useState(() => browserIdOf(sessionId));
+export function BrowserPane({ threadId, folder }: Props) {
+  // The thread's page, the same one each time the pane is drawn.
+  const [id] = useState(() => browserIdOf(threadId));
   const [ready, setReady] = useState(false);
   const [keep, setKeep] = useKeepCookies();
   const [state, setState] = useState<BrowserState | null>(null);
@@ -89,8 +89,8 @@ export function BrowserPane({ sessionId, folder }: Props) {
       setState(s);
       if (!typing.current) setTyped(s.url);
     };
-    // A page the session had already comes back as it was left.
-    void window.koda.browserOpen(id, { sessionId, folder }).then((was) => {
+    // A page the thread had already comes back as it was left.
+    void window.koda.browserOpen(id, { threadId, folder }).then((was) => {
       if (!live) return;
       if (was) {
         show(was);
@@ -101,13 +101,13 @@ export function BrowserPane({ sessionId, folder }: Props) {
     const stop = window.koda.onBrowserState((s) => {
       if (s.id === id) show(s);
     });
-    // Drawn no more (its session left, the panel's view made again), the
+    // Drawn no more (its thread left, the panel's view made again), the
     // page stays, hidden by the placement below; its tab's close closes it.
     return () => {
       live = false;
       stop();
     };
-    // A pane belongs to one session: the side panel keys it by session.
+    // A pane belongs to one thread: the side panel keys it by thread.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 

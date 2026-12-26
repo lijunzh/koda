@@ -168,7 +168,7 @@ impl EngineSink for BufferingSink {
 }
 
 /// What a sub-agent running on the main loop sends to its parent's sink:
-/// everything but what belongs to a session's own client. The child's
+/// everything but what belongs to a thread's own client. The child's
 /// context gauge (`ContextUsage`, `ContextBreakdown`) would overwrite the
 /// parent's, and its step limit (`LoopCapReached`) has nobody to answer it:
 /// the run ends there. Its tool calls are marked as a sub-agent's.
@@ -300,10 +300,10 @@ impl EngineSink for FgForwardingSink<'_> {
 
 /// Adds up [`EngineEvent::ModelUsage`] for one turn.
 ///
-/// Stored totals cover the whole session, and a call whose reply is thrown
+/// Stored totals cover the whole thread, and a call whose reply is thrown
 /// away is never stored. The meter sees every call of this turn as it
 /// finishes, and passes each on: the client's host reports them per call
-/// (`session/tokenUsage/updated`), and the turn's total goes out on
+/// (`thread/tokenUsage/updated`), and the turn's total goes out on
 /// [`EngineEvent::TurnSummary`].
 pub struct TurnMeter<'a> {
     inner: &'a dyn EngineSink,
@@ -447,7 +447,7 @@ fn looks_like_tool_error(output: &str) -> bool {
 // ── PersistingSink (#1108 P1b/P2a) ───────────────────────────────
 
 /// A decorator that persists `Info` and `ChildTaskUpdate` events to the
-/// `session_events` table before forwarding to an inner sink.
+/// `thread_events` table before forwarding to an inner sink.
 ///
 /// Pre-#1108 these events were sink-only and never reached the DB,
 /// so the markdown transcript export had no record of:
@@ -468,24 +468,24 @@ fn looks_like_tool_error(output: &str) -> bool {
 ///
 /// Inserts run on one writer task per sink, in the order the events
 /// were emitted, as Codex's rollout recorder writes a thread's items on
-/// one ordered writer; a resumed session reads them back in that order.
+/// one ordered writer; a resumed thread reads them back in that order.
 /// The writer stores what is queued before it ends, once the sink is
 /// dropped. Inserts **never** propagate errors back to the inference
-/// loop. A DB hiccup must not crash a session in progress — the worst
+/// loop. A DB hiccup must not crash a thread in progress — the worst
 /// case is a missing event in the transcript, not a lost turn.
 pub struct PersistingSink<'a> {
     inner: &'a dyn EngineSink,
-    db: std::sync::Arc<dyn koda_state::session_store::SessionStore>,
-    session_id: String,
+    db: std::sync::Arc<dyn koda_state::thread_store::ThreadStore>,
+    thread_id: String,
     /// Set on sub-agent sinks so their events can be folded under the
     /// parent's `InvokeAgent` tool result. `None` for top-level.
     parent_tool_call_id: Option<String>,
     /// The writer's queue, started with the first event to store.
-    writer: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<SessionEventRow>>,
+    writer: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<ThreadEventRow>>,
 }
 
-/// One `session_events` row on its way to the writer.
-struct SessionEventRow {
+/// One `thread_events` row on its way to the writer.
+struct ThreadEventRow {
     kind: &'static str,
     payload: String,
     parent: Option<String>,
@@ -497,14 +497,14 @@ impl<'a> PersistingSink<'a> {
     /// untouched.
     pub fn new(
         inner: &'a dyn EngineSink,
-        db: std::sync::Arc<dyn koda_state::session_store::SessionStore>,
-        session_id: String,
+        db: std::sync::Arc<dyn koda_state::thread_store::ThreadStore>,
+        thread_id: String,
         parent_tool_call_id: Option<String>,
     ) -> Self {
         Self {
             inner,
             db,
-            session_id,
+            thread_id,
             parent_tool_call_id,
             writer: std::sync::OnceLock::new(),
         }
@@ -518,15 +518,15 @@ impl<'a> PersistingSink<'a> {
 
     fn persist_under(&self, kind: &'static str, payload: String, parent: Option<&str>) {
         let writer = self.writer.get_or_init(|| {
-            let (queue, mut rows) = tokio::sync::mpsc::unbounded_channel::<SessionEventRow>();
+            let (queue, mut rows) = tokio::sync::mpsc::unbounded_channel::<ThreadEventRow>();
             let db = self.db.clone();
-            let session_id = self.session_id.clone();
+            let thread_id = self.thread_id.clone();
             // Ends once the sink is dropped and every queued row is stored.
             tokio::spawn(async move {
                 while let Some(row) = rows.recv().await {
                     if let Err(e) = db
-                        .insert_session_event(
-                            &session_id,
+                        .insert_thread_event(
+                            &thread_id,
                             row.kind,
                             &row.payload,
                             row.parent.as_deref(),
@@ -534,15 +534,15 @@ impl<'a> PersistingSink<'a> {
                         .await
                     {
                         tracing::warn!(
-                            error = %e, kind = row.kind, session_id,
-                            "failed to persist session event"
+                            error = %e, kind = row.kind, thread_id,
+                            "failed to persist thread event"
                         );
                     }
                 }
             });
             queue
         });
-        let _ = writer.send(SessionEventRow {
+        let _ = writer.send(ThreadEventRow {
             kind,
             payload,
             parent: parent.map(str::to_string),
@@ -572,7 +572,7 @@ pub(crate) fn classify_for_persist(
     event: &EngineEvent,
     parent_tool_call_id: Option<&str>,
 ) -> Option<(&'static str, String)> {
-    use koda_state::session_store::session_event_kind as sek;
+    use koda_state::thread_store::thread_event_kind as sek;
     let notice = event.notice();
     let event = notice.as_ref().unwrap_or(event);
     if parent_tool_call_id.is_some() {
@@ -603,7 +603,7 @@ pub(crate) fn classify_for_persist(
                 // we preserve the original silent-skip-on-error
                 // behaviour rather than panic. A future test could
                 // construct an event that fails serialization — we'd
-                // log and skip, not crash a session.
+                // log and skip, not crash a thread.
                 serde_json::to_string(event)
                     .ok()
                     .map(|json| (sek::BG_TASK_UPDATE, json))
@@ -636,7 +636,7 @@ impl EngineSink for PersistingSink<'_> {
 
     /// An event from the sub-agent that tool call `parent_id` started, or a
     /// notice about that call: stored under the call, as a sub-agent's
-    /// events are. (They were stored as the session's own until 6h.)
+    /// events are. (They were stored as the thread's own until 6h.)
     fn emit_child(&self, parent_id: &str, event: EngineEvent) {
         if let Some((kind, payload)) = classify_for_persist(&event, Some(parent_id)) {
             self.persist_under(kind, payload, Some(parent_id));
@@ -1394,7 +1394,7 @@ mod tests {
     // *decision*, not the side effect — with no async, no DB, no sleep.
 
     use crate::child_agent::AgentStatus;
-    use koda_state::session_store::session_event_kind as sek;
+    use koda_state::thread_store::thread_event_kind as sek;
 
     fn child_task_update_event() -> EngineEvent {
         EngineEvent::ChildTaskUpdate {

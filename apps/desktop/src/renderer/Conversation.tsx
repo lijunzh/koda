@@ -1,6 +1,6 @@
-// The open session's conversation, in rows (`transcript.ts`), in Claude
+// The open thread's conversation, in rows (`transcript.ts`), in Claude
 // Code's desktop views. A click opens or closes a folded row: a row of
-// lookups, or a command's longer output. A session opened from a search
+// lookups, or a command's longer output. A thread opened from a search
 // result shows the item that matched. A file a row of work changed shows
 // its counts, which open it in the side panel's Changes, as Claude Code's
 // "created side-chat.ts +61" does.
@@ -29,9 +29,9 @@ import {
 /** Open Changes at a file (or at all of them, with `null`); absent where there is no Changes to open. */
 export const ShowChange = createContext<((path: string | null) => void) | null>(null);
 
-/** What a Code review card can do, from the session: absent where it can do nothing (an archived session). */
+/** What a Code review card can do, from the thread: absent where it can do nothing (an archived thread). */
 export interface ReviewActions {
-  /** The session's folder, which the findings' paths are shown relative to. */
+  /** The thread's folder, which the findings' paths are shown relative to. */
   cwd: string | null;
   /** The findings of review `itemId` the user dismissed. */
   dismissed(itemId: string): ReadonlySet<number>;
@@ -122,7 +122,7 @@ function ChangeCounts({ edits, path }: { edits: readonly Pick<FileEdit, 'added' 
 interface Props {
   transcript: TranscriptState;
   view: View;
-  /** The item to show, when a search result opened the session. */
+  /** The item to show, when a search result opened the thread. */
   at?: Place;
   /** The last item seen before this visit: the "New" line goes after it (`seen.ts`). */
   newSince?: string | null;
@@ -149,7 +149,7 @@ export function Conversation({ transcript, view, at, newSince, after, commentBox
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   });
   // A search result's item, once per click, in place of the bottom. An item
-  // this view doesn't draw (or an old session's, which has no ids) leaves
+  // this view doesn't draw (or an old thread's, which has no ids) leaves
   // the conversation where it was. The view then stays there until the user
   // scrolls: turns off screen have only a guessed height (`.turn` in the
   // stylesheet), so the scroll this makes can look like being at the bottom.
@@ -218,7 +218,7 @@ export function Conversation({ transcript, view, at, newSince, after, commentBox
   );
 }
 
-/** What the server said about the session when `turns` turns had come and none ran. */
+/** What the server said about the thread when `turns` turns had come and none ran. */
 function betweenTurns(transcript: TranscriptState, turns: number) {
   const said = (transcript.notices ?? []).filter((n) => n.afterTurns === turns);
   if (!said.length) return null;

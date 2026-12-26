@@ -55,7 +55,7 @@ impl BuiltInProxy {
         // after `--unshare-net` cuts host TCP. Bridge failure is not
         // fatal — the env-var enforcement tier still works for
         // well-behaved clients on every backend; we just lose the
-        // kernel-enforced tier on Linux for this session.
+        // kernel-enforced tier on Linux for this thread.
         #[cfg(target_os = "linux")]
         let handle = attach_uds_bridge(handle, port).await;
 
@@ -66,7 +66,7 @@ impl BuiltInProxy {
 /// Attach the Linux UDS bridge to a freshly-spawned `ProxyHandle`.
 ///
 /// Returns the decorated handle, or the original handle unchanged if
-/// the bridge fails to spawn. The failure is logged here and the session
+/// the bridge fails to spawn. The failure is logged here and the thread
 /// degrades instead of failing. Handling it in place (rather than
 /// returning `Err((handle, error))` to the caller) also keeps the large
 /// handle out of an error type (clippy `result_large_err`).
@@ -79,7 +79,7 @@ async fn attach_uds_bridge(handle: ProxyHandle, tcp_port: u16) -> ProxyHandle {
         Err(e) => {
             tracing::warn!(
                 "koda-sandbox: UDS bridge spawn failed: {e}. Linux kernel-enforced \
-                 egress unavailable for this session; well-behaved clients still \
+                 egress unavailable for this thread; well-behaved clients still \
                  route through the env-var tier."
             );
             handle
@@ -184,7 +184,7 @@ mod tests {
     }
 
     /// Companion: dropping the handle removes the UDS file so the next
-    /// spawn can re-bind cleanly. Without this, repeated session
+    /// spawn can re-bind cleanly. Without this, repeated thread
     /// creation in the same process would accumulate stale sockets.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

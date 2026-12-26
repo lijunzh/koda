@@ -1,4 +1,4 @@
-//! Many sessions and several processes writing one session database at once,
+//! Many threads and several processes writing one thread database at once,
 //! as `koda serve`, parallel sub-agents and a `koda exec` beside it do, with
 //! the write lock held past SQLite's five-second wait at the start, as a
 //! stalled disk held it on CI (run 2510: a sub-agent's first write failed
@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use koda_state::busy_retry::PoolWriteExt as _;
 use koda_state::db::Database;
-use koda_state::session_store::{Role, SessionStore, TurnRecord};
+use koda_state::thread_store::{Role, ThreadStore, TurnRecord};
 
-/// Sessions each process writes, and rounds of writes in each.
-const SESSIONS: usize = 6;
+/// Threads each process writes, and rounds of writes in each.
+const THREADS: usize = 6;
 const ROUNDS: usize = 15;
 /// The other processes.
 const PROCESSES: usize = 2;
@@ -26,13 +26,13 @@ const STALL: Duration = Duration::from_millis(5_150);
 const DB_ENV: &str = "KODA_CONCURRENT_WRITERS_DB";
 const START_ENV: &str = "KODA_CONCURRENT_WRITERS_START";
 
-/// One session's writes: what a turn stores, and a fork, in rounds.
-async fn session_writes(db: Database, root: &Path, tag: String) -> anyhow::Result<String> {
-    let session = db.create_session(&tag, root).await?;
-    db.set_metadata(&session, "writer", &tag).await?;
+/// One thread's writes: what a turn stores, and a fork, in rounds.
+async fn thread_writes(db: Database, root: &Path, tag: String) -> anyhow::Result<String> {
+    let thread = db.create_thread(&tag, root).await?;
+    db.set_metadata(&thread, "writer", &tag).await?;
     for round in 0..ROUNDS {
         db.insert_message(
-            &session,
+            &thread,
             &Role::User,
             Some(&format!("{tag} q{round}")),
             None,
@@ -40,10 +40,10 @@ async fn session_writes(db: Database, root: &Path, tag: String) -> anyhow::Resul
             None,
         )
         .await?;
-        db.insert_message(&session, &Role::Assistant, Some("a"), None, None, None)
+        db.insert_message(&thread, &Role::Assistant, Some("a"), None, None, None)
             .await?;
         db.append_turn_records(
-            &session,
+            &thread,
             &[TurnRecord {
                 turn_id: format!("{tag}-t{round}"),
                 kind: "turn".into(),
@@ -51,33 +51,29 @@ async fn session_writes(db: Database, root: &Path, tag: String) -> anyhow::Resul
             }],
         )
         .await?;
-        db.insert_session_event(&session, "info", "note", None)
+        db.insert_thread_event(&thread, "info", "note", None)
             .await?;
         db.kv_set(&format!("{tag}-k{round}"), "v").await?;
     }
-    db.fork_session(&session, "fork", root, &Default::default())
+    db.fork_thread(&thread, "fork", root, &Default::default())
         .await?;
-    Ok(session)
+    Ok(thread)
 }
 
-/// Every session of one process, at once.
+/// Every thread of one process, at once.
 async fn write_all(dir: &Path, process: &str) -> anyhow::Result<()> {
     let db = Database::init(dir).await?;
     let mut tasks = Vec::new();
-    for s in 0..SESSIONS {
+    for s in 0..THREADS {
         let (db, root, tag) = (db.clone(), dir.to_path_buf(), format!("{process}-s{s}"));
         tasks.push(tokio::spawn(
-            async move { session_writes(db, &root, tag).await },
+            async move { thread_writes(db, &root, tag).await },
         ));
     }
     for task in tasks {
-        let session = task.await??;
-        let messages = db.load_all_messages(&session).await?;
-        anyhow::ensure!(
-            messages.len() == 2 * ROUNDS,
-            "{session}: {}",
-            messages.len()
-        );
+        let thread = task.await??;
+        let messages = db.load_all_messages(&thread).await?;
+        anyhow::ensure!(messages.len() == 2 * ROUNDS, "{thread}: {}", messages.len());
     }
     Ok(())
 }
@@ -90,7 +86,7 @@ async fn wait_for_start(flag: &Path) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn many_sessions_and_processes_write_at_once() {
+async fn many_threads_and_processes_write_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::init(dir.path()).await.unwrap();
     let start = dir.path().join("start");
@@ -129,22 +125,22 @@ async fn many_sessions_and_processes_write_at_once() {
         assert!(status.success(), "a writer process failed: {status}");
     }
 
-    let (sessions,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
+    let (threads,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM sessions")
         .fetch_one(db.pool())
         .await
         .unwrap();
-    // Each session and its fork, in every process.
-    assert_eq!(sessions as usize, (PROCESSES + 1) * SESSIONS * 2);
+    // Each thread and its fork, in every process.
+    assert_eq!(threads as usize, (PROCESSES + 1) * THREADS * 2);
     let (keys,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM kv_store WHERE key != 'stall'")
         .fetch_one(db.pool())
         .await
         .unwrap();
-    assert_eq!(keys as usize, (PROCESSES + 1) * SESSIONS * ROUNDS);
+    assert_eq!(keys as usize, (PROCESSES + 1) * THREADS * ROUNDS);
 }
 
 /// One of the other processes. Run only by the test above.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "run by many_sessions_and_processes_write_at_once"]
+#[ignore = "run by many_threads_and_processes_write_at_once"]
 async fn writer_process() {
     let (Some(dir), Some(start)) = (std::env::var_os(DB_ENV), std::env::var_os(START_ENV)) else {
         return;

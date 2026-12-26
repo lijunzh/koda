@@ -2,10 +2,10 @@
 //! `config/read` and `config/batchWrite` in Codex's shapes, the warnings a
 //! client gets after `initialize`.
 //!
-//! The file is read again for each `config/read`, `session/start` and MCP
-//! reload, so a hand edit reaches the next session without a restart.
+//! The file is read again for each `config/read`, `thread/start` and MCP
+//! reload, so a hand edit reaches the next thread without a restart.
 //! Codex's TUI does the same with `config.toml`. Two layers: the user's
-//! file, and this run's `-c key=value` values over it (the session flags),
+//! file, and this run's `-c key=value` values over it (the thread flags),
 //! which are never written to the file.
 
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ use koda_protocol::mcp::{McpServerConfigValue, SERVERS_KEY};
 use koda_protocol::rpc::{ErrorObject, codes};
 use serde_json::{Value, json};
 
-use crate::session::internal;
+use crate::thread::internal;
 
 /// Read the file; an unreadable or invalid file is an error naming the
 /// line.
@@ -151,7 +151,7 @@ pub(crate) fn with_agents_address(
     }
 }
 
-/// The model the agent's file names, where a session on `provider` runs at the
+/// The model the agent's file names, where a thread on `provider` runs at the
 /// address it names ([`with_agents_address`]) and `-c` gives no model: one
 /// saved for another address isn't what that server has.
 pub(crate) fn agents_model(loaded: &Loaded, host: &KodaConfig, provider: &str) -> Option<String> {
@@ -168,14 +168,14 @@ fn base_url_key(provider: &str) -> String {
     format!("model_providers.{provider}.base_url")
 }
 
-/// The mode the file gives a new session, if any.
+/// The mode the file gives a new thread, if any.
 pub(crate) fn mode(loaded: &Loaded) -> Option<koda_core::trust::TrustMode> {
     loaded.config.mode
 }
 
-/// What new sessions start from: the agent the file names (`agent`, which
+/// What new threads start from: the agent the file names (`agent`, which
 /// `--agent` sets for a run), else the default one, in Auto. The file's
-/// model choice, settings and mode go over it for each new session, read
+/// model choice, settings and mode go over it for each new thread, read
 /// again each time ([`apply_settings`], [`mode`]).
 pub(crate) fn host_config(
     project_root: &Path,
@@ -185,19 +185,19 @@ pub(crate) fn host_config(
     let agent = loaded.config.agent.as_deref().unwrap_or(DEFAULT_AGENT);
     let mut config =
         KodaConfig::load_in(project_root, Some(koda_home), agent).map_err(|e| format!("{e:#}"))?;
-    // The agent's own `trust` is for it as a sub-agent; a session's mode
+    // The agent's own `trust` is for it as a sub-agent; a thread's mode
     // is the file's, else Auto, and the host's rules check it.
     config.trust = koda_core::trust::TrustMode::Auto;
     Ok(config)
 }
 
-/// The agent a session runs when the config names none.
+/// The agent a thread runs when the config names none.
 const DEFAULT_AGENT: &str = "default";
 
-/// Fill what a session runs with from the file, with `-c` over it. A value
+/// Fill what a thread runs with from the file, with `-c` over it. A value
 /// given for this run (a flag such as `--effort`, or `-c`) wins over the
 /// agent's JSON; the file's own fills in what the agent left unset. Call
-/// once the session's provider is known; its `[model_providers]` entry
+/// once the thread's provider is known; its `[model_providers]` entry
 /// applies.
 pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     let file = &loaded.config;
@@ -277,8 +277,8 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
     if let Some(tokens) = file.turn_token_budget {
         config.turn_token_budget = Some(tokens);
     }
-    if let Some(calls) = file.max_web_searches_per_session {
-        config.max_web_searches_per_session = calls;
+    if let Some(calls) = file.max_web_searches_per_thread {
+        config.max_web_searches_per_thread = calls;
     }
     if let Some(calls) = file.web_search_refills_per_hour {
         config.web_search_refills_per_hour = Some(calls);
@@ -306,15 +306,15 @@ pub(crate) fn apply_settings(config: &mut KodaConfig, loaded: &Loaded) {
         config.stream_idle_timeout_ms = provider.stream_idle_timeout_ms;
     }
     config.saved_addresses = saved_addresses(loaded, config.agent_base_url.as_deref());
-    // The session's own, as each Codex thread's sandbox is: a `config`
-    // map one client sends with `session/start` stays in that session.
+    // The thread's own, as each Codex thread's sandbox is: a `config`
+    // map one client sends with `thread/start` stays in that thread.
     config.allow_local_binding = file.sandbox.allow_local_binding.unwrap_or(false);
     config.network_domains = file.sandbox.network.split();
     koda_core::saved_commands::remember(file.sandbox.commands.clone());
 }
 
 /// The addresses the file gives providers, with `-c` over them, for the
-/// session's sub-agents. The one the session's own agent names (`agents`) is
+/// thread's sub-agents. The one the thread's own agent names (`agents`) is
 /// among the `-c` values ([`with_agents_address`]) and is for that agent alone:
 /// another on the same provider goes to the file's.
 fn saved_addresses(
@@ -423,7 +423,7 @@ pub(crate) fn read(
         }];
         if !loaded.flags.is_empty() {
             layers.push(ConfigLayer {
-                name: ConfigLayerSource::SessionFlags,
+                name: ConfigLayerSource::ThreadFlags,
                 version: loaded.flags_version(),
                 config: serde_json::to_value(&loaded.flags).unwrap_or(Value::Null),
             });
@@ -439,7 +439,7 @@ pub(crate) fn read(
 
 fn flags_layer(loaded: &Loaded) -> ConfigLayerMetadata {
     ConfigLayerMetadata {
-        name: ConfigLayerSource::SessionFlags,
+        name: ConfigLayerSource::ThreadFlags,
         version: loaded.flags_version(),
     }
 }
@@ -450,7 +450,7 @@ fn write_error(code: ConfigWriteErrorCode, message: impl Into<String>) -> ErrorO
     error
 }
 
-/// The file's `model_auto_compact_token_limit` as a session takes it: a
+/// The file's `model_auto_compact_token_limit` as a thread takes it: a
 /// positive number of tokens, or none.
 pub(crate) fn auto_compact_limit(file: &koda_config::ConfigToml) -> Option<usize> {
     file.model_auto_compact_token_limit
@@ -461,7 +461,7 @@ pub(crate) fn auto_compact_limit(file: &koda_config::ConfigToml) -> Option<usize
 /// `config/batchWrite`: check the edits, then apply them to the file all
 /// or none. A key Koda doesn't take, or a value that doesn't fit its key,
 /// refuses the whole batch with the file unchanged. Removing a key makes a
-/// new session use the host's own. Open sessions take server changes on
+/// new thread use the host's own. Open threads take server changes on
 /// `config/mcpServer/reload`.
 pub(crate) fn write(
     file: &ConfigFile,
@@ -499,7 +499,7 @@ pub(crate) fn write(
             value
         } else if key_path == "notes_vault" {
             // A path that resolves, so a typo fails here rather than at the
-            // next session; whether the folder exists is checked then.
+            // next thread; whether the folder exists is checked then.
             let value = string_or_null(&key_path, edit.value).map_err(invalid)?;
             if let Some(text) = value.as_str() {
                 koda_config::resolve_notes_vault(text).map_err(invalid)?;
@@ -546,7 +546,7 @@ pub(crate) fn write(
             ConfigError::UnknownKey(key) => unknown_key(&key),
             other => internal(format!("couldn't save the config: {other}")),
         })?;
-    // Hosts and commands allowed for good, or no longer, reach every session
+    // Hosts and commands allowed for good, or no longer, reach every thread
     // running now.
     if edits
         .iter()
@@ -592,7 +592,7 @@ pub(crate) fn write(
     })
 }
 
-/// `[sandbox.network.domains]` as `saved` has it, for every session in the
+/// `[sandbox.network.domains]` as `saved` has it, for every thread in the
 /// process ([`koda_core::network_approval::remember_hosts`]).
 fn remember_hosts(saved: &Loaded) {
     koda_core::network_approval::remember_hosts(saved.config.sandbox.network.domains.iter().map(
@@ -610,8 +610,8 @@ fn remember_hosts(saved: &Loaded) {
 /// policy amendment, which Codex saves as a `network_rule`). The table is
 /// written whole: a host has dots, which a key path splits on.
 ///
-/// Only the file's own table is written back: a session's `config` map or
-/// a `-c` value stays in its session or run, as Codex writes a config edit
+/// Only the file's own table is written back: a thread's `config` map or
+/// a `-c` value stays in its thread or run, as Codex writes a config edit
 /// to the file alone.
 pub(crate) fn save_host(file: &ConfigFile, host: &str, allow: bool) -> Result<(), ErrorObject> {
     use koda_protocol::config::{ConfigEdit, MergeStrategy};
@@ -882,7 +882,7 @@ mod tests {
     }
 
     /// `model_auto_compact_token_limit` is written and read as Codex's, a
-    /// session takes it, and only a positive number of tokens or `null` (Koda's
+    /// thread takes it, and only a positive number of tokens or `null` (Koda's
     /// own 85%) is accepted.
     #[tokio::test]
     async fn the_auto_compact_limit_is_written_read_and_taken() {
@@ -936,20 +936,20 @@ mod tests {
         assert_eq!(kept["/r/b.c"], ["make"]);
     }
 
-    /// A session that is open goes by a command allowed for good at once, and
+    /// A thread that is open goes by a command allowed for good at once, and
     /// asks again as soon as it is removed.
     #[test]
-    fn a_kept_command_reaches_open_sessions_and_so_does_its_removal() {
+    fn a_kept_command_reaches_open_threads_and_so_does_its_removal() {
         let dir = tempfile::tempdir().unwrap();
         let repository = dir.path().canonicalize().unwrap();
         std::fs::create_dir(repository.join(".git")).unwrap();
         let file = ConfigFile::new(repository.join("config.toml"));
         std::fs::write(file.path(), "").unwrap();
-        let session = koda_core::trust::SessionAllows::default();
+        let thread = koda_core::trust::ThreadAllows::default();
         let covered = || {
             let args = json!({"command": "make test", "outside_sandbox": true});
             let effect = koda_core::trust::resolve_tool_effect("Bash", &args);
-            session.covers("Bash", &args, effect, &repository, None)
+            thread.covers("Bash", &args, effect, &repository, None)
         };
         assert!(!covered());
         let name = repository.to_str().unwrap();
@@ -959,7 +959,7 @@ mod tests {
         assert!(!covered(), "removed");
     }
 
-    /// Turning the second model on or off reaches a session that is open; a
+    /// Turning the second model on or off reaches a thread that is open; a
     /// host or a command saved for good doesn't touch it, and neither changes
     /// what `-c` gave.
     #[tokio::test]
@@ -972,24 +972,24 @@ mod tests {
             config
         };
         let is_on = koda_core::auto_review::is_on;
-        let session = open(&file);
-        assert!(is_on(&session));
+        let thread = open(&file);
+        assert!(is_on(&thread));
         write(&file, batch(&[("approvals_reviewer", json!("user"))], None)).unwrap();
-        assert!(!is_on(&session), "the open session");
+        assert!(!is_on(&thread), "the open thread");
         assert!(!is_on(&open(&file)), "a new one");
         save_host(&file, "github.com", true).unwrap();
         save_commands(&file, "/r/a", vec!["make".into()]).unwrap();
-        assert!(!is_on(&session), "a saved host says nothing about it");
-        // Changed by hand: a session opened then goes by the file.
+        assert!(!is_on(&thread), "a saved host says nothing about it");
+        // Changed by hand: a thread opened then goes by the file.
         std::fs::write(file.path(), "approvals_reviewer = \"auto_review\"\n").unwrap();
         assert!(is_on(&open(&file)));
         write(&file, batch(&[("approvals_reviewer", Value::Null)], None)).unwrap();
-        assert!(is_on(&session), "back to the default");
+        assert!(is_on(&thread), "back to the default");
     }
 
     /// A network approval's "don't ask again" saves the host as one key of
     /// `[sandbox.network.domains]` (its dots kept), next to what was there,
-    /// and every session in the process takes it.
+    /// and every thread in the process takes it.
     #[tokio::test]
     async fn a_host_is_saved_for_good() {
         let (_dir, _db, file) = scratch().await;
@@ -1021,7 +1021,7 @@ mod tests {
         assert!(text.contains("\"github.com\" = \"allow\""), "{text}");
     }
 
-    /// A vault that can't be used is left out of the session, with the
+    /// A vault that can't be used is left out of the thread, with the
     /// reason in the warnings a client gets: a missing folder, a file, or a
     /// folder holding Koda's own.
     #[tokio::test]
@@ -1197,10 +1197,10 @@ mod tests {
         );
     }
 
-    /// The addresses the file gives providers go along with a session's config,
-    /// for its sub-agents on them, whatever the session runs on.
+    /// The addresses the file gives providers go along with a thread's config,
+    /// for its sub-agents on them, whatever the thread runs on.
     #[tokio::test]
-    async fn a_session_knows_the_saved_addresses() {
+    async fn a_thread_knows_the_saved_addresses() {
         let (_dir, _db, file) = scratch().await;
         let table = "[model_providers.ollama]\nbase_url = \"http://10.0.0.1:11434/v1\"\n\n\
                      [model_providers.openai]\nrequest_max_retries = 1\n";
@@ -1213,7 +1213,7 @@ mod tests {
         let ollama = |url: &str| [("ollama".to_string(), url.to_string())];
         assert_eq!(saved(&config), ollama("http://10.0.0.1:11434/v1"));
 
-        // The address the session's own agent names is that agent's alone.
+        // The address the thread's own agent names is that agent's alone.
         let mut host = KodaConfig::default_for_testing(ProviderType::Ollama);
         host.base_url = "http://10.0.0.2/v1".into();
         host.agent_base_url = Some(host.base_url.clone());
@@ -1330,7 +1330,7 @@ mod tests {
         }
     }
 
-    /// `developer_instructions` reaches the session's config, trimmed; an
+    /// `developer_instructions` reaches the thread's config, trimmed; an
     /// empty one is none.
     #[tokio::test]
     async fn developer_instructions_come_from_the_file() {
@@ -1345,7 +1345,7 @@ mod tests {
         assert_eq!(config.developer_instructions, None);
     }
 
-    /// The file fills what a session runs with where the agent's JSON set
+    /// The file fills what a thread runs with where the agent's JSON set
     /// nothing; the agent keeps its own.
     #[tokio::test]
     async fn the_file_fills_what_nothing_named() {
@@ -1369,7 +1369,7 @@ mod tests {
         assert_eq!(config.context_override, Some(50_000));
         assert_eq!(config.max_context_tokens, 50_000);
         assert_eq!(config.post_turn_compact_percent, 85);
-        // The session's provider's table, not another's.
+        // The thread's provider's table, not another's.
         assert_eq!(config.request_max_retries, 7);
         assert_eq!(config.stream_max_retries, 2);
         assert_eq!(config.stream_idle_timeout_ms, Some(90_000));
@@ -1461,7 +1461,7 @@ model_max_output_tokens = 4096
     }
 
     /// A `-c` value wins over the file's, `config/read` names it as the
-    /// session flags' value, and a write it overrides says so.
+    /// thread flags' value, and a write it overrides says so.
     #[tokio::test]
     async fn flags_sit_over_the_file_in_reads_and_writes() {
         let (dir, _db, _) = scratch().await;
@@ -1481,11 +1481,11 @@ model_max_output_tokens = 4096
         )
         .unwrap();
         assert_eq!(read.config.model.as_deref(), Some("claude-opus"));
-        assert_eq!(read.origins["model"].name, ConfigLayerSource::SessionFlags);
+        assert_eq!(read.origins["model"].name, ConfigLayerSource::ThreadFlags);
         let layers = read.layers.unwrap();
         assert_eq!(layers.len(), 2);
         assert_eq!(layers[0].config["model"], "claude-sonnet");
-        assert_eq!(layers[1].name, ConfigLayerSource::SessionFlags);
+        assert_eq!(layers[1].name, ConfigLayerSource::ThreadFlags);
 
         let written = write(&file, batch(&[("model", json!("claude-haiku"))], None)).unwrap();
         assert_eq!(written.status, WriteStatus::OkOverridden);
@@ -1547,13 +1547,13 @@ model_max_output_tokens = 4096
         assert_eq!(code(&provider_field), "configSchemaUnknownKey");
     }
 
-    /// `[sandbox]` values a session opens with stay that session's, as
+    /// `[sandbox]` values a thread opens with stay that thread's, as
     /// each Codex thread's sandbox comes from its own config. Koda kept
-    /// them process-wide: a session opened alongside (sessions open
-    /// concurrently, so another's settings can land between a session's
+    /// them process-wide: a thread opened alongside (threads open
+    /// concurrently, so another's settings can land between a thread's
     /// settings and its agent) took the other's local ports and hosts.
     #[tokio::test]
-    async fn a_sessions_sandbox_settings_stay_in_that_session() {
+    async fn a_threads_sandbox_settings_stay_in_that_thread() {
         use koda_core::agent::KodaAgent;
         let (dir, _db, file) = scratch().await;
         let with = |key: &str, value: Value| koda_config::Override::from_json(key, &value).unwrap();
@@ -1578,8 +1578,8 @@ model_max_output_tokens = 4096
     }
 
     /// "Don't ask again" saves the host in the file with what the file
-    /// already had, not with the hosts a session's `config` map added,
-    /// which belong to that session.
+    /// already had, not with the hosts a thread's `config` map added,
+    /// which belong to that thread.
     #[tokio::test]
     async fn dont_ask_again_saves_only_the_files_hosts() {
         let (_dir, _db, file) = scratch().await;
@@ -1588,14 +1588,14 @@ model_max_output_tokens = 4096
             "[sandbox.network.domains]\n\"mine.example\" = \"allow\"\n",
         )
         .unwrap();
-        let session_file = file.clone().with_more_overrides(vec![
+        let thread_file = file.clone().with_more_overrides(vec![
             koda_config::Override::from_json(
                 "sandbox.network.domains",
-                &json!({"mine.example": "allow", "session-only.example": "allow"}),
+                &json!({"mine.example": "allow", "thread-only.example": "allow"}),
             )
             .unwrap(),
         ]);
-        save_host(&session_file, "saved.example", true).unwrap();
+        save_host(&thread_file, "saved.example", true).unwrap();
         let saved = ConfigFile::new(file.path()).load().unwrap();
         let mut hosts: Vec<_> = saved
             .config

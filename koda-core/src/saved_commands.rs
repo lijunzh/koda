@@ -28,7 +28,7 @@ fn remembered() -> &'static RwLock<BTreeMap<String, Vec<String>>> {
     RULES.get_or_init(Default::default)
 }
 
-/// Replace what every session in the process knows of the commands allowed
+/// Replace what every thread in the process knows of the commands allowed
 /// for good, after `[sandbox.commands]` was read or written.
 pub fn remember(rules: BTreeMap<String, Vec<String>>) {
     if let Ok(mut known) = remembered().write() {

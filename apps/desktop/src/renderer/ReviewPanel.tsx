@@ -1,7 +1,7 @@
 // The Changes pane, in the side panel, laid out as Claude Code's
 // desktop app lays out a diff. It shows what the working tree changes
 // against the closest commit a remote has ("origin/main → working tree", as
-// Claude's pane is headed), the session's commands' and sub-agents' edits
+// Claude's pane is headed), the thread's commands' and sub-agents' edits
 // included; its menu also lists each turn's own edits (the latest first).
 // File by file, each with its counts; unchanged lines between the changes folded
 // to a count; old and new line numbers; a bar at the left of each added or
@@ -15,10 +15,10 @@
 // changes, or a turn's own edits), where Claude's lists commits. A code
 // review's Walk through in changes, as Claude's: each finding at its line,
 // one at a time, with Fix this one and Dismiss. Comments not yet sent, and
-// the one being typed, are the session's: kept while another session is on
+// the one being typed, are the thread's: kept while another thread is on
 // screen (`kept.ts`), gone when the tab closes.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { keptBySession } from './kept';
+import { keptByThread } from './kept';
 import { onPaneEnd } from './sidePanels';
 import { call } from './bridge';
 import type { Finding } from './codeReview';
@@ -32,12 +32,12 @@ import { treeLabel, type WorkingTreeState } from './workingTree';
 import { EmptyPane } from './EmptyPane';
 
 interface Props {
-  sessionId: string;
-  /** The session's folder, which the changes' paths are relative to. */
+  threadId: string;
+  /** The thread's folder, which the changes' paths are relative to. */
   cwd: string | null;
   transcript: TranscriptState;
   diffs: TurnDiffs;
-  /** The working tree's changes, when the session's folder is a repository. */
+  /** The working tree's changes, when the thread's folder is a repository. */
   working: WorkingTreeState;
   /** A file to show, as a change clicked in the conversation names it (its path, absolute or not); `n` counts the clicks. */
   focus?: { path: string; n: number } | null;
@@ -78,10 +78,10 @@ type Shown = { kind: 'tree' } | { kind: 'turn'; id: string };
 type Draft = { key: string; at: Omit<LineComment, 'comment'>; text: string };
 
 const NO_COMMENTS: LineComment[] = [];
-const keptComments = keptBySession<LineComment[]>(NO_COMMENTS);
-const keptDraft = keptBySession<Draft | null>(null);
+const keptComments = keptByThread<LineComment[]>(NO_COMMENTS);
+const keptDraft = keptByThread<Draft | null>(null);
 onPaneEnd('changes', {
-  // Closing the tab lets its comments go; a session that goes takes them (`kept.ts`).
+  // Closing the tab lets its comments go; a thread that goes takes them (`kept.ts`).
   closed: (id) => {
     keptComments.drop(id);
     keptDraft.drop(id);
@@ -89,7 +89,7 @@ onPaneEnd('changes', {
   forgotten: () => {},
 });
 
-export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus, walk }: Props) {
+export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, walk }: Props) {
   // The turns that changed something, the latest first.
   const changed = useMemo(
     () =>
@@ -106,8 +106,8 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
     picked?.kind === 'turn' ? (changed.find((t) => t.turn.id === picked.id) ?? changed[0]) : tree ? undefined : changed[0];
   const turnFiles = useMemo(() => (turn ? parseDiff(turn.diff) : []), [turn]);
   const files = turn ? turnFiles : (tree?.files ?? []);
-  const [comments, setComments] = keptComments.use(sessionId);
-  const [draft, setDraft] = keptDraft.use(sessionId);
+  const [comments, setComments] = keptComments.use(threadId);
+  const [draft, setDraft] = keptDraft.use(threadId);
   const [error, setError] = useState<string | null>(null);
   // The files folded, by path; the file list; the search and its place.
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
@@ -214,7 +214,7 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
   useEffect(spy, [files, closed]);
 
   // Cmd+F searches and Shift+Cmd+Y shows or hides the file list, in the
-  // focused pane when sessions are side by side.
+  // focused pane when threads are side by side.
   const hasFiles = files.length > 0;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -246,14 +246,14 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
     try {
       if (running) {
         try {
-          await call('turn/steer', { sessionId, expectedTurnId: running.id, input });
+          await call('turn/steer', { threadId, expectedTurnId: running.id, input });
           setComments(NO_COMMENTS);
           return;
         } catch {
           // The turn ended meanwhile: the comments start the next one.
         }
       }
-      await call('turn/start', { sessionId, input });
+      await call('turn/start', { threadId, input });
       setComments(NO_COMMENTS);
       setError(null);
     } catch (e) {
@@ -270,7 +270,7 @@ export function ReviewPanel({ sessionId, cwd, transcript, diffs, working, focus,
   // Cmd+Enter sends every comment, the one being typed included, as in
   // Claude's diff view: with the keyboard in this pane only, not in the
   // prompt box (whose Cmd+Enter queues or sends the prompt), a question
-  // card, the terminal or another session's pane. A click anywhere in the
+  // card, the terminal or another thread's pane. A click anywhere in the
   // pane puts the keyboard there, and adding a comment leaves it there.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

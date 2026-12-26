@@ -1,7 +1,7 @@
-//! The user's notes vault (`notes_vault`) through a real session: an edit
-//! there asks, a yes "for this session" covers every later edit in it (its
+//! The user's notes vault (`notes_vault`) through a real thread: an edit
+//! there asks, a yes "for this thread" covers every later edit in it (its
 //! `.git` aside) and lets sandboxed commands write there too, as Codex's
-//! `grant_root` adds a writable root; a new session starts with nothing
+//! `grant_root` adds a writable root; a new thread starts with nothing
 //! allowed.
 //!
 //! The vault lives under Cargo's target folder, not a temp directory, since
@@ -9,7 +9,7 @@
 
 use koda_core::engine::{ApprovalDecision, EngineCommand, EngineEvent, EngineSink};
 use koda_core::providers::LlmProvider;
-use koda_core::session::KodaSession;
+use koda_core::thread::KodaThread;
 use koda_core::tools::{ToolCatalog, ToolRegistry};
 use koda_core::trust::TrustMode;
 use koda_test_utils::Env;
@@ -69,7 +69,7 @@ impl EngineSink for User {
     }
 }
 
-async fn session(env: &Env, responses: Vec<MockResponse>) -> KodaSession {
+async fn thread(env: &Env, responses: Vec<MockResponse>) -> KodaThread {
     let agent = Arc::new(koda_core::agent::KodaAgent {
         project_root: env.root.clone(),
         tools: ToolRegistry::new(env.root.clone(), env.config.max_context_tokens),
@@ -79,20 +79,20 @@ async fn session(env: &Env, responses: Vec<MockResponse>) -> KodaSession {
         semantic_memory: Default::default(),
         interactive: false,
     });
-    let mut session = KodaSession::new(
-        env.session_id.clone(),
+    let mut thread = KodaThread::new(
+        env.thread_id.clone(),
         agent,
         env.db.clone(),
         &env.config,
         TrustMode::Auto,
     )
     .await;
-    session.provider = Box::new(MockProvider::new(responses)) as Box<dyn LlmProvider>;
-    session
+    thread.provider = Box::new(MockProvider::new(responses)) as Box<dyn LlmProvider>;
+    thread
 }
 
 /// Run one turn, answering prompts from `answers`; the prompts it showed.
-async fn run(env: &Env, session: &mut KodaSession, answers: Vec<ApprovalDecision>) -> Vec<Prompt> {
+async fn run(env: &Env, thread: &mut KodaThread, answers: Vec<ApprovalDecision>) -> Vec<Prompt> {
     env.insert_user_message("go").await;
     let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
     let user = User {
@@ -103,7 +103,7 @@ async fn run(env: &Env, session: &mut KodaSession, answers: Vec<ApprovalDecision
     };
     tokio::time::timeout(
         WAIT,
-        session.run_turn(&env.config, None, &user, &mut cmd_rx, None),
+        thread.run_turn(&env.config, None, &user, &mut cmd_rx, None),
     )
     .await
     .expect("the turn did not end")
@@ -142,7 +142,7 @@ fn vault() -> (tempfile::TempDir, PathBuf) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_yes_covers_the_vault_for_edits_and_commands() {
+async fn a_thread_yes_covers_the_vault_for_edits_and_commands() {
     if !koda_core::sandbox::is_available() {
         koda_sandbox::skip_test("needs the kernel sandbox");
         return;
@@ -150,12 +150,12 @@ async fn a_session_yes_covers_the_vault_for_edits_and_commands() {
     let (_dir, vault) = vault();
     let mut env = Env::new().await;
     env.config.notes_vault = Some(vault.clone());
-    let mut session = session(
+    let mut thread = thread(
         &env,
         vec![
             // Before the grant a command can't write there, and doesn't ask.
             bash_write(&vault.join("early.md")),
-            // An edit asks; "this session" covers the vault.
+            // An edit asks; "this thread" covers the vault.
             write(&vault.join("a.md")),
             // Another file in it doesn't ask again.
             write(&vault.join("daily/b.md")),
@@ -169,7 +169,7 @@ async fn a_session_yes_covers_the_vault_for_edits_and_commands() {
     )
     .await;
     use ApprovalDecision::{ApproveForSession, Reject};
-    let prompts = run(&env, &mut session, vec![ApproveForSession, Reject]).await;
+    let prompts = run(&env, &mut thread, vec![ApproveForSession, Reject]).await;
 
     assert_eq!(
         prompts,
@@ -190,9 +190,9 @@ async fn a_session_yes_covers_the_vault_for_edits_and_commands() {
         assert_eq!(vault.join(file).exists(), there, "{file}");
     }
 
-    // A new session starts with nothing allowed: its command can't write
+    // A new thread starts with nothing allowed: its command can't write
     // there, and its edit asks again.
-    let mut next = self::session(
+    let mut next = self::thread(
         &env,
         vec![
             bash_write(&vault.join("e.md")),
@@ -205,9 +205,9 @@ async fn a_session_yes_covers_the_vault_for_edits_and_commands() {
     assert_eq!(
         prompts,
         [("Write".to_string(), true, Some(vault.clone()))],
-        "a new session should ask again"
+        "a new thread should ask again"
     );
-    assert!(!vault.join("e.md").exists(), "another session's command");
+    assert!(!vault.join("e.md").exists(), "another thread's command");
     assert!(!vault.join("f.md").exists(), "refused");
 }
 
@@ -218,7 +218,7 @@ async fn a_one_time_yes_covers_only_that_edit() {
     let (_dir, vault) = vault();
     let mut env = Env::new().await;
     env.config.notes_vault = Some(vault.clone());
-    let mut session = session(
+    let mut thread = thread(
         &env,
         vec![
             write(&vault.join("a.md")),
@@ -228,7 +228,7 @@ async fn a_one_time_yes_covers_only_that_edit() {
     )
     .await;
     use ApprovalDecision::{Approve, Reject};
-    let prompts = run(&env, &mut session, vec![Approve, Reject]).await;
+    let prompts = run(&env, &mut thread, vec![Approve, Reject]).await;
     assert_eq!(prompts.len(), 2, "{prompts:?}");
     assert!(vault.join("a.md").exists());
     assert!(!vault.join("b.md").exists());
@@ -240,8 +240,8 @@ async fn a_one_time_yes_covers_only_that_edit() {
 async fn without_a_vault_the_folder_is_just_outside_the_project() {
     let (_dir, vault) = vault();
     let env = Env::new().await;
-    let mut session = session(&env, vec![write(&vault.join("a.md")), done()]).await;
-    let prompts = run(&env, &mut session, vec![]).await;
+    let mut thread = thread(&env, vec![write(&vault.join("a.md")), done()]).await;
+    let prompts = run(&env, &mut thread, vec![]).await;
     assert_eq!(prompts, []);
     assert!(!vault.join("a.md").exists());
 }

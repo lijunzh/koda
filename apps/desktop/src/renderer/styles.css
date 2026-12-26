@@ -308,7 +308,7 @@ textarea {
   font-size: 22px;
 }
 
-/* The window: the session list, then the open sessions */
+/* The window: the thread list, then the open threads */
 .layout {
   display: grid;
   grid-template-columns: 264px 1fr;
@@ -362,7 +362,7 @@ textarea {
 }
 /* What can be clicked in the strip isn't a handle for the window. */
 .window-tools,
-.session-header :is(button, input, h1),
+.thread-header :is(button, input, h1),
 .side-tabs :is(button, input, .side-tab),
 .side-resize,
 .menu,
@@ -382,7 +382,7 @@ textarea {
   opacity: 0.35;
 }
 /* With the sidebar hidden the first pane's header starts after the buttons. */
-.layout.no-sidebar .pane:first-child .session-header {
+.layout.no-sidebar .pane:first-child .thread-header {
   padding-left: calc(var(--lights) + var(--tools) + 12px);
 }
 .layout.no-sidebar .main-column > .banner {
@@ -391,13 +391,13 @@ textarea {
 .status {
   padding-top: 56px;
 }
-.new-session {
+.new-thread {
   width: 100%;
   text-align: left;
   background: none;
   padding: 7px 10px;
 }
-.new-session::before {
+.new-thread::before {
   content: '+';
   display: inline-block;
   width: 18px;
@@ -405,7 +405,7 @@ textarea {
   font-size: 16px;
   line-height: 1;
 }
-.new-session:hover:not(:disabled) {
+.new-thread:hover:not(:disabled) {
   background: var(--hover);
 }
 .groups {
@@ -424,7 +424,7 @@ textarea {
   margin: 0;
   padding: 0;
 }
-.session {
+.thread {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -434,17 +434,17 @@ textarea {
   border-radius: var(--radius);
   padding: 7px 10px;
 }
-.session:hover:not(:disabled) {
+.thread:hover:not(:disabled) {
   background: var(--hover);
 }
-.session.selected,
-.session.selected:hover {
+.thread.selected,
+.thread.selected:hover {
   background: var(--selected);
 }
-.session.shown:not(.selected) {
+.thread.shown:not(.selected) {
   font-weight: 600;
 }
-.session-title {
+.thread-title {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -483,7 +483,7 @@ textarea {
   margin: 12px 32px;
 }
 
-/* Sessions side by side */
+/* Threads side by side */
 .panes {
   flex: 1;
   display: flex;
@@ -501,7 +501,7 @@ textarea {
 .pane.focused {
   box-shadow: inset 0 2px 0 var(--accent);
 }
-.pane > .session-view {
+.pane > .thread-view {
   flex: 1;
 }
 .close-pane {
@@ -513,8 +513,8 @@ textarea {
   margin: 12px;
 }
 
-/* The open session */
-.session-view {
+/* The open thread */
+.thread-view {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -529,7 +529,7 @@ textarea {
 /* The title bar, as Claude Code's: the title alone, one row the window
    band's height, over the conversation only, level with the side panel's
    tab row. */
-.session-header {
+.thread-header {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -543,7 +543,7 @@ textarea {
   flex: 1 1 180px;
   min-width: 0;
 }
-.session-view h1 {
+.thread-view h1 {
   font-size: 15px;
   font-weight: 600;
   margin: 0;
@@ -560,8 +560,8 @@ textarea {
   width: 100%;
   box-sizing: border-box;
 }
-.session-main > .problem,
-.session-main > .detail {
+.thread-main > .problem,
+.thread-main > .detail {
   padding: 0 24px;
 }
 .facts {
@@ -598,25 +598,25 @@ textarea {
 }
 
 /* The conversation, in one column */
-.session-split {
+.thread-split {
   flex: 1;
   display: flex;
   min-height: 0;
 }
 /* The title bar over the conversation and the details beside it */
-.session-main {
+.thread-main {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-.session-body {
+.thread-body {
   flex: 1;
   display: flex;
   min-height: 0;
 }
-.session-body > .conversation-column {
+.thread-body > .conversation-column {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1364,7 +1364,7 @@ textarea {
   border-radius: 2px;
   background: var(--bg);
 }
-.new-session-body {
+.new-thread-body {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -1439,7 +1439,7 @@ textarea {
   right: calc(100% + 2px);
 }
 
-/* The session's title, with its menu */
+/* The thread's title, with its menu */
 .title-row {
   display: flex;
   align-items: center;
@@ -1462,8 +1462,8 @@ textarea {
   color: var(--text);
 }
 
-/* The session details panel */
-.session-view {
+/* The thread details panel */
+.thread-view {
   container-type: inline-size;
 }
 .details {
@@ -1696,7 +1696,7 @@ textarea {
   margin: 4px 0 0;
   font-size: 12px;
 }
-/* "370K until auto-compact" gives way before Compact session, as Claude's */
+/* "370K until auto-compact" gives way before Compact thread, as Claude's */
 .compact-row > .meta {
   min-width: 0;
   overflow: hidden;
@@ -1727,20 +1727,20 @@ textarea {
   overflow-wrap: anywhere;
 }
 
-/* The session list: search, a row's menu and its mark */
-.search-sessions {
+/* The thread list: search, a row's menu and its mark */
+.search-threads {
   width: 100%;
   text-align: left;
   background: none;
   padding: 7px 10px;
 }
-.search-sessions::before {
+.search-threads::before {
   content: '⌕';
   display: inline-block;
   width: 18px;
   color: var(--muted);
 }
-.search-sessions:hover:not(:disabled) {
+.search-threads:hover:not(:disabled) {
   background: var(--hover);
 }
 .search-input,
@@ -1749,16 +1749,16 @@ textarea {
   box-sizing: border-box;
   margin: 2px 0;
 }
-.session-row {
+.thread-row {
   position: relative;
   display: flex;
   align-items: center;
 }
-.session-row .session {
+.thread-row .thread {
   flex: 1;
   min-width: 0;
 }
-.session-row .menu-anchor {
+.thread-row .menu-anchor {
   position: absolute;
   right: 4px;
 }
@@ -1773,7 +1773,7 @@ textarea {
   color: var(--muted);
   opacity: 0;
 }
-.session-row:hover .row-menu,
+.thread-row:hover .row-menu,
 .row-menu:focus-visible,
 .row-menu[aria-expanded='true'] {
   opacity: 1;
@@ -1783,7 +1783,7 @@ textarea {
   color: var(--text);
   background: var(--selected);
 }
-.session-row:hover .session {
+.thread-row:hover .thread {
   padding-right: 30px;
 }
 .mark.working {
@@ -1798,7 +1798,7 @@ textarea {
 
 /* Split view: the pane out of focus steps back */
 .panes:has(.pane + .pane) .pane:not(.focused) .conversation-column,
-.panes:has(.pane + .pane) .pane:not(.focused) .new-session-body {
+.panes:has(.pane + .pane) .pane:not(.focused) .new-thread-body {
   opacity: 0.7;
 }
 
@@ -1884,8 +1884,8 @@ textarea {
 
 /* Room for the conversation: it never shrinks to a sliver. With the side
    panel open, the details panel floats over it (.details.floating). */
-.session-main,
-.session-body > .conversation-column {
+.thread-main,
+.thread-body > .conversation-column {
   min-width: 300px;
 }
 .review {
@@ -2039,7 +2039,7 @@ kbd {
   padding: 4px 8px;
   white-space: nowrap;
 }
-.settings-body nav .session {
+.settings-body nav .thread {
   margin-bottom: 2px;
 }
 
@@ -2306,11 +2306,11 @@ kbd {
 .side-actions .icon-button {
   padding: 3px 5px;
 }
-/* Expanded: the side panel has the session's width */
-.session-split.side-expanded > .session-main {
+/* Expanded: the side panel has the thread's width */
+.thread-split.side-expanded > .thread-main {
   display: none;
 }
-.session-split.side-expanded > .side-panel {
+.thread-split.side-expanded > .side-panel {
   flex: 1;
   border-left: none;
 }
@@ -2930,7 +2930,7 @@ button.link {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-/* The pull requests the session opened, over the changed files */
+/* The pull requests the thread opened, over the changed files */
 .card-prs {
   margin-bottom: 8px;
 }
@@ -3007,20 +3007,20 @@ button.link {
   padding: 4px 2px;
 }
 
-/* Archive: the sidebar's list of sessions put away, and one opened to read */
+/* Archive: the sidebar's list of threads put away, and one opened to read */
 .side-action[aria-pressed='true'] {
   background: var(--hover);
 }
 .groups[hidden] {
   display: none;
 }
-.session-folder {
+.thread-folder {
   flex: none;
   color: var(--muted);
   font-size: 12px;
 }
 /* Search's content results: the title and folder, then what was said around the match */
-.session.found {
+.thread.found {
   flex-direction: column;
   align-items: stretch;
   gap: 2px;
@@ -3059,7 +3059,7 @@ button.link {
   color: var(--muted);
 }
 
-/* Koda's logo: while the app starts, on an empty session, in Settings */
+/* Koda's logo: while the app starts, on an empty thread, in Settings */
 .logo {
   display: block;
   user-select: none;
@@ -3415,7 +3415,7 @@ button.link {
   border-top: 1px solid var(--border);
 }
 
-/* What the server says that belongs to no session: a config warning, a sign-in's end. */
+/* What the server says that belongs to no thread: a config warning, a sign-in's end. */
 .banner.server-note.warn p {
   color: var(--amber);
 }
@@ -3461,7 +3461,7 @@ button.link {
   margin: 0 0 4px;
 }
 
-/* `/rewind`'s picker above the prompt box: the session's prompts, newest first. */
+/* `/rewind`'s picker above the prompt box: the thread's prompts, newest first. */
 .rewind {
   margin: 0 0 8px;
   padding: 8px 10px;
@@ -3674,7 +3674,7 @@ button.link {
   color: inherit;
 }
 
-/* The new session's Worktree toggle, under the prompt as Claude Code's:
+/* The new thread's Worktree toggle, under the prompt as Claude Code's:
    off by default; on, it reads as pressed. */
 .worktree-toggle {
   display: inline-flex;

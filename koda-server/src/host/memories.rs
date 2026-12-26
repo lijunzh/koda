@@ -1,5 +1,5 @@
 //! Extraction, the first phase of the background memory pipeline: one
-//! model call per past session, whose answer, a summary of the session,
+//! model call per past thread, whose answer, a summary of the thread,
 //! is stored for a later consolidation. Codex's memories v2 is the model
 //! (`codex-rs/memories/write/src/{start,phase1}.rs`, started from
 //! `app-server`'s turn requests); Koda follows it except where this says
@@ -7,11 +7,11 @@
 //!
 //! Three crates share the work. `koda_state::memories` holds what was
 //! extracted and the jobs' claims, in a SQLite file of its own;
-//! `koda_core::memory::extraction` turns a session's rows into the request
+//! `koda_core::memory::extraction` turns a thread's rows into the request
 //! and reads the answer; this module decides when a pass runs and runs it.
 //!
-//! **When.** After a user's message starts a new turn in a session a
-//! person attends ([`crate::session::starts_memory_pass`]), with
+//! **When.** After a user's message starts a new turn in a thread a
+//! person attends ([`crate::thread::starts_memory_pass`]), with
 //! `[memories] generate_memories` on. It is off by default, and then
 //! nothing here runs and nothing is written. A `koda exec` run starts
 //! none, where Codex's does: a script's or an eval's run spends no model
@@ -22,38 +22,38 @@
 //!
 //! **On a local model** it doesn't, which is Koda's own: a local server
 //! answers one request at a time, so a pass beside the turn would keep
-//! the user waiting and put its prompt in place of the session's in the
+//! the user waiting and put its prompt in place of the thread's in the
 //! server's cache. The pass waits until no turn has run in this host for
 //! `[memories] local_idle_minutes` (15). Then the model is free, and that
 //! is what the rule is for, so passes run back to back for as long as the
-//! host stays quiet and each settles at least one session: a night
-//! without turns takes every session that is due, two at a time, not two
+//! host stays quiet and each settles at least one thread: a night
+//! without turns takes every thread that is due, two at a time, not two
 //! in all. The run of passes ends when one claims nothing; it also ends
-//! when one settles nothing (every session it claimed failed or was given
+//! when one settles nothing (every thread it claimed failed or was given
 //! back), so a server that is down isn't asked in a loop. A turn that
-//! starts stops the pass at once: the sessions it had claimed are given
+//! starts stops the pass at once: the threads it had claimed are given
 //! back unfinished, with their tries, and the rest waits for the next
-//! quiet stretch. The host is told of turns by its sessions' tasks
-//! ([`crate::session::TurnWatch`]).
+//! quiet stretch. The host is told of turns by its threads' tasks
+//! ([`crate::thread::TurnWatch`]).
 //!
 //! **A pass**, in Codex's order with one step added: the rows of
-//! sessions deleted since are swept (Koda's step,
+//! threads deleted since are swept (Koda's step,
 //! for a cleanup a crash cut short), and rows unused for too long are
-//! pruned; the sessions due are claimed in the store, so several Kodas on
-//! one store never extract the same session twice; then each claimed
-//! session is rendered ([`crate::session_text`]), cut to the model's
+//! pruned; the threads due are claimed in the store, so several Kodas on
+//! one store never extract the same thread twice; then each claimed
+//! thread is rendered ([`crate::thread_text`]), cut to the model's
 //! window with the user's words first, redacted, and sent with the
 //! extraction prompt as one request with no tools, its answer held to a
 //! JSON schema, at low reasoning effort where a turn would send an effort
-//! ([`extraction_effort`]). On a local model each session is claimed as
+//! ([`extraction_effort`]). On a local model each thread is claimed as
 //! its request is about to be made, so its lease starts with it. The
 //! answer is redacted again and stored; an empty one stores nothing and
-//! settles the session until it changes; a failure is retried an hour
+//! settles the thread until it changes; a failure is retried an hour
 //! later, three times at most.
 //!
-//! **A session deleted meanwhile** is dropped: the claim reads the
-//! session's row before it commits, it is read again before the request
-//! is built and again as the answer is stored, and deleting a session
+//! **A thread deleted meanwhile** is dropped: the claim reads the
+//! thread's row before it commits, it is read again before the request
+//! is built and again as the answer is stored, and deleting a thread
 //! deletes its summary and its job (`koda_state::memories` says how that
 //! holds across two files).
 //!
@@ -69,28 +69,28 @@ use koda_core::config::KodaConfig;
 use koda_core::memory::extraction::{self, Evidence, EvidenceKind, StageOneOutput};
 use koda_core::providers::{ChatMessage, LlmProvider, StreamChunk, TokenUsage};
 use koda_protocol::item::{Item, MessagePhase, ToolCallStatus, TurnItem};
-use koda_protocol::session::SessionStatus;
+use koda_protocol::thread::ThreadStatus;
 use koda_protocol::turn::Turn;
 use koda_state::memories::{Stage1ClaimParams, Stage1JobClaim};
-use koda_state::session_store::{SessionStore as _, source};
+use koda_state::thread_store::{ThreadStore as _, source};
 use tokio_util::sync::CancellationToken;
 
 use super::Host;
-use crate::session_text::RowKind;
+use crate::thread_text::RowKind;
 
-/// How long a claim on a session holds: Codex's.
+/// How long a claim on a thread holds: Codex's.
 const JOB_LEASE_SECONDS: i64 = 3_600;
 
-/// How long a failed session waits for its next try: Codex's.
+/// How long a failed thread waits for its next try: Codex's.
 const JOB_RETRY_DELAY_SECONDS: i64 = 3_600;
 
-/// The most sessions a pass looks at: Codex's.
-const SESSION_SCAN_LIMIT: usize = 5_000;
+/// The most threads a pass looks at: Codex's.
+const THREAD_SCAN_LIMIT: usize = 5_000;
 
 /// The most stale rows a pass prunes: Codex's.
 const PRUNE_BATCH_SIZE: usize = 200;
 
-/// How many sessions a pass on a remote provider extracts at once:
+/// How many threads a pass on a remote provider extracts at once:
 /// Codex's. On a local model it is one.
 const CONCURRENCY_LIMIT: usize = 8;
 
@@ -101,20 +101,20 @@ const REASONING_EFFORT: &str = "low";
 /// summary is cut to 9,000 bytes, so this is room to think, not to write.
 const MAX_REPLY_TOKENS: u32 = 16_384;
 
-/// How long one session's request may take, well inside its lease. A
+/// How long one thread's request may take, well inside its lease. A
 /// server that never answers would otherwise hold the host's one pass
 /// for good. At the limit the request is ended ([`ask`]), not left for
 /// the server to finish.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-/// The sessions extracted from: a person's own, as Codex's interactive
+/// The threads extracted from: a person's own, as Codex's interactive
 /// sources. A `koda exec` run's and a sub-agent's are not.
 const INTERACTIVE_SOURCES: [&str; 2] = [source::CLI, source::APP_SERVER];
 
 /// What one pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PassStats {
-    /// Sessions claimed.
+    /// Threads claimed.
     pub claimed: usize,
     /// Of those, the ones whose summary was stored.
     pub stored: usize,
@@ -123,11 +123,11 @@ pub(crate) struct PassStats {
     /// The ones that failed, to be tried again later.
     pub failed: usize,
     /// The ones given back because the pass was stopped, or dropped
-    /// because the session was deleted meanwhile.
+    /// because the thread was deleted meanwhile.
     pub released: usize,
 }
 
-/// What came of one claimed session.
+/// What came of one claimed thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JobOutcome {
     Stored,
@@ -136,10 +136,10 @@ enum JobOutcome {
     Released,
 }
 
-/// A pass someone asked for: the session whose turn asked, and what it
+/// A pass someone asked for: the thread whose turn asked, and what it
 /// runs with.
 struct Asked {
-    session_id: String,
+    thread_id: String,
     config: KodaConfig,
 }
 
@@ -205,7 +205,7 @@ impl Memories {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How long one session's request may take.
+    /// How long one thread's request may take.
     fn request_timeout(&self) -> Duration {
         #[cfg(test)]
         if let Some(timeout) = self.lock().request_timeout {
@@ -235,7 +235,7 @@ impl Memories {
         self.lock().local_idle = Some(idle);
     }
 
-    /// Give a session's request `timeout`, not thirty minutes.
+    /// Give a thread's request `timeout`, not thirty minutes.
     fn set_request_timeout(&self, timeout: Duration) {
         self.lock().request_timeout = Some(timeout);
     }
@@ -282,9 +282,9 @@ impl Drop for Finished {
 struct Extraction {
     provider: Box<dyn LlmProvider + Send + Sync>,
     settings: koda_core::config::ModelSettings,
-    /// How many tokens of a session's rows the model is given.
+    /// How many tokens of a thread's rows the model is given.
     token_limit: usize,
-    /// How many sessions are asked about at once.
+    /// How many threads are asked about at once.
     concurrency: usize,
 }
 
@@ -306,7 +306,7 @@ struct PassStart {
 
 impl PassStart {
     /// Run the pass on a task of its own. On a local model the task runs
-    /// pass after pass while each settles at least one session and no
+    /// pass after pass while each settles at least one thread and no
     /// turn starts.
     fn spawn(self) {
         let Self {
@@ -323,7 +323,7 @@ impl PassStart {
             run,
         };
         tokio::spawn(async move {
-            let current = Some(asked.session_id.as_str());
+            let current = Some(asked.thread_id.as_str());
             loop {
                 let stats = host
                     .extract_pass(&asked.config, current, false, &cancel)
@@ -339,8 +339,8 @@ impl PassStart {
                     break;
                 }
                 // The host is still quiet, so the model is free: go on
-                // while passes settle sessions. One that claimed nothing
-                // has nothing left to do, and one whose sessions all
+                // while passes settle threads. One that claimed nothing
+                // has nothing left to do, and one whose threads all
                 // failed or were given back must not be run in a loop.
                 if stats.stored + stats.empty == 0 {
                     break;
@@ -358,16 +358,16 @@ impl PassStart {
 }
 
 impl Host {
-    /// A user's message started a turn in `session_id`
-    /// ([`crate::session::TurnWatch::user_turn`]): start a pass beside it
+    /// A user's message started a turn in `thread_id`
+    /// ([`crate::thread::TurnWatch::user_turn`]): start a pass beside it
     /// on a remote provider, or note that one is wanted on a local model,
     /// for when the host has been quiet long enough.
-    pub(super) fn memory_pass_asked(&self, session_id: &str, config: &KodaConfig) {
+    pub(super) fn memory_pass_asked(&self, thread_id: &str, config: &KodaConfig) {
         if !config.memories.generate_memories {
             return;
         }
         let asked = Asked {
-            session_id: session_id.to_string(),
+            thread_id: thread_id.to_string(),
             config: config.clone(),
         };
         let start = {
@@ -437,7 +437,7 @@ impl Host {
     /// start the waiting pass. Not if a turn has started since, even one
     /// that isn't running yet: its start is what stops this timer, and a
     /// timer past its sleep can't be stopped. Not if a turn is running
-    /// after all (another session's, whose end counts the time again).
+    /// after all (another thread's, whose end counts the time again).
     /// Decided under one lock with [`Self::memory_pass_makes_way`], so a
     /// turn that starts finds either this timer or the pass.
     fn memory_pass_when_quiet(&self, armed_at: u64) {
@@ -458,13 +458,13 @@ impl Host {
         }
     }
 
-    /// Whether a session open here has a turn running.
+    /// Whether a thread open here has a turn running.
     fn any_turn_running(&self) -> bool {
         let statuses = self.context.statuses.lock();
         let statuses = statuses.unwrap_or_else(PoisonError::into_inner);
         statuses
             .values()
-            .any(|status| matches!(status, SessionStatus::Active { .. }))
+            .any(|status| matches!(status, ThreadStatus::Active { .. }))
     }
 
     /// Enter `asked`'s pass as the running one, unless one is running:
@@ -499,12 +499,12 @@ impl Host {
     }
 
     /// Run one pass now with `config`, whatever model it names and
-    /// however recently the sessions were used: for a caller that wants
-    /// memory built from the sessions there are, such as an eval over
+    /// however recently the threads were used: for a caller that wants
+    /// memory built from the threads there are, such as an eval over
     /// seeded ones. Everything else holds as in a scheduled pass: nothing
-    /// runs with `generate_memories` off, and which sessions count, their
+    /// runs with `generate_memories` off, and which threads count, their
     /// age and the pass's number are the config's. `current` is left out,
-    /// as the session whose turn starts a scheduled pass is.
+    /// as the thread whose turn starts a scheduled pass is.
     #[cfg_attr(
         not(test),
         expect(
@@ -521,8 +521,8 @@ impl Host {
             .await
     }
 
-    /// One pass: prune, claim, extract. `on_demand` takes sessions
-    /// however recently they were used. `cancel` stops it: a session being
+    /// One pass: prune, claim, extract. `on_demand` takes threads
+    /// however recently they were used. `cancel` stops it: a thread being
     /// asked about is given back, and the ones not yet started too.
     async fn extract_pass(
         &self,
@@ -538,25 +538,25 @@ impl Host {
         }
         let store = self.context.db.memories();
         // Free, so both come first, as Codex prunes first. Rows of a
-        // session deleted whose cleanup never ran: the store is a file of
+        // thread deleted whose cleanup never ran: the store is a file of
         // its own, so no transaction ties the two.
-        match store.forget_stale_sessions().await {
+        match store.forget_stale_threads().await {
             Ok(0) => {}
             Ok(swept) => {
-                tracing::info!("memory: removed the rows of {swept} deleted session(s)")
+                tracing::info!("memory: removed the rows of {swept} deleted thread(s)")
             }
-            Err(e) => tracing::warn!("memory: couldn't sweep stale sessions' rows: {e:#}"),
+            Err(e) => tracing::warn!("memory: couldn't sweep stale threads' rows: {e:#}"),
         }
         match store
             .prune_stage1_outputs_for_retention(memories.max_unused_days, PRUNE_BATCH_SIZE)
             .await
         {
             Ok(0) => {}
-            Ok(pruned) => tracing::info!("memory: pruned {pruned} unused session summaries"),
-            Err(e) => tracing::warn!("memory: couldn't prune unused session summaries: {e:#}"),
+            Ok(pruned) => tracing::info!("memory: pruned {pruned} unused thread summaries"),
+            Err(e) => tracing::warn!("memory: couldn't prune unused thread summaries: {e:#}"),
         }
         // Before anything is claimed: a model that can't be used is the
-        // config's fault, and no session should lose a try to it.
+        // config's fault, and no thread should lose a try to it.
         let model = match extraction_model(config).await {
             Ok(model) => model,
             Err(why) => {
@@ -565,28 +565,28 @@ impl Host {
             }
         };
         let local = runs_locally(config);
-        let per_pass = memories.max_sessions_per_startup;
+        let per_pass = memories.max_threads_per_startup;
         let params = Stage1ClaimParams {
-            scan_limit: SESSION_SCAN_LIMIT,
-            // On a local model a session is claimed as its request is
+            scan_limit: THREAD_SCAN_LIMIT,
+            // On a local model a thread is claimed as its request is
             // about to be made, so its lease starts with it: claimed
             // together and asked one at a time, the last would be an
             // hour into its lease before its turn came.
             max_claimed: if local { 1 } else { per_pass },
             max_running: per_pass,
-            max_age_days: memories.max_session_age_days,
+            max_age_days: memories.max_thread_age_days,
             min_idle_hours: if on_demand {
                 0
             } else {
-                memories.min_session_idle_hours
+                memories.min_thread_idle_hours
             },
             allowed_sources: &INTERACTIVE_SOURCES,
             lease_seconds: JOB_LEASE_SECONDS,
         };
         let worker = current.unwrap_or("on-demand");
         let mut extraction: Option<Extraction> = None;
-        // One round on a remote provider, whose sessions are asked about
-        // together, as in Codex; on a local model a round a session, up
+        // One round on a remote provider, whose threads are asked about
+        // together, as in Codex; on a local model a round a thread, up
         // to the pass's number.
         let rounds = if local { per_pass } else { 1 };
         for _ in 0..rounds {
@@ -596,7 +596,7 @@ impl Host {
             let claims = match store.claim_stage1_jobs(current, worker, params).await {
                 Ok(claims) => claims,
                 Err(e) => {
-                    tracing::warn!("memory: couldn't claim sessions to extract from: {e:#}");
+                    tracing::warn!("memory: couldn't claim threads to extract from: {e:#}");
                     break;
                 }
             };
@@ -609,7 +609,7 @@ impl Host {
                 None => extraction.insert(extraction_for(config, model.clone()).await),
             };
             let outcomes: Vec<JobOutcome> = futures_util::stream::iter(claims)
-                .map(|claim| self.extract_session(extraction, claim, cancel))
+                .map(|claim| self.extract_thread(extraction, claim, cancel))
                 .buffer_unordered(extraction.concurrency)
                 .collect()
                 .await;
@@ -625,7 +625,7 @@ impl Host {
         if stats.claimed > 0 {
             tracing::info!(
                 model,
-                "memory: extracted from {} session(s): {} stored, {} with nothing to keep, \
+                "memory: extracted from {} thread(s): {} stored, {} with nothing to keep, \
                  {} failed, {} given back",
                 stats.claimed,
                 stats.stored,
@@ -637,23 +637,23 @@ impl Host {
         stats
     }
 
-    /// Extract from one claimed session and settle its job.
-    async fn extract_session(
+    /// Extract from one claimed thread and settle its job.
+    async fn extract_thread(
         &self,
         extraction: &Extraction,
         claim: Stage1JobClaim,
         cancel: &CancellationToken,
     ) -> JobOutcome {
         let db = &self.context.db;
-        let id = claim.session_id.as_str();
+        let id = claim.thread_id.as_str();
         let token = claim.ownership_token.as_str();
         if cancel.is_cancelled() {
             return self.job_released(&claim).await;
         }
-        let turns = match self.session_turns(id).await {
+        let turns = match self.thread_turns(id).await {
             Ok(turns) => turns,
             Err(e) => {
-                let why = format!("couldn't read the session: {}", e.message);
+                let why = format!("couldn't read the thread: {}", e.message);
                 return self.job_failed(&claim, &why).await;
             }
         };
@@ -661,28 +661,28 @@ impl Host {
         if contents.is_empty() {
             return self.job_empty(&claim).await;
         }
-        // Read now that the request is ready: a session deleted meanwhile
+        // Read now that the request is ready: a thread deleted meanwhile
         // has no text to send.
-        let session = match db.get_session(id).await {
-            Ok(Some(session)) => session,
+        let thread = match db.get_thread(id).await {
+            Ok(Some(thread)) => thread,
             Ok(None) => {
                 // Nothing of it is kept, a job included.
-                if let Err(e) = db.memories().forget_sessions(&[id]).await {
-                    tracing::warn!(session_id = id, "memory: couldn't drop the job: {e:#}");
+                if let Err(e) = db.memories().forget_threads(&[id]).await {
+                    tracing::warn!(thread_id = id, "memory: couldn't drop the job: {e:#}");
                 }
                 return JobOutcome::Released;
             }
             Err(e) => {
-                let why = format!("couldn't read the session: {e:#}");
+                let why = format!("couldn't read the thread: {e:#}");
                 return self.job_failed(&claim, &why).await;
             }
         };
-        let cwd = session.project_root.as_deref().unwrap_or("unknown");
+        let cwd = thread.project_root.as_deref().unwrap_or("unknown");
         let messages = [
             ChatMessage::text("system", extraction::SYSTEM_PROMPT),
             ChatMessage::text(
                 "user",
-                &extraction::input_message(cwd, &koda_core::untrusted::wrap("session", &contents)),
+                &extraction::input_message(cwd, &koda_core::untrusted::wrap("thread", &contents)),
             ),
         ];
         let started = std::time::Instant::now();
@@ -690,7 +690,7 @@ impl Host {
         let timeout = self.memories.request_timeout();
         let reply = match tokio::time::timeout(timeout, asked).await {
             Ok(Ok(Some(reply))) => reply,
-            // Stopped for a turn: the session is tried again, with no try
+            // Stopped for a turn: the thread is tried again, with no try
             // used up.
             Ok(Ok(None)) => return self.job_released(&claim).await,
             Ok(Err(e)) => return self.job_failed(&claim, &format!("{e:#}")).await,
@@ -701,7 +701,7 @@ impl Host {
         };
         let (text, usage) = reply;
         tracing::info!(
-            session_id = id,
+            thread_id = id,
             model = extraction.settings.model,
             input_bytes = contents.len(),
             prompt_tokens = usage.prompt_tokens,
@@ -719,32 +719,32 @@ impl Host {
         if output.is_empty() {
             return self.job_empty(&claim).await;
         }
-        let slug = Some(output.session_slug.trim()).filter(|slug| !slug.is_empty());
+        let slug = Some(output.thread_slug.trim()).filter(|slug| !slug.is_empty());
         let stored = db
             .memories()
             .mark_stage1_job_succeeded(
                 id,
                 token,
                 claim.source_updated_at,
-                &output.session_summary,
+                &output.thread_summary,
                 slug,
             )
             .await;
         match stored {
             Ok(true) => JobOutcome::Stored,
-            // The claim was lost: the session was deleted, or another
+            // The claim was lost: the thread was deleted, or another
             // Koda took the job over.
             Ok(false) => JobOutcome::Released,
             Err(e) => {
-                tracing::warn!(session_id = id, "memory: couldn't store a summary: {e:#}");
+                tracing::warn!(thread_id = id, "memory: couldn't store a summary: {e:#}");
                 JobOutcome::Failed
             }
         }
     }
 
     async fn job_failed(&self, claim: &Stage1JobClaim, why: &str) -> JobOutcome {
-        let id = claim.session_id.as_str();
-        tracing::warn!(session_id = id, "memory: extraction failed: {why}");
+        let id = claim.thread_id.as_str();
+        tracing::warn!(thread_id = id, "memory: extraction failed: {why}");
         let failed = self.context.db.memories().mark_stage1_job_failed(
             id,
             &claim.ownership_token,
@@ -752,16 +752,13 @@ impl Host {
             JOB_RETRY_DELAY_SECONDS,
         );
         if let Err(e) = failed.await {
-            tracing::warn!(
-                session_id = id,
-                "memory: couldn't record the failure: {e:#}"
-            );
+            tracing::warn!(thread_id = id, "memory: couldn't record the failure: {e:#}");
         }
         JobOutcome::Failed
     }
 
     async fn job_empty(&self, claim: &Stage1JobClaim) -> JobOutcome {
-        let id = claim.session_id.as_str();
+        let id = claim.thread_id.as_str();
         let done = self
             .context
             .db
@@ -771,29 +768,29 @@ impl Host {
             Ok(true) => JobOutcome::Empty,
             Ok(false) => JobOutcome::Released,
             Err(e) => {
-                tracing::warn!(session_id = id, "memory: couldn't settle the job: {e:#}");
+                tracing::warn!(thread_id = id, "memory: couldn't settle the job: {e:#}");
                 JobOutcome::Failed
             }
         }
     }
 
     async fn job_released(&self, claim: &Stage1JobClaim) -> JobOutcome {
-        let id = claim.session_id.as_str();
+        let id = claim.thread_id.as_str();
         let released = self
             .context
             .db
             .memories()
             .release_stage1_job(id, &claim.ownership_token);
         if let Err(e) = released.await {
-            tracing::warn!(session_id = id, "memory: couldn't give the job back: {e:#}");
+            tracing::warn!(thread_id = id, "memory: couldn't give the job back: {e:#}");
         }
         JobOutcome::Released
     }
 }
 
 /// The model a pass started with `config` asks: `[memories]
-/// extract_model` on the session's provider, an id or an alias, else the
-/// session's own model. An alias of another provider is refused.
+/// extract_model` on the thread's provider, an id or an alias, else the
+/// thread's own model. An alias of another provider is refused.
 async fn extraction_model(config: &KodaConfig) -> Result<String, String> {
     let Some(model) = &config.memories.extract_model else {
         return Ok(config.model.clone());
@@ -804,9 +801,9 @@ async fn extraction_model(config: &KodaConfig) -> Result<String, String> {
     Ok(id)
 }
 
-/// What a pass started with `config` asks `model` with, on the session's
-/// provider and endpoint. Another model than the session's has its own
-/// window: it is asked for it, and a window pinned for the session's
+/// What a pass started with `config` asks `model` with, on the thread's
+/// provider and endpoint. Another model than the thread's has its own
+/// window: it is asked for it, and a window pinned for the thread's
 /// model (`model_context_window`) isn't taken for it.
 async fn extraction_for(config: &KodaConfig, model: String) -> Extraction {
     let effort = extraction_effort(config, &model);
@@ -824,15 +821,15 @@ async fn extraction_for(config: &KodaConfig, model: String) -> Extraction {
 }
 
 /// The reasoning effort a request to `model` carries, for a pass started
-/// from a session that runs with `session`: Codex's low, where a turn of
-/// that session would send an effort at all. On Anthropic the provider
+/// from a thread that runs with `thread`: Codex's low, where a turn of
+/// that thread would send an effort at all. On Anthropic the provider
 /// sends the level the model takes, or none. Elsewhere an effort is sent
 /// as it is set and a server may refuse the parameter, so it is sent only
-/// to the session's own model, and only when the session has one chosen.
-fn extraction_effort(session: &KodaConfig, model: &str) -> Option<String> {
-    let takes_one = match session.provider_type {
+/// to the thread's own model, and only when the thread has one chosen.
+fn extraction_effort(thread: &KodaConfig, model: &str) -> Option<String> {
+    let takes_one = match thread.provider_type {
         koda_core::config::ProviderType::Anthropic => true,
-        _ => model == session.model && session.model_settings.reasoning_effort.is_some(),
+        _ => model == thread.model && thread.model_settings.reasoning_effort.is_some(),
     };
     takes_one.then(|| REASONING_EFFORT.to_string())
 }
@@ -912,8 +909,8 @@ async fn ask(
     Ok(Some((text, usage)))
 }
 
-/// A session's turns as the rows extraction chooses from: each of
-/// [`crate::session_text`]'s rows with whose words it is, by the item it
+/// A thread's turns as the rows extraction chooses from: each of
+/// [`crate::thread_text`]'s rows with whose words it is, by the item it
 /// is from.
 ///
 /// - What the user typed is the user's. So is an `AskUser` question the
@@ -932,7 +929,7 @@ fn evidence(turns: &[Turn]) -> Vec<Evidence> {
                 .map(|item| ((turn.id.as_str(), item.item.id()), item))
         })
         .collect();
-    let rows = crate::session_text::rows(turns);
+    let rows = crate::thread_text::rows(turns);
     let mut evidence: Vec<Evidence> = Vec::with_capacity(rows.len());
     // The question a row of the user's answers, when the row before it
     // was that `AskUser` call.

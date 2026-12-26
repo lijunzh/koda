@@ -207,7 +207,7 @@ impl GeminiProvider {
 // Request types are built via serde_json::json! for flexibility.
 // Only response types need Deserialize structs.
 
-/// An id for a function call. It must be unique across the session: history
+/// An id for a function call. It must be unique across the thread: history
 /// keeps one result per call id, so a per-response counter that restarted at 1
 /// left the model with only its newest tool result (#1454).
 fn new_call_id() -> String {

@@ -6,7 +6,7 @@
 //! [`crate::seatbelt::build_command_with_proxy`] re-runs the *exact same*
 //! sequence of canonicalize syscalls, env reads, format!s, path validations,
 //! and string concatenations to produce a profile that depends only on
-//! `(canonical_root, home, proxy_settings, policy)`. A session's commands
+//! `(canonical_root, home, proxy_settings, policy)`. A thread's commands
 //! share these inputs, so the work is pure waste: building a profile takes
 //! ~3-6 ms (fs canonicalize dominates), and a single `HashMap::get` clone
 //! less than a microsecond.
@@ -67,7 +67,7 @@ pub struct ProfileKey {
 
     /// `$HOME` snapshot. Read once per `build_command` call today, but
     /// the value is process-stable in every realistic koda flow (we
-    /// don't `setenv` HOME mid-session). Including it in the key keeps
+    /// don't `setenv` HOME mid-thread). Including it in the key keeps
     /// the cache correct in the pathological case where someone *does*
     /// mutate HOME.
     pub home: String,
@@ -303,7 +303,7 @@ mod tests {
         // Phase 3e regression: the trustd toggle is the third element
         // of the proxy tuple. A buggy refactor that hashed only the
         // first two would silently serve a non-trustd profile to a
-        // session that explicitly opted into weaker isolation, and
+        // thread that explicitly opted into weaker isolation, and
         // the user's gcloud calls would mysteriously fail TLS.
         let mut k_strict = key_with_root("/test/weaker-iso");
         k_strict.proxy = Some((8080, false, false));

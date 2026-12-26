@@ -1,5 +1,5 @@
 // The Files pane, as Claude Code's desktop app has one: Shift+Cmd+F opens
-// the session's folder as a tree; a file picked opens beside it, code in
+// the thread's folder as a tree; a file picked opens beside it, code in
 // colour, and what is typed is saved to it; "?" searches the folder.
 import type { Locator } from 'playwright-core';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -35,11 +35,11 @@ describe.skipIf(!koda)('the files pane', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Where?');
     await prompt.press('Enter');
@@ -68,11 +68,11 @@ describe.skipIf(!koda)('the files pane', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Hi');
     await prompt.press('Enter');
@@ -141,11 +141,11 @@ describe.skipIf(!koda)('the files pane', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Hi');
     await prompt.press('Enter');

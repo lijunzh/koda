@@ -1,4 +1,4 @@
-// What the server says that belongs to no session: shown over the panes
+// What the server says that belongs to no thread: shown over the panes
 // until dismissed (`renderer/serverNotes.ts`).
 import { describe, expect, it } from 'vitest';
 import { dismissed, NO_NOTES, withServerNotes } from '../src/renderer/serverNotes';
@@ -6,11 +6,11 @@ import { dismissed, NO_NOTES, withServerNotes } from '../src/renderer/serverNote
 const msg = (method: string, params: object) => ({ jsonrpc: '2.0' as const, method, params });
 
 describe('server notes', () => {
-  it('shows config warnings with their file and details, and warnings about no session', () => {
+  it('shows config warnings with their file and details, and warnings about no thread', () => {
     const state = withServerNotes(NO_NOTES, [
       msg('configWarning', { summary: 'Unknown key `modle`', path: '/c/config.toml', details: 'line 3' }),
       msg('warning', { message: 'claude-opus-6 is out; this Koda knows up to 5.5' }),
-      msg('warning', { sessionId: 's1', message: "a session's own, shown in its conversation" }),
+      msg('warning', { threadId: 's1', message: "a thread's own, shown in its conversation" }),
     ]);
     expect(state.shown).toEqual([
       { tone: 'warn', text: 'Unknown key `modle` (/c/config.toml)', details: 'line 3' },

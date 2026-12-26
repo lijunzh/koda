@@ -19,14 +19,14 @@
 //! | **InvokeAgent** | `agent` | ReadOnly | Delegate task to a sub-agent |
 //! | **ListAgents** | `agent` | ReadOnly | List available sub-agents |
 //! | **SpawnAgent** | `spawn_agent` | ReadOnly | Codex-compatible peer-spawn (synonym for InvokeAgent) |
-//! | **TodoWrite** | `todo` | ReadOnly | Update session task list (no FS impact) |
+//! | **TodoWrite** | `todo` | ReadOnly | Update thread task list (no FS impact) |
 //! | **AskUser** | `ask_user` | ReadOnly | Ask the user a question |
 //! | **WrapUp** | `wrap_up` | ReadOnly | The next-step box at the end of a turn |
 //! | **ActivateSkill** | `skills` | ReadOnly | Load a skill's instructions |
 //! | **ListSkills** | `skills` | ReadOnly | List available skills |
 //!
 //! And, not in the table: `Monitor`, `TaskStop`, `WriteStdin`, `SendMessage`,
-//! `RecallContext`, `SearchSessions`, `ReadSession` and the goal tools. The whole
+//! `RecallContext`, `SearchThreads`, `ReadThread` and the goal tools. The whole
 //! list is [`crate::tools::ToolCatalog::all_builtin_tool_names`], which the
 //! manual's page on tools is tested against.
 //!
@@ -85,8 +85,6 @@ pub mod notebook;
 pub mod pdf;
 /// On-demand conversation history retrieval (`RecallContext`).
 pub mod recall;
-/// Other sessions' conversations (`SearchSessions`, `ReadSession`).
-pub mod session_archive;
 /// Shell command execution tool (`Bash`).
 pub mod shell;
 /// Skill discovery and activation tools (`ListSkills`, `ActivateSkill`).
@@ -95,7 +93,9 @@ pub mod skill_tools;
 pub mod spawn_agent;
 /// A background command's terminal, which `WriteStdin` types into.
 pub mod terminal;
-/// Session-scoped task list tool (`TodoWrite`).
+/// Other threads' conversations (`SearchThreads`, `ReadThread`).
+pub mod thread_archive;
+/// Thread-scoped task list tool (`TodoWrite`).
 pub mod todo;
 /// Pre-flight validation for tool calls (runs before approval).
 pub mod validate;
@@ -296,13 +296,13 @@ pub struct ToolRegistry {
     /// The most tokens a goal may use (`max_goal_token_budget`), for
     /// `CreateGoal`.
     pub max_goal_token_budget: Option<i64>,
-    /// Database handle for tools that need session access (RecallContext).
+    /// Database handle for tools that need thread access (RecallContext).
     db: std::sync::RwLock<Option<std::sync::Arc<koda_state::db::Database>>>,
-    /// Current session ID (for RecallContext).
-    session_id: std::sync::RwLock<Option<String>>,
-    /// The other sessions, as this one may see them
-    /// ([`Self::set_session_archive`]).
-    session_archive: std::sync::RwLock<Option<Arc<dyn session_archive::SessionArchive>>>,
+    /// Current thread ID (for RecallContext).
+    thread_id: std::sync::RwLock<Option<String>>,
+    /// The other threads, as this one may see them
+    /// ([`Self::set_thread_archive`]).
+    thread_archive: std::sync::RwLock<Option<Arc<dyn thread_archive::ThreadArchive>>>,
     /// The model provider's own web search, set each turn from the
     /// provider and model ([`Self::set_web_searcher`]).
     web_searcher: std::sync::RwLock<Option<Arc<dyn crate::providers::WebSearcher>>>,
@@ -311,20 +311,20 @@ pub struct ToolRegistry {
     page_reader: std::sync::RwLock<Option<Arc<dyn web_fetch::PageReader>>>,
     /// Where sub-agents' approvals go ([`Self::set_approver`]).
     approver: std::sync::RwLock<Option<Arc<dyn crate::approval_flow::Approver>>>,
-    /// The sub-agent this registry's session runs for, whose turns ask the
+    /// The sub-agent this registry's thread runs for, whose turns ask the
     /// approver instead of their client ([`Self::set_asking_agent`]).
     asking_agent: std::sync::RwLock<Option<crate::approval_flow::AskingAgent>>,
     /// The commands running now and the answers about hosts off the
     /// proxy's allow-list ([`Self::network_approvals`]).
     network: Arc<crate::network_approval::NetworkApprovals>,
-    /// The session's event sink, which outlives a turn
-    /// ([`Self::set_session_sink`]).
-    session_sink: std::sync::RwLock<Option<std::sync::Weak<dyn crate::engine::EngineSink>>>,
-    /// The session's `WebSearch` budget, which its sub-agents' registries
+    /// The thread's event sink, which outlives a turn
+    /// ([`Self::set_thread_sink`]).
+    thread_sink: std::sync::RwLock<Option<std::sync::Weak<dyn crate::engine::EngineSink>>>,
+    /// The thread's `WebSearch` budget, which its sub-agents' registries
     /// share ([`Self::with_web_search_budget`]).
     web_search_budget: Arc<web_search::WebSearchBudget>,
     /// The addresses `WebFetch` opens in Auto without asking, which the
-    /// session's sub-agents share ([`Self::with_known_addresses`]).
+    /// thread's sub-agents share ([`Self::with_known_addresses`]).
     known_addresses: known_addresses::KnownAddresses,
     /// What the second model goes by, shared the same way
     /// ([`Self::with_reviews`]).
@@ -332,7 +332,7 @@ pub struct ToolRegistry {
     /// Context-scaled output caps for all tools.
     pub caps: OutputCaps,
     /// Background process registry — tracks processes spawned with `background: true`.
-    /// Dropped (SIGTERM all) when the session ends.
+    /// Dropped (SIGTERM all) when the thread ends.
     pub bg_registry: bg_process::BgRegistry,
     /// Trust mode — determines sandbox configuration for Bash tool.
     trust: crate::trust::TrustMode,
@@ -345,26 +345,26 @@ pub struct ToolRegistry {
     /// The policy a command run in another mode than [`Self::trust`] is
     /// narrowed from ([`Self::policy_in`]): one installed with
     /// [`Self::with_sandbox_policy`], a sub-agent's composed over its
-    /// parent's, which no mode may widen. `None` for a session's own
+    /// parent's, which no mode may widen. `None` for a thread's own
     /// registry, whose commands take the mode's own policy.
     mode_base: Option<koda_sandbox::SandboxPolicy>,
-    /// Loopback port of the per-session HTTP CONNECT proxy (Phase 3b of
+    /// Loopback port of the per-thread HTTP CONNECT proxy (Phase 3b of
     /// #934). When `Some`, [`crate::sandbox::build_with_loopback`] attaches the
     /// canonical `HTTPS_PROXY`/`NO_PROXY`/etc. env-var bouquet to every
     /// Bash invocation so child processes route HTTP through the proxy.
     /// `None` (default) preserves the pre-3b unfiltered behavior —
-    /// session code opts in by calling [`Self::set_proxy_port`].
+    /// thread code opts in by calling [`Self::set_proxy_port`].
     proxy_port: std::sync::RwLock<Option<u16>>,
-    /// Whether the session's model takes images, so Read returns an
-    /// image as one (Read v2). Set per turn by the session.
+    /// Whether the thread's model takes images, so Read returns an
+    /// image as one (Read v2). Set per turn by the thread.
     takes_images: std::sync::atomic::AtomicBool,
     /// Whether Bash searches stand in for `Grep`, `Glob` and `List`
     /// ([`crate::shell_search`]).
     shell_search: std::sync::atomic::AtomicBool,
-    /// Whether the session's model takes PDFs, so Read returns a short PDF
-    /// whole (Read v2). Set per turn by the session.
+    /// Whether the thread's model takes PDFs, so Read returns a short PDF
+    /// whole (Read v2). Set per turn by the thread.
     takes_pdfs: std::sync::atomic::AtomicBool,
-    /// Loopback port of the per-session SOCKS5 proxy (Phase 3d.1 of
+    /// Loopback port of the per-thread SOCKS5 proxy (Phase 3d.1 of
     /// #934). When `Some`, [`crate::sandbox::build_with_loopback`] appends
     /// `ALL_PROXY=socks5h://127.0.0.1:port` (+ lowercase alias) so
     /// raw-TCP clients (git over ssh, gRPC) that ignore `HTTPS_PROXY`
@@ -373,7 +373,7 @@ pub struct ToolRegistry {
     socks5_port: std::sync::RwLock<Option<u16>>,
     /// The user's notes vault (`notes_vault`), resolved: a Write or Edit
     /// there asks first ([`crate::trust`]) and runs only once approved
-    /// ([`CallApproval`]). Set per turn by the session, and from the
+    /// ([`CallApproval`]). Set per turn by the thread, and from the
     /// parent's for a sub-agent.
     notes_vault: std::sync::RwLock<Option<PathBuf>>,
 }
@@ -383,11 +383,11 @@ pub struct ToolRegistry {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CallApproval {
     /// The call asked and was approved: by the person, or by a "this
-    /// session" answer that covers it. Only then may a Write or Edit land
+    /// thread" answer that covers it. Only then may a Write or Edit land
     /// in the notes vault.
     pub confirmed: bool,
     /// The person allowed writing in the notes vault for the rest of the
-    /// session ([`crate::trust::notes_vault_key`]): an Auto command's
+    /// thread ([`crate::trust::notes_vault_key`]): an Auto command's
     /// sandbox may then write there too (its `.git` aside), as Codex adds a
     /// granted root to the sandbox's writable roots.
     pub vault_granted: bool,
@@ -399,7 +399,7 @@ pub struct CallApproval {
 pub struct WriteScope<'a> {
     /// The project root relative paths resolve against.
     pub project_root: &'a Path,
-    /// The notes vault, if the session has one.
+    /// The notes vault, if the thread has one.
     pub notes_vault: Option<&'a Path>,
     /// Whether this call was approved to write in the vault.
     pub vault_approved: bool,
@@ -439,7 +439,7 @@ impl ToolRegistry {
         Self::with_trust_in(project_root, max_context_tokens, trust, koda_home)
     }
 
-    /// [`Self::with_trust`] with Koda's folder `koda_home`: a session's
+    /// [`Self::with_trust`] with Koda's folder `koda_home`: a thread's
     /// ([`crate::config::KodaConfig::koda_home`]), so its tools read the
     /// server's folder and not the environment's.
     pub fn with_trust_in(
@@ -471,14 +471,14 @@ impl ToolRegistry {
             skill_registry,
             max_goal_token_budget: None,
             db: std::sync::RwLock::new(None),
-            session_id: std::sync::RwLock::new(None),
-            session_archive: std::sync::RwLock::new(None),
+            thread_id: std::sync::RwLock::new(None),
+            thread_archive: std::sync::RwLock::new(None),
             web_searcher: std::sync::RwLock::new(None),
             page_reader: std::sync::RwLock::new(None),
             approver: std::sync::RwLock::new(None),
             asking_agent: std::sync::RwLock::new(None),
             network: Default::default(),
-            session_sink: std::sync::RwLock::new(None),
+            thread_sink: std::sync::RwLock::new(None),
             web_search_budget: Default::default(),
             known_addresses: Default::default(),
             reviews: Default::default(),
@@ -536,7 +536,7 @@ impl ToolRegistry {
     }
 
     /// The sandbox policy a command run in `mode` gets. The registry's own
-    /// in its own mode. In another, as when a session a person answers
+    /// in its own mode. In another, as when a thread a person answers
     /// changed mode since its tools were built, the mode's policy: one
     /// started in Plan can write after a switch to Auto, and the reverse
     /// can't. A sub-agent's policy, composed over its parent's
@@ -555,10 +555,10 @@ impl ToolRegistry {
         Cow::Owned(match &self.mode_base {
             Some(base) => crate::sandbox::compose_child_policy(base, mode, &self.project_root),
             None => {
-                // Local ports are the session's setting, not the mode's
+                // Local ports are the thread's setting, not the mode's
                 // ([`crate::config::KodaConfig::allow_local_binding`]): kept,
-                // as the session keeps it whatever its mode. The rest of what
-                // is the session's own, its proxies and a granted notes vault,
+                // as the thread keeps it whatever its mode. The rest of what
+                // is the thread's own, its proxies and a granted notes vault,
                 // goes onto each command, not into this policy.
                 let mut policy = crate::sandbox::policy_for_agent(mode, &self.project_root);
                 policy.net.allow_local_binding = self.sandbox_policy.net.allow_local_binding;
@@ -567,7 +567,7 @@ impl ToolRegistry {
         })
     }
 
-    /// Let commands use every local port, both ways: the session's
+    /// Let commands use every local port, both ways: the thread's
     /// `[sandbox] allow_local_binding` ([`crate::config::KodaConfig::allow_local_binding`]).
     pub fn set_local_binding(&mut self, allow: bool) {
         self.sandbox_policy.net.allow_local_binding = allow;
@@ -603,27 +603,27 @@ impl ToolRegistry {
         Arc::clone(&self.last_bash)
     }
 
-    /// Attach database + session for tools that need history access.
-    pub fn set_session(&self, db: std::sync::Arc<koda_state::db::Database>, session_id: String) {
+    /// Attach database + thread for tools that need history access.
+    pub fn set_thread(&self, db: std::sync::Arc<koda_state::db::Database>, thread_id: String) {
         if let Ok(mut guard) = self.db.write() {
             *guard = Some(db);
         }
-        if let Ok(mut guard) = self.session_id.write() {
-            *guard = Some(session_id);
+        if let Ok(mut guard) = self.thread_id.write() {
+            *guard = Some(thread_id);
         }
     }
 
-    /// Let `SearchSessions` and `ReadSession` reach other sessions through
-    /// `archive`, which the host that opened this session makes for it.
+    /// Let `SearchThreads` and `ReadThread` reach other threads through
+    /// `archive`, which the host that opened this thread makes for it.
     /// Without one they answer that they can't.
-    pub fn set_session_archive(&self, archive: Arc<dyn session_archive::SessionArchive>) {
-        if let Ok(mut guard) = self.session_archive.write() {
+    pub fn set_thread_archive(&self, archive: Arc<dyn thread_archive::ThreadArchive>) {
+        if let Ok(mut guard) = self.thread_archive.write() {
             *guard = Some(archive);
         }
     }
 
-    /// Use `budget` for `WebSearch`: the session's own, or its parent's
-    /// for a sub-agent, so every agent in a session draws on one budget.
+    /// Use `budget` for `WebSearch`: the thread's own, or its parent's
+    /// for a sub-agent, so every agent in a thread draws on one budget.
     pub fn with_web_search_budget(mut self, budget: Arc<web_search::WebSearchBudget>) -> Self {
         self.web_search_budget = budget;
         self
@@ -646,7 +646,7 @@ impl ToolRegistry {
         self
     }
 
-    /// What the second model goes by in this session.
+    /// What the second model goes by in this thread.
     pub fn reviews(&self) -> &crate::auto_review::Reviews {
         &self.reviews
     }
@@ -658,7 +658,7 @@ impl ToolRegistry {
     }
 
     /// Answer `WebFetch`'s questions with `reader`: Haiku on a Claude model,
-    /// the session's model on any other. Set at the start of each turn, as
+    /// the thread's model on any other. Set at the start of each turn, as
     /// the model can change between turns.
     pub fn set_page_reader(&self, reader: Option<Arc<dyn web_fetch::PageReader>>) {
         if let Ok(mut guard) = self.page_reader.write() {
@@ -675,7 +675,7 @@ impl ToolRegistry {
         }
     }
 
-    /// Send sub-agents' approvals to `approver`, the session's client. Without
+    /// Send sub-agents' approvals to `approver`, the thread's client. Without
     /// one, a sub-agent's call that needs a yes is refused.
     pub fn set_approver(&self, approver: Arc<dyn crate::approval_flow::Approver>) {
         self.network.set_approver(Arc::clone(&approver));
@@ -685,8 +685,8 @@ impl ToolRegistry {
     }
 
     /// Share `approvals` with another registry: a sub-agent's commands
-    /// count as running for the session's proxies, and its questions go to
-    /// the session's client.
+    /// count as running for the thread's proxies, and its questions go to
+    /// the thread's client.
     pub fn with_network_approvals(
         mut self,
         approvals: Arc<crate::network_approval::NetworkApprovals>,
@@ -695,23 +695,23 @@ impl ToolRegistry {
         self
     }
 
-    /// What the session's proxies ask about a host off their allow-list:
+    /// What the thread's proxies ask about a host off their allow-list:
     /// the commands this registry runs, and the client's answers.
     pub fn network_approvals(&self) -> Arc<crate::network_approval::NetworkApprovals> {
         Arc::clone(&self.network)
     }
 
     /// Where a background agent reports what outlives its turn, such as the
-    /// tokens it spends: the session's own sink, not a turn's.
-    pub fn set_session_sink(&self, sink: std::sync::Weak<dyn crate::engine::EngineSink>) {
-        if let Ok(mut guard) = self.session_sink.write() {
+    /// tokens it spends: the thread's own sink, not a turn's.
+    pub fn set_thread_sink(&self, sink: std::sync::Weak<dyn crate::engine::EngineSink>) {
+        if let Ok(mut guard) = self.thread_sink.write() {
             *guard = Some(sink);
         }
     }
 
-    /// The session's event sink, if one is set and still there.
-    pub fn session_sink(&self) -> Option<Arc<dyn crate::engine::EngineSink>> {
-        self.session_sink
+    /// The thread's event sink, if one is set and still there.
+    pub fn thread_sink(&self) -> Option<Arc<dyn crate::engine::EngineSink>> {
+        self.thread_sink
             .read()
             .ok()
             .and_then(|g| g.as_ref().and_then(std::sync::Weak::upgrade))
@@ -722,8 +722,8 @@ impl ToolRegistry {
         self.approver.read().ok().and_then(|g| g.clone())
     }
 
-    /// Mark this registry's session as `agent`'s, a sub-agent: a call that
-    /// needs a yes asks the [`Self::approver`] in the main session, naming
+    /// Mark this registry's thread as `agent`'s, a sub-agent: a call that
+    /// needs a yes asks the [`Self::approver`] in the main thread, naming
     /// it, and with no approver it is refused.
     pub fn set_asking_agent(&self, agent: crate::approval_flow::AskingAgent) {
         if let Ok(mut guard) = self.asking_agent.write() {
@@ -731,7 +731,7 @@ impl ToolRegistry {
         }
     }
 
-    /// The sub-agent this registry's session runs for, if it is one.
+    /// The sub-agent this registry's thread runs for, if it is one.
     pub fn asking_agent(&self) -> Option<crate::approval_flow::AskingAgent> {
         self.asking_agent.read().ok().and_then(|g| g.clone())
     }
@@ -800,12 +800,12 @@ impl ToolRegistry {
         self.takes_pdfs.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Attach (or detach) the per-session HTTP CONNECT proxy port.
+    /// Attach (or detach) the per-thread HTTP CONNECT proxy port.
     ///
-    /// Called from [`crate::session::KodaSession::new`] after spawning
+    /// Called from [`crate::thread::KodaThread::new`] after spawning
     /// the always-on [`koda_sandbox::BuiltInProxy`]. Pass `None` to
     /// detach (Bash invocations revert to unfiltered network access —
-    /// only used in standalone-ToolRegistry tests; production sessions
+    /// only used in standalone-ToolRegistry tests; production threads
     /// keep this set for their full lifetime). Lock-poisoning is
     /// non-fatal — we silently keep the previous value, matching the
     /// precedent set by `set_mcp_manager`.
@@ -822,7 +822,7 @@ impl ToolRegistry {
         self.proxy_port.read().ok().and_then(|guard| *guard)
     }
 
-    /// Attach (or detach) the per-session SOCKS5 proxy port. Mirrors
+    /// Attach (or detach) the per-thread SOCKS5 proxy port. Mirrors
     /// [`Self::set_proxy_port`] — see that fn's docs for the
     /// lock-poisoning policy.
     pub fn set_socks5_port(&self, port: Option<u16>) {
@@ -940,11 +940,11 @@ impl ToolRegistry {
         .await
     }
 
-    /// [`Self::execute`] in the turn's `mode`, which a session a
+    /// [`Self::execute`] in the turn's `mode`, which a thread a
     /// person answers can change between turns. A Plan turn on a registry
     /// built for another mode runs a command under Plan's sandbox policy
     /// ([`Self::policy_in`]), so the project is read-only
-    /// in the kernel too, as in a headless Plan session. `approval` is what
+    /// in the kernel too, as in a headless Plan thread. `approval` is what
     /// the person allowed this call beyond the mode ([`CallApproval`]).
     pub async fn execute_in(
         &self,
@@ -1059,12 +1059,12 @@ impl ToolRegistry {
         // still see them. The other fields come straight off
         // `self` — same shape every legacy match arm pre-#1265
         // would have read.
-        // A session a person answers may have changed mode since its
+        // A thread a person answers may have changed mode since its
         // tools were built: a command runs under the policy of the mode
         // it runs in ([`Self::policy_in`]).
         let mode_policy = self.policy_in(call.mode);
         let policy = mode_policy.as_ref();
-        // Once the person allowed the notes vault for the session, an
+        // Once the person allowed the notes vault for the thread, an
         // Auto command may write there too, as Codex adds a granted
         // root to the sandbox; its `.git` stays read-only.
         let notes_vault = self.notes_vault();
@@ -1093,12 +1093,12 @@ impl ToolRegistry {
         };
         let proxy_port = self.proxy_port();
         let socks5_port = self.socks5_port();
-        // Snapshot the session pair under one lock-acquisition
+        // Snapshot the thread pair under one lock-acquisition
         // each, hold the `Arc<Database>` so the borrow into the
         // ctx stays valid for the duration of `tool.execute`.
         let db_arc = self.db.read().ok().and_then(|g| g.clone());
-        let sid_str = self.session_id.read().ok().and_then(|g| g.clone());
-        let session = match (db_arc.as_deref(), sid_str.as_deref()) {
+        let sid_str = self.thread_id.read().ok().and_then(|g| g.clone());
+        let thread = match (db_arc.as_deref(), sid_str.as_deref()) {
             (Some(db), Some(sid)) => Some((db, sid)),
             _ => None,
         };
@@ -1120,8 +1120,8 @@ impl ToolRegistry {
             sandbox_policy: policy,
             proxy_port,
             socks5_port,
-            session,
-            session_archive: self.session_archive.read().ok().and_then(|g| g.clone()),
+            thread,
+            thread_archive: self.thread_archive.read().ok().and_then(|g| g.clone()),
             skill_registry: &self.skill_registry,
             web_searcher: self.web_searcher.read().ok().and_then(|g| g.clone()),
             page_reader: self.page_reader.read().ok().and_then(|g| g.clone()),
@@ -1319,7 +1319,7 @@ fn unknown_tool_result(name: &str) -> ToolResult {
             crate::providers::anthropic::TOOL_SEARCH_NAME
         )
     } else if let Some(instead) = crate::shell_search::instead_of(name) {
-        format!("Unknown tool: {name}. It isn't available in this session: {instead}.")
+        format!("Unknown tool: {name}. It isn't available in this thread: {instead}.")
     } else {
         format!("Unknown tool: {name}")
     };
@@ -1603,8 +1603,8 @@ mod tests {
 
     #[test]
     fn proxy_port_defaults_to_none() {
-        // Standalone ToolRegistry (no KodaSession) starts with no port —
-        // production sessions overwrite this in `KodaSession::new`.
+        // Standalone ToolRegistry (no KodaThread) starts with no port —
+        // production threads overwrite this in `KodaThread::new`.
         let registry = ToolRegistry::new(root(), 100_000);
         assert_eq!(registry.proxy_port(), None);
     }
@@ -1840,30 +1840,30 @@ mod tests {
     // suppression rule in particular is load-bearing for not
     // spamming clients on idempotent rewrites.
 
-    async fn registry_with_session() -> (
+    async fn registry_with_thread() -> (
         ToolRegistry,
         tempfile::TempDir,
         std::sync::Arc<koda_state::db::Database>,
         String,
     ) {
-        use koda_state::session_store::SessionStore;
+        use koda_state::thread_store::ThreadStore;
         let dir = tempfile::TempDir::new().unwrap();
         let db = std::sync::Arc::new(
             koda_state::db::Database::open(&dir.path().join("test.db"))
                 .await
                 .unwrap(),
         );
-        let sid = db.create_session("koda", dir.path()).await.unwrap();
+        let sid = db.create_thread("koda", dir.path()).await.unwrap();
         let registry = ToolRegistry::new(dir.path().to_path_buf(), 100_000);
-        // Wire DB + session id the same way KodaSession::new does.
+        // Wire DB + thread id the same way KodaThread::new does.
         *registry.db.write().unwrap() = Some(db.clone());
-        *registry.session_id.write().unwrap() = Some(sid.clone());
+        *registry.thread_id.write().unwrap() = Some(sid.clone());
         (registry, dir, db, sid)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn todo_write_emits_todo_update_event_on_first_write() {
-        let (registry, _dir, _db, _sid) = registry_with_session().await;
+        let (registry, _dir, _db, _sid) = registry_with_thread().await;
         let sink = crate::engine::sink::TestSink::new();
         let result = registry
             .execute(
@@ -1889,7 +1889,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn todo_write_suppresses_event_on_unchanged_rewrite() {
-        let (registry, _dir, _db, _sid) = registry_with_session().await;
+        let (registry, _dir, _db, _sid) = registry_with_thread().await;
         let payload = r#"{"todos":[{"content":"A","status":"pending","priority":"high"}]}"#;
 
         // First write: should emit.
@@ -1923,7 +1923,7 @@ mod tests {
         // Production paths sometimes call `execute` with `None` for
         // the sink (top-level tool runs that aren't streaming). Must
         // still succeed and return the formatted message.
-        let (registry, _dir, _db, _sid) = registry_with_session().await;
+        let (registry, _dir, _db, _sid) = registry_with_thread().await;
         let result = registry
             .execute(
                 "TodoWrite",
@@ -1941,7 +1941,7 @@ mod tests {
         // Engine-enforced single-in-progress: must surface as a
         // failed ToolResult, not a successful one with a warning.
         // Models notice failures more reliably than warnings.
-        let (registry, _dir, _db, _sid) = registry_with_session().await;
+        let (registry, _dir, _db, _sid) = registry_with_thread().await;
         let sink = crate::engine::sink::TestSink::new();
         let result = registry
             .execute(
@@ -2398,9 +2398,9 @@ mod tests {
         assert!(read.success && read.output.contains("ONE"), "{read:?}");
     }
 
-    /// A Plan turn in a session built for Auto, as after `/plan` in the
+    /// A Plan turn in a thread built for Auto, as after `/plan` in the
     /// TUI, runs a command with the project read-only in the kernel
-    /// sandbox, as a headless Plan session does; an Auto turn can write.
+    /// sandbox, as a headless Plan thread does; an Auto turn can write.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_plan_turn_s_command_cant_write_to_the_project() {
         if !crate::sandbox::is_available() {
@@ -2439,8 +2439,8 @@ mod tests {
         );
     }
 
-    /// The main session's commands run with `.git` read-only, as a
-    /// sub-agent's do, and a session started in Plan can write once it's in
+    /// The main thread's commands run with `.git` read-only, as a
+    /// sub-agent's do, and a thread started in Plan can write once it's in
     /// Auto.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_command_runs_under_its_turn_s_mode() {
@@ -2478,17 +2478,17 @@ mod tests {
         assert!(made.success, "{made:?}");
         assert!(
             root.join("made").exists(),
-            "a Plan-built session couldn't write in Auto"
+            "a Plan-built thread couldn't write in Auto"
         );
     }
 
-    /// `[sandbox] allow_local_binding` is the session's, so a command run
-    /// in another mode than the session's tools were built for keeps it: a
-    /// session opened in Plan and switched to Auto, or the reverse. The
+    /// `[sandbox] allow_local_binding` is the thread's, so a command run
+    /// in another mode than the thread's tools were built for keeps it: a
+    /// thread opened in Plan and switched to Auto, or the reverse. The
     /// mode's policy was built afresh, and since local ports became the
-    /// session's setting it always said no.
+    /// thread's setting it always said no.
     #[test]
-    fn a_command_in_another_mode_keeps_the_sessions_local_ports() {
+    fn a_command_in_another_mode_keeps_the_threads_local_ports() {
         use crate::trust::TrustMode::{Auto, Plan};
         let dir = tempfile::tempdir().unwrap();
         for (built, run) in [(Plan, Auto), (Auto, Plan)] {
@@ -2731,7 +2731,7 @@ pub fn approval_command(
         .then(|| crate::trust::offer(args, cwd))
         .flatten();
     let session_commands = offer.as_ref().map(|offer| {
-        let shown = crate::trust::SessionCommand::shown;
+        let shown = crate::trust::ThreadCommand::shown;
         offer.commands.iter().map(shown).collect()
     });
     let question = text("question");
@@ -2958,7 +2958,7 @@ mod describe_action_tests {
     //   3. The accessor returns the most recent setter's value (no
     //      caching/aliasing surprises).
 
-    /// A registry starts with its mode's policy, so the main session's
+    /// A registry starts with its mode's policy, so the main thread's
     /// Auto commands get the same `.git` deny as a sub-agent's.
     #[test]
     fn a_registry_starts_with_its_modes_policy() {

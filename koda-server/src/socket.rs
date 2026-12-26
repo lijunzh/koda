@@ -7,16 +7,16 @@
 //! clients are local programs, and one framing for both transports keeps a
 //! client's code the same for either.
 //!
-//! - **Routing, as Codex's:** a connection is subscribed to the sessions it
-//!   starts or forks. A session's notifications and requests go to its
-//!   subscribers; one with no session, to every connection. What a new
-//!   session sends before its connection has the answer is held for it.
-//! - **A session outlives its client:** a connection that ends, or sends
-//!   `session/unsubscribe`, leaves the session open, and a running turn goes
-//!   on, and so do its background agents and commands. Once a session has
+//! - **Routing, as Codex's:** a connection is subscribed to the threads it
+//!   starts or forks. A thread's notifications and requests go to its
+//!   subscribers; one with no thread, to every connection. What a new
+//!   thread sends before its connection has the answer is held for it.
+//! - **A thread outlives its client:** a connection that ends, or sends
+//!   `thread/unsubscribe`, leaves the thread open, and a running turn goes
+//!   on, and so do its background agents and commands. Once a thread has
 //!   had no subscriber and nothing going on (no running turn, no request
 //!   waiting, no background agent or command running) for a minute
-//!   (`session_unload_delay_secs`, Codex's `thread_unload_delay_secs`), Koda
+//!   (`thread_unload_delay_secs`, Codex's `thread_unload_delay_secs`), Koda
 //!   closes it.
 //! - **Answers:** each request is answered on the connection that sent it;
 //!   a client's answer to a server request (an approval, a question) is taken
@@ -29,7 +29,7 @@
 //!   4,096 messages wait for it (a TUI suspended with
 //!   `Ctrl+Z`, a client that hangs), the server drops what waited and closes
 //!   the connection, so one stuck client can't grow the server without end.
-//!   Its sessions go on; reattaching reads them again and resends their
+//!   Its threads go on; reattaching reads them again and resends their
 //!   unanswered requests. Messages over 64 MiB end a connection too
 //!   ([`crate::stdio`]).
 //! - **`initialize`:** Koda's host is initialized once, when the server
@@ -47,7 +47,7 @@ use std::time::Duration;
 
 use koda_core::config::KodaConfig;
 use koda_protocol::rpc::{self, ErrorObject, ErrorResponse, Message, RequestId, codes};
-use koda_protocol::session::{SessionUnsubscribeParams, SessionUnsubscribeStatus};
+use koda_protocol::thread::{ThreadUnsubscribeParams, ThreadUnsubscribeStatus};
 use koda_protocol::{Method, methods};
 use serde_json::Value;
 use tokio::io::BufReader;
@@ -64,11 +64,11 @@ use crate::stdio::{
 const SOCKET_FILE: &str = "koda.sock";
 /// The lock that keeps one server per folder.
 const LOCK_FILE: &str = "koda-serve.lock";
-/// How long a session with no subscriber and no running turn stays open
-/// unless `session_unload_delay_secs` says otherwise, as Codex's
+/// How long a thread with no subscriber and no running turn stays open
+/// unless `thread_unload_delay_secs` says otherwise, as Codex's
 /// `thread_unload_delay_secs` defaults to.
 const UNLOAD_DELAY: Duration = Duration::from_secs(60);
-/// The unload delay `session_unload_delay_secs` asks for: [`UNLOAD_DELAY`]
+/// The unload delay `thread_unload_delay_secs` asks for: [`UNLOAD_DELAY`]
 /// when unset. One too large to add to the clock is refused, and the server
 /// doesn't start, as Codex refuses the config
 /// (`thread_unload_delay_secs is too large`).
@@ -79,7 +79,7 @@ fn unload_delay(secs: Option<u64>) -> Result<Duration, ServeError> {
     let delay = Duration::from_secs(secs);
     if tokio::time::Instant::now().checked_add(delay).is_none() {
         return Err(ServeError::Config(format!(
-            "session_unload_delay_secs = {secs} is too large"
+            "thread_unload_delay_secs = {secs} is too large"
         )));
     }
     Ok(delay)
@@ -91,7 +91,7 @@ const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 /// says otherwise: a day, so an approval asked overnight is still there in
 /// the morning.
 const APPROVAL_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long a server making way for a newer Koda waits for its sessions'
+/// How long a server making way for a newer Koda waits for its threads'
 /// background agents and commands unless `shutdown_grace_secs` says
 /// otherwise: Codex's managed daemon's `shutdownGraceSeconds` default.
 /// Running turns are waited for as long as they take, as the user chose;
@@ -124,7 +124,7 @@ fn update_grace(secs: Option<u64>) -> Result<Duration, ServeError> {
 /// still runs: the host is the one that knows, as it is for the unload
 /// delay, and an agent's finish has no message of its own to wait for.
 const BACKGROUND_POLL: Duration = Duration::from_millis(250);
-/// How many messages a new session may send before its connection has the
+/// How many messages a new thread may send before its connection has the
 /// answer that subscribes it; more are dropped, with a warning.
 const HELD_LIMIT: usize = 1_000;
 /// How long the server goes on reading a client it has refused for a message
@@ -135,7 +135,7 @@ const DISCARD_WAIT: Duration = Duration::from_secs(30);
 const DISCARD_BYTES: u64 = crate::stdio::MAX_MESSAGE_BYTES as u64;
 /// How many messages may wait for one client before the server lets it go.
 /// Codex lets a socket client go at 128; Koda waits longer because a
-/// session's first messages, up to [`HELD_LIMIT`], reach its client at once
+/// thread's first messages, up to [`HELD_LIMIT`], reach its client at once
 /// when it subscribes, and a reattaching client is resent what waits for it.
 pub(crate) const SLOW_CLIENT_LIMIT: usize = 4_096;
 
@@ -186,7 +186,7 @@ impl std::error::Error for ServeError {}
 #[doc(hidden)]
 #[derive(Default)]
 pub struct Options {
-    /// How long an idle session with no subscriber stays open; the config
+    /// How long an idle thread with no subscriber stays open; the config
     /// file's when `None`.
     pub unload_delay: Option<Duration>,
     /// Stop once the server has had no client and no work this long, as a
@@ -226,16 +226,16 @@ pub enum Ended {
 }
 
 /// Listen at `socket` until `stop` completes, a client asks it to stop or
-/// its `lifetime` is over, then stop every session and remove the socket.
-/// New sessions start from the config file.
+/// its `lifetime` is over, then stop every thread and remove the socket.
+/// New threads start from the config file.
 pub async fn serve(
     args: ServeArgs,
     socket: PathBuf,
     lifetime: Lifetime,
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Ended, ServeError> {
-    // Every session's MCP servers, files and clients count against one
-    // process; macOS's default of 256 is reached with 15 to 25 sessions
+    // Every thread's MCP servers, files and clients count against one
+    // process; macOS's default of 256 is reached with 15 to 25 threads
     // running MCP servers. Codex's app-server daemon raises it the same way.
     if let Err(e) = raise_open_file_limit() {
         tracing::warn!("koda serve: couldn't raise the open-file limit: {e}");
@@ -283,7 +283,7 @@ fn raise_open_file_limit() -> std::io::Result<()> {
     Ok(())
 }
 
-/// [`serve`] with new sessions starting from `config`, for tests that need
+/// [`serve`] with new threads starting from `config`, for tests that need
 /// settings no key gives (a scripted server's address).
 #[doc(hidden)]
 pub async fn serve_with_config(
@@ -304,7 +304,7 @@ async fn serve_on(
     stop: impl Future<Output = ()> + Send,
 ) -> Result<Ended, ServeError> {
     let (listener, _lock) = bind(&socket)?;
-    // Its sessions' commands run as the user too, and must not be clients.
+    // Its threads' commands run as the user too, and must not be clients.
     koda_sandbox::protect_socket(&socket);
     let file = args.config_file.load().ok().map(|loaded| loaded.config);
     let approval_wait = options.approval_wait.unwrap_or_else(|| {
@@ -314,7 +314,7 @@ async fn serve_on(
     });
     let unload_delay = match options.unload_delay {
         Some(delay) => delay,
-        None => unload_delay(file.as_ref().and_then(|c| c.session_unload_delay_secs))?,
+        None => unload_delay(file.as_ref().and_then(|c| c.thread_unload_delay_secs))?,
     };
     let update_grace = update_grace(file.as_ref().and_then(|c| c.shutdown_grace_secs))?;
     let (router, launched, initialized) = start_router(
@@ -459,11 +459,11 @@ fn spawn_pump(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(message) = events.recv().await {
-            // A session's answer to a join, in its place among the
-            // session's messages.
+            // A thread's answer to a join, in its place among the
+            // thread's messages.
             if let crate::events::Outgoing::Joined {
                 token,
-                session,
+                thread,
                 replay,
             } = message
             {
@@ -471,16 +471,16 @@ fn spawn_pump(
                     .iter()
                     .filter_map(|message| message.to_json().ok())
                     .collect();
-                router.joined(token, *session, replay);
+                router.joined(token, *thread, replay);
                 continue;
             }
-            // A sub-agent's session: its turn goes to its parent's clients.
-            if let crate::events::Outgoing::ChildSession {
-                session_id,
-                parent_session_id,
+            // A sub-agent's thread: its turn goes to its parent's clients.
+            if let crate::events::Outgoing::ChildThread {
+                thread_id,
+                parent_thread_id,
             } = message
             {
-                router.child_session(session_id, parent_session_id);
+                router.child_thread(thread_id, parent_thread_id);
                 continue;
             }
             match message.to_json() {
@@ -634,23 +634,23 @@ fn bind(socket: &Path) -> Result<(UnixListener, std::fs::File), ServeError> {
     Ok((listener, lock))
 }
 
-/// The session a message belongs to: `sessionId`, or the session itself
-/// for `session/started`.
-fn session_of(message: &Value) -> Option<&str> {
+/// The thread a message belongs to: `threadId`, or the thread itself
+/// for `thread/started`.
+fn thread_of(message: &Value) -> Option<&str> {
     let params = &message["params"];
-    params["sessionId"]
+    params["threadId"]
         .as_str()
-        .or_else(|| params["session"]["id"].as_str())
+        .or_else(|| params["thread"]["id"].as_str())
 }
 
-/// A client waiting to join an open session: who, and the request to
+/// A client waiting to join an open thread: who, and the request to
 /// answer.
 struct Joining {
     connection: u64,
     request: RequestId,
 }
 
-/// The stored session `stored` (with its turns) as it runs now: what
+/// The stored thread `stored` (with its turns) as it runs now: what
 /// `live` says of its model, provider, window, mode, tools and repository.
 fn with_live(mut stored: Value, live: Option<&Value>) -> Value {
     if let Some(live) = live {
@@ -676,7 +676,7 @@ struct Router {
     state: Mutex<RouterState>,
     handle: RequestHandle,
     /// The server's config file, which `command/exec` takes its sandbox
-    /// settings from, as the host's sessions do.
+    /// settings from, as the host's threads do.
     config_file: koda_config::ConfigFile,
     unload_delay: Duration,
     /// How long a request waits for an answer before Koda answers no.
@@ -705,27 +705,27 @@ struct Router {
 struct RouterState {
     /// Connections that sent `initialize`.
     connections: HashMap<u64, Arc<Outbox>>,
-    /// Each open session's subscribers.
+    /// Each open thread's subscribers.
     subscribers: HashMap<String, HashSet<u64>>,
-    /// What a session sent while not open here: a new session's first
+    /// What a thread sent while not open here: a new thread's first
     /// messages, before its connection has the answer that subscribes it.
     held: HashMap<String, Vec<String>>,
-    /// Sessions with a turn running.
+    /// Threads with a turn running.
     running: HashSet<String>,
-    /// Bumped whenever a session gains a subscriber or a turn, so a pending
+    /// Bumped whenever a thread gains a subscriber or a turn, so a pending
     /// unload knows it's stale.
     activity: HashMap<String, u64>,
     /// The config file's warnings, for each connection after `initialize`.
     warnings: Vec<String>,
-    /// Sessions open in the host.
+    /// Threads open in the host.
     open: HashSet<String>,
-    /// Each session's requests nobody has answered yet: their ids and
+    /// Each thread's requests nobody has answered yet: their ids and
     /// lines, oldest first, for a client that attaches.
     pending: HashMap<String, Vec<(Value, String)>>,
-    /// Each open session as it runs (`session/started`, then its settings
+    /// Each open thread as it runs (`thread/started`, then its settings
     /// as they change), for a client that attaches.
     live: HashMap<String, Value>,
-    /// Clients waiting for an open session's answer to join it, by token.
+    /// Clients waiting for an open thread's answer to join it, by token.
     joining: HashMap<u64, Joining>,
     /// The wait on each request nobody has answered, by its id as JSON.
     timers: HashMap<String, tokio::task::AbortHandle>,
@@ -738,89 +738,89 @@ struct RouterState {
     /// Making way, the grace for background work has run out: from then on
     /// only running turns and waiting requests hold the server back.
     grace_over: bool,
-    /// Sessions deleted, or archived and not brought back: closed in the
+    /// Threads deleted, or archived and not brought back: closed in the
     /// host, with no client to come for what their last moments still send.
     closed: HashSet<String>,
-    /// Sub-agents' sessions, each with the session that started it, whose
+    /// Sub-agents' threads, each with the thread that started it, whose
     /// clients hear its turns, as Codex subscribes a parent's connections
     /// to a new child thread.
     parents: HashMap<String, String>,
-    /// Sessions that the host last said have background agents or
+    /// Threads that the host last said have background agents or
     /// commands running, which stopping the server would cut short: asked
-    /// of a session with no client before it is closed
+    /// of a thread with no client before it is closed
     /// ([`Router::unload_if_idle`]), and of every open one when a newer
     /// Koda asks it to make way ([`Router::ask_about_background`]).
     background: HashSet<String>,
 }
 
-/// What changes the list of sessions, which goes to every client, as Codex
+/// What changes the list of threads, which goes to every client, as Codex
 /// sends a thread's start, rename, delete, archive and status to every
-/// connection: a client that lists sessions hears of ones another client
+/// connection: a client that lists threads hears of ones another client
 /// makes, and of what each is doing.
 const TOLD_TO_EVERYONE: &[&str] = &[
-    "session/started",
-    "session/name/updated",
-    "session/deleted",
-    "session/archived",
-    "session/unarchived",
-    "session/status/changed",
+    "thread/started",
+    "thread/name/updated",
+    "thread/deleted",
+    "thread/archived",
+    "thread/unarchived",
+    "thread/status/changed",
 ];
 
 impl RouterState {
-    /// The outboxes of the connections subscribed to `session`.
-    fn subscribers_of(&self, session: &str) -> Vec<Arc<Outbox>> {
+    /// The outboxes of the connections subscribed to `thread`.
+    fn subscribers_of(&self, thread: &str) -> Vec<Arc<Outbox>> {
         self.subscribers
-            .get(session)
+            .get(thread)
             .into_iter()
             .flatten()
             .filter_map(|id| self.connections.get(id).cloned())
             .collect()
     }
 
-    /// Session `session` is no longer open in the host: its subscribers,
+    /// Thread `thread` is no longer open in the host: its subscribers,
     /// its waiting requests and what it ran with go.
-    fn forget(&mut self, session: &str) {
-        self.subscribers.remove(session);
-        self.activity.remove(session);
-        self.open.remove(session);
-        self.running.remove(session);
-        self.held.remove(session);
-        for (id, _) in self.pending.remove(session).unwrap_or_default() {
+    fn forget(&mut self, thread: &str) {
+        self.subscribers.remove(thread);
+        self.activity.remove(thread);
+        self.open.remove(thread);
+        self.running.remove(thread);
+        self.held.remove(thread);
+        for (id, _) in self.pending.remove(thread).unwrap_or_default() {
             if let Some(timer) = self.timers.remove(&id.to_string()) {
                 timer.abort();
             }
         }
-        self.live.remove(session);
-        self.parents.retain(|_, parent| parent != session);
-        self.background.remove(session);
+        self.live.remove(thread);
+        self.parents.retain(|_, parent| parent != thread);
+        self.background.remove(thread);
     }
 
-    /// Whether `session` has nobody and nothing going on that the router
+    /// Whether `thread` has nobody and nothing going on that the router
     /// sees: no subscriber, no running turn and no request waiting for an
     /// answer, as Codex counts a thread with a pending approval or question
     /// as active. Its background work is the host's to say.
-    fn idle(&self, session: &str) -> bool {
-        self.subscribers.get(session).is_none_or(HashSet::is_empty)
-            && !self.running.contains(session)
-            && self.pending.get(session).is_none_or(Vec::is_empty)
+    fn idle(&self, thread: &str) -> bool {
+        self.subscribers.get(thread).is_none_or(HashSet::is_empty)
+            && !self.running.contains(thread)
+            && self.pending.get(thread).is_none_or(Vec::is_empty)
     }
 }
 
 /// Requests that start a turn, which a server making way for a newer Koda
 /// refuses, as Codex's draining app-server refuses new turns. A goal set
-/// on an idle session starts one, and so does compaction.
+/// on an idle thread starts one, and so does compaction.
 const TURN_ADMISSIONS: &[&str] = &[
     "turn/start",
     "review/start",
-    "session/compact/start",
-    "session/goal/set",
+    "thread/compact/start",
+    "thread/goal/set",
 ];
 
-/// Sessions with a turn running, a request waiting, or (until the grace for
+/// Threads with a turn running, a request waiting, or (until the grace for
 /// it has run out) background agents or commands the host last said were
 /// running: the work that making way for a newer Koda would cut short, as
-/// Claude Code's supervisor leaves a working session alone when it moves
-/// sessions to an updated version.
+/// Claude Code's supervisor leaves a working thread alone when it moves
+/// threads to an updated version.
 fn working(state: &RouterState) -> u32 {
     let mut working: HashSet<&String> = state.running.iter().collect();
     working.extend(
@@ -828,7 +828,7 @@ fn working(state: &RouterState) -> u32 {
             .pending
             .iter()
             .filter(|(_, pending)| !pending.is_empty())
-            .map(|(session, _)| session),
+            .map(|(thread, _)| thread),
     );
     if !state.grace_over {
         working.extend(state.background.iter());
@@ -871,12 +871,12 @@ impl Router {
         }
     }
 
-    /// Note what a message of `session` changes: a request waiting for an
-    /// answer, one resolved, the session's live state, its running turn.
+    /// Note what a message of `thread` changes: a request waiting for an
+    /// answer, one resolved, the thread's live state, its running turn.
     fn track(
         self: &Arc<Self>,
         state: &mut RouterState,
-        session: &str,
+        thread: &str,
         method: &str,
         value: &Value,
         line: &str,
@@ -886,16 +886,16 @@ impl Router {
         if value.get("id").is_some() && !method.is_empty() {
             state
                 .pending
-                .entry(session.to_string())
+                .entry(thread.to_string())
                 .or_default()
                 .push((value["id"].clone(), line.to_string()));
-            // Waiting on an answer keeps the session open, as a turn does.
-            *state.activity.entry(session.to_string()).or_default() += 1;
-            self.answer_no_after_wait(state, session, value["id"].clone());
+            // Waiting on an answer keeps the thread open, as a turn does.
+            *state.activity.entry(thread.to_string()).or_default() += 1;
+            self.answer_no_after_wait(state, thread, value["id"].clone());
         }
         if method == "serverRequest/resolved" {
             let resolved = &value["params"]["requestId"];
-            if let Some(pending) = state.pending.get_mut(session) {
+            if let Some(pending) = state.pending.get_mut(thread) {
                 pending.retain(|(id, _)| id != resolved);
             }
             if let Some(timer) = state.timers.remove(&resolved.to_string()) {
@@ -903,14 +903,14 @@ impl Router {
             }
         }
         match method {
-            "session/started" => {
+            "thread/started" => {
                 state
                     .live
-                    .insert(session.to_string(), value["params"]["session"].clone());
+                    .insert(thread.to_string(), value["params"]["thread"].clone());
             }
-            "session/settings/updated" => {
-                if let Some(live) = state.live.get_mut(session) {
-                    let settings = &value["params"]["sessionSettings"];
+            "thread/settings/updated" => {
+                if let Some(live) = state.live.get_mut(thread) {
+                    let settings = &value["params"]["threadSettings"];
                     live["model"] = settings["model"].clone();
                     live["modelProvider"] = settings["modelProvider"].clone();
                     live["contextWindow"] = settings["contextWindow"].clone();
@@ -918,11 +918,11 @@ impl Router {
                 }
             }
             "turn/started" => {
-                state.running.insert(session.to_string());
-                *state.activity.entry(session.to_string()).or_default() += 1;
+                state.running.insert(thread.to_string());
+                *state.activity.entry(thread.to_string()).or_default() += 1;
             }
             "turn/completed" => {
-                state.running.remove(session);
+                state.running.remove(thread);
             }
             _ => {}
         }
@@ -932,9 +932,9 @@ impl Router {
     fn deliver(self: &Arc<Self>, line: String) {
         let value: Value = serde_json::from_str(&line).unwrap_or_default();
         let method = value["method"].as_str().unwrap_or_default();
-        let session = session_of(&value).map(str::to_string);
+        let thread = thread_of(&value).map(str::to_string);
         let mut state = self.lock();
-        let Some(session) = session else {
+        let Some(thread) = thread else {
             if method == "configWarning" {
                 state.warnings.push(line.clone());
             }
@@ -943,11 +943,11 @@ impl Router {
             }
             return;
         };
-        // A sub-agent's session: to its parent's clients, as its parent's
-        // own messages go, without counting as a session of its own here
+        // A sub-agent's thread: to its parent's clients, as its parent's
+        // own messages go, without counting as a thread of its own here
         // (it isn't open, runs no turn of the host's and asks nothing: its
         // approvals are asked in its parent).
-        if let Some(parent) = state.parents.get(&session).cloned() {
+        if let Some(parent) = state.parents.get(&thread).cloned() {
             if state.closed.contains(&parent) {
                 return;
             }
@@ -964,14 +964,14 @@ impl Router {
             }
             return;
         }
-        // A session deleted or archived was closed first, with everything
+        // A thread deleted or archived was closed first, with everything
         // it had to say sent before. What still comes of it (a turn that
         // took too long to stop, a background agent's request withdrawn as
         // it goes) has nobody to go to, and isn't kept for a client to come.
-        if state.closed.contains(&session) && !TOLD_TO_EVERYONE.contains(&method) {
+        if state.closed.contains(&thread) && !TOLD_TO_EVERYONE.contains(&method) {
             return;
         }
-        self.track(&mut state, &session, method, &value, &line);
+        self.track(&mut state, &thread, method, &value, &line);
         // Making way for a newer Koda: the last turn has ended, or the last
         // request been answered. This message still goes out first. Within
         // the grace for background work the drain's watch decides
@@ -984,14 +984,14 @@ impl Router {
             match method {
                 // Closed in the host: nobody is subscribed to it any more,
                 // as Codex drops a thread's subscriptions, and an archived
-                // one brought back is opened again by `session/resume`,
+                // one brought back is opened again by `thread/resume`,
                 // not joined.
-                "session/deleted" | "session/archived" => {
-                    state.forget(&session);
-                    state.closed.insert(session.clone());
+                "thread/deleted" | "thread/archived" => {
+                    state.forget(&thread);
+                    state.closed.insert(thread.clone());
                 }
-                "session/unarchived" => {
-                    state.closed.remove(&session);
+                "thread/unarchived" => {
+                    state.closed.remove(&thread);
                 }
                 _ => {}
             }
@@ -1000,91 +1000,89 @@ impl Router {
             }
             return;
         }
-        let subscribers = state.subscribers_of(&session);
+        let subscribers = state.subscribers_of(&thread);
         if !subscribers.is_empty() {
             for outbox in subscribers {
                 outbox.push(line.clone());
             }
-        } else if !state.open.contains(&session) {
-            let held = state.held.entry(session.clone()).or_default();
+        } else if !state.open.contains(&thread) {
+            let held = state.held.entry(thread.clone()).or_default();
             if held.len() < HELD_LIMIT {
                 held.push(line);
             } else {
-                tracing::warn!(
-                    "koda serve: dropped a message for session {session}, not open here"
-                );
+                tracing::warn!("koda serve: dropped a message for thread {thread}, not open here");
             }
         } else if value.get("id").is_some() {
-            tracing::info!("koda serve: {method} waits for a client of session {session}");
+            tracing::info!("koda serve: {method} waits for a client of thread {thread}");
         }
         // The turn has ended, or the request been answered: once nothing
         // else goes on, the unload delay starts from now.
         if method == "turn/completed" || method == "serverRequest/resolved" {
             drop(state);
-            self.unload_if_idle(&session);
+            self.unload_if_idle(&thread);
         }
     }
 
-    /// Open the sessions whose background agents the server before this one
+    /// Open the threads whose background agents the server before this one
     /// cut off as it stopped, with no client, so the agents go on at once
-    /// ([`crate::session::carry_over`]), as Codex's daemon resumes the
+    /// ([`crate::thread::carry_over`]), as Codex's daemon resumes the
     /// threads it snapshotted as it starts and Claude Code carries
-    /// background agents over to a session's next process. Each closes by
+    /// background agents over to a thread's next process. Each closes by
     /// the idle rule once its agents are done and their finish is told.
     async fn reopen_interrupted(self: &Arc<Self>) {
-        let (reply, sessions) = oneshot::channel();
+        let (reply, threads) = oneshot::channel();
         let asked = HostCommand::Interrupted { reply };
         if self.handle.commands.send(asked).await.is_err() {
             return;
         }
-        for session in sessions.await.unwrap_or_default() {
+        for thread in threads.await.unwrap_or_default() {
             let resumed = self
                 .handle
-                .request::<methods::SessionResume>(koda_protocol::session::SessionResumeParams {
-                    session_id: session.clone(),
+                .request::<methods::ThreadResume>(koda_protocol::thread::ThreadResumeParams {
+                    thread_id: thread.clone(),
                     ..Default::default()
                 })
                 .await;
             match resumed {
                 Ok(_) => {
                     tracing::info!(
-                        "koda serve: opened session {session} for its interrupted background agents"
+                        "koda serve: opened thread {thread} for its interrupted background agents"
                     );
                     {
                         let mut state = self.lock();
-                        state.open.insert(session.clone());
-                        *state.activity.entry(session.clone()).or_default() += 1;
+                        state.open.insert(thread.clone());
+                        *state.activity.entry(thread.clone()).or_default() += 1;
                     }
-                    self.unload_if_idle(&session);
+                    self.unload_if_idle(&thread);
                 }
                 Err(e) => tracing::warn!(
-                    "koda serve: couldn't open session {session} for its interrupted background \
+                    "koda serve: couldn't open thread {thread} for its interrupted background \
                      agents: {e}"
                 ),
             }
         }
     }
 
-    /// Session `child` is a sub-agent's of session `parent`: its messages
+    /// Thread `child` is a sub-agent's of thread `parent`: its messages
     /// go to `parent`'s clients from now on.
-    fn child_session(&self, child: String, parent: String) {
+    fn child_thread(&self, child: String, parent: String) {
         self.lock().parents.insert(child, parent);
     }
 
-    /// Subscribe `connection` to `session`, sending it what the session
-    /// held. A connection that ended while the session was opening for it
-    /// can't subscribe: the session is open with nobody, and closes by the
+    /// Subscribe `connection` to `thread`, sending it what the thread
+    /// held. A connection that ended while the thread was opening for it
+    /// can't subscribe: the thread is open with nobody, and closes by the
     /// idle rule, where it would otherwise count as in use for good.
-    fn subscribe(self: &Arc<Self>, connection: u64, session: &str) {
+    fn subscribe(self: &Arc<Self>, connection: u64, thread: &str) {
         {
             let mut state = self.lock();
-            state.open.insert(session.to_string());
-            *state.activity.entry(session.to_string()).or_default() += 1;
-            let held = state.held.remove(session).unwrap_or_default();
+            state.open.insert(thread.to_string());
+            *state.activity.entry(thread.to_string()).or_default() += 1;
+            let held = state.held.remove(thread).unwrap_or_default();
             if let Some(outbox) = state.connections.get(&connection).cloned() {
                 state
                     .subscribers
-                    .entry(session.to_string())
+                    .entry(thread.to_string())
                     .or_default()
                     .insert(connection);
                 for line in held {
@@ -1093,22 +1091,22 @@ impl Router {
                 return;
             }
         }
-        tracing::info!("koda serve: session {session} opened for a client that has left");
-        self.unload_if_idle(session);
+        tracing::info!("koda serve: thread {thread} opened for a client that has left");
+        self.unload_if_idle(thread);
     }
 
-    /// Why stopping now would lose something, if it would: a session with a
+    /// Why stopping now would lose something, if it would: a thread with a
     /// client, a running turn, a request waiting or background work the
-    /// host has said is running, or a client other than `asking`. An open session with none of those is stored and opens
-    /// again as it was, as Claude Code's supervisor moves idle sessions over.
+    /// host has said is running, or a client other than `asking`. An open thread with none of those is stored and opens
+    /// again as it was, as Claude Code's supervisor moves idle threads over.
     fn busy_reason(&self, asking: Option<u64>) -> Option<String> {
         let state = self.lock();
         let working = state
             .open
             .iter()
-            .find(|session| !state.idle(session) || state.background.contains(*session));
-        if let Some(session) = working {
-            return Some(format!("session {session} is in use"));
+            .find(|thread| !state.idle(thread) || state.background.contains(*thread));
+        if let Some(thread) = working {
+            return Some(format!("thread {thread} is in use"));
         }
         let others = state
             .connections
@@ -1118,16 +1116,16 @@ impl Router {
         (others > 0).then(|| format!("{others} other client(s) connected"))
     }
 
-    /// Start joining `connection` to `session` if the host has it open, as
+    /// Start joining `connection` to `thread` if the host has it open, as
     /// Codex subscribes a client that resumes a loaded thread: the token
-    /// the session's answer will carry ([`Self::joined`]).
-    fn begin_join(&self, connection: u64, session: &str, request: RequestId) -> Option<u64> {
+    /// the thread's answer will carry ([`Self::joined`]).
+    fn begin_join(&self, connection: u64, thread: &str, request: RequestId) -> Option<u64> {
         let mut state = self.lock();
-        if !state.open.contains(session) {
+        if !state.open.contains(thread) {
             return None;
         }
         // Someone wants it: a pending unload is stale.
-        *state.activity.entry(session.to_string()).or_default() += 1;
+        *state.activity.entry(thread.to_string()).or_default() += 1;
         state.next_join += 1;
         let token = state.next_join;
         state.joining.insert(
@@ -1140,27 +1138,27 @@ impl Router {
         Some(token)
     }
 
-    /// A join that the session couldn't answer.
-    fn end_join(self: &Arc<Self>, token: u64, session: &str) {
+    /// A join that the thread couldn't answer.
+    fn end_join(self: &Arc<Self>, token: u64, thread: &str) {
         self.lock().joining.remove(&token);
-        self.unload_if_idle(session);
+        self.unload_if_idle(thread);
     }
 
-    /// The session's answer to the join `token`, reached in the order of
-    /// its messages: subscribe the client here and answer it with `session`
-    /// as it stands, then what it missed that isn't in the session (its
+    /// The thread's answer to the join `token`, reached in the order of
+    /// its messages: subscribe the client here and answer it with `thread`
+    /// as it stands, then what it missed that isn't in the thread (its
     /// token counts, plan and turn's diff, in `replay`), then the requests
     /// still waiting in it. What the
-    /// session sent before this is in `session`; what it sends after, the
+    /// thread sent before this is in `thread`; what it sends after, the
     /// client hears. Codex composes the answer and subscribes in one step
     /// the same way.
     fn joined(
         self: &Arc<Self>,
         token: u64,
-        session: koda_protocol::session::Session,
+        thread: koda_protocol::thread::Thread,
         replay: Vec<String>,
     ) {
-        let session_id = session.id.clone();
+        let thread_id = thread.id.clone();
         {
             let mut state = self.lock();
             let Some(joining) = state.joining.remove(&token) else {
@@ -1169,45 +1167,45 @@ impl Router {
             if let Some(outbox) = state.connections.get(&joining.connection).cloned() {
                 state
                     .subscribers
-                    .entry(session_id.clone())
+                    .entry(thread_id.clone())
                     .or_default()
                     .insert(joining.connection);
                 let described = with_live(
-                    serde_json::to_value(&session).unwrap_or_default(),
-                    state.live.get(&session_id),
+                    serde_json::to_value(&thread).unwrap_or_default(),
+                    state.live.get(&thread_id),
                 );
                 if let Ok(line) = serde_json::to_string(&rpc::Response::new(
                     joining.request,
-                    serde_json::json!({ "session": described }),
+                    serde_json::json!({ "thread": described }),
                 )) {
                     outbox.push(line);
                 }
                 for line in replay {
                     outbox.push(line);
                 }
-                for (_, request) in state.pending.get(&session_id).into_iter().flatten() {
+                for (_, request) in state.pending.get(&thread_id).into_iter().flatten() {
                     outbox.push(request.clone());
                 }
                 return;
             }
         }
         // The client left while it waited.
-        self.unload_if_idle(&session_id);
+        self.unload_if_idle(&thread_id);
     }
 
-    /// Answer request `id` of `session` no once [`Router::approval_wait`]
+    /// Answer request `id` of `thread` no once [`Router::approval_wait`]
     /// has passed, if nobody has: the approval is refused, the question gets
     /// an empty answer, the loop stops.
-    fn answer_no_after_wait(self: &Arc<Self>, state: &mut RouterState, session: &str, id: Value) {
+    fn answer_no_after_wait(self: &Arc<Self>, state: &mut RouterState, thread: &str, id: Value) {
         let router = Arc::clone(self);
-        let session = session.to_string();
+        let thread = thread.to_string();
         let key = id.to_string();
         let timer = tokio::spawn(async move {
             tokio::time::sleep(router.approval_wait).await;
             let waiting = router
                 .lock()
                 .pending
-                .get(&session)
+                .get(&thread)
                 .is_some_and(|pending| pending.iter().any(|(pending, _)| *pending == id));
             let Ok(request_id) = serde_json::from_value::<RequestId>(id) else {
                 return;
@@ -1217,7 +1215,7 @@ impl Router {
             }
             let secs = router.approval_wait.as_secs();
             tracing::info!(
-                "koda serve: no client answered {request_id:?} of session {session} in {secs}s; \
+                "koda serve: no client answered {request_id:?} of thread {thread} in {secs}s; \
                  answering no"
             );
             let _ = router
@@ -1237,20 +1235,20 @@ impl Router {
         state.timers.insert(key, timer.abort_handle());
     }
 
-    /// Unsubscribe `connection` from `session`. `true` if it was subscribed.
-    fn unsubscribe(self: &Arc<Self>, connection: u64, session: &str) -> bool {
+    /// Unsubscribe `connection` from `thread`. `true` if it was subscribed.
+    fn unsubscribe(self: &Arc<Self>, connection: u64, thread: &str) -> bool {
         let was = self
             .lock()
             .subscribers
-            .get_mut(session)
+            .get_mut(thread)
             .is_some_and(|ids| ids.remove(&connection));
         if was {
-            self.unload_if_idle(session);
+            self.unload_if_idle(thread);
         }
         was
     }
 
-    /// A connection ended: its subscriptions go, its sessions stay.
+    /// A connection ended: its subscriptions go, its threads stay.
     fn disconnect(self: &Arc<Self>, connection: u64) {
         let left: Vec<String> = {
             let mut state = self.lock();
@@ -1258,53 +1256,53 @@ impl Router {
             state
                 .subscribers
                 .iter_mut()
-                .filter_map(|(session, ids)| ids.remove(&connection).then(|| session.clone()))
+                .filter_map(|(thread, ids)| ids.remove(&connection).then(|| thread.clone()))
                 .collect()
         };
-        for session in left {
-            self.unload_if_idle(&session);
+        for thread in left {
+            self.unload_if_idle(&thread);
         }
     }
 
-    /// Close `session` once it has been idle for the unload delay, as Codex
+    /// Close `thread` once it has been idle for the unload delay, as Codex
     /// unloads a thread: no subscriber, no running turn, no request waiting
     /// ([`RouterState::idle`]), and, asked of the host when the delay is up,
     /// no background agent or command running and none with news for the
     /// model. Each call starts the wait again, so the delay counts from
     /// the last of these to end, as Codex's counts from the later of a
     /// thread losing its last subscriber and becoming inactive. Background
-    /// work found running is Codex's `Busy` eviction: the session stays,
+    /// work found running is Codex's `Busy` eviction: the thread stays,
     /// and is looked at again after another delay; its end usually starts a
     /// turn that tells the model, whose end starts the wait sooner.
-    fn unload_if_idle(self: &Arc<Self>, session: &str) {
+    fn unload_if_idle(self: &Arc<Self>, thread: &str) {
         let seen = {
             let mut state = self.lock();
-            if !state.idle(session) {
+            if !state.idle(thread) {
                 return;
             }
-            let activity = state.activity.entry(session.to_string()).or_default();
+            let activity = state.activity.entry(thread.to_string()).or_default();
             *activity += 1;
             *activity
         };
         let router = Arc::clone(self);
-        let session = session.to_string();
+        let thread = thread.to_string();
         tokio::spawn(async move {
             tokio::time::sleep(router.unload_delay).await;
             let current = |state: &RouterState| {
-                state.activity.get(&session).copied().unwrap_or_default() == seen
-                    && state.idle(&session)
+                state.activity.get(&thread).copied().unwrap_or_default() == seen
+                    && state.idle(&thread)
             };
             if !current(&router.lock()) {
                 return;
             }
             // A background agent the user left running, or a command, goes
-            // on unseen: closing the session would stop it mid-run.
+            // on unseen: closing the thread would stop it mid-run.
             let (reply, busy) = oneshot::channel();
             if router
                 .handle
                 .commands
                 .send(HostCommand::BackgroundWork {
-                    session_id: session.clone(),
+                    thread_id: thread.clone(),
                     reply,
                 })
                 .await
@@ -1319,24 +1317,24 @@ impl Router {
                     return;
                 }
                 if busy {
-                    state.background.insert(session.clone());
+                    state.background.insert(thread.clone());
                 } else {
-                    state.forget(&session);
+                    state.forget(&thread);
                 }
             }
             if busy {
-                router.unload_if_idle(&session);
+                router.unload_if_idle(&thread);
                 return;
             }
-            tracing::info!("koda serve: closing idle session {session}");
+            tracing::info!("koda serve: closing idle thread {thread}");
             if let Err(e) = router
                 .handle
-                .request::<methods::SessionUnsubscribe>(SessionUnsubscribeParams {
-                    session_id: session.clone(),
+                .request::<methods::ThreadUnsubscribe>(ThreadUnsubscribeParams {
+                    thread_id: thread.clone(),
                 })
                 .await
             {
-                tracing::warn!("koda serve: closing session {session} failed: {e}");
+                tracing::warn!("koda serve: closing thread {thread} failed: {e}");
             }
         });
     }
@@ -1361,8 +1359,8 @@ impl Router {
     /// don't hold the server back, since none can go on with a server of
     /// another version; running turns, waiting requests and background
     /// agents and commands do, as Claude Code's supervisor doesn't interrupt
-    /// a working session when it moves sessions to an update. With those,
-    /// `if_idle` leaves everything as it is and says how many sessions are
+    /// a working thread when it moves threads to an update. With those,
+    /// `if_idle` leaves everything as it is and says how many threads are
     /// working, `after_turns` waits for them refusing new turns (for
     /// background work only up to [`Router::update_grace`], as Codex's
     /// daemon drains within its grace), and neither stops them. Returns the
@@ -1381,7 +1379,7 @@ impl Router {
         let working = working(&state);
         let waiting = |working: u32| {
             Some(format!(
-                "{working} session(s) are working: a turn running, a request waiting, or \
+                "{working} thread(s) are working: a turn running, a request waiting, or \
                  background agents or commands running"
             ))
         };
@@ -1409,7 +1407,7 @@ impl Router {
         self.announce(&state, version, if draining { working } else { 0 });
         if draining {
             tracing::info!(
-                "koda serve: making way for Koda {version} once {working} session(s) finish"
+                "koda serve: making way for Koda {version} once {working} thread(s) finish"
             );
             state.update = Some(version.to_string());
             drop(state);
@@ -1432,16 +1430,16 @@ impl Router {
         (answer, true)
     }
 
-    /// Ask the host, for every open session, whether background agents or
+    /// Ask the host, for every open thread, whether background agents or
     /// commands run in it or one's end is still to be told to the model
     /// (`HostCommand::BackgroundWork`, as the unload delay asks), and
     /// remember the answer in [`RouterState::background`].
     async fn ask_about_background(&self) {
         let open: Vec<String> = self.lock().open.iter().cloned().collect();
-        for session in open {
+        for thread in open {
             let (reply, busy) = oneshot::channel();
             let asked = HostCommand::BackgroundWork {
-                session_id: session.clone(),
+                thread_id: thread.clone(),
                 reply,
             };
             if self.handle.commands.send(asked).await.is_err() {
@@ -1449,10 +1447,10 @@ impl Router {
             }
             let busy = busy.await.unwrap_or(false);
             let mut state = self.lock();
-            if busy && state.open.contains(&session) {
-                state.background.insert(session);
+            if busy && state.open.contains(&thread) {
+                state.background.insert(thread);
             } else {
-                state.background.remove(&session);
+                state.background.remove(&thread);
             }
         }
     }
@@ -1485,7 +1483,7 @@ impl Router {
                     let background = state.background.len();
                     if background > 0 {
                         tracing::info!(
-                            "koda serve: {background} session(s) still have background work \
+                            "koda serve: {background} thread(s) still have background work \
                              after {}s; it goes on in the new server",
                             router.update_grace.as_secs()
                         );
@@ -1772,26 +1770,24 @@ impl Connection {
                 .push(error_line(Some(request_id), draining_error()).unwrap_or_default());
             return ControlFlow::Continue(());
         }
-        if method == methods::SessionUnsubscribe::NAME {
+        if method == methods::ThreadUnsubscribe::NAME {
             self.unsubscribe(&request);
             return ControlFlow::Continue(());
         }
-        // Resuming a session the host already has open attaches to
+        // Resuming a thread the host already has open attaches to
         // it, with the requests still waiting in it sent after the
         // answer, as Codex replays them to a client that resumes.
-        let resuming = (method == methods::SessionResume::NAME)
+        let resuming = (method == methods::ThreadResume::NAME)
             .then(|| {
-                request.params.as_ref()?["sessionId"]
+                request.params.as_ref()?["threadId"]
                     .as_str()
                     .map(str::to_string)
             })
             .flatten();
-        if let Some(session) = resuming
-            && let Some(token) = self
-                .router
-                .begin_join(self.id, &session, request_id.clone())
+        if let Some(thread) = resuming
+            && let Some(token) = self.router.begin_join(self.id, &thread, request_id.clone())
         {
-            return self.join(session, token, request_id).await;
+            return self.join(thread, token, request_id).await;
         }
         self.forward(request).await
     }
@@ -1869,18 +1865,18 @@ impl Connection {
         });
     }
 
-    /// Answer `session/unsubscribe`.
+    /// Answer `thread/unsubscribe`.
     fn unsubscribe(&self, request: &rpc::Request) {
-        let session = request
+        let thread = request
             .params
             .as_ref()
-            .and_then(|p| p["sessionId"].as_str())
+            .and_then(|p| p["threadId"].as_str())
             .unwrap_or_default()
             .to_string();
-        let status = if self.router.unsubscribe(self.id, &session) {
-            SessionUnsubscribeStatus::Unsubscribed
+        let status = if self.router.unsubscribe(self.id, &thread) {
+            ThreadUnsubscribeStatus::Unsubscribed
         } else {
-            SessionUnsubscribeStatus::NotLoaded
+            ThreadUnsubscribeStatus::NotLoaded
         };
         let result = serde_json::json!({ "status": status });
         self.outbox.push(
@@ -1889,15 +1885,10 @@ impl Connection {
         );
     }
 
-    /// Attach to a session the host already has open. `Break` if the host
+    /// Attach to a thread the host already has open. `Break` if the host
     /// has stopped.
-    async fn join(
-        &mut self,
-        session: String,
-        token: u64,
-        request_id: RequestId,
-    ) -> ControlFlow<()> {
-        // The session answers on its own message queue, at the
+    async fn join(&mut self, thread: String, token: u64, request_id: RequestId) -> ControlFlow<()> {
+        // The thread answers on its own message queue, at the
         // point this client joins it ([`Router::joined`]).
         let (reply, answer) = oneshot::channel();
         if self
@@ -1905,7 +1896,7 @@ impl Connection {
             .handle
             .commands
             .send(HostCommand::Join {
-                session_id: session.clone(),
+                thread_id: thread.clone(),
                 token,
                 reply,
             })
@@ -1922,10 +1913,10 @@ impl Connection {
                 Ok(Err(error)) => error,
                 Err(_) => ErrorObject::new(
                     codes::INTERNAL_ERROR,
-                    format!("session {session} closed before it answered"),
+                    format!("thread {thread} closed before it answered"),
                 ),
             };
-            router.end_join(token, &session);
+            router.end_join(token, &thread);
             if let Ok(line) = error_line(Some(request_id), refused) {
                 outbox.push(line);
             }
@@ -1961,14 +1952,14 @@ impl Connection {
             let mut after = None;
             let line = match answer.await {
                 Ok(Ok(result)) => {
-                    // A connection subscribes to the sessions it
+                    // A connection subscribes to the threads it
                     // opens, before it hears the answer.
-                    if (method == methods::SessionStart::NAME
-                        || method == methods::SessionResume::NAME
-                        || method == methods::SessionFork::NAME)
-                        && let Some(session) = result["session"]["id"].as_str()
+                    if (method == methods::ThreadStart::NAME
+                        || method == methods::ThreadResume::NAME
+                        || method == methods::ThreadFork::NAME)
+                        && let Some(thread) = result["thread"]["id"].as_str()
                     {
-                        router.subscribe(id, session);
+                        router.subscribe(id, thread);
                     }
                     after = crate::host::after_answer(&method, &result);
                     serde_json::to_string(&rpc::Response::new(request_id, result))
@@ -2002,7 +1993,7 @@ impl Connection {
                 "koda serve: a client stopped reading ({SLOW_CLIENT_LIMIT} messages waiting); \
                  closing it"
             );
-            // Its requests still finish: a session one of them opens has to
+            // Its requests still finish: a thread one of them opens has to
             // reach the router, or the host would hold it with nobody able to
             // open it again.
             self.answering.detach_all();
@@ -2128,8 +2119,8 @@ fn route_incoming(
 /// [`crate::in_process::launch`] gives for a host in this process, so a
 /// client works either way. Requests go out as JSON-RPC lines, each answered
 /// on its own; the server's notifications and requests arrive on `events`.
-/// Stopping it ([`RequestHandle::shutdown`]) only hangs up: the sessions
-/// stay on the server, as a session outlives its client.
+/// Stopping it ([`RequestHandle::shutdown`]) only hangs up: the threads
+/// stay on the server, as a thread outlives its client.
 pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, RequestError> {
     let stream = UnixStream::connect(socket)
         .await
@@ -2160,7 +2151,7 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
                             error_line(Some(id), error)
                         }
                         #[cfg(test)]
-                        Some(HostCommand::PanicSession { .. }) => continue,
+                        Some(HostCommand::PanicThread { .. }) => continue,
                         Some(HostCommand::Shutdown { done }) => {
                             let _ = output.shutdown().await;
                             let _ = done.send(());
@@ -2177,11 +2168,11 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
                         }
                         // The server's own transport tells its host.
                         Some(HostCommand::Resumed { .. }) => continue,
-                        // Only the server's own router joins a session.
+                        // Only the server's own router joins a thread.
                         Some(HostCommand::Join { reply, .. }) => {
                             let _ = reply.send(Err(ErrorObject::new(
                                 codes::INVALID_REQUEST,
-                                "a client joins a session with session/resume",
+                                "a client joins a thread with thread/resume",
                             )));
                             continue;
                         }
@@ -2224,7 +2215,7 @@ pub async fn connect(socket: &Path) -> Result<crate::in_process::Launched, Reque
 mod tests {
     use super::*;
 
-    /// `session_unload_delay_secs`: Codex's default minute when unset, the
+    /// `thread_unload_delay_secs`: Codex's default minute when unset, the
     /// value when it fits the clock, refused when it doesn't, as Codex
     /// refuses the config.
     #[test]
@@ -2340,31 +2331,31 @@ mod tests {
         server.await.unwrap();
     }
 
-    /// A session archived or deleted is closed: what its last moments
+    /// A thread archived or deleted is closed: what its last moments
     /// still send (a turn slow to stop, a request withdrawn as a
     /// background agent goes) isn't kept for the next client, as a new
-    /// session's first messages are, and a request among it starts no wait
-    /// for an answer. Unarchived, it is a session a client may come for
+    /// thread's first messages are, and a request among it starts no wait
+    /// for an answer. Unarchived, it is a thread a client may come for
     /// again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn what_a_closed_session_still_sends_is_not_kept() {
+    async fn what_a_closed_thread_still_sends_is_not_kept() {
         let router = router();
         let told = |method: &str| {
-            serde_json::json!({"jsonrpc": "2.0", "method": method, "params": {"sessionId": "s"}})
+            serde_json::json!({"jsonrpc": "2.0", "method": method, "params": {"threadId": "s"}})
                 .to_string()
         };
         let asked = serde_json::json!({
             "jsonrpc": "2.0", "id": 7, "method": "item/toolCall/requestApproval",
-            "params": {"sessionId": "s"},
+            "params": {"threadId": "s"},
         })
         .to_string();
         let kept = |router: &Router| router.lock().held.get("s").map_or(0, Vec::len);
 
-        // A session with no client yet: what it says waits for one.
+        // A thread with no client yet: what it says waits for one.
         router.deliver(told("turn/started"));
         assert_eq!(kept(&router), 1);
 
-        for closing in ["session/archived", "session/deleted"] {
+        for closing in ["thread/archived", "thread/deleted"] {
             router.deliver(told(closing));
             router.deliver(told("turn/completed"));
             router.deliver(asked.clone());
@@ -2374,27 +2365,27 @@ mod tests {
             assert!(state.timers.is_empty(), "{closing}");
             assert!(!state.running.contains("s"), "{closing}");
             drop(state);
-            if closing == "session/archived" {
-                router.deliver(told("session/unarchived"));
+            if closing == "thread/archived" {
+                router.deliver(told("thread/unarchived"));
                 router.deliver(told("turn/started"));
                 assert_eq!(kept(&router), 1, "unarchived, it is kept again");
             }
         }
     }
 
-    /// A sub-agent's session sends its turn to its parent's clients, as
+    /// A sub-agent's thread sends its turn to its parent's clients, as
     /// Codex subscribes a parent's connections to a new child thread: with
-    /// none yet, it waits with the parent's messages. It isn't a session of
+    /// none yet, it waits with the parent's messages. It isn't a thread of
     /// its own here (no running turn to keep the server up), and a closed
     /// parent takes its children with it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_sub_agents_session_goes_to_its_parents_clients() {
+    async fn a_sub_agents_thread_goes_to_its_parents_clients() {
         let router = router();
-        let told = |method: &str, session: &str| {
-            serde_json::json!({"jsonrpc": "2.0", "method": method, "params": {"sessionId": session}})
+        let told = |method: &str, thread: &str| {
+            serde_json::json!({"jsonrpc": "2.0", "method": method, "params": {"threadId": thread}})
                 .to_string()
         };
-        router.child_session("child".into(), "parent".into());
+        router.child_thread("child".into(), "parent".into());
         router.deliver(told("turn/started", "child"));
         router.deliver(told("item/started", "child"));
         {
@@ -2403,7 +2394,7 @@ mod tests {
             assert!(!state.held.contains_key("child"));
             assert!(!state.running.contains("child") && !state.running.contains("parent"));
         }
-        router.deliver(told("session/deleted", "parent"));
+        router.deliver(told("thread/deleted", "parent"));
         router.deliver(told("turn/completed", "child"));
         let state = router.lock();
         assert!(state.parents.is_empty());
@@ -2440,19 +2431,19 @@ mod tests {
         (router, host)
     }
 
-    /// A session with no client stays open while a request of its waits
+    /// A thread with no client stays open while a request of its waits
     /// for an answer, as Codex counts a thread waiting on an approval or a
     /// question as active; once it is answered, the unload delay starts
     /// and the host is asked about background work before it closes. A
-    /// session the host says has background work running stays, and is
+    /// thread the host says has background work running stays, and is
     /// asked about again after another delay.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_waiting_request_or_background_work_keeps_a_session_open() {
+    async fn a_waiting_request_or_background_work_keeps_a_thread_open() {
         let (router, mut host) = router_unloading_after(Duration::from_millis(50));
         router.lock().open.insert("s".to_string());
         router.deliver(
             serde_json::json!({"jsonrpc": "2.0", "id": 7, "method": "item/toolCall/requestApproval",
-                "params": {"sessionId": "s"}})
+                "params": {"threadId": "s"}})
             .to_string(),
         );
         router.unload_if_idle("s");
@@ -2462,15 +2453,15 @@ mod tests {
 
         router.deliver(
             serde_json::json!({"jsonrpc": "2.0", "method": "serverRequest/resolved",
-                "params": {"sessionId": "s", "requestId": 7}})
+                "params": {"threadId": "s", "requestId": 7}})
             .to_string(),
         );
         async fn asked(
             host: &mut tokio::sync::mpsc::Receiver<HostCommand>,
         ) -> oneshot::Sender<bool> {
             match tokio::time::timeout(Duration::from_secs(10), host.recv()).await {
-                Ok(Some(HostCommand::BackgroundWork { session_id, reply })) => {
-                    assert_eq!(session_id, "s");
+                Ok(Some(HostCommand::BackgroundWork { thread_id, reply })) => {
+                    assert_eq!(thread_id, "s");
                     reply
                 }
                 _ => panic!("the host wasn't asked about background work"),
@@ -2482,9 +2473,9 @@ mod tests {
         // Idle: closed.
         match tokio::time::timeout(Duration::from_secs(10), host.recv()).await {
             Ok(Some(HostCommand::Request { request, .. })) => {
-                assert_eq!(request.method, "session/unsubscribe");
+                assert_eq!(request.method, "thread/unsubscribe");
             }
-            _ => panic!("the session wasn't closed"),
+            _ => panic!("the thread wasn't closed"),
         }
         assert!(!router.lock().open.contains("s"));
     }

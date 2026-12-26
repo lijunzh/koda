@@ -215,7 +215,7 @@ pub fn build_command_with_proxy(
 /// The order decides what is closed: a bind shows the host's folder afresh,
 /// without what an earlier one closed in it. So all that opens a folder comes
 /// first, then what stays read-only, and what is hidden last. The project's own
-/// bind came after the credentials' once, and a session on the home folder had
+/// bind came after the credentials' once, and a thread on the home folder had
 /// Koda's keys to read and `~/.ssh` to write.
 fn apply_filesystem(
     cmd: &mut Command,
@@ -250,7 +250,7 @@ fn apply_filesystem(
     for path in credentials.into_iter().chain(koda_folders) {
         cmd.arg("--ro-bind").arg(&path).arg(&path);
     }
-    // A session in one of Koda's worktrees keeps its own checkout.
+    // A thread in one of Koda's worktrees keeps its own checkout.
     if koda_closed && in_koda_worktree(home, project_root) {
         cmd.arg("--bind").arg(project_root).arg(project_root);
     }
@@ -272,7 +272,7 @@ fn apply_filesystem(
 /// The user's credentials, and Koda's own folders with what their
 /// `config.toml` leads to, that `writable` folders hold: what stays read-only
 /// there, as the seatbelt backend keeps it by name. Only what exists, since
-/// nothing else can be bound: a command in a session on the home folder can
+/// nothing else can be bound: a command in a thread on the home folder can
 /// still make a missing one, or put a folder in a link's place.
 fn closed_in_home(home: &str, writable: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     use crate::defaults::{credentials_below, koda_folders_below};
@@ -741,7 +741,7 @@ fn base_cmd(project_root: &Path) -> (Command, String) {
 }
 
 /// Bind `.koda` onto itself and its agents and skills read-only. After the
-/// policy overlay: a later `--bind` of the project, which every session's
+/// policy overlay: a later `--bind` of the project, which every thread's
 /// policy has, mounts the project's folder again over these binds and makes
 /// the folders writable, as it did `.git/config` before SEC-001.
 fn apply_koda_protection(cmd: &mut Command, project_root: &Path, policy: &SandboxPolicy) {

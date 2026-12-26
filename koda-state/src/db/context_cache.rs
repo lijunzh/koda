@@ -1,17 +1,17 @@
-//! Per-session context cache for `load_context` (#1166 audit item A).
+//! Per-thread context cache for `load_context` (#1166 audit item A).
 //!
 //! ## Why this exists
 //!
 //! Benchmarks (`benches/assemble_context_bench.rs`) showed that
 //! `Database::load_context` was 93–96% of the per-iteration cost of
 //! `assemble_context` — the SQL select + row deserialization swamps the
-//! pure-CPU sanitization passes. At a realistic 1000-message session
+//! pure-CPU sanitization passes. At a realistic 1000-message thread
 //! that's ~5ms per inference loop iteration; in a 50-iter agentic turn
 //! that's ~250ms wasted re-fetching rows we already had.
 //!
 //! ## Design
 //!
-//! Per-session: `(messages_after_sanitization, max_id_returned, compaction_gen)`.
+//! Per-thread: `(messages_after_sanitization, max_id_returned, compaction_gen)`.
 //!
 //! On `load_context`:
 //!   1. If `compaction_gen` snapshot differs from the current gen → full
@@ -36,13 +36,13 @@
 //!   filter change). We bump `compaction_gen` to force a full reload —
 //!   this is rare (user-triggered or auto-compact at high context %)
 //!   so amortizes to ~0.
-//! - **Session deletion.** Cache entry is removed by
+//! - **Thread deletion.** Cache entry is removed by
 //!   `Database::clear_context_cache_for` from the delete path.
 //!
 //! ## Invariant required by callers
 //!
 //! For correctness, callers must follow this ordering for any single
-//! session: an assistant row's `mark_message_complete` MUST be called
+//! thread: an assistant row's `mark_message_complete` MUST be called
 //! before any subsequent rows are inserted (i.e. before the next
 //! tool-result row, before the next iteration's assistant). koda's
 //! inference loop honors this naturally; sub-agent dispatch likewise.
@@ -67,9 +67,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::session_store::Message;
+use crate::thread_store::Message;
 
-/// One cached session's last-known context state.
+/// One cached thread's last-known context state.
 #[derive(Debug, Clone)]
 pub(crate) struct ContextCacheEntry {
     /// Sanitized messages from the last `load_context` call.
@@ -78,14 +78,14 @@ pub(crate) struct ContextCacheEntry {
     /// (NOT the max id in the DB). The next delta query uses this as
     /// `id > max_id_returned`.
     ///
-    /// `None` when `messages` is empty (e.g. brand-new session).
+    /// `None` when `messages` is empty (e.g. brand-new thread).
     pub max_id_returned: Option<i64>,
     /// Snapshot of `Database::compaction_gen` at the time of caching.
     /// Mismatch → invalidate.
     pub compaction_gen_snapshot: u64,
 }
 
-/// Concurrent map of `session_id → ContextCacheEntry`.
+/// Concurrent map of `thread_id → ContextCacheEntry`.
 ///
 /// We use `std::sync::Mutex` (not `tokio::sync::Mutex`) because critical
 /// sections are pure in-memory operations (clone-into / clone-out) and
@@ -100,36 +100,36 @@ impl ContextCache {
         Self::default()
     }
 
-    /// Snapshot the current entry for `session_id`, if any.
+    /// Snapshot the current entry for `thread_id`, if any.
     ///
     /// Returns a clone so the caller can release the lock before doing
     /// any async DB work.
-    pub(crate) fn snapshot(&self, session_id: &str) -> Option<ContextCacheEntry> {
+    pub(crate) fn snapshot(&self, thread_id: &str) -> Option<ContextCacheEntry> {
         self.entries
             .lock()
             .expect("ContextCache mutex poisoned")
-            .get(session_id)
+            .get(thread_id)
             .cloned()
     }
 
-    /// Replace (or insert) the entry for `session_id`.
-    pub(crate) fn store(&self, session_id: &str, entry: ContextCacheEntry) {
+    /// Replace (or insert) the entry for `thread_id`.
+    pub(crate) fn store(&self, thread_id: &str, entry: ContextCacheEntry) {
         self.entries
             .lock()
             .expect("ContextCache mutex poisoned")
-            .insert(session_id.to_string(), entry);
+            .insert(thread_id.to_string(), entry);
     }
 
-    /// Forget the cached entry for `session_id`.
+    /// Forget the cached entry for `thread_id`.
     ///
-    /// Called from `delete_session` and exposed via
+    /// Called from `delete_thread` and exposed via
     /// `Database::clear_context_cache_for` for tests that mutate rows
     /// behind the cache's back.
-    pub(crate) fn invalidate(&self, session_id: &str) {
+    pub(crate) fn invalidate(&self, thread_id: &str) {
         self.entries
             .lock()
             .expect("ContextCache mutex poisoned")
-            .remove(session_id);
+            .remove(thread_id);
     }
 
     /// Forget every cached entry. Used by tests; never on the hot path.
@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn invalidate_removes_only_target_session() {
+    fn invalidate_removes_only_target_thread() {
         let cache = ContextCache::new();
         cache.store("s1", entry(Some(10), 0));
         cache.store("s2", entry(Some(20), 0));

@@ -2,12 +2,12 @@
 
 <img src="./assets/koda-logo.png" alt="The app's icon: a bear's paw print" width="96">
 
-Koda's desktop app shows the same sessions as the TUI, in a window: both work on
-one [background server](./background-server.md). Start a session in the app and
+Koda's desktop app shows the same threads as the TUI, in a window: both work on
+one [background server](./background-server.md). Start a thread in the app and
 go on with `koda resume` in a terminal, or the other way round. It runs on Apple
 Silicon Macs.
 
-This page covers installing, sessions and settings. [Working in the
+This page covers installing, threads and settings. [Working in the
 app](./desktop-conversation.md) covers the conversation, the panes and reviewing
 changes.
 
@@ -27,9 +27,9 @@ box. [Local models](./local-models.md) are there too, under **More models**, onc
 server runs. If it isn't at its usual address, set that in [`config.toml`](./providers.md)
 or with `koda`.
 
-## Your first session
+## Your first thread
 
-1. On **New session**, pick the folder Koda works in, under the prompt box.
+1. On **New thread**, pick the folder Koda works in, under the prompt box.
 2. Leave the mode at **Auto**, or pick **Plan** to see a plan first ([Trust
    modes](./approval.md)).
 3. Type what you want and press Enter.
@@ -38,22 +38,22 @@ or with `koda`.
 
 Closing the app stops nothing: the turn goes on in the background server.
 
-## Sessions
+## Threads
 
-The list on the left has every folder's sessions, the most recently active first.
+The list on the left has every folder's threads, the most recently active first.
 A spinner marks one that is working, and *needs you* one that waits for an answer.
-A session's **…** menu opens it in split view, renames, forks, archives or deletes
+A thread's **…** menu opens it in split view, renames, forks, archives or deletes
 it.
 
 - **Search** looks at names as you type, and from the second character at what was
-  said, too ([how it matches](./sessions.md)).
-- **Worktree,** beside the folder of a new session in a git repository, gives the
-  session a checkout of its own ([Sessions](./sessions.md#a-session-in-its-own-worktree)).
-- **Split view:** up to four sessions side by side. Option-click one in the list, or
+  said, too ([how it matches](./threads.md)).
+- **Worktree,** beside the folder of a new thread in a git repository, gives the
+  thread a checkout of its own ([Threads](./threads.md#a-thread-in-its-own-worktree)).
+- **Split view:** up to four threads side by side. Option-click one in the list, or
   drag it onto the window.
-- **Archive** puts a session away without deleting it, and stops a turn that is
+- **Archive** puts a thread away without deleting it, and stops a turn that is
   running. **Archived**, under Search, has it; **Unarchive** brings it back. If the
-  session has a worktree of its own with work that would be lost, the app asks
+  thread has a worktree of its own with work that would be lost, the app asks
   first.
 
 ## Settings
@@ -65,14 +65,14 @@ it.
 | Appearance | The theme and the transcript's width |
 | Conversation | The view a conversation opens in, and [suggested prompts](./desktop-conversation.md#a-suggested-prompt) |
 | Notes | Your [notes vault](./approval.md#the-notes-vault) |
-| Permissions | The commands that may [leave the sandbox without asking](./approval.md#not-being-asked-again), by repository, and the hosts that commands may or may not reach for good. **Remove** makes Koda ask again: about a command at once, about a host in new sessions |
+| Permissions | The commands that may [leave the sandbox without asking](./approval.md#not-being-asked-again), by repository, and the hosts that commands may or may not reach for good. **Remove** makes Koda ask again: about a command at once, about a host in new threads |
 | API keys | A key for each provider, and Brave Search for `WebSearch`. A saved key is never shown again |
 | Browser | What the [Browser](./desktop-conversation.md#the-panes) keeps, and importing cookies |
 | Desktop app | Notifications, keeping the computer awake, and the versions |
 | Keyboard shortcuts | The list below |
 
 A model or effort you pick under the prompt box becomes the default for new
-sessions, in the TUI too. The rest of Koda's settings are in
+threads, in the TUI too. The rest of Koda's settings are in
 [`config.toml`](./configuration.md).
 
 ### Keyboard shortcuts
@@ -80,7 +80,7 @@ sessions, in the TUI too. The rest of Koda's settings are in
 | Keys | What they do |
 |---|---|
 | ⌘/ | Show keyboard shortcuts |
-| ⌘N | New session |
+| ⌘N | New thread |
 | ⌘, | Settings |
 | ⌘B | Hide or show the sidebar |
 | ⌘[ ⌘] | Back and Forward |
@@ -99,18 +99,18 @@ sessions, in the TUI too. The rest of Koda's settings are in
 | ⌘; | Open a side chat |
 | ⌘F | Find in the conversation; in a side pane (Changes, Terminal), find there |
 | ⇧⌘Y | Show or hide the Changes pane's file list |
-| ⌥ click | Open a session in split view |
-| ⌘⌃W | Take the session out of split view |
+| ⌥ click | Open a thread in split view |
+| ⌘⌃W | Take the thread out of split view |
 | ⌘↵ | Send comments; submit an answer |
 
 ## Updates and the server
 
 The app and the server are always one version. After `brew upgrade koda`, an open
 app says that a newer Koda is installed, with **Restart now** and **Later**. If
-sessions are working, it asks whether to wait for them or stop them.
+threads are working, it asks whether to wait for them or stop them.
 
 If the server goes away, the app reconnects and starts a new one if none answers.
-Your sessions open again where they were. A shell in the Terminal ends with the
+Your threads open again where they were. A shell in the Terminal ends with the
 connection.
 
 The app reads your login shell's `PATH`, so commands find the same tools as in your

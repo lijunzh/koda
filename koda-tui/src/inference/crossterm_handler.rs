@@ -10,7 +10,7 @@
 //!     (approval / loop-cap / ask-user / feedback / general keys).
 //!
 //! These were extracted to free functions back in the original file
-//! because the parent select holds a `&mut self.session` borrow for the
+//! because the parent select holds a `&mut self.thread` borrow for the
 //! whole turn future, which prevents any `&mut self`-taking method on
 //! `TuiContext` from being called inside the select arm. Field-level
 //! borrows let us pass exactly the slices of state each branch touches.
@@ -366,7 +366,7 @@ async fn handle_approval_key(
     let background = *background;
     let decision = match key.code {
         KeyCode::Char('y') | KeyCode::Char('Y') => Some(ApprovalDecision::Accept),
-        // Yes, and don't ask again this session for this command or
+        // Yes, and don't ask again this thread for this command or
         // file. Offered only for local changes inside the project.
         KeyCode::Char('s') | KeyCode::Char('S') if *allow_for_session => {
             Some(ApprovalDecision::AcceptForSession)

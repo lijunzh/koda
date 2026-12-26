@@ -41,7 +41,7 @@ fn fmt_age(age: std::time::Duration) -> String {
 
 /// Validate a tool call before approval.
 ///
-/// `read_cache` is the session file-read cache.  When provided, `validate_edit`
+/// `read_cache` is the thread file-read cache.  When provided, `validate_edit`
 /// uses it to detect files that have been modified on disk since the model last
 /// read them — catching the most common source of lost-context edits.
 ///

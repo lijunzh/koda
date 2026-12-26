@@ -1,12 +1,12 @@
-// Sessions' side panels, kept while they're off screen: each session's tabs
+// Threads' side panels, kept while they're off screen: each thread's tabs
 // are its own, closing a tab ends what its pane runs (hiding, minimizing or
-// leaving the session doesn't), a session left keeps its shell's and
+// leaving the thread doesn't), a thread left keeps its shell's and
 // Terminal's window and its side chat's tab but docks Changes, and an
-// archived or deleted session's panel, windows, panes and kept values go.
+// archived or deleted thread's panel, windows, panes and kept values go.
 import { describe, expect, it, vi } from 'vitest';
 import type { RpcMessage } from '../src/renderer/bridge';
 import type { PaneWindow } from '../src/renderer/paneWindow';
-import { keptBySession } from '../src/renderer/kept';
+import { keptByThread } from '../src/renderer/kept';
 import { minimizedPane, poppedPane, withoutPane, withPane } from '../src/renderer/SidePanel';
 import {
   browserIdOf,
@@ -28,10 +28,10 @@ onPaneEnd('terminal', { closed: (id) => ended.push(`closed ${id}`), forgotten: (
 const fakeWindow = (): PaneWindow => ({ view: {} as Window, root: {} as HTMLElement, close: vi.fn() });
 const open = (id: string, ...kinds: Parameters<typeof withPane>[1][]) =>
   updatePanel(id, (p) => ({ ...p, shown: true, side: kinds.reduce(withPane, p.side) }));
-const archived = (sessionId: string): RpcMessage => ({ jsonrpc: '2.0', method: 'session/archived', params: { sessionId } });
+const archived = (threadId: string): RpcMessage => ({ jsonrpc: '2.0', method: 'thread/archived', params: { threadId } });
 
 describe('kept side panels', () => {
-  it('keeps each session’s panel apart, the same object until it changes', () => {
+  it('keeps each thread’s panel apart, the same object until it changes', () => {
     open('a', 'terminal', 'browser');
     open('b', 'changes');
     updatePanel('a', (p) => ({ ...p, expanded: true }));
@@ -72,7 +72,7 @@ describe('kept side panels', () => {
     expect(window.close).not.toHaveBeenCalled();
   });
 
-  it('keeps a popped-out Terminal’s window and the side chat’s tab when its session is left, and docks Changes', () => {
+  it('keeps a popped-out Terminal’s window and the side chat’s tab when its thread is left, and docks Changes', () => {
     open('p', 'terminal', 'changes', 'side');
     const terminal = fakeWindow();
     const changes = fakeWindow();
@@ -91,13 +91,13 @@ describe('kept side panels', () => {
     expect(terminal.close).toHaveBeenCalled();
   });
 
-  it('lets an archived or deleted session’s panel, windows and panes go, and leaving it then keeps nothing', () => {
+  it('lets an archived or deleted thread’s panel, windows and panes go, and leaving it then keeps nothing', () => {
     ended.length = 0;
     open('gone', 'terminal');
     const window = fakeWindow();
     keepPoppedWindow('gone', 'terminal', window);
     updatePanel('gone', (p) => ({ ...p, side: poppedPane(p.side, 'terminal') }));
-    const comments = keptBySession<string[]>([]);
+    const comments = keptByThread<string[]>([]);
     comments.set('gone', ['line 3: why?']);
     comments.set('stays', ['kept']);
     hearForPanels([archived('gone')]);
@@ -110,7 +110,7 @@ describe('kept side panels', () => {
     expect(panelOf('gone')).toBe(NO_PANEL);
   });
 
-  it('gives a session’s Browser the same page id until its page goes', () => {
+  it('gives a thread’s Browser the same page id until its page goes', () => {
     const first = browserIdOf('web');
     expect(browserIdOf('web')).toBe(first);
     expect(browserIdOf('other')).not.toBe(first);

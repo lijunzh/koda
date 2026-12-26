@@ -71,7 +71,7 @@ brew uninstall koda
 ```
 
 With Cargo it is `cargo uninstall koda-cli`. What Koda kept is still there: its settings, keys,
-sessions and logs, but also the `AGENTS.md`, agents and skills you wrote, and worktrees that may hold
+threads and logs, but also the `AGENTS.md`, agents and skills you wrote, and worktrees that may hold
 work you haven't committed. Copy what you want to keep, then delete it with the app:
 
 ```bash

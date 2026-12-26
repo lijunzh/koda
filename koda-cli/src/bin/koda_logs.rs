@@ -3,8 +3,8 @@
 //! `--follow`, new ones as they're stored.
 //!
 //! ```text
-//! koda-logs --session 3f2a… --level warn
-//! koda-logs --follow                     # `tail -f` for every session
+//! koda-logs --thread 3f2a… --level warn
+//! koda-logs --follow                     # `tail -f` for every thread
 //! koda-logs --search "model call" --since 2h
 //! ```
 
@@ -35,14 +35,14 @@ struct Args {
     #[arg(long)]
     target: Vec<String>,
 
-    /// Lines from this session (its full id). Repeat for several.
+    /// Lines from this thread (its full id). Repeat for several.
     #[arg(long)]
-    session: Vec<String>,
+    thread: Vec<String>,
 
-    /// With `--session`, also lines logged outside any session (startup,
+    /// With `--thread`, also lines logged outside any thread (startup,
     /// the TUI). Alone, only those.
     #[arg(long)]
-    sessionless: bool,
+    threadless: bool,
 
     /// Lines containing this text.
     #[arg(long)]
@@ -111,8 +111,8 @@ async fn run() -> anyhow::Result<()> {
         levels: args.level.map(Level::and_above).unwrap_or_default(),
         from_ts: args.since.as_deref().map(since).transpose()?,
         targets: args.target.clone(),
-        session_ids: args.session.clone(),
-        sessionless: args.sessionless,
+        thread_ids: args.thread.clone(),
+        threadless: args.threadless,
         search: args.search.clone(),
         ..LogQuery::default()
     };

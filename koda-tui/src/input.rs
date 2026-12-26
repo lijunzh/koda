@@ -487,7 +487,7 @@ pub(crate) type PasteList = Vec<(String, String)>;
 pub(crate) struct Pastes {
     /// Each marker and the paste behind it, oldest first.
     pub list: Vec<(String, String)>,
-    /// The last paste number used this session.
+    /// The last paste number used this thread.
     count: usize,
 }
 

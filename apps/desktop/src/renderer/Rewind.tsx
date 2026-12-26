@@ -1,9 +1,9 @@
 // `/rewind` with nothing after it, or Esc twice on an empty prompt: the
-// prompts you sent in this session, newest first, to pick the turn the
+// prompts you sent in this thread, newest first, to pick the turn the
 // conversation goes back to before, as Claude Code's rewind menu lists them
 // and its "Restore conversation" keeps the code. ↑ and ↓ move, Enter
 // rewinds, Esc closes. Koda takes the turns out of the history only
-// (`session/revert`); files they changed stay as they are, since Koda keeps
+// (`thread/revert`); files they changed stay as they are, since Koda keeps
 // no file history: git is how a change comes back.
 import { useEffect, useRef, useState } from 'react';
 import { rewindChoices, type TurnView } from './transcript';
@@ -68,7 +68,7 @@ export function RewindPicker({ turns, onRewind, onClose }: Props) {
     >
       <p className="rewind-title">Rewind the conversation to before…</p>
       {choices.length === 0 ? (
-        <p className="meta">No prompt in this session to rewind to.</p>
+        <p className="meta">No prompt in this thread to rewind to.</p>
       ) : (
         <ul
           className="rewind-list"

@@ -8,7 +8,7 @@ use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
 
 fn write_agent_config(env: &mut Env, server: &FakeLlmServer, name: &str) {
-    // The sub-agent takes the session\'s provider; a project agent file
+    // The sub-agent takes the thread\'s provider; a project agent file
     // can\'t name its own.
     env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
@@ -81,9 +81,9 @@ async fn notices_in(env: &Env) -> Vec<String> {
 }
 
 async fn messages(env: &Env) -> Vec<String> {
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     env.db
-        .load_context(&env.session_id)
+        .load_context(&env.thread_id)
         .await
         .unwrap()
         .into_iter()
@@ -268,12 +268,12 @@ async fn send_message_to_an_unknown_agent_says_so() {
     assert!(out.contains("No background agent a0123456789ab"), "{out}");
 }
 
-/// A background agent's events reach the session's sink, live, as one of
-/// its sub-agents': its run as its own session's turn (opened by
-/// `SubAgentSession`, ended by `SubAgentEnd`), and what it spends, so the
-/// session's usage and its breakdown by agent count it.
+/// A background agent's events reach the thread's sink, live, as one of
+/// its sub-agents': its run as its own thread's turn (opened by
+/// `SubAgentThread`, ended by `SubAgentEnd`), and what it spends, so the
+/// thread's usage and its breakdown by agent count it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_background_agents_run_reaches_the_session() {
+async fn a_background_agents_run_reaches_the_thread() {
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
@@ -296,8 +296,8 @@ async fn a_background_agents_run_reaches_the_session() {
     write_agent_config(&mut env, &server, "echo-agent");
     server.mount_script_json(r#"[{"text": "done"}]"#).await;
     let recording = Arc::new(Recording::default());
-    let session: Arc<dyn koda_core::engine::EngineSink> = recording.clone();
-    env.tools.set_session_sink(Arc::downgrade(&session));
+    let thread: Arc<dyn koda_core::engine::EngineSink> = recording.clone();
+    env.tools.set_thread_sink(Arc::downgrade(&thread));
 
     env.insert_user_message("go").await;
     let provider = MockProvider::new(vec![
@@ -338,14 +338,14 @@ async fn a_background_agents_run_reaches_the_session() {
         1,
         "one model call, one usage: {seen:?}"
     );
-    // Its run, as a turn of its own session: opened, its reply, ended.
+    // Its run, as a turn of its own thread: opened, its reply, ended.
     let at = |found: &dyn Fn(&EngineEvent) -> bool| {
         seen.iter()
             .position(|(_, e)| found(e))
             .unwrap_or_else(|| panic!("{seen:?}"))
     };
     let opened = at(&|e| {
-        matches!(e, EngineEvent::SubAgentSession { agent_name, prompt, .. }
+        matches!(e, EngineEvent::SubAgentThread { agent_name, prompt, .. }
             if agent_name == "echo-agent" && prompt == "look")
     });
     let said = at(&|e| matches!(e, EngineEvent::TextDelta { .. }));
@@ -358,7 +358,7 @@ async fn a_background_agents_run_reaches_the_session() {
         )
     });
     assert!(opened < said && said < ended, "{seen:?}");
-    drop(session);
+    drop(thread);
 }
 
 /// Whether `pid` is a live process (a zombie waiting to be reaped is not).

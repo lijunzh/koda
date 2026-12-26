@@ -1,9 +1,9 @@
 // The Browser pane's pages: Electron views over the window, one per pane
 // that opened one (`browser.ts` has the rules they follow). A page is its
-// session's: it stays, hidden, while its pane isn't drawn (another session
-// on screen), and closes when its tab does, when its session is archived or
+// thread's: it stays, hidden, while its pane isn't drawn (another thread
+// on screen), and closes when its tab does, when its thread is archived or
 // deleted, or with the window's page.
-import { type BrowserWindow, clipboard, dialog, type Session, session, shell, systemPreferences, WebContentsView } from 'electron';
+import { type BrowserWindow, clipboard, dialog, type Thread, thread, shell, systemPreferences, WebContentsView } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -108,7 +108,7 @@ export interface BrowserPaths {
 
 export class BrowserViews {
   private readonly pages = new Map<string, Page>();
-  private readonly configured = new WeakSet<Session>();
+  private readonly configured = new WeakSet<Thread>();
   private stored: Promise<Stored>;
   /** The last write of `browser-storage.json`: the next waits for it. */
   private writing: Promise<void> = Promise.resolve();
@@ -139,7 +139,7 @@ export class BrowserViews {
   private readonly tickets = new Map<string, Ticket>();
   private importing = false;
 
-  private session(partition: string) {
+  private thread(partition: string) {
     const s = session.fromPartition(partition);
     if (!this.configured.has(s)) {
       this.configured.add(s);
@@ -205,7 +205,7 @@ export class BrowserViews {
       if (old.length === 0) continue;
       any = true;
       const origins = old.flatMap((i) => i.origins);
-      if (origins.length > 0) await this.session(partition).clearData({ dataTypes: ['localStorage'], origins }).catch(() => {});
+      if (origins.length > 0) await this.thread(partition).clearData({ dataTypes: ['localStorage'], origins }).catch(() => {});
     }
     if (!any) return;
     await this.save((now) => {
@@ -224,7 +224,7 @@ export class BrowserViews {
     for (const name of names) if (unused(name, keep)) await this.delete(`persist:${name}`);
   }
 
-  /** Where cookies are kept: Until quit, Shared or Per session. */
+  /** Where cookies are kept: Until quit, Shared or Per thread. */
   async keepCookies(): Promise<KeepCookies> {
     return (await this.stored).keepCookies;
   }
@@ -236,7 +236,7 @@ export class BrowserViews {
   async setKeepCookies(sent: unknown): Promise<void> {
     const keep = keepCookies(sent);
     if ((await this.stored).keepCookies === keep) return;
-    await this.save((now) => ({ ...now, keepCookies: keep, sessions: keep === 'session' ? now.sessions : [] }));
+    await this.save((now) => ({ ...now, keepCookies: keep, threads: keep === 'thread' ? now.threads : [] }));
     for (const [id, page] of this.pages) await this.move(id, page, partitionFor(keep, page.owner));
     await this.sweep(keep);
     this.changed(keep);
@@ -259,7 +259,7 @@ export class BrowserViews {
   private view(id: string, page: Page): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
-        session: this.session(page.partition),
+        thread: this.thread(page.partition),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
@@ -314,7 +314,7 @@ export class BrowserViews {
   }
 
   /**
-   * A page for pane `id` of a session, empty until something is opened; or
+   * A page for pane `id` of a thread, empty until something is opened; or
    * the one it has, as it was left, for a pane drawn again.
    */
   async open(id: unknown, sent: unknown): Promise<(BrowserState & { viewport: Viewport }) | null> {
@@ -334,21 +334,21 @@ export class BrowserViews {
     const page = { owner: who, partition: partitionFor(stored.keepCookies, who), file: null, rect: null, viewport: 'responsive' } as Page;
     page.view = this.view(id, page);
     this.pages.set(id, page);
-    if (stored.keepCookies === 'session') {
-      // Claude keeps 32 sessions' browsers; the least recently used go.
+    if (stored.keepCookies === 'thread') {
+      // Claude keeps 32 threads' browsers; the least recently used go.
       let dropped: string[] = [];
       await this.save((now) => {
-        const next = used(now.sessions, who.sessionId);
+        const next = used(now.threads, who.threadId);
         dropped = next.dropped;
-        return { ...now, sessions: next.sessions };
+        return { ...now, threads: next.threads };
       });
-      for (const gone of dropped) await this.delete(partitionFor('session', { sessionId: gone, folder: null }));
+      for (const gone of dropped) await this.delete(partitionFor('thread', { threadId: gone, folder: null }));
     }
     return null;
   }
 
   /**
-   * Whether page `id` is open already for `who`. One open for another session
+   * Whether page `id` is open already for `who`. One open for another thread
    * is refused, not handed over with its address and cookies: the page counts
    * its ids from 1 again when it loads again, so an id alone doesn't say whose
    * pane asks.
@@ -356,8 +356,8 @@ export class BrowserViews {
   private held(id: string, who: Owner): boolean {
     const page = this.pages.get(id);
     if (!page) return false;
-    if (page.owner.sessionId !== who.sessionId || page.owner.folder !== who.folder) {
-      throw new Error('refused: that browser belongs to another session');
+    if (page.owner.threadId !== who.threadId || page.owner.folder !== who.folder) {
+      throw new Error('refused: that browser belongs to another thread');
     }
     return true;
   }
@@ -450,16 +450,16 @@ export class BrowserViews {
           message: 'Clear browsing data?',
           detail:
             keep === 'shared' && savedFolder(page.partition)
-              ? 'This deletes the cookies, sign-ins, and site data the browser saves for every session in this project. You’ll need to sign in to sites again.'
-              : keep === 'session'
-                ? 'This deletes the cookies, sign-ins, and site data saved for this session’s browser. You’ll need to sign in to sites again.'
-                : 'This deletes the cookies, sign-ins, and site data the browser keeps until the app quits, for every session. You’ll need to sign in to sites again.',
+              ? 'This deletes the cookies, sign-ins, and site data the browser saves for every thread in this project. You’ll need to sign in to sites again.'
+              : keep === 'thread'
+                ? 'This deletes the cookies, sign-ins, and site data saved for this thread’s browser. You’ll need to sign in to sites again.'
+                : 'This deletes the cookies, sign-ins, and site data the browser keeps until the app quits, for every thread. You’ll need to sign in to sites again.',
           buttons: ['Clear data', 'Cancel'],
           defaultId: 1,
           cancelId: 1,
         });
         if (answer.response === 0) {
-          const s = this.session(page.partition);
+          const s = this.thread(page.partition);
           await s.clearData();
           await s.clearAuthCache();
           await this.forget(page.partition);
@@ -554,7 +554,7 @@ export class BrowserViews {
    * Import the chosen sites of a ticket into pane `id`'s browser: cookies,
    * then a Chromium profile's local storage. With `keepSignedIn` while
    * Keep cookies is Until quit, Keep cookies becomes Shared first, as
-   * Claude's "Keep me signed in between sessions".
+   * Claude's "Keep me signed in between threads".
    */
   async importRun(id: unknown, ticketId: unknown, chosen: unknown, keepSignedIn: unknown): Promise<ImportResult> {
     const page = this.page(id);
@@ -570,7 +570,7 @@ export class BrowserViews {
     let key: Buffer | null = null;
     try {
       if (keepSignedIn === true && (await this.keepCookies()) === 'none') await this.setKeepCookies('shared');
-      const s = this.session(page.partition);
+      const s = this.thread(page.partition);
       if (profile.browser !== 'firefox') {
         try {
           key = await keychainKey(profile.browser);
@@ -651,7 +651,7 @@ export class BrowserViews {
   }
 
   /** Write each origin's local storage into `s`, within the time budget; the origins written. */
-  private async seedAll(s: Session, storage: Map<string, StorageItem[]>): Promise<string[]> {
+  private async seedAll(s: Thread, storage: Map<string, StorageItem[]>): Promise<string[]> {
     const done: string[] = [];
     const end = Date.now() + SEED_BUDGET_MS;
     for (const [origin, items] of storage) {
@@ -680,7 +680,7 @@ export class BrowserViews {
     const list = stored.imported[page.partition] ?? [];
     const entry = list.find((i) => i.site === site);
     if (!entry) throw new Error('refused: not an imported site');
-    const s = this.session(page.partition);
+    const s = this.thread(page.partition);
     for (const c of await s.cookies.get({})) {
       if (!c.domain || !under(c.domain, entry.site)) continue;
       const host = c.domain.replace(/^\./, '');
@@ -729,9 +729,9 @@ export class BrowserViews {
     for (const id of [...this.pages.keys()]) this.close(id);
   }
 
-  /** Close session `sessionId`'s pages: it was archived or deleted. */
-  closeSession(sessionId: string): void {
-    for (const [id, page] of [...this.pages]) if (page.owner.sessionId === sessionId) this.close(id);
+  /** Close thread `threadId`'s pages: it was archived or deleted. */
+  closeThread(threadId: string): void {
+    for (const [id, page] of [...this.pages]) if (page.owner.threadId === threadId) this.close(id);
   }
 }
 
@@ -752,14 +752,14 @@ const blockedText = (browser: string) =>
   `macOS blocked Koda from reading ${browser}’s data. In System Settings, open Privacy & Security, then Files & Folders, and turn on ${browser} under Koda. Then try again.`;
 
 /**
- * Write `items` into `origin`'s local storage in session `s`, as Claude
+ * Write `items` into `origin`'s local storage in thread `s`, as Claude
  * does: a hidden page, JavaScript off, opens a blank document of that origin
  * that the app itself serves, so nothing reaches the network, and DevTools'
  * DOMStorage writes each item. The number written.
  */
-async function seed(s: Session, origin: string, items: readonly StorageItem[], ms: number): Promise<number> {
+async function seed(s: Thread, origin: string, items: readonly StorageItem[], ms: number): Promise<number> {
   const view = new WebContentsView({
-    webPreferences: { session: s, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, images: false, webgl: false },
+    webPreferences: { thread: s, sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false, images: false, webgl: false },
   });
   const c = view.webContents;
   const doc = `${origin}/__koda-import__`;

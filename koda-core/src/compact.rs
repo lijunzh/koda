@@ -1,4 +1,4 @@
-//! Session compaction — summarize old messages to reclaim context.
+//! Thread compaction — summarize old messages to reclaim context.
 //!
 //! When the conversation grows long, compaction replaces older messages with
 //! a concise summary, freeing context window space for new work.
@@ -6,7 +6,7 @@
 //! ## How it works
 //!
 //! 1. **Trigger**: user types `/compact`, or auto-compact fires at 85% context usage
-//! 2. **Summarization**: the session's model writes a summary, sent as the conversation itself with the summary instruction after it
+//! 2. **Summarization**: the thread's model writes a summary, sent as the conversation itself with the summary instruction after it
 //! 3. **Replacement**: old messages are archived in the DB, replaced by the summary
 //! 4. **Result**: context usage drops, conversation continues with full history awareness
 //!
@@ -27,9 +27,9 @@
 //! for the caller (TUI or headless) to render however it likes.
 //!
 //! The summary request is the request the main loop would send next, with
-//! the summary instruction after it, at the session's effort, as Codex sends
+//! the summary instruction after it, at the thread's effort, as Codex sends
 //! its summary (`codex-rs/core/src/compact.rs`: the history with
-//! `SUMMARIZATION_PROMPT` appended; `session/reasoning_effort.rs`: "Sampling
+//! `SUMMARIZATION_PROMPT` appended; `thread/reasoning_effort.rs`: "Sampling
 //! and compaction share the original request effort"). It starts exactly as
 //! the conversation's requests do, so a prompt cache, a local server's or
 //! the provider's, reuses the conversation instead of reading it again.
@@ -54,7 +54,7 @@ use crate::config::ModelSettings;
 use crate::providers::{ChatMessage, LlmProvider};
 use anyhow::Result;
 use koda_state::db::{Database, Role};
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -71,9 +71,9 @@ const TAIL_SHARE: f64 = 0.3;
 /// (e.g. history too large for the model, persistent API errors).
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 
-/// Consecutive failures by session. One session's failures never stop
+/// Consecutive failures by thread. One thread's failures never stop
 /// another's compaction, as Gemini CLI keeps its failed-compression flag on
-/// the client that owns one chat. A session with none has no entry.
+/// the client that owns one chat. A thread with none has no entry.
 static CONSECUTIVE_FAILURES: LazyLock<Mutex<HashMap<String, u32>>> =
     LazyLock::new(Default::default);
 
@@ -83,39 +83,39 @@ fn failures() -> MutexGuard<'static, HashMap<String, u32>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The session's consecutive failures so far.
-fn consecutive_failures(session_id: &str) -> u32 {
-    failures().get(session_id).copied().unwrap_or(0)
+/// The thread's consecutive failures so far.
+fn consecutive_failures(thread_id: &str) -> u32 {
+    failures().get(thread_id).copied().unwrap_or(0)
 }
 
-/// Reset the session's failure counter.
-pub fn reset_compact_failures(session_id: &str) {
-    failures().remove(session_id);
+/// Reset the thread's failure counter.
+pub fn reset_compact_failures(thread_id: &str) {
+    failures().remove(thread_id);
 }
 
-/// Check if the session's circuit breaker is tripped.
-pub fn is_compact_circuit_broken(session_id: &str) -> bool {
-    consecutive_failures(session_id) >= MAX_CONSECUTIVE_FAILURES
+/// Check if the thread's circuit breaker is tripped.
+pub fn is_compact_circuit_broken(thread_id: &str) -> bool {
+    consecutive_failures(thread_id) >= MAX_CONSECUTIVE_FAILURES
 }
 
-/// Record a compaction failure for the session. Returns true if this one
+/// Record a compaction failure for the thread. Returns true if this one
 /// tripped its circuit breaker, so that is said once.
-pub fn record_compact_failure(session_id: &str) -> bool {
+pub fn record_compact_failure(thread_id: &str) -> bool {
     let mut failures = failures();
-    let count = failures.entry(session_id.to_owned()).or_default();
+    let count = failures.entry(thread_id.to_owned()).or_default();
     *count += 1;
     *count == MAX_CONSECUTIVE_FAILURES
 }
 
 /// Whether the latest failure is the one that tripped the breaker: said
 /// for a compaction that counted itself, as one with no summary does.
-pub(crate) fn just_tripped(session_id: &str) -> bool {
-    consecutive_failures(session_id) == MAX_CONSECUTIVE_FAILURES
+pub(crate) fn just_tripped(thread_id: &str) -> bool {
+    consecutive_failures(thread_id) == MAX_CONSECUTIVE_FAILURES
 }
 
-/// Record a compaction success — resets the session's failure counter.
-fn record_compact_success(session_id: &str) {
-    reset_compact_failures(session_id);
+/// Record a compaction success — resets the thread's failure counter.
+fn record_compact_success(thread_id: &str) {
+    reset_compact_failures(thread_id);
 }
 
 /// Most output tokens the summary call may use, thinking included.
@@ -188,12 +188,12 @@ pub struct CompactResult {
 /// Why compaction was skipped (not an error, just a precondition).
 #[derive(Debug)]
 pub enum CompactSkip {
-    /// Session has unresolved tool calls — can't compact safely.
+    /// Thread has unresolved tool calls — can't compact safely.
     PendingToolCalls,
-    /// Session is too short to compact (contains N messages).
+    /// Thread is too short to compact (contains N messages).
     TooShort(usize),
     /// History is too large for the current model to summarize without data loss.
-    /// The user should switch to a model with a larger context window or start a new session.
+    /// The user should switch to a model with a larger context window or start a new thread.
     HistoryTooLarge,
 }
 
@@ -219,21 +219,21 @@ pub struct ConversationRequest<'a> {
     pub tool_defs: &'a [crate::providers::ToolDefinition],
 }
 
-/// Attempt to compact a session.
+/// Attempt to compact a thread.
 ///
 /// Returns `Ok(Ok(result))` on success, `Ok(Err(skip))` if a
 /// precondition prevented compaction, or `Err(e)` on failure.
-pub async fn compact_session(
+pub async fn compact_thread(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     max_context_tokens: usize,
     model_settings: &crate::config::ModelSettings,
     provider: &Arc<RwLock<Box<dyn LlmProvider>>>,
 ) -> Result<std::result::Result<CompactResult, CompactSkip>> {
     let prov = provider.read().await;
-    compact_session_with_provider(
+    compact_thread_with_provider(
         db,
-        session_id,
+        thread_id,
         max_context_tokens,
         model_settings,
         &**prov,
@@ -260,15 +260,15 @@ pub async fn compact_session(
 /// on the turn's cancellation: the model call's connection closes, and
 /// nothing is stored until the summary is complete, in one transaction, so
 /// a compaction dropped part-way leaves the history as it was.
-pub async fn compact_session_with_provider(
+pub async fn compact_thread_with_provider(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     max_context_tokens: usize,
     model_settings: &crate::config::ModelSettings,
     provider: &dyn LlmProvider,
     request: Option<ConversationRequest<'_>>,
 ) -> Result<std::result::Result<CompactResult, CompactSkip>> {
-    let (history, preserve_count) = match compaction_range(db, session_id).await? {
+    let (history, preserve_count) = match compaction_range(db, thread_id).await? {
         Ok(range) => range,
         Err(skip) => return Ok(Err(skip)),
     };
@@ -325,7 +325,7 @@ pub async fn compact_session_with_provider(
     };
     finish_compaction(
         db,
-        session_id,
+        thread_id,
         &history,
         preserve_count,
         conversation_chars,
@@ -337,7 +337,7 @@ pub async fn compact_session_with_provider(
 /// Store the summary in place of the compacted rows and log the outcome.
 async fn finish_compaction(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     history: &[koda_state::db::Message],
     preserve_count: usize,
     conversation_chars: usize,
@@ -371,7 +371,7 @@ async fn finish_compaction(
     };
     let deleted = replace_with_summary(
         db,
-        session_id,
+        thread_id,
         &summary,
         history[compact_count].id,
         Some(&usage),
@@ -380,9 +380,9 @@ async fn finish_compaction(
 
     if no_summary {
         // The history is smaller, but the model is still not summarizing.
-        record_compact_failure(session_id);
+        record_compact_failure(thread_id);
     } else {
-        record_compact_success(session_id);
+        record_compact_success(thread_id);
     }
 
     tracing::info!(
@@ -404,7 +404,7 @@ async fn finish_compaction(
         reply_chars,
         stop_reason = %stop_reason,
         summary_chars = summary.len(),
-        consecutive_failures = consecutive_failures(session_id),
+        consecutive_failures = consecutive_failures(thread_id),
         "compaction"
     );
 
@@ -515,7 +515,7 @@ async fn summarize_with_retries(
         {
             anyhow::bail!(
                 "{reason} It asked for the conversation's summary: use another model, \
-                 or start a new session."
+                 or start a new thread."
             );
         }
         let content = response.content.as_deref().unwrap_or("");
@@ -658,7 +658,7 @@ async fn call_summary_model(
     usage: &mut crate::providers::TokenUsage,
     context_tokens: &mut i64,
 ) -> Result<Option<crate::providers::LlmResponse>> {
-    // The conversation goes with the session's settings but the cap, as
+    // The conversation goes with the thread's settings but the cap, as
     // Codex's does: a sampling setting the loop doesn't send could be
     // refused (current Claude models take no temperature). The text
     // keeps the lower temperature it always had.
@@ -754,9 +754,9 @@ async fn call_summary_model(
 /// prompt where the model can't see what went missing.
 pub async fn compact_without_summary(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
 ) -> Result<std::result::Result<CompactResult, CompactSkip>> {
-    let (history, preserve_count) = match compaction_range(db, session_id).await? {
+    let (history, preserve_count) = match compaction_range(db, thread_id).await? {
         Ok(range) => range,
         Err(skip) => return Ok(Err(skip)),
     };
@@ -767,14 +767,14 @@ pub async fn compact_without_summary(
     let compact_count = history.len() - preserve_count;
     let text = no_summary_text(&history[..compact_count]);
     let deleted =
-        replace_with_summary(db, session_id, &text, history[compact_count].id, None).await?;
+        replace_with_summary(db, thread_id, &text, history[compact_count].id, None).await?;
     tracing::info!(
         branch = "dropped",
         rows_summarized = compact_count,
         rows_kept = preserve_count,
         rows_archived = deleted,
         summary_chars = text.len(),
-        consecutive_failures = consecutive_failures(session_id),
+        consecutive_failures = consecutive_failures(thread_id),
         "compaction"
     );
     Ok(Ok(CompactResult {
@@ -856,13 +856,13 @@ fn carried_text(replaced: &[koda_state::db::Message], whole_summaries: bool) -> 
 /// Load the history and decide how many trailing messages stay verbatim.
 async fn compaction_range(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
 ) -> Result<std::result::Result<(Vec<koda_state::db::Message>, usize), CompactSkip>> {
-    if db.has_pending_tool_calls(session_id).await.unwrap_or(false) {
+    if db.has_pending_tool_calls(thread_id).await.unwrap_or(false) {
         return Ok(Err(CompactSkip::PendingToolCalls));
     }
 
-    let mut history = db.load_context(session_id).await?;
+    let mut history = db.load_context(thread_id).await?;
 
     if history.len() < 4 {
         return Ok(Err(CompactSkip::TooShort(history.len())));
@@ -893,7 +893,7 @@ async fn compaction_range(
 
 async fn replace_with_summary(
     db: &Database,
-    session_id: &str,
+    thread_id: &str,
     summary: &str,
     keep_from_id: i64,
     usage: Option<&crate::providers::TokenUsage>,
@@ -902,8 +902,8 @@ async fn replace_with_summary(
     // Debug only: this is conversation text, which the default logs leave out.
     tracing::debug!("Stored compaction summary:\n{summary}");
     let replaced = db
-        .compact_session_before(
-            session_id,
+        .compact_thread_before(
+            thread_id,
             &compact_message,
             keep_from_id,
             usage.map(crate::inference_helpers::stored_usage).as_ref(),
@@ -911,7 +911,7 @@ async fn replace_with_summary(
         .await?;
     // The history starts over, so the instruction files may open it as they
     // are now: the provider reads it from the start whatever it says.
-    crate::context_notes::forget_window(db, session_id).await;
+    crate::context_notes::forget_window(db, thread_id).await;
     Ok(replaced)
 }
 
@@ -1085,7 +1085,7 @@ fn summary_instruction() -> String {
             Include code snippets where applicable and a summary of why each file matters.\n\
             **Be exhaustive about file paths** — once compaction runs, the only record of\n\
             files touched in the compacted range is this summary, so missing a path means\n\
-            losing it for the rest of the session. Group as: created / modified / deleted.\n\
+            losing it for the rest of the thread. Group as: created / modified / deleted.\n\
          4. **Errors and Fixes**: List all errors and how they were resolved. Note user feedback.\n\
          5. **Problem Solving**: Document problems solved and ongoing troubleshooting.\n\
          6. **User Feedback**: Corrections and changes of intent. The user's own messages \n\
@@ -1344,7 +1344,7 @@ fn truncate_until_fits(
 /// Codex sends them: what the user asked, what the model answered, and an
 /// earlier summary. A later question about an earlier answer needs the whole
 /// answer in the summary, and a clipped one lost it. No total cap — the
-/// capacity check in `compact_session_with_provider` drops the oldest
+/// capacity check in `compact_thread_with_provider` drops the oldest
 /// messages until the result fits the model's context window.
 fn build_conversation_text(history: &[koda_state::db::Message]) -> String {
     let mut text = String::new();
@@ -1398,7 +1398,7 @@ mod tests {
     fn make_msg(role: &str, content: Option<&str>, tool_calls: Option<&str>) -> Message {
         Message {
             id: 0,
-            session_id: String::new(),
+            thread_id: String::new(),
             role: role.parse().unwrap_or(Role::User),
             content: content.map(String::from),
             full_content: None,
@@ -1437,11 +1437,11 @@ mod tests {
         assert!(!is_compact_circuit_broken(id));
     }
 
-    /// A tripped breaker is the session's alone: another session still
-    /// compacts. Process-wide, one session's failures (or a parallel test's)
-    /// stopped every other session's compaction, or a success reset theirs.
+    /// A tripped breaker is the thread's alone: another thread still
+    /// compacts. Process-wide, one thread's failures (or a parallel test's)
+    /// stopped every other thread's compaction, or a success reset theirs.
     #[test]
-    fn a_tripped_breaker_stops_only_its_own_session() {
+    fn a_tripped_breaker_stops_only_its_own_thread() {
         let (tripped, other) = ("breaker-tripped", "breaker-other");
         for _ in 0..MAX_CONSECUTIVE_FAILURES {
             record_compact_failure(tripped);

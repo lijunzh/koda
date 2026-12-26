@@ -125,7 +125,7 @@ mod tests {
     fn delivered(turn: &str, ids: &[&str]) -> ServerEvent {
         ServerEvent::Notification(ServerNotification::ItemCompleted(
             ItemCompletedNotification {
-                session_id: "s".into(),
+                thread_id: "s".into(),
                 turn_id: turn.into(),
                 item: Item::UserMessage {
                     id: "user-2".into(),
@@ -153,7 +153,7 @@ mod tests {
     fn reply(turn: &str, text: &str) -> ServerEvent {
         ServerEvent::Notification(ServerNotification::ItemCompleted(
             ItemCompletedNotification {
-                session_id: "s".into(),
+                thread_id: "s".into(),
                 turn_id: turn.into(),
                 item: Item::AgentMessage {
                     id: "m".into(),
@@ -170,7 +170,7 @@ mod tests {
         let plan = "<proposed_plan>\n# Plan\n</proposed_plan>";
         let mut tracker = TurnTracker::new("t1".into());
         tracker.observe_message(&reply("t1", "Which database?"));
-        // A sub-agent's turn, in its own session, has its call's id.
+        // A sub-agent's turn, in its own thread, has its call's id.
         tracker.observe_message(&reply("agent-call", plan));
         tracker.observe_message(&reply("t0", plan));
         assert!(!tracker.proposed_plan());
@@ -212,7 +212,7 @@ mod tests {
         let done = |id: &str| {
             ServerEvent::Notification(ServerNotification::TurnCompleted(
                 TurnCompletedNotification {
-                    session_id: "s".into(),
+                    thread_id: "s".into(),
                     turn: Turn {
                         id: id.into(),
                         status: TurnStatus::Completed,

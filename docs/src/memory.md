@@ -7,7 +7,7 @@ keeps no notes of its own: what should be remembered goes in one of these files.
 |---|---|---|
 | `~/.config/koda/` | `AGENTS.md`, for every project | First |
 | Each folder from the git root down to the one you're in | `AGENTS.md`, else `CLAUDE.md` | Next, the root's first |
-| A folder below that | The same | With a file you [mention](./attachments.md#mentioning-files) there, once a session |
+| A folder below that | The same | With a file you [mention](./attachments.md#mentioning-files) there, once a thread |
 
 - **`AGENTS.override.md`** replaces the file beside it, without editing that.
 - **What you ask for wins** over the files, and the files over Koda's own guidance.
@@ -31,12 +31,12 @@ about nine in ten without it.
 Koda sends at most 32,768 characters of instructions, all files together. It cuts the rest
 and tells the model where to read it.
 
-## Memory from past sessions
+## Memory from past threads
 
 **Experimental, unfinished and off by default.** With `generate_memories = true` under
-`[memories]`, Koda has the model summarize your earlier sessions in the background.
+`[memories]`, Koda has the model summarize your earlier threads in the background.
 
 - **Nothing reads the summaries yet,** so turning it on gains you nothing.
-- **It costs model calls, and sends the text of earlier sessions** to the provider of the
+- **It costs model calls, and sends the text of earlier threads** to the provider of the
   current one. What looks like a key or a password is taken out first, by its shape.
 - **It may change or go away** in any release.

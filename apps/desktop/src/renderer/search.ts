@@ -1,15 +1,15 @@
-// Search's second half: the sessions in which the text was said
-// (`session/search`), shown under the sessions whose title has it. Pure
+// Search's second half: the threads in which the text was said
+// (`thread/search`), shown under the threads whose title has it. Pure
 // functions of the query and the server's answers; the sidebar asks, a
 // moment after the typing stops, and shows what these make of the answer.
-import type { Session, SessionSearchResponse } from '../protocol/types.gen';
-import { listed } from './sessions';
+import type { Thread, ThreadSearchResponse } from '../protocol/types.gen';
+import { listed } from './threads';
 
 /** A query shorter than this only narrows the list by title. */
 export const MIN_QUERY = 2;
 /** How long the typing has to rest before the server is asked. */
 export const SEARCH_DELAY_MS = 250;
-/** How many sessions a search asks for: the server's own default. */
+/** How many threads a search asks for: the server's own default. */
 export const SEARCH_LIMIT = 25;
 
 /** One search: the text, and whether it looks in the archive instead. */
@@ -18,12 +18,12 @@ export interface Asked {
   archived: boolean;
 }
 
-/** A session the text was said in, with where. */
+/** A thread the text was said in, with where. */
 export interface Found {
-  session: Session;
+  thread: Thread;
   /** The text around the first match, as the server cut it. */
   snippet: string;
-  /** The item the match is in, to open the session at; old sessions have none. */
+  /** The item the match is in, to open the thread at; old threads have none. */
   itemId: string | null;
 }
 
@@ -52,11 +52,11 @@ export function asking(asked: Asked | null): SearchState {
 const same = (a: Asked | null, b: Asked) => a !== null && a.term === b.term && a.archived === b.archived;
 
 /** The server's answer to `asked`. One for an earlier search is dropped. */
-export function answered(state: SearchState, asked: Asked, response: SessionSearchResponse): SearchState {
+export function answered(state: SearchState, asked: Asked, response: ThreadSearchResponse): SearchState {
   if (!same(state.asked, asked)) return state;
   const found = response.data
-    .filter((result) => listed(result.session))
-    .map((result) => ({ session: result.session, snippet: result.snippet, itemId: result.itemId ?? null }));
+    .filter((result) => listed(result.thread))
+    .map((result) => ({ thread: result.thread, snippet: result.snippet, itemId: result.itemId ?? null }));
   return { asked, waiting: false, found, error: null };
 }
 
@@ -65,20 +65,20 @@ export function failed(state: SearchState, asked: Asked, message: string): Searc
   return same(state.asked, asked) ? { asked, waiting: false, found: [], error: message } : state;
 }
 
-/** What "In conversations" lists: the sessions found that aren't shown above as title matches. */
+/** What "In conversations" lists: the threads found that aren't shown above as title matches. */
 export function unshown(found: readonly Found[], shown: ReadonlySet<string>): Found[] {
-  return found.filter((result) => !shown.has(result.session.id));
+  return found.filter((result) => !shown.has(result.thread.id));
 }
 
 /**
  * The line that says the list is empty, if it is: `titles` is how many
- * sessions the title filter left, `results` how many "In conversations"
+ * threads the title filter left, `results` how many "In conversations"
  * shows. While a search waits, "Searching…" says it instead.
  */
 export function emptyLine(query: string | null, titles: number, results: number, state: SearchState): string | null {
   if (titles > 0 || results > 0) return null;
-  if (!query?.trim()) return 'No sessions yet.';
-  if (!state.asked || state.error) return 'No session matches.';
+  if (!query?.trim()) return 'No threads yet.';
+  if (!state.asked || state.error) return 'No thread matches.';
   return state.waiting ? null : 'No conversation mentions it.';
 }
 
@@ -99,8 +99,8 @@ function places(text: string, wanted: string): Array<[number, number]> {
 
 /**
  * Where `text` has what a search for `term` matched, both in lower case.
- * The server looks for the term as typed and, when no session has it, more
- * loosely (`session/search`); the same is looked for here in its order: the
+ * The server looks for the term as typed and, when no thread has it, more
+ * loosely (`thread/search`); the same is looked for here in its order: the
  * term; its pieces in order with other separators (white space, `_`, `-`)
  * between them, which also finds a term whose spaces the server ran
  * together; and each of its words, the pieces of two characters or more.
@@ -129,7 +129,7 @@ function matches(text: string, term: string): Array<[number, number]> {
 
 /**
  * `snippet` in pieces, each place it has what the search for `term` matched
- * (letters in either case) apart from the rest. A snippet is of the session,
+ * (letters in either case) apart from the rest. A snippet is of the thread,
  * not always of the term as typed (`matches`), so nothing here assumes the
  * term is in it.
  */

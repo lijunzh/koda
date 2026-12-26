@@ -25,7 +25,7 @@
 //!   One worker serves every write under one policy ([`WriteSandbox`]);
 //!   Codex starts a helper per request. A write it refuses fails.
 //! - **Approved outside the sandbox:** a call the person approved for where
-//!   it writes (the notes vault before a "this session" answer, `.git`,
+//!   it writes (the notes vault before a "this thread" answer, `.git`,
 //!   `.koda/agents`) runs once under the policy widened with the file's
 //!   folder as a writable root, its `.git` kept read-only, as Codex adds the
 //!   parent of each path a patch writes outside the writable roots
@@ -40,7 +40,7 @@ use koda_sandbox::fs::{
 };
 use std::path::{Path, PathBuf};
 
-/// The most workers a registry keeps, one per policy. A session uses one or
+/// The most workers a registry keeps, one per policy. A thread uses one or
 /// two (Auto, and Auto with the notes vault granted); a mode switch adds
 /// another.
 const MAX_WORKERS: usize = 4;
@@ -140,7 +140,7 @@ fn refused(path: &Path, error: &FsError) -> FsError {
     FsError::PolicyDenied {
         message: format!(
             "the sandbox refused to write {} ({error}). The path resolves outside the \
-             folders this session may write, or into one it keeps read-only, such as \
+             folders this thread may write, or into one it keeps read-only, such as \
              .git: a folder on the way may have been replaced by a link.",
             path.display()
         ),

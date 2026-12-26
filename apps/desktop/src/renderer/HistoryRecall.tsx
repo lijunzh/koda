@@ -6,8 +6,8 @@ import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useRef, 
 import { NO_RECALL, onFirstLine, onLastLine, type Recall, recallDown, recallUp, searchHistory } from './promptHistory';
 
 export interface PromptHistory {
-  /** Add what was sent, in session `sessionId`. */
-  remember(typed: string, sessionId: string): void;
+  /** Add what was sent, in thread `threadId`. */
+  remember(typed: string, threadId: string): void;
   /** The box's text was typed into: a walk through the history ends. */
   typed(): void;
   /** Handle ↑, ↓ or Ctrl+R in the box holding `text`; whether it was taken. */
@@ -29,10 +29,10 @@ export function usePromptHistory(put: (typed: string) => void, box: RefObject<HT
     box.current?.focus();
   };
   return {
-    remember(typed, sessionId) {
+    remember(typed, threadId) {
       recall.current = NO_RECALL;
       setEntries((now) => [...now, typed]);
-      void window.koda.appendHistory({ sessionId, text: typed }).catch(() => {});
+      void window.koda.appendHistory({ threadId, text: typed }).catch(() => {});
     },
     typed() {
       recall.current = NO_RECALL;

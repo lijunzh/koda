@@ -37,11 +37,11 @@ async function answered(): Promise<Page> {
   open = await openApp(home);
   const { app, page } = open;
   kept = await app.evaluate(({ clipboard }) => clipboard.readText());
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   const prompt = page.getByRole('textbox', { name: 'Prompt' });
   await prompt.waitFor({ timeout: 30_000 });
   await prompt.fill('How do I test core?');

@@ -10,7 +10,7 @@ const BEGUN: &str = "a-write-has-begun";
 
 /// A project whose drive takes writes and doesn't answer. A stop leaves a `Write`
 /// that has begun to finish, so a turn that makes one here goes on for ever. The
-/// program that writes for Koda is ended with its session.
+/// program that writes for Koda is ended with its thread.
 ///
 /// It needs the kernel sandbox: without it Koda writes by itself.
 #[derive(Debug)]
@@ -19,7 +19,7 @@ pub struct StuckWrites {
 }
 
 impl StuckWrites {
-    /// Every write in `project`, by a session of this process or by a `koda`
+    /// Every write in `project`, by a thread of this process or by a `koda`
     /// started with [`Self::worker`] as its `KODA_FS_WORKER_BIN`.
     pub fn in_project(project: &Path) -> Self {
         std::fs::write(project.join(STUCK), "").unwrap();

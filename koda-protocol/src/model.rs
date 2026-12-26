@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelListParams {
     /// The provider, by id. Without one, the one `baseUrl` names, as for
-    /// `session/start`, else the host's.
+    /// `thread/start`, else the host's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_provider: Option<String>,
     /// The provider's endpoint. Without one, the config file's
@@ -50,7 +50,7 @@ pub struct Model {
     /// `defaultReasoningEffort`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<String>,
-    /// The model a new session of this provider gets without one, as
+    /// The model a new thread of this provider gets without one, as
     /// Codex's `isDefault`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_default: bool,
@@ -81,7 +81,7 @@ pub struct ModelProviderListParams {}
 pub struct ModelProviderListResponse {
     /// The providers, in the order a picker shows them.
     pub data: Vec<ModelProviderSummary>,
-    /// The host's provider, which a new session uses by default.
+    /// The host's provider, which a new thread uses by default.
     pub default_provider_id: String,
 }
 

@@ -188,10 +188,10 @@ fn exec_auto_writes_through_its_own_sandboxed_worker() {
     );
 }
 
-/// Run a session with a prompt big enough that the engine compacts mid-turn,
+/// Run a thread with a prompt big enough that the engine compacts mid-turn,
 /// as soon as there is history to compact (after the second tool call), then
 /// finishes with `final_response`.
-fn run_mock_compacted_session(final_response: &str) -> (serde_json::Value, String) {
+fn run_mock_compacted_thread(final_response: &str) -> (serde_json::Value, String) {
     let tmp = tempfile::tempdir().unwrap();
     for name in ["a.txt", "b.txt"] {
         std::fs::write(tmp.path().join(name), "contents\n").unwrap();
@@ -226,11 +226,11 @@ fn run_mock_compacted_session(final_response: &str) -> (serde_json::Value, Strin
 /// could come back as the run's `response`.
 #[test]
 fn mock_compaction_hint_is_never_the_response() {
-    let (json, stderr) = run_mock_compacted_session("The final answer.");
+    let (json, stderr) = run_mock_compacted_thread("The final answer.");
     assert_eq!(json["response"], "The final answer.", "stderr: {stderr}");
 
     // The case that was seen: the model ends on nothing after tool use.
-    let (json, stderr) = run_mock_compacted_session("");
+    let (json, stderr) = run_mock_compacted_thread("");
     assert_eq!(json["response"], "", "stderr: {stderr}");
 }
 
@@ -285,26 +285,26 @@ fn protocol_lines(stdout: &str) -> (Vec<serde_json::Value>, Vec<String>) {
 }
 
 #[test]
-fn exec_json_prints_the_protocol_from_session_to_summary() {
+fn exec_json_prints_the_protocol_from_thread_to_summary() {
     let (stdout, stderr, success) = run_mock_exec(&["--json"]);
     assert!(success, "Failed.\nstderr: {stderr}");
     let (lines, methods) = protocol_lines(&stdout);
     assert_eq!(
         methods,
         [
-            "session/started",
+            "thread/started",
             // The stub reports no context window, so Koda says what it assumed.
             "warning",
             "turn/started",
             "item/started userMessage",
             "item/completed userMessage",
             // After each model call, as Codex sends its token count.
-            "session/tokenUsage/updated",
+            "thread/tokenUsage/updated",
             "item/started toolCall",
             "item/completed toolCall",
             "item/started agentMessage",
             "item/completed agentMessage",
-            "session/tokenUsage/updated",
+            "thread/tokenUsage/updated",
             "turn/completed",
             "exec/summary",
         ],
@@ -312,7 +312,7 @@ fn exec_json_prints_the_protocol_from_session_to_summary() {
     );
     let started = &lines[0]["params"];
     assert_eq!(started["kodaVersion"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(started["session"]["modelProvider"], "lm-studio");
+    assert_eq!(started["thread"]["modelProvider"], "lm-studio");
     let prompt = &lines[4]["params"]["item"];
     assert_eq!(
         prompt["content"],
@@ -554,12 +554,12 @@ fn mock_at_file_reference() {
     );
 }
 
-/// Regression: --resume flag must work as an alias for --session (#505/#507).
+/// Regression: --resume flag must work as an alias for --thread (#505/#507).
 #[test]
-fn mock_session_resume_via_resume_flag() {
+fn mock_thread_resume_via_resume_flag() {
     let tmp = tempfile::tempdir().unwrap();
 
-    // Turn 1: create session
+    // Turn 1: create thread
     let output1 = Command::new(koda_bin())
         .args(["exec", "--json", "turn one", "--project-root"])
         .arg(tmp.path())
@@ -570,16 +570,16 @@ fn mock_session_resume_via_resume_flag() {
 
     let stdout1 = String::from_utf8_lossy(&output1.stdout);
     let json1 = extract_json(&stdout1);
-    let session_id = json1["sessionId"].as_str().expect("No session_id");
+    let thread_id = json1["threadId"].as_str().expect("No thread_id");
 
-    // Turn 2: resume via --resume (not --session)
+    // Turn 2: resume via --resume (not --thread)
     let output2 = Command::new(koda_bin())
         .args([
             "exec",
             "--json",
             "turn two",
             "--resume",
-            session_id,
+            thread_id,
             "--project-root",
         ])
         .arg(tmp.path())
@@ -592,13 +592,13 @@ fn mock_session_resume_via_resume_flag() {
     let stderr2 = String::from_utf8_lossy(&output2.stderr);
     assert!(
         output2.status.success(),
-        "--resume should work as --session alias.\nstderr: {stderr2}"
+        "--resume should work as --thread alias.\nstderr: {stderr2}"
     );
     let json2 = extract_json(&stdout2);
     assert_eq!(json2["success"], true);
     assert_eq!(
-        json2["sessionId"].as_str().unwrap(),
-        session_id,
-        "--resume should resume the same session"
+        json2["threadId"].as_str().unwrap(),
+        thread_id,
+        "--resume should resume the same thread"
     );
 }

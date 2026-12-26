@@ -1,16 +1,16 @@
 // The Terminal pane's shells, as Claude Code's desktop app has a terminal
-// beside the session: run by Koda's server with Codex's `command/exec`, in
+// beside the thread: run by Koda's server with Codex's `command/exec`, in
 // a terminal (`tty`), their output arriving as `command/exec/outputDelta`
 // with the other messages. The main process starts and types into them;
-// the page names only a session and a terminal this window opened.
+// the page names only a thread and a terminal this window opened.
 //
 // The main process's connection owns them, as Codex ties a `command/exec`
 // process to the connection that started it rather than to a thread. Each
-// is its session's, as Claude Code's terminal is: it runs on while another
-// session is on screen and closes when the page closes it (its tab), when
-// its session is archived or deleted, or with the page.
+// is its thread's, as Claude Code's terminal is: it runs on while another
+// thread is on screen and closes when the page closes it (its tab), when
+// its thread is archived or deleted, or with the page.
 //
-// A shell runs in Koda's sandbox for the session's folder (writes there and
+// A shell runs in Koda's sandbox for the thread's folder (writes there and
 // in the temporary folders; no network), as Codex's `command/exec` runs in
 // the user's sandbox. One outside the sandbox, as the user, needs the user
 // to confirm it in a system dialog each time.
@@ -42,19 +42,19 @@ function size(sent: unknown): Size {
   return s && ok(s.rows) && ok(s.cols) ? { rows: s.rows!, cols: s.cols! } : { rows: 24, cols: 80 };
 }
 
-/** The terminals this window opened, and the session each is for. */
+/** The terminals this window opened, and the thread each is for. */
 export class Terminals {
   private readonly open = new Map<string, string>();
   private next = 1;
 
-  /** A shell in the session `sent.sessionId` names, sandboxed unless `sent.unsandboxed` and the user confirms. */
+  /** A shell in the thread `sent.threadId` names, sandboxed unless `sent.unsandboxed` and the user confirms. */
   async start(deps: TerminalDeps, sent: unknown): Promise<OpenedTerminal | null> {
-    const s = sent as { sessionId?: unknown; unsandboxed?: unknown; size?: unknown } | null;
-    const folder = await folderFor(deps, { sessionId: s?.sessionId, folder: 'project' });
+    const s = sent as { threadId?: unknown; unsandboxed?: unknown; size?: unknown } | null;
+    const folder = await folderFor(deps, { threadId: s?.threadId, folder: 'project' });
     const unsandboxed = s?.unsandboxed === true;
     if (unsandboxed && !(await deps.confirmUnsandboxed(folder))) return null;
     const processId = `terminal-${this.next++}`;
-    this.open.set(processId, String(s?.sessionId));
+    this.open.set(processId, String(s?.threadId));
     void deps
       .request('command/exec', {
         command: [deps.shell, '-l'],
@@ -104,9 +104,9 @@ export class Terminals {
     await Promise.allSettled(ids.map((processId) => deps.request('command/exec/terminate', { processId })));
   }
 
-  /** Close session `sessionId`'s terminals: it was archived or deleted. */
-  async closeSession(deps: TerminalDeps, sessionId: string): Promise<void> {
-    const ids = [...this.open].filter(([, session]) => session === sessionId).map(([processId]) => processId);
+  /** Close thread `threadId`'s terminals: it was archived or deleted. */
+  async closeThread(deps: TerminalDeps, threadId: string): Promise<void> {
+    const ids = [...this.open].filter(([, thread]) => thread === threadId).map(([processId]) => processId);
     for (const processId of ids) this.open.delete(processId);
     await Promise.allSettled(ids.map((processId) => deps.request('command/exec/terminate', { processId })));
   }

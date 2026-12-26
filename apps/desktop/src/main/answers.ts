@@ -1,6 +1,6 @@
 // Answers to the server's requests, which the page asks for and the main
 // process sends only when they fit the request: an approval's yes or no
-// (and "for the session", "for the repository" or a network host's rule for good only when the
+// (and "for the thread", "for the repository" or a network host's rule for good only when the
 // request offered it), a question's
 // answer, the loop cap's choice, an MCP server's form. The server takes an
 // answer from any client, so an answer that doesn't fit is refused here.
@@ -23,7 +23,7 @@ export function answerRefusal(request: OpenRequest | undefined, result: unknown)
       const d = r.decision;
       if (typeof d === 'string') {
         if (!DECISIONS.has(d)) return `not a decision: ${d}`;
-        if (d === 'acceptForSession' && !request.params.allowForSession) return 'this request has no "for the session"';
+        if (d === 'acceptForSession' && !request.params.allowForSession) return 'this request has no "for the thread"';
         if (d === 'acceptForRepository' && typeof request.params.repository !== 'string') return 'this request has no "for the repository"';
         return null;
       }
@@ -57,7 +57,7 @@ export function answerRefusal(request: OpenRequest | undefined, result: unknown)
  * rules the request itself proposed (its host and its allow or deny). Codex
  * refuses to save an amendment for any host but the one asked about; the
  * server skips saving one too, but still takes its allow as a yes for the
- * session, even to a request that offered none, so the main process refuses
+ * thread, even to a request that offered none, so the main process refuses
  * it first, as it does every answer that doesn't fit. Hosts compare without
  * case, as the server's check does.
  */

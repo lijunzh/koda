@@ -1,6 +1,6 @@
 //! MCP servers on the host: `mcpServerStatus/list`, `config/mcpServer/reload`,
 //! the `mcp_servers.<name>` config key and the startup notification, in
-//! Codex's shapes ([`koda_protocol::mcp`]). Each session runs its own
+//! Codex's shapes ([`koda_protocol::mcp`]). Each thread runs its own
 //! servers ([`koda_core::mcp::McpManager`]); the config file keeps the
 //! configured ones ([`crate::config_file`]).
 
@@ -24,9 +24,9 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::events::Outgoing;
-use crate::session::invalid;
+use crate::thread::invalid;
 
-/// The servers a session on this host starts: the config file's, with
+/// The servers a thread on this host starts: the config file's, with
 /// this run's `-c mcp_servers.<name>` values over them (`--mcp-config`
 /// gives its servers as those). A server that can't run is skipped (the
 /// host warned about it after `initialize`).
@@ -205,8 +205,8 @@ pub(crate) fn to_value(config: &McpServerConfig) -> McpServerConfigValue {
     value
 }
 
-/// `mcpServerStatus/list` for an open session's servers.
-pub(crate) async fn session_status(
+/// `mcpServerStatus/list` for an open thread's servers.
+pub(crate) async fn thread_status(
     mcp: &SharedMcpManager,
     params: &ListMcpServerStatusParams,
 ) -> ListMcpServerStatusResponse {
@@ -253,7 +253,7 @@ pub(crate) async fn session_status(
     ListMcpServerStatusResponse { data }
 }
 
-/// `mcpServerStatus/list` without a session: the configured servers, none
+/// `mcpServerStatus/list` without a thread: the configured servers, none
 /// started, as Codex answers from its config.
 pub(crate) fn configured_status(
     configured: HashMap<String, McpServerConfig>,
@@ -349,10 +349,10 @@ fn wanted(params: &ListMcpServerStatusParams, name: &str) -> bool {
         .is_none_or(|only| only == name)
 }
 
-/// Send session `session_id`'s server startups as
+/// Send thread `thread_id`'s server startups as
 /// `mcpServer/startupStatus/updated`.
-pub(crate) fn status_fn(session_id: &str, events: &mpsc::UnboundedSender<Outgoing>) -> McpStatusFn {
-    let session_id = session_id.to_string();
+pub(crate) fn status_fn(thread_id: &str, events: &mpsc::UnboundedSender<Outgoing>) -> McpStatusFn {
+    let thread_id = thread_id.to_string();
     let events = events.clone();
     Arc::new(move |update| {
         let (status, error) = match update.status {
@@ -363,7 +363,7 @@ pub(crate) fn status_fn(session_id: &str, events: &mpsc::UnboundedSender<Outgoin
         };
         let _ = events.send(Outgoing::Notification(
             ServerNotification::McpServerStatusUpdated(McpServerStatusUpdatedNotification {
-                session_id: session_id.clone(),
+                thread_id: thread_id.clone(),
                 name: update.server,
                 status,
                 error,

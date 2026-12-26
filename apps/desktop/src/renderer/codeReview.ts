@@ -64,7 +64,7 @@ export function parseReview(text: string): ParsedReview {
   return { explanation: lines.slice(0, at).join('\n').trim(), findings };
 }
 
-/** `path` relative to the session's folder when it is inside it. */
+/** `path` relative to the thread's folder when it is inside it. */
 export function shownPath(path: string, cwd: string | null): string {
   if (cwd && path.startsWith(`${cwd.replace(/\/$/, '')}/`)) return path.slice(cwd.replace(/\/$/, '').length + 1);
   return path;
@@ -97,18 +97,18 @@ export function fixMessage(findings: readonly Finding[], cwd: string | null): st
  * Send `text` as the user's: into the running turn, or as a new one, as review comments are sent.
  * Not marked as typed: the reviewer model wrote what is in it, and an address in typed text opens unasked.
  */
-export async function sendText(sessionId: string, transcript: TranscriptState | null, text: string): Promise<void> {
+export async function sendText(threadId: string, transcript: TranscriptState | null, text: string): Promise<void> {
   const input = [{ type: 'text' as const, text }];
   const running = transcript ? runningTurn(transcript) : null;
   if (running) {
     try {
-      await call('turn/steer', { sessionId, expectedTurnId: running.id, input });
+      await call('turn/steer', { threadId, expectedTurnId: running.id, input });
       return;
     } catch {
       // The turn ended meanwhile: this starts the next one.
     }
   }
-  await call('turn/start', { sessionId, input });
+  await call('turn/start', { threadId, input });
 }
 
 /** The findings of review `itemId` the user dismissed, kept across launches. */

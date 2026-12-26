@@ -3,7 +3,7 @@
 //! `InvokeAgent { run_in_background: true }` starts a sub-agent and
 //! returns its id at once; the main agent keeps working and is told when
 //! the sub-agent finishes, by a notice added at its next model step (an
-//! idle session starts a turn for it, as for a background command's exit
+//! idle thread starts a turn for it, as for a background command's exit
 //! or a monitor's events). `SendMessage` reaches a running agent at its
 //! next step, or runs a finished one again with its whole conversation;
 //! `TaskStop` stops one. Codex's limits apply: at most [`MAX_RUNNING`](crate::tools::bg_agents::MAX_RUNNING) at
@@ -25,7 +25,7 @@ use tokio_util::task::AbortOnDropHandle;
 pub const MAX_RUNNING: usize = 6;
 
 /// The most of an agent's final answer a notice carries; its whole
-/// conversation stays in its session.
+/// conversation stays in its thread.
 pub const MAX_RESULT_CHARS: usize = 32_000;
 
 /// Where `SendMessage` puts a message for a running agent: the sending half
@@ -50,9 +50,9 @@ fn channel() -> (Inbox, Mailbox) {
     (tx, Arc::new(Mutex::new(Some(rx))))
 }
 
-/// Where a run records the session it works in, so a later run can
+/// Where a run records the thread it works in, so a later run can
 /// continue it.
-pub type SessionSlot = Arc<Mutex<Option<String>>>;
+pub type ThreadSlot = Arc<Mutex<Option<String>>>;
 
 /// Set while a run waits for the person to approve one of its calls; the
 /// background list shows it, so setting it is a change ([`BgChanges`]).
@@ -86,7 +86,7 @@ impl Waiting {
     }
 }
 
-/// A background agent's run that ended, for a session's clients: told as
+/// A background agent's run that ended, for a thread's clients: told as
 /// it ends, as Claude Code sends `task_notification`, not at the main
 /// agent's next step as the model is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,20 +95,20 @@ pub struct AgentEnding {
     pub id: String,
     /// Which agent it is.
     pub agent_name: String,
-    /// Its own session, if its run had one.
-    pub session_id: Option<String>,
+    /// Its own thread, if its run had one.
+    pub thread_id: Option<String>,
     /// [`AgentState::Completed`], [`AgentState::Failed`] or
     /// [`AgentState::Stopped`].
     pub state: AgentState,
 }
 
-/// The most endings a session's watcher can fall behind by before it misses
+/// The most endings a thread's watcher can fall behind by before it misses
 /// some; it reads them as they come, so only a stalled one would.
 const ENDINGS_KEPT: usize = 64;
 
-/// What tells whoever watches a session's background work (the server's
-/// session, for its clients) that it changed: a process or agent started or
-/// ended, an agent's session, mode or wait for an approval changed, or a
+/// What tells whoever watches a thread's background work (the server's
+/// thread, for its clients) that it changed: a process or agent started or
+/// ended, an agent's thread, mode or wait for an approval changed, or a
 /// notice was handed to the model. Every change bumps one counter, so a
 /// watcher that was busy sees a burst as one; endings come on their own
 /// channel, each once. A process that exits by itself is seen only when the
@@ -209,8 +209,8 @@ pub struct AgentSnapshot {
     pub started: SystemTime,
     /// Whether it waits for the person to approve a call.
     pub waiting: bool,
-    /// Its own session, once its first run has one.
-    pub session_id: Option<String>,
+    /// Its own thread, once its first run has one.
+    pub thread_id: Option<String>,
     /// The mode its next call runs in ([`crate::trust::FollowedMode`]).
     pub mode: crate::trust::TrustMode,
 }
@@ -220,7 +220,7 @@ struct Entry {
     prompt: String,
     state: AgentState,
     started: SystemTime,
-    session: SessionSlot,
+    thread: ThreadSlot,
     inbox: Inbox,
     waiting: Waiting,
     cancel: CancellationToken,
@@ -244,23 +244,23 @@ pub struct Run {
     /// Its loop's command channel, which messages for it go into while it
     /// runs: the run takes it once.
     pub mailbox: Mailbox,
-    /// The session it works in: empty for a new agent, filled for one
+    /// The thread it works in: empty for a new agent, filled for one
     /// that continues.
-    pub session: SessionSlot,
+    pub thread: ThreadSlot,
     /// Set while it waits for an approval.
     pub waiting: Waiting,
     /// Messages its loop read but didn't get to before it ended; with
     /// what is still in its mailbox, the table starts a new run on them.
     pub unread: Unread,
-    /// The mode its calls run in, which follows a stricter session mode.
+    /// The mode its calls run in, which follows a stricter thread mode.
     pub mode: crate::trust::FollowedMode,
-    /// Told when the run records its session or sets its mode, which the
+    /// Told when the run records its thread or sets its mode, which the
     /// background list shows.
     pub changes: BgChanges,
 }
 
 /// A run that ended with messages it hadn't read: the agent takes them up
-/// in `run`, a new run on its session ([`BgAgents::finish`]).
+/// in `run`, a new run on its thread ([`BgAgents::finish`]).
 pub struct Continue {
     /// Which agent it is.
     pub agent_name: String,
@@ -282,12 +282,12 @@ pub enum Delivery {
     /// The agent is running and already holds [`INBOX_SIZE`] messages it
     /// hasn't read; this one wasn't taken.
     Backlog,
-    /// The agent had finished: run it again on its session.
+    /// The agent had finished: run it again on its thread.
     Resume {
         /// Which agent it is.
         agent_name: String,
-        /// The session to continue.
-        session: String,
+        /// The thread to continue.
+        thread: String,
         /// The new run.
         run: Run,
     },
@@ -295,9 +295,9 @@ pub enum Delivery {
     Unknown,
     /// Already [`MAX_RUNNING`] agents running.
     Full,
-    /// It finished before its session existed, so there is nothing to
+    /// It finished before its thread existed, so there is nothing to
     /// continue.
-    NoSession,
+    NoThread,
 }
 
 /// What `TaskStop` found.
@@ -311,12 +311,12 @@ pub enum Stop {
     Unknown,
 }
 
-/// The session's background agents, and its blocking ones' runs by their
-/// sessions, which a client may message or stop.
+/// The thread's background agents, and its blocking ones' runs by their
+/// threads, which a client may message or stop.
 #[derive(Default)]
 pub struct BgAgents {
     inner: Mutex<HashMap<String, Entry>>,
-    /// Blocking sub-agents' runs going on, by their sessions: each one's
+    /// Blocking sub-agents' runs going on, by their threads: each one's
     /// mailbox and its stop.
     blocking: Mutex<
         HashMap<
@@ -327,9 +327,9 @@ pub struct BgAgents {
             ),
         >,
     >,
-    /// The session's mode as it changes, which its background agents follow
+    /// The thread's mode as it changes, which its background agents follow
     /// to a stricter one ([`crate::trust::FollowedMode`]).
-    session_mode: std::sync::OnceLock<crate::trust::SharedTrustMode>,
+    thread_mode: std::sync::OnceLock<crate::trust::SharedTrustMode>,
     /// Told of every change a client would list.
     changes: BgChanges,
     /// What the user stopped, commands included, that the model hasn't been
@@ -337,28 +337,28 @@ pub struct BgAgents {
     user_stopped: Mutex<Vec<String>>,
 }
 
-/// How a message to a sub-agent's session went
-/// ([`BgAgents::steer_session`]).
+/// How a message to a sub-agent's thread went
+/// ([`BgAgents::steer_thread`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionSteer {
+pub enum ThreadSteer {
     /// Its run reads it at its next step.
     Queued,
     /// Its run already holds [`INBOX_SIZE`] messages it hasn't read.
     Backlog,
-    /// No run of that session is going on.
+    /// No run of that thread is going on.
     NotRunning,
 }
 
 /// A blocking run's place in [`BgAgents`], given up when the run ends.
 pub struct BlockingRun {
     table: std::sync::Weak<BgAgents>,
-    session: String,
+    thread: String,
 }
 
 impl Drop for BlockingRun {
     fn drop(&mut self) {
         if let Some(table) = self.table.upgrade() {
-            table.blocking.lock().remove(&self.session);
+            table.blocking.lock().remove(&self.thread);
         }
     }
 }
@@ -377,13 +377,13 @@ impl BgAgents {
         Self::default()
     }
 
-    /// Have the session's background agents follow `mode`, the session's
-    /// mode as it changes; set once, by the session.
-    pub fn follow_session_mode(&self, mode: crate::trust::SharedTrustMode) {
-        let _ = self.session_mode.set(mode);
+    /// Have the thread's background agents follow `mode`, the thread's
+    /// mode as it changes; set once, by the thread.
+    pub fn follow_thread_mode(&self, mode: crate::trust::SharedTrustMode) {
+        let _ = self.thread_mode.set(mode);
     }
 
-    /// What tells a watcher the session's background work changed.
+    /// What tells a watcher the thread's background work changed.
     pub fn changes(&self) -> &BgChanges {
         &self.changes
     }
@@ -433,13 +433,13 @@ impl BgAgents {
             generation: 0,
             cancel: CancellationToken::new(),
             mailbox,
-            session: SessionSlot::default(),
+            thread: ThreadSlot::default(),
             waiting: Waiting::new(&self.changes),
             unread: Unread::default(),
             // Plan until its run sets its own, before it does anything.
             mode: crate::trust::FollowedMode::new(
                 crate::trust::TrustMode::Plan,
-                self.session_mode.get().cloned(),
+                self.thread_mode.get().cloned(),
             ),
             changes: self.changes.clone(),
         };
@@ -450,7 +450,7 @@ impl BgAgents {
                 prompt: prompt.to_string(),
                 state: AgentState::Running,
                 started: SystemTime::now(),
-                session: Arc::clone(&run.session),
+                thread: Arc::clone(&run.thread),
                 inbox,
                 waiting: run.waiting.clone(),
                 cancel: run.cancel.clone(),
@@ -465,18 +465,18 @@ impl BgAgents {
         Some(run)
     }
 
-    /// Take up agent `id`, which an earlier process of the session ran
+    /// Take up agent `id`, which an earlier process of the thread ran
     /// until it stopped (a server making way for an update): a new run on
-    /// its own `session`, under the same id, so the model's `SendMessage`
+    /// its own `thread`, under the same id, so the model's `SendMessage`
     /// and `TaskStop` still reach it, as Claude Code carries a background
-    /// agent over to its session's next process. `None` when `id` is
+    /// agent over to its thread's next process. `None` when `id` is
     /// already here or [`MAX_RUNNING`] already run.
     pub fn carry_over(
         &self,
         id: &str,
         agent_name: &str,
         prompt: &str,
-        session: &str,
+        thread: &str,
     ) -> Option<Run> {
         let mut inner = self.inner.lock();
         let running = inner
@@ -492,14 +492,14 @@ impl BgAgents {
             generation: 0,
             cancel: CancellationToken::new(),
             mailbox,
-            session: Arc::new(Mutex::new(Some(session.to_string()))),
+            thread: Arc::new(Mutex::new(Some(thread.to_string()))),
             waiting: Waiting::new(&self.changes),
             unread: Unread::default(),
             // As a new agent's: Plan until its run sets its own, and under
-            // the session's mode from then on, as any background agent.
+            // the thread's mode from then on, as any background agent.
             mode: crate::trust::FollowedMode::new(
                 crate::trust::TrustMode::Plan,
-                self.session_mode.get().cloned(),
+                self.thread_mode.get().cloned(),
             ),
             changes: self.changes.clone(),
         };
@@ -510,7 +510,7 @@ impl BgAgents {
                 prompt: prompt.to_string(),
                 state: AgentState::Running,
                 started: SystemTime::now(),
-                session: Arc::clone(&run.session),
+                thread: Arc::clone(&run.thread),
                 inbox,
                 waiting: run.waiting.clone(),
                 cancel: run.cancel.clone(),
@@ -525,9 +525,9 @@ impl BgAgents {
         Some(run)
     }
 
-    /// Record agent `id`, which an earlier process of the session ran until
+    /// Record agent `id`, which an earlier process of the thread ran until
     /// it stopped, as stopped and not taken up, `why` told to the model as
-    /// its notice. One with its `session` can still be continued with
+    /// its notice. One with its `thread` can still be continued with
     /// `SendMessage`, as a Codex child agent reloads when its parent
     /// messages it.
     pub fn left_behind(
@@ -535,7 +535,7 @@ impl BgAgents {
         id: &str,
         agent_name: &str,
         prompt: &str,
-        session: Option<&str>,
+        thread: Option<&str>,
         why: &str,
     ) {
         let mut inner = self.inner.lock();
@@ -550,14 +550,14 @@ impl BgAgents {
                 prompt: prompt.to_string(),
                 state: AgentState::Stopped,
                 started: SystemTime::now(),
-                session: Arc::new(Mutex::new(session.map(str::to_string))),
+                thread: Arc::new(Mutex::new(thread.map(str::to_string))),
                 inbox,
                 waiting: Waiting::default(),
                 cancel: CancellationToken::new(),
                 // A run `SendMessage` starts sets its own.
                 mode: crate::trust::FollowedMode::new(
                     crate::trust::TrustMode::Plan,
-                    self.session_mode.get().cloned(),
+                    self.thread_mode.get().cloned(),
                 ),
                 generation: 0,
                 task: None,
@@ -570,7 +570,7 @@ impl BgAgents {
             },
         );
         drop(inner);
-        // Its notice is due: the session waits on it.
+        // Its notice is due: the thread waits on it.
         self.changes.notify();
     }
 
@@ -588,7 +588,7 @@ impl BgAgents {
     ///
     /// A message that reached it after its last step (its loop ended before
     /// reading it) isn't dropped: the agent takes it up in a new run on its
-    /// session, returned for the caller to run, as a Codex agent starts a
+    /// thread, returned for the caller to run, as a Codex agent starts a
     /// new turn for mail that arrives as one ends. Its answer comes then.
     pub fn finish(&self, run: &Run, result: anyhow::Result<String>) -> Option<Continue> {
         let id = run.id.as_str();
@@ -608,7 +608,7 @@ impl BgAgents {
                     }
                 }
             }
-            if !unread.is_empty() && entry.session.lock().is_some() {
+            if !unread.is_empty() && entry.thread.lock().is_some() {
                 let input: Vec<UserInput> = unread.into_iter().flat_map(|s| s.input).collect();
                 let mut message = koda_protocol::turn::text_of(&input);
                 if message.trim().is_empty() {
@@ -691,8 +691,8 @@ impl BgAgents {
                 }
             };
         }
-        let Some(session) = entry.session.lock().clone() else {
-            return Delivery::NoSession;
+        let Some(thread) = entry.thread.lock().clone() else {
+            return Delivery::NoThread;
         };
         if running >= MAX_RUNNING {
             return Delivery::Full;
@@ -706,7 +706,7 @@ impl BgAgents {
         self.changes.notify();
         Delivery::Resume {
             agent_name,
-            session,
+            thread,
             run,
         }
     }
@@ -759,66 +759,66 @@ impl BgAgents {
         Stop::Stopped
     }
 
-    /// A blocking sub-agent's run in `session`: a client's messages go to
+    /// A blocking sub-agent's run in `thread`: a client's messages go to
     /// `inbox`, and stopping it cancels `cancel`, until the guard drops.
     pub fn hold_blocking(
         self: &Arc<Self>,
-        session: &str,
+        thread: &str,
         inbox: tokio::sync::mpsc::Sender<crate::engine::EngineCommand>,
         cancel: CancellationToken,
     ) -> BlockingRun {
         self.blocking
             .lock()
-            .insert(session.to_string(), (inbox, cancel));
+            .insert(thread.to_string(), (inbox, cancel));
         BlockingRun {
             table: Arc::downgrade(self),
-            session: session.to_string(),
+            thread: thread.to_string(),
         }
     }
 
     /// Hand a client's message, `steer`, to the sub-agent whose run goes on
-    /// in `session`, blocking or in the background, for its next step to
+    /// in `thread`, blocking or in the background, for its next step to
     /// read; as Codex's `turn/steer` reaches a child thread.
-    pub fn steer_session(&self, session: &str, steer: Steer) -> SessionSteer {
+    pub fn steer_thread(&self, thread: &str, steer: Steer) -> ThreadSteer {
         let command = crate::engine::EngineCommand::QueueNext { steer };
         let blocking = self
             .blocking
             .lock()
-            .get(session)
+            .get(thread)
             .map(|(inbox, _)| inbox.clone());
         let inbox = blocking.or_else(|| {
             self.inner
                 .lock()
                 .values()
                 .find(|e| {
-                    e.state == AgentState::Running && e.session.lock().as_deref() == Some(session)
+                    e.state == AgentState::Running && e.thread.lock().as_deref() == Some(thread)
                 })
                 .map(|e| e.inbox.clone())
         });
         match inbox.map(|inbox| inbox.try_send(command)) {
-            Some(Ok(())) => SessionSteer::Queued,
-            Some(Err(tokio::sync::mpsc::error::TrySendError::Full(_))) => SessionSteer::Backlog,
+            Some(Ok(())) => ThreadSteer::Queued,
+            Some(Err(tokio::sync::mpsc::error::TrySendError::Full(_))) => ThreadSteer::Backlog,
             Some(Err(tokio::sync::mpsc::error::TrySendError::Closed(_))) | None => {
-                SessionSteer::NotRunning
+                ThreadSteer::NotRunning
             }
         }
     }
 
-    /// Whether a sub-agent's run goes on in `session`, blocking or in the
+    /// Whether a sub-agent's run goes on in `thread`, blocking or in the
     /// background.
-    pub fn session_running(&self, session: &str) -> bool {
-        self.blocking.lock().contains_key(session)
+    pub fn thread_running(&self, thread: &str) -> bool {
+        self.blocking.lock().contains_key(thread)
             || self.inner.lock().values().any(|e| {
-                e.state == AgentState::Running && e.session.lock().as_deref() == Some(session)
+                e.state == AgentState::Running && e.thread.lock().as_deref() == Some(thread)
             })
     }
 
-    /// Stop the sub-agent whose run goes on in `session`, for the user, who
-    /// has its session open or its row picked; whether one was.
+    /// Stop the sub-agent whose run goes on in `thread`, for the user, who
+    /// has its thread open or its row picked; whether one was.
     /// A blocking one's caller goes on with "stopped", as when it is
     /// stopped at one of its approvals.
-    pub fn stop_session(&self, session: &str) -> bool {
-        if let Some((_, cancel)) = self.blocking.lock().get(session) {
+    pub fn stop_thread(&self, thread: &str) -> bool {
+        if let Some((_, cancel)) = self.blocking.lock().get(thread) {
             cancel.cancel();
             return true;
         }
@@ -827,7 +827,7 @@ impl BgAgents {
             .lock()
             .iter()
             .find(|(_, e)| {
-                e.state == AgentState::Running && e.session.lock().as_deref() == Some(session)
+                e.state == AgentState::Running && e.thread.lock().as_deref() == Some(thread)
             })
             .map(|(id, _)| id.clone());
         id.is_some_and(|id| self.stop_for_the_user(&id))
@@ -847,7 +847,7 @@ impl BgAgents {
             .count()
     }
 
-    /// The session is closing: stop every agent and wait up to `grace` for
+    /// The thread is closing: stop every agent and wait up to `grace` for
     /// their runs to end, then stop what is left where it stands; how many
     /// were running. Codex shuts a thread's spawned agents down with it and
     /// waits for each to end, rather than leaving them to finish a run
@@ -872,7 +872,7 @@ impl BgAgents {
         stopped
     }
 
-    /// [`Self::shut_down`] without the wait, for a session that can't wait:
+    /// [`Self::shut_down`] without the wait, for a thread that can't wait:
     /// every run is told to stop, and aborted.
     pub fn shut_down_now(&self) {
         self.stop_all();
@@ -895,18 +895,18 @@ impl BgAgents {
             .collect();
         notices.sort_by(|a, b| a.id.cmp(&b.id));
         if !notices.is_empty() {
-            // The session no longer waits on them.
+            // The thread no longer waits on them.
             self.changes.notify();
         }
         notices
     }
 
-    /// Whether a notice is due: what an idle session starts a turn for.
+    /// Whether a notice is due: what an idle thread starts a turn for.
     pub fn has_notices(&self) -> bool {
         self.inner.lock().values().any(|e| e.notice.is_some())
     }
 
-    /// Every agent of the session, the newest run first.
+    /// Every agent of the thread, the newest run first.
     pub fn snapshot(&self) -> Vec<AgentSnapshot> {
         let mut all: Vec<AgentSnapshot> = self
             .inner
@@ -919,7 +919,7 @@ impl BgAgents {
                 state: e.state,
                 started: e.started,
                 waiting: e.state == AgentState::Running && e.waiting.get(),
-                session_id: e.session.lock().clone(),
+                thread_id: e.thread.lock().clone(),
                 mode: e.mode.now(),
             })
             .collect();
@@ -929,7 +929,7 @@ impl BgAgents {
 }
 
 impl Drop for BgAgents {
-    /// The session is ending: stop every agent still running.
+    /// The thread is ending: stop every agent still running.
     fn drop(&mut self) {
         for entry in self.inner.get_mut().values() {
             entry.cancel.cancel();
@@ -962,7 +962,7 @@ pub fn notice_text(notices: &[AgentNotice]) -> String {
         text.push_str(&result.replace("</agent_notification>", "<\\/agent_notification>"));
         if cut {
             text.push_str(&format!(
-                "\n(cut at {MAX_RESULT_CHARS} characters; the rest is in the agent's session)"
+                "\n(cut at {MAX_RESULT_CHARS} characters; the rest is in the agent's thread)"
             ));
         }
         text.push_str("\n</agent_notification>\n");
@@ -1030,7 +1030,7 @@ fn stopped_agent(id: &str) -> String {
     format!("agent {id}")
 }
 
-/// Start a new run of `entry`'s agent on its session, with `message` as
+/// Start a new run of `entry`'s agent on its thread, with `message` as
 /// its task: what `SendMessage` to a finished agent does, and what a run
 /// that ended with messages unread goes on with.
 fn resume(entry: &mut Entry, id: &str, message: &str, changes: &BgChanges) -> Run {
@@ -1041,7 +1041,7 @@ fn resume(entry: &mut Entry, id: &str, message: &str, changes: &BgChanges) -> Ru
         generation: entry.generation,
         cancel: CancellationToken::new(),
         mailbox,
-        session: Arc::clone(&entry.session),
+        thread: Arc::clone(&entry.thread),
         waiting: Waiting::new(changes),
         unread: Unread::default(),
         mode: entry.mode.clone(),
@@ -1058,12 +1058,12 @@ fn resume(entry: &mut Entry, id: &str, message: &str, changes: &BgChanges) -> Ru
     run
 }
 
-/// How `entry`, agent `id`, ended, for the session's clients.
+/// How `entry`, agent `id`, ended, for the thread's clients.
 fn ending(entry: &Entry, id: &str) -> AgentEnding {
     AgentEnding {
         id: id.to_string(),
         agent_name: entry.agent_name.clone(),
-        session_id: entry.session.lock().clone(),
+        thread_id: entry.thread.lock().clone(),
         state: entry.state,
     }
 }
@@ -1073,23 +1073,23 @@ mod tests {
     use super::*;
 
     /// An agent carried over from an earlier process runs under its old id
-    /// on its own session; one left behind is told to the model once and
-    /// can still be continued on its session.
+    /// on its own thread; one left behind is told to the model once and
+    /// can still be continued on its thread.
     #[test]
     fn agents_from_an_earlier_process_keep_their_ids() {
         use crate::trust::{TrustMode, new_shared_trust, set_trust};
         let table = BgAgents::new();
-        let session_mode = new_shared_trust(TrustMode::Auto);
-        table.follow_session_mode(session_mode.clone());
+        let thread_mode = new_shared_trust(TrustMode::Auto);
+        table.follow_thread_mode(thread_mode.clone());
         let run = table.carry_over("a1", "task", "audit", "s1").unwrap();
         assert_eq!(run.id, "a1");
-        // It follows the session into a stricter mode, as any background
+        // It follows the thread into a stricter mode, as any background
         // agent: its run sets its own as it starts.
         run.mode.set_own(TrustMode::Auto);
         assert_eq!(run.mode.now(), TrustMode::Auto);
-        set_trust(&session_mode, TrustMode::Plan);
+        set_trust(&thread_mode, TrustMode::Plan);
         assert_eq!(run.mode.now(), TrustMode::Plan);
-        assert_eq!(run.session.lock().as_deref(), Some("s1"));
+        assert_eq!(run.thread.lock().as_deref(), Some("s1"));
         assert!(table.carry_over("a1", "task", "audit", "s1").is_none());
         assert_eq!(table.running(), 1);
 
@@ -1101,7 +1101,7 @@ mod tests {
         assert!(!table.has_notices());
         assert!(matches!(
             table.deliver("a2", "go on"),
-            Delivery::Resume { session, .. } if session == "s2"
+            Delivery::Resume { thread, .. } if thread == "s2"
         ));
     }
 
@@ -1176,7 +1176,7 @@ mod tests {
         assert!(table.take_user_stopped().is_empty(), "told once");
 
         let run = table.start("explore", "look").unwrap();
-        *run.session.lock() = Some("s1".into());
+        *run.thread.lock() = Some("s1".into());
         assert!(table.stop_for_the_user(&run.id));
         assert!(matches!(
             table.deliver(&run.id, "go on"),
@@ -1208,7 +1208,7 @@ mod tests {
     fn a_message_after_the_last_step_starts_a_new_run() {
         let table = BgAgents::new();
         let run = table.start("explore", "look").unwrap();
-        *run.session.lock() = Some("s1".into());
+        *run.thread.lock() = Some("s1".into());
         // The loop takes its mailbox, reads one message it doesn't get to,
         // and ends; another arrives after its last step.
         let mut mailbox = run.mailbox.lock().take().unwrap();
@@ -1257,9 +1257,9 @@ mod tests {
         ] {
             let table = BgAgents::new();
             let run = table.start("explore", "look").unwrap();
-            *run.session.lock() = Some("s1".into());
+            *run.thread.lock() = Some("s1".into());
             let steer = Steer::untyped(input);
-            assert_eq!(table.steer_session("s1", steer), SessionSteer::Queued);
+            assert_eq!(table.steer_thread("s1", steer), ThreadSteer::Queued);
             let next = table.finish(&run, Ok("looked".into())).expect("it goes on");
             assert_eq!(next.message, message);
             assert_eq!(next.attached, Some(Steer::untyped(vec![image.clone()])));
@@ -1273,7 +1273,7 @@ mod tests {
     fn a_stopped_agent_drops_what_it_had_not_read() {
         let table = BgAgents::new();
         let run = table.start("explore", "look").unwrap();
-        *run.session.lock() = Some("s1".into());
+        *run.thread.lock() = Some("s1".into());
         assert!(matches!(table.deliver(&run.id, "more"), Delivery::Queued));
         assert_eq!(table.stop(&run.id), Stop::Stopped);
         assert!(table.finish(&run, Ok("[cancelled]".into())).is_none());
@@ -1299,28 +1299,28 @@ mod tests {
     }
 
     #[test]
-    fn a_message_to_a_finished_agent_continues_its_session() {
+    fn a_message_to_a_finished_agent_continues_its_thread() {
         let table = BgAgents::new();
         let run = table.start("explore", "look").unwrap();
-        // Ended before its session existed: nothing to continue.
+        // Ended before its thread existed: nothing to continue.
         table.finish(&run, Err(anyhow::anyhow!("bad agent")));
         assert!(matches!(
             table.deliver(&run.id, "again"),
-            Delivery::NoSession
+            Delivery::NoThread
         ));
         assert_eq!(table.take_notices().len(), 1);
 
         let run = table.start("explore", "look").unwrap();
-        *run.session.lock() = Some("child-session".into());
+        *run.thread.lock() = Some("child-thread".into());
         table.finish(&run, Ok("first answer".into()));
         match table.deliver(&run.id, "now look at Y") {
             Delivery::Resume {
                 agent_name,
-                session,
+                thread,
                 run: again,
             } => {
                 assert_eq!(agent_name, "explore");
-                assert_eq!(session, "child-session");
+                assert_eq!(thread, "child-thread");
                 assert_eq!(again.id, run.id);
                 assert!(!again.cancel.is_cancelled());
             }
@@ -1342,7 +1342,7 @@ mod tests {
     fn a_continued_agent_counts_toward_the_limit() {
         let table = BgAgents::new();
         let first = table.start("explore", "look").unwrap();
-        *first.session.lock() = Some("s".into());
+        *first.thread.lock() = Some("s".into());
         table.finish(&first, Ok("done".into()));
         for _ in 0..MAX_RUNNING {
             table.start("explore", "look").unwrap();
@@ -1426,7 +1426,7 @@ mod tests {
         assert_eq!(table.running(), 0);
     }
 
-    /// A closing session's runs are told to stop and waited for; one that
+    /// A closing thread's runs are told to stop and waited for; one that
     /// doesn't stop in the grace is aborted, so neither outlives it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutting_down_waits_for_runs_then_aborts_the_rest() {
@@ -1498,7 +1498,7 @@ mod tests {
             result: "é".repeat(MAX_RESULT_CHARS + 10),
         };
         let text = notice_text(&[notice]);
-        assert!(text.contains("the rest is in the agent's session"));
+        assert!(text.contains("the rest is in the agent's thread"));
         assert!(text.chars().filter(|c| *c == 'é').count() == MAX_RESULT_CHARS);
     }
 }

@@ -1,11 +1,11 @@
-//! Code review: `review/start` runs a review of the session's changes as a
-//! turn of the session, Codex's `review/start`
+//! Code review: `review/start` runs a review of the thread's changes as a
+//! turn of the thread, Codex's `review/start`
 //! (`app-server-protocol/src/protocol/v2/review.rs`).
 //!
 //! The turn opens with an `enteredReviewMode` item naming what is reviewed,
 //! carries the reviewer's tool calls under that item, and ends with an
 //! `exitedReviewMode` item holding the review as text, followed by the same
-//! text as the turn's `agentMessage`. The session's history then holds the
+//! text as the turn's `agentMessage`. The thread's history then holds the
 //! review, so the next prompt can ask to fix a finding.
 
 use schemars::JsonSchema;
@@ -15,30 +15,30 @@ use serde::{Deserialize, Serialize};
 /// interrupted or failed), Codex's `REVIEW_FALLBACK_MESSAGE`.
 pub const REVIEW_FALLBACK_MESSAGE: &str = "Reviewer failed to output a response.";
 
-/// Where a review runs, as Codex's `ReviewDelivery`: only on the session
+/// Where a review runs, as Codex's `ReviewDelivery`: only on the thread
 /// named, as Codex now runs every review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewDelivery {
-    /// On the session named, as one of its turns.
+    /// On the thread named, as one of its turns.
     Inline,
 }
 
-/// `review/start`: have a reviewer look at the session's changes, as a turn
-/// of the session. The reviewer runs on `review_model` (else the session's
-/// model) in Plan, without the session's conversation, and asks nothing. The
+/// `review/start`: have a reviewer look at the thread's changes, as a turn
+/// of the thread. The reviewer runs on `review_model` (else the thread's
+/// model) in Plan, without the thread's conversation, and asks nothing. The
 /// turn opens with an `enteredReviewMode` item and ends with an
 /// `exitedReviewMode` item and an `agentMessage`, which both hold the findings;
-/// the session's history keeps them, so a next turn can ask to fix one. It can
+/// the thread's history keeps them, so a next turn can ask to fix one. It can
 /// be interrupted, not steered. Refused while a turn runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewStartParams {
-    /// The session the review runs in.
-    pub session_id: String,
+    /// The thread the review runs in.
+    pub thread_id: String,
     /// What to review.
     pub target: ReviewTarget,
-    /// Reviews run inline on the session named. Omit it or pass `inline`.
+    /// Reviews run inline on the thread named. Omit it or pass `inline`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<ReviewDelivery>,
 }
@@ -50,8 +50,8 @@ pub struct ReviewStartResponse {
     /// The review's turn, in progress. Its items come as notifications,
     /// as a `turn/start` turn's do.
     pub turn: crate::turn::Turn,
-    /// The session the review runs in: the one `review/start` named.
-    pub review_session_id: String,
+    /// The thread the review runs in: the one `review/start` named.
+    pub review_thread_id: String,
 }
 
 /// What a review looks at, as Codex's `ReviewTarget`.
@@ -133,23 +133,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// `review/start` goes on the wire as Codex's, with session for thread.
+    /// `review/start` goes on the wire as Codex's, with thread for thread.
     #[test]
     fn review_start_is_on_the_wire_as_codexs() {
         let cases = [
             (
-                json!({"sessionId": "s", "target": {"type": "uncommittedChanges"}}),
+                json!({"threadId": "s", "target": {"type": "uncommittedChanges"}}),
                 ReviewTarget::UncommittedChanges,
             ),
             (
-                json!({"sessionId": "s", "target": {"type": "baseBranch", "branch": "main"},
+                json!({"threadId": "s", "target": {"type": "baseBranch", "branch": "main"},
                        "delivery": "inline"}),
                 ReviewTarget::BaseBranch {
                     branch: "main".into(),
                 },
             ),
             (
-                json!({"sessionId": "s",
+                json!({"threadId": "s",
                        "target": {"type": "commit", "sha": "abc1234", "title": "Fix it"}}),
                 ReviewTarget::Commit {
                     sha: "abc1234".into(),
@@ -157,7 +157,7 @@ mod tests {
                 },
             ),
             (
-                json!({"sessionId": "s",
+                json!({"threadId": "s",
                        "target": {"type": "custom", "instructions": "look at errors"}}),
                 ReviewTarget::Custom {
                     instructions: "look at errors".into(),
@@ -171,7 +171,7 @@ mod tests {
         }
         assert!(
             serde_json::from_value::<ReviewStartParams>(json!({
-                "sessionId": "s", "target": {"type": "uncommittedChanges"}, "delivery": "detached"
+                "threadId": "s", "target": {"type": "uncommittedChanges"}, "delivery": "detached"
             }))
             .is_err(),
             "only inline delivery"
@@ -179,10 +179,10 @@ mod tests {
         let answer: ReviewStartResponse = serde_json::from_value(json!({
             "turn": {"id": "t", "status": "inProgress", "error": null, "usage": null,
                      "durationMs": null},
-            "reviewSessionId": "s",
+            "reviewThreadId": "s",
         }))
         .unwrap();
-        assert_eq!(answer.review_session_id, "s");
+        assert_eq!(answer.review_thread_id, "s");
     }
 
     #[test]

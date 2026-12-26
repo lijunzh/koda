@@ -81,7 +81,7 @@ pub fn proxy_env_vars(port: u16, ca_bundle: Option<&Path>) -> Vec<(String, Strin
 ///
 /// Returned as a separate `Vec` (rather than appended to
 /// [`proxy_env_vars`]) so callers can opt into SOCKS5 independently —
-/// not every session needs it, and a sandboxed shell that only ever
+/// not every thread needs it, and a sandboxed shell that only ever
 /// runs `curl` doesn't benefit from one extra env knob to debug.
 pub fn socks5_env_vars(port: u16) -> Vec<(String, String)> {
     let url = format!("socks5h://127.0.0.1:{port}");

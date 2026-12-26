@@ -1,5 +1,5 @@
 //! Benchmark: per-iteration cost of context assembly across realistic
-//! session sizes — and the win from #1166 audit item A's per-session cache.
+//! thread sizes — and the win from #1166 audit item A's per-thread cache.
 //!
 //! Two sections:
 //!   1. COLD path (cache invalidated each iter) — pre-#1166 behavior baseline.
@@ -21,7 +21,7 @@ use koda_core::context_analysis::analyze_context;
 use koda_core::inference_helpers::{assemble_messages, estimate_tokens};
 use koda_core::providers::ChatMessage;
 use koda_state::db::Database;
-use koda_state::session_store::{Role, SessionStore};
+use koda_state::thread_store::{Role, ThreadStore};
 
 const SIZES: &[usize] = &[10, 100, 500, 1000, 2000];
 const ITERATIONS_PER_SIZE: usize = 30;
@@ -37,27 +37,27 @@ async fn main() {
     println!("{}", "-".repeat(90));
 
     for &n in SIZES {
-        let (db, _tmp, session) = setup_db_with_messages(n).await;
+        let (db, _tmp, thread) = setup_db_with_messages(n).await;
 
         for _ in 0..WARMUP {
-            db.clear_context_cache_for(&session);
-            let _ = db.load_context(&session).await.unwrap();
+            db.clear_context_cache_for(&thread);
+            let _ = db.load_context(&thread).await.unwrap();
         }
 
         // Phase 1: load_context — invalidate before each call to force
         // a full SQL fetch (matches pre-#1166 behavior).
         let mut samples = Vec::with_capacity(ITERATIONS_PER_SIZE);
         for _ in 0..ITERATIONS_PER_SIZE {
-            db.clear_context_cache_for(&session);
+            db.clear_context_cache_for(&thread);
             let start = Instant::now();
-            let result = db.load_context(&session).await.unwrap();
+            let result = db.load_context(&thread).await.unwrap();
             samples.push(start.elapsed());
             std::hint::black_box(result);
         }
         samples.sort();
         let load_p50 = samples[ITERATIONS_PER_SIZE / 2];
 
-        let history = db.load_context(&session).await.unwrap();
+        let history = db.load_context(&thread).await.unwrap();
         let system_msg = ChatMessage::text("system", "you are a helpful assistant");
 
         let analyze_p50 = bench_sync(ITERATIONS_PER_SIZE, || {
@@ -96,15 +96,15 @@ async fn main() {
     println!("{}", "-".repeat(60));
 
     for &n in SIZES {
-        let (db, _tmp, session) = setup_db_with_messages(n).await;
+        let (db, _tmp, thread) = setup_db_with_messages(n).await;
 
         // Cold baseline: invalidate before each call.
         let cold_p50 = {
             let mut s = Vec::with_capacity(ITERATIONS_PER_SIZE);
             for _ in 0..ITERATIONS_PER_SIZE {
-                db.clear_context_cache_for(&session);
+                db.clear_context_cache_for(&thread);
                 let start = Instant::now();
-                let r = db.load_context(&session).await.unwrap();
+                let r = db.load_context(&thread).await.unwrap();
                 s.push(start.elapsed());
                 std::hint::black_box(r);
             }
@@ -113,11 +113,11 @@ async fn main() {
         };
 
         // Hot loop: cache stays warm; each iter appends 1 row then loads.
-        let _ = db.load_context(&session).await.unwrap(); // prime
+        let _ = db.load_context(&thread).await.unwrap(); // prime
         let mut s = Vec::with_capacity(ITERATIONS_PER_SIZE);
         for i in 0..ITERATIONS_PER_SIZE {
             db.insert_message(
-                &session,
+                &thread,
                 &Role::User,
                 Some(&format!("hot-loop probe {i}")),
                 None,
@@ -127,7 +127,7 @@ async fn main() {
             .await
             .unwrap();
             let start = Instant::now();
-            let r = db.load_context(&session).await.unwrap();
+            let r = db.load_context(&thread).await.unwrap();
             s.push(start.elapsed());
             std::hint::black_box(r);
         }
@@ -170,7 +170,7 @@ fn fmt(d: Duration) -> String {
 async fn setup_db_with_messages(n: usize) -> (Database, tempfile::TempDir, String) {
     let tmp = tempfile::tempdir().unwrap();
     let db = Database::init(tmp.path()).await.unwrap();
-    let session = db.create_session("default", tmp.path()).await.unwrap();
+    let thread = db.create_thread("default", tmp.path()).await.unwrap();
 
     let user_text = "Please look at this file and tell me what it does. ".repeat(20);
     let assistant_text =
@@ -181,7 +181,7 @@ async fn setup_db_with_messages(n: usize) -> (Database, tempfile::TempDir, Strin
         let phase = i % 4;
         match phase {
             0 => {
-                db.insert_message(&session, &Role::User, Some(&user_text), None, None, None)
+                db.insert_message(&thread, &Role::User, Some(&user_text), None, None, None)
                     .await
                     .unwrap();
             }
@@ -190,7 +190,7 @@ async fn setup_db_with_messages(n: usize) -> (Database, tempfile::TempDir, Strin
                 let tc = format!(r#"[{{"id":"{call_id}","name":"Read","arguments":"{{}}"}}]"#);
                 let mid = db
                     .insert_message(
-                        &session,
+                        &thread,
                         &Role::Assistant,
                         Some(&assistant_text),
                         Some(&tc),
@@ -204,7 +204,7 @@ async fn setup_db_with_messages(n: usize) -> (Database, tempfile::TempDir, Strin
             _ => {
                 let asst_idx = (i / 4) * 4 + 1;
                 db.insert_message(
-                    &session,
+                    &thread,
                     &Role::Tool,
                     Some(&tool_result_text),
                     None,
@@ -217,5 +217,5 @@ async fn setup_db_with_messages(n: usize) -> (Database, tempfile::TempDir, Strin
         }
     }
 
-    (db, tmp, session)
+    (db, tmp, thread)
 }

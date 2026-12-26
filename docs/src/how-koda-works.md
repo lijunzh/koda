@@ -47,15 +47,15 @@ images. When 85% is used, Koda [summarizes](./context.md) the older part.
 Your project's `AGENTS.md`, and your own for every project, go with every request
 ([Memory](./memory.md)).
 
-## Sessions
+## Threads
 
-Every conversation is a [session](./sessions.md), saved on your machine as it goes. You can
+Every conversation is a [thread](./threads.md), saved on your machine as it goes. You can
 resume it, or copy it to try something different.
 
 ## One server, several windows
 
 The terminal, the desktop app, `koda exec` and [other programs](./serve.md) are clients of the
 same engine, so a run behaves the same however you start it. Your windows share one
-[background server](./background-server.md), and a session goes on when its window closes.
+[background server](./background-server.md), and a thread goes on when its window closes.
 
 Where Koda keeps its files is in [Configuration](./configuration.md#files).

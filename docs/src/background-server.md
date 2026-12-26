@@ -1,8 +1,8 @@
 # The background server
 
-Your sessions don't run in the terminal window you type in. They run in **one
+Your threads don't run in the terminal window you type in. They run in **one
 background process per user, `koda serve`**, and the TUI and the desktop app are
-windows onto it. So a session goes on when its window closes, and can be open in
+windows onto it. So a thread goes on when its window closes, and can be open in
 two windows at once.
 
 ```text
@@ -16,7 +16,7 @@ two windows at once.
 - **It starts on its own,** with the first `koda` or app that finds none.
 - **It stops on its own** after ten minutes with no window and no work.
 - **It follows upgrades.** After `brew upgrade koda`, the next `koda` replaces the
-  older server. If sessions are working, it asks first: wait for them, or stop
+  older server. If threads are working, it asks first: wait for them, or stop
   them. Windows still open on the old one ask to be started again.
 - **It comes back.** If the server dies while a window is open, the window
   reconnects for two minutes, starting a new server if none answers. A turn that
@@ -35,23 +35,23 @@ two windows at once.
 A window still open starts a new server after `--stop`, so close the windows
 first. `koda serve` alone runs one in this terminal, until Ctrl+C.
 
-## Sessions on the server
+## Threads on the server
 
-- **Opening a session** joins it if it is open, in the middle of a turn included,
+- **Opening a thread** joins it if it is open, in the middle of a turn included,
   or loads it if it is stored.
-- **A session closes** a minute after its last window leaves and its work ends: no
+- **A thread closes** a minute after its last window leaves and its work ends: no
   turn, no question waiting, no background agent or command. A goal waiting for
-  its next turn stops then. `session_unload_delay_secs` in `config.toml` makes the
+  its next turn stops then. `thread_unload_delay_secs` in `config.toml` makes the
   minute longer.
 - **An approval nobody answers** is refused after a day.
 
-**The same session in two windows** shows everything in both. An approval
+**The same thread in two windows** shows everything in both. An approval
 appears in each, and the first answer counts. One turn runs at a time. Changing
 the model or the mode changes it for both.
 
 **Runs outside the server:** `koda exec`, `koda --no-daemon` and `koda --oss` each
 have their own process, and so does a `koda` given `-c` or a flag that sets a config
-value, such as `--mode`. Only one process can have a session open, so these can't
+value, such as `--mode`. Only one process can have a thread open, so these can't
 open one that the server has, nor the other way round.
 
 ## Always on
@@ -70,8 +70,8 @@ update. It never stops for being idle.
   `XDG_CONFIG_HOME` of the shell you installed it from, and nothing else of it, so a
   key that exists only in a shell doesn't reach it. After a change to your `PATH`,
   uninstall and install it again.
-- **Keep goals going:** with no window open, a session still closes after its
-  minute. Set `session_unload_delay_secs` higher (a day is `86400`).
+- **Keep goals going:** with no window open, a thread still closes after its
+  minute. Set `thread_unload_delay_secs` higher (a day is `86400`).
 - **Network access** waits for you to allow a host. List the ones it may reach
   without you in
   [`[sandbox.network.domains]`](./sandbox.md#allowing-or-denying-hosts-in-your-config).
@@ -91,7 +91,7 @@ On Linux, have your service manager run [`koda serve
 - **API keys:** the server has the environment of whatever started it. A key saved
   with `/key` works everywhere. To give a running server a new environment, stop
   it, then run `koda` from the shell that has it.
-- **Config changes** saved to `config.toml` reach new sessions, but for [a few
+- **Config changes** saved to `config.toml` reach new threads, but for [a few
   that wait for a new server](./configuration.md#how-the-file-is-read). Open ones
   take changes to MCP servers after `/mcp reconnect`.
 - **Another socket:** `koda serve --listen unix://PATH` runs a server elsewhere, and

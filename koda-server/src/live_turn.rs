@@ -1,5 +1,5 @@
-//! The session's latest turn as its clients have been told of it, kept in
-//! memory for a client that joins while the session is open.
+//! The thread's latest turn as its clients have been told of it, kept in
+//! memory for a client that joins while the thread is open.
 //!
 //! The store has a turn's completed items only, and those a moment late.
 //! A client that joins mid-turn needs the turn as it stands: the items
@@ -14,7 +14,7 @@ use koda_protocol::turn::Turn;
 
 use crate::events::Outgoing;
 
-/// The latest turn of this opening of the session: running, or ended and
+/// The latest turn of this opening of the thread: running, or ended and
 /// not yet followed by another.
 #[derive(Debug, Clone)]
 pub(crate) struct LiveTurn {
@@ -28,7 +28,7 @@ pub(crate) struct LiveTurn {
 }
 
 impl LiveTurn {
-    /// Take note of one message sent to the session's clients. Returns the
+    /// Take note of one message sent to the thread's clients. Returns the
     /// turn to keep: a `turn/started` begins a new one.
     pub(crate) fn observe(latest: &mut Option<Self>, message: &Outgoing) {
         let Outgoing::Notification(notification) = message else {
@@ -108,7 +108,7 @@ impl LiveTurn {
         }
     }
 
-    /// `turns`, the session's stored turns, with this one as it stands in
+    /// `turns`, the thread's stored turns, with this one as it stands in
     /// place of what the store has of it, or after them if the store has
     /// none of it yet.
     pub(crate) fn over(&self, turns: &mut Vec<Turn>) {

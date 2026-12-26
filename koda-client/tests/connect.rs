@@ -52,10 +52,10 @@ async fn the_client_connects_to_the_shared_server() {
     };
     assert_eq!(client.server().server_info.name, "koda");
     let started = client
-        .request::<methods::SessionStart>(Default::default())
+        .request::<methods::ThreadStart>(Default::default())
         .await
         .unwrap();
-    assert!(!started.session.id.is_empty());
+    assert!(!started.thread.id.is_empty());
     client.shutdown().await;
 
     // No server: a clear error, not a hang.
@@ -103,12 +103,12 @@ fn serve(
     ))
 }
 
-/// A client whose server stops gets its session back from the server that
+/// A client whose server stops gets its thread back from the server that
 /// replaces it, on Codex's reconnect schedule: the first tries find nothing,
-/// a later one connects and opens the same session.
+/// a later one connects and opens the same thread.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_reconnects_to_a_restarted_server() {
-    use koda_client::protocol::session::SessionResumeParams;
+    use koda_client::protocol::thread::ThreadResumeParams;
     use koda_client::reconnect::{BUDGET, Failure, reconnect, worth_retrying};
 
     let dir = tempfile::tempdir().unwrap();
@@ -130,11 +130,11 @@ async fn a_client_reconnects_to_a_restarted_server() {
             }
         }
     };
-    let session_id = client
-        .request::<methods::SessionStart>(Default::default())
+    let thread_id = client
+        .request::<methods::ThreadStart>(Default::default())
         .await
         .unwrap()
-        .session
+        .thread
         .id;
 
     // The server goes away: the client's events end.
@@ -158,7 +158,7 @@ async fn a_client_reconnects_to_a_restarted_server() {
         tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let info = info.clone();
         let socket = socket.clone();
-        let session_id = session_id.clone();
+        let thread_id = thread_id.clone();
         let root = dir.path().to_path_buf();
         async move {
             let sorted = |e: koda_client::RequestError| {
@@ -172,8 +172,8 @@ async fn a_client_reconnects_to_a_restarted_server() {
                 .await
                 .map_err(sorted)?;
             let opened = client
-                .request::<methods::SessionResume>(SessionResumeParams {
-                    session_id,
+                .request::<methods::ThreadResume>(ThreadResumeParams {
+                    thread_id,
                     ..Default::default()
                 })
                 .await
@@ -183,7 +183,7 @@ async fn a_client_reconnects_to_a_restarted_server() {
     })
     .await
     .unwrap_or_else(|e| panic!("didn't reconnect: {e:?}"));
-    assert_eq!(reopened.session.id, session_id);
+    assert_eq!(reopened.thread.id, thread_id);
     assert!(
         tries.load(std::sync::atomic::Ordering::SeqCst) > 1,
         "the first try found no server"

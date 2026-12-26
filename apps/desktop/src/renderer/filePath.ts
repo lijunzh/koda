@@ -1,6 +1,6 @@
 // A file path in the conversation, as Claude Code's desktop app makes one a
 // link that opens the file in Files: inline code or a link's target that
-// names a file in the session's folder, relative to it or absolute inside it,
+// names a file in the thread's folder, relative to it or absolute inside it,
 // with an optional `:line` or `:line:column` after it.
 
 /**

@@ -12,15 +12,15 @@ use std::path::{Path, PathBuf};
 
 const ABOUT: &str = "Koda, an AI coding agent for your terminal.
 
-Run `koda` to start an interactive session, or `koda exec` to run one prompt and exit.";
+Run `koda` to start an interactive thread, or `koda exec` to run one prompt and exit.";
 
 const USAGE: &str = "koda [OPTIONS] [PROMPT]
        koda [OPTIONS] <COMMAND> [ARGS]";
 
 const AFTER_HELP: &str = "Examples:
-  koda                               Start an interactive session
+  koda                               Start an interactive thread
   koda \"fix the failing test\"        Start one with a first prompt
-  koda resume --last                 Continue the most recent session
+  koda resume --last                 Continue the most recent thread
   koda exec \"explain this codebase\"  Run one prompt and print the reply
   git diff | koda exec \"review it\"   Send what is piped in with the prompt
 
@@ -50,7 +50,7 @@ struct Cli {
     )]
     prompt: Option<String>,
 
-    /// Prompt to start the interactive session with.
+    /// Prompt to start the interactive thread with.
     #[arg(value_name = "PROMPT")]
     positional_prompt: Option<String>,
 
@@ -59,7 +59,7 @@ struct Cli {
     output_format: Option<String>,
 
     #[command(flatten)]
-    session: SessionFlags,
+    thread: ThreadFlags,
 
     #[command(flatten)]
     flags: ConfigFlags,
@@ -87,18 +87,18 @@ struct Cli {
     config: Vec<koda_config::Override>,
 }
 
-/// The flags that pick a session: which one, and its model. `koda` and
+/// The flags that pick a thread: which one, and its model. `koda` and
 /// `koda exec` take them; `koda serve`'s client sends them in
-/// `session/start` instead.
+/// `thread/start` instead.
 #[derive(clap::Args, Debug, Default, Clone)]
-struct SessionFlags {
-    /// Resume a saved session by id (as `koda resume <id>` does).
+struct ThreadFlags {
+    /// Resume a saved thread by id (as `koda resume <id>` does).
     #[arg(
         display_order = 15,
         short = 's',
         long = "resume",
-        alias = "session",
-        value_name = "SESSION"
+        alias = "thread",
+        value_name = "THREAD"
     )]
     resume: Option<String>,
 
@@ -141,14 +141,14 @@ struct SessionFlags {
     /// The worktree is a detached checkout of HEAD, outside the repository,
     /// under ~/.config/koda/worktrees/. It stays after Koda exits; remove it
     /// with `git worktree remove <path>`. With `koda fork <id>`, the copy
-    /// opens in a new worktree of the repository that session worked in.
+    /// opens in a new worktree of the repository that thread worked in.
     #[arg(long, display_order = 10)]
     worktree: bool,
 
     /// Run in this process instead of on the background server.
     ///
-    /// By default an interactive session runs on `koda serve`, which Koda
-    /// starts when needed, so a session goes on after its window closes.
+    /// By default an interactive thread runs on `koda serve`, which Koda
+    /// starts when needed, so a thread goes on after its window closes.
     #[arg(long, conflicts_with = "remote", display_order = 16)]
     no_daemon: bool,
 
@@ -159,7 +159,7 @@ struct SessionFlags {
     remote: Option<String>,
 }
 
-impl SessionFlags {
+impl ThreadFlags {
     /// Take what `koda` was given before the subcommand where the
     /// subcommand wasn't: `koda --model x exec` is `koda exec --model x`.
     fn inherit(&mut self, root: &Self) {
@@ -265,7 +265,7 @@ struct ConfigFlags {
 }
 
 impl ConfigFlags {
-    /// As [`SessionFlags::inherit`]; MCP servers given before the
+    /// As [`ThreadFlags::inherit`]; MCP servers given before the
     /// subcommand come first, so the subcommand's win a name clash.
     fn inherit(&mut self, root: &Self) {
         inherit(&mut self.agent, &root.agent);
@@ -301,7 +301,7 @@ fn inherit<T: Clone>(mine: &mut Option<T>, root: &Option<T>) {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Run one prompt without an interactive session, then exit.
+    /// Run one prompt without an interactive thread, then exit.
     ///
     /// The reply goes to stdout and progress to stderr. Koda answers its own
     /// approval requests: it allows what --mode allows, refuses destructive
@@ -309,36 +309,36 @@ enum Command {
     /// unanswered. With --json, stdout carries one JSON-RPC message per line
     /// instead of the reply.
     Exec(Box<ExecArgs>),
-    /// Resume a saved session (pick from a list, or --last for the most recent).
+    /// Resume a saved thread (pick from a list, or --last for the most recent).
     ///
-    /// Give a session's id, or its first characters. A prompt after the id is
-    /// sent once the session opens.
+    /// Give a thread's id, or its first characters. A prompt after the id is
+    /// sent once the thread opens.
     Resume(ResumeArgs),
-    /// Copy a saved session and continue in the copy (pick from a list, or --last).
+    /// Copy a saved thread and continue in the copy (pick from a list, or --last).
     ///
-    /// The original session is left unchanged. With --worktree and an id, the
+    /// The original thread is left unchanged. With --worktree and an id, the
     /// copy opens in a new Git worktree.
     Fork(ResumeArgs),
-    /// Archive a saved session by id.
+    /// Archive a saved thread by id.
     ///
-    /// An archived session stays saved, but `koda resume` no longer lists
+    /// An archived thread stays saved, but `koda resume` no longer lists
     /// or opens it until `koda unarchive` brings it back. If it is open,
     /// it is closed first, and a turn running in it stops.
-    Archive(SessionArchiveArgs),
-    /// Unarchive a saved session by id.
-    Unarchive(SessionArchiveArgs),
-    /// Manage the MCP servers every session starts.
+    Archive(ThreadArchiveArgs),
+    /// Unarchive a saved thread by id.
+    Unarchive(ThreadArchiveArgs),
+    /// Manage the MCP servers every thread starts.
     ///
-    /// Sessions already open pick up a change after `/mcp reconnect`.
+    /// Threads already open pick up a change after `/mcp reconnect`.
     Mcp(crate::mcp_cmd::McpCli),
-    /// Run the background server that interactive sessions use.
+    /// Run the background server that interactive threads use.
     ///
     /// By default it listens on a Unix socket, ~/.config/koda/serve/koda.sock,
     /// and serves several clients at once; `koda` starts it when needed. With
     /// --stdio it serves one client on stdin and stdout. Either way the
     /// client speaks JSON-RPC, one message per line.
     ///
-    /// The client chooses each session's model, so --model, --provider,
+    /// The client chooses each thread's model, so --model, --provider,
     /// --base-url and --resume aren't accepted here; -c and the other config
     /// flags are.
     Serve(ServeArgs),
@@ -346,7 +346,7 @@ enum Command {
     ///
     /// The one installed beside this koda (Homebrew puts it in koda's
     /// prefix), else /Applications/Koda.app or ~/Applications/Koda.app. It
-    /// works on the same background server as koda, so a session is in both.
+    /// works on the same background server as koda, so a thread is in both.
     App,
     // Without this, `server` would be read as a prompt and sent to the model.
     /// Removed: Koda no longer has a server mode
@@ -357,16 +357,16 @@ enum Command {
     },
 }
 
-/// `koda archive` and `koda unarchive`: which session, and where Koda's
+/// `koda archive` and `koda unarchive`: which thread, and where Koda's
 /// host is, as Codex's `codex archive <SESSION>` takes its remote options.
 #[derive(clap::Args, Debug)]
-struct SessionArchiveArgs {
-    /// Session id, or its first characters.
+struct ThreadArchiveArgs {
+    /// Thread id, or its first characters.
     ///
-    /// A full id names any session. A shorter one is looked for among the
-    /// sessions of the current directory, or of the one `koda -C <DIR>`
+    /// A full id names any thread. A shorter one is looked for among the
+    /// threads of the current directory, or of the one `koda -C <DIR>`
     /// names before the command.
-    #[arg(value_name = "SESSION")]
+    #[arg(value_name = "THREAD")]
     target: String,
 
     /// Run in this process instead of on the background server.
@@ -378,14 +378,14 @@ struct SessionArchiveArgs {
     remote: Option<String>,
 }
 
-/// `koda resume`'s flags: which session, a prompt, and `koda`'s own.
+/// `koda resume`'s flags: which thread, a prompt, and `koda`'s own.
 #[derive(clap::Args, Debug)]
 struct ResumeArgs {
     #[command(flatten)]
-    which: WhichSession,
+    which: WhichThread,
 
     #[command(flatten)]
-    session: SessionFlags,
+    thread: ThreadFlags,
 
     #[command(flatten)]
     flags: ConfigFlags,
@@ -395,32 +395,32 @@ struct ResumeArgs {
     images: Vec<PathBuf>,
 }
 
-/// The session `koda resume` and `koda exec resume` open, and the prompt.
+/// The thread `koda resume` and `koda exec resume` open, and the prompt.
 #[derive(clap::Args, Debug, Default)]
-struct WhichSession {
-    /// Session id, or its first characters. Without one (or --last), pick from a list.
-    #[arg(value_name = "SESSION")]
+struct WhichThread {
+    /// Thread id, or its first characters. Without one (or --last), pick from a list.
+    #[arg(value_name = "THREAD")]
     id: Option<String>,
 
-    /// The most recent session in this project.
+    /// The most recent thread in this project.
     ///
     /// With --last, a single argument is the prompt.
     #[arg(long)]
     last: bool,
 
-    /// Prompt to send once the session opens.
+    /// Prompt to send once the thread opens.
     #[arg(value_name = "PROMPT")]
     prompt: Option<String>,
 }
 
-impl WhichSession {
-    /// The session to open, and the prompt. With `--last`, a lone
+impl WhichThread {
+    /// The thread to open, and the prompt. With `--last`, a lone
     /// argument is the prompt: `koda resume --last "…"`.
-    fn resolve(mut self) -> Result<(Option<koda_tui::session_id::Resume>, Option<String>)> {
-        use koda_tui::session_id::Resume;
+    fn resolve(mut self) -> Result<(Option<koda_tui::thread_id::Resume>, Option<String>)> {
+        use koda_tui::thread_id::Resume;
         if self.last {
             if self.prompt.is_some() {
-                anyhow::bail!("give a session id or --last, not both");
+                anyhow::bail!("give a thread id or --last, not both");
             }
             return Ok((Some(Resume::Last), self.id.take()));
         }
@@ -444,7 +444,7 @@ struct ServeArgs {
 
     /// Stop the background server at the default socket, or the one --listen names.
     ///
-    /// Its open sessions close; they stay saved.
+    /// Its open threads close; they stay saved.
     #[arg(long, conflicts_with = "stdio")]
     stop: bool,
 
@@ -484,7 +484,7 @@ struct ServeArgs {
 
     /// Stop the service that --install made, and remove it.
     ///
-    /// Running turns end, as with --stop; the sessions stay saved.
+    /// Running turns end, as with --stop; the threads stay saved.
     #[arg(long, conflicts_with_all = ["stdio", "stop", "start", "managed", "idle_exit_secs", "install", "listen"])]
     uninstall: bool,
 
@@ -496,7 +496,7 @@ struct ServeArgs {
 /// not 0, so its service manager starts it again (`EX_TEMPFAIL`).
 const UPDATED_EXIT: i32 = 75;
 
-/// `koda exec`'s flags: its own, and the same session and config flags as
+/// `koda exec`'s flags: its own, and the same thread and config flags as
 /// `koda`'s.
 #[derive(clap::Args, Debug)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -505,7 +505,7 @@ struct ExecArgs {
     command: Option<ExecCommand>,
 
     #[command(flatten)]
-    session: SessionFlags,
+    thread: ThreadFlags,
 
     #[command(flatten)]
     flags: ConfigFlags,
@@ -519,7 +519,7 @@ struct ExecArgs {
 
     /// Print one JSON-RPC message per line on stdout instead of the reply.
     ///
-    /// The messages are the session, the turn and its items, the requests
+    /// The messages are the thread, the turn and its items, the requests
     /// Koda answered and how, and `exec/summary` last.
     #[arg(long)]
     json: bool,
@@ -535,23 +535,23 @@ struct ExecArgs {
 /// `koda exec`'s subcommands.
 #[derive(Subcommand, Debug)]
 enum ExecCommand {
-    /// Run a prompt in a saved session (by id, or --last for the most recent).
+    /// Run a prompt in a saved thread (by id, or --last for the most recent).
     Resume(ExecResumeArgs),
-    /// Copy a saved session and run a prompt in the copy.
+    /// Copy a saved thread and run a prompt in the copy.
     ///
     /// Without a prompt, only copy it and print the copy's id. With
     /// --worktree, the copy runs in a new worktree of the repository the
-    /// session worked in.
+    /// thread worked in.
     Fork(ExecForkArgs),
 }
 
-/// `koda exec fork`'s arguments: the session, the prompt, and `koda exec
+/// `koda exec fork`'s arguments: the thread, the prompt, and `koda exec
 /// resume`'s flags.
 #[derive(clap::Args, Debug)]
 struct ExecForkArgs {
-    /// Session id, or its first characters.
-    #[arg(value_name = "SESSION_ID")]
-    session_id: String,
+    /// Thread id, or its first characters.
+    #[arg(value_name = "THREAD_ID")]
+    thread_id: String,
 
     /// Prompt to run in the copy; `-` reads it from stdin, and none only copies.
     ///
@@ -561,7 +561,7 @@ struct ExecForkArgs {
     prompt: Option<String>,
 
     #[command(flatten)]
-    session: SessionFlags,
+    thread: ThreadFlags,
 
     #[command(flatten)]
     flags: ConfigFlags,
@@ -578,14 +578,14 @@ struct ExecForkArgs {
     output: ExecOutput,
 }
 
-/// `koda exec resume`'s flags: `koda exec`'s, and which session.
+/// `koda exec resume`'s flags: `koda exec`'s, and which thread.
 #[derive(clap::Args, Debug)]
 struct ExecResumeArgs {
     #[command(flatten)]
-    which: WhichSession,
+    which: WhichThread,
 
     #[command(flatten)]
-    session: SessionFlags,
+    thread: ThreadFlags,
 
     #[command(flatten)]
     flags: ConfigFlags,
@@ -661,7 +661,7 @@ pub(crate) async fn run() -> Result<()> {
     let project_root = resolve_project_root(&mut inv.flags)?;
 
     // A first run is one with no config directory yet. Ask before anything
-    // below creates it: the log database and the session database both live
+    // below creates it: the log database and the thread database both live
     // there, so asking after them (as Koda did since #693) never found a
     // first run and onboarding never opened.
     let first_run = onboarding::is_first_run();
@@ -711,8 +711,8 @@ pub(crate) async fn run() -> Result<()> {
     // `koda archive` and `koda unarchive`: one request to the host the TUI
     // would use, then exit.
     if let Some((target, unarchive)) = inv.archiving {
-        let backend = tui_backend(&inv.session, run_overrides, &config_dir)?;
-        return archive_session(&backend, &project_root, &config_dir, &target, unarchive).await;
+        let backend = tui_backend(&inv.thread, run_overrides, &config_dir)?;
+        return archive_thread(&backend, &project_root, &config_dir, &target, unarchive).await;
     }
 
     // `koda serve`: on stdio, stdout is the protocol, so warnings go to
@@ -722,15 +722,15 @@ pub(crate) async fn run() -> Result<()> {
         return serve_command(serve, project_root, config_dir, _logging).await;
     }
 
-    let oss_server = start_oss_server(&oss_plan, &mut inv.session, &config_dir).await?;
+    let oss_server = start_oss_server(&oss_plan, &mut inv.thread, &config_dir).await?;
 
-    // The model choice goes to `session/start`, as Codex's TUI passes its
+    // The model choice goes to `thread/start`, as Codex's TUI passes its
     // model to `thread/start`; the host resolves an alias (`claude-haiku`
     // picks Anthropic) and fills in the rest from the saved choice.
     let named = tui_app::Named {
-        provider: inv.session.provider.take(),
-        base_url: inv.session.base_url.take(),
-        model: inv.session.model.take(),
+        provider: inv.thread.provider.take(),
+        base_url: inv.thread.base_url.take(),
+        model: inv.thread.model.take(),
         mode: user_config
             .flag_value("mode")
             .and_then(|mode| mode.clone().try_into().ok()),
@@ -741,7 +741,7 @@ pub(crate) async fn run() -> Result<()> {
         project_root_given,
         resume: inv.resume.take(),
         fork: inv.fork,
-        pick_session: inv.pick_session,
+        pick_thread: inv.pick_thread,
         worktree,
         oss_server,
         named,
@@ -757,7 +757,7 @@ pub(crate) async fn run() -> Result<()> {
     // one skips it, as Codex shows only the screens its resolved setup still
     // needs: `--provider`, `--base-url` (the host takes the provider from
     // the address) or `-c model_provider`; a model alias picks one too,
-    // which the TUI learns once the session opens. A model id alone doesn't
+    // which the TUI learns once the thread opens. A model id alone doesn't
     // say which provider.
     let first_run = first_run
         && launch.named.provider.is_none()
@@ -765,14 +765,14 @@ pub(crate) async fn run() -> Result<()> {
         && user_config.flag_value("model_provider").is_none();
 
     // The TUI needs a terminal; a piped prompt is `koda exec`'s. Checked
-    // after the flags, so a bad one is reported first, and before a session
+    // after the flags, so a bad one is reported first, and before a thread
     // is created for nothing.
     if !atty_is_terminal() {
         eprintln!("{STDIN_NOT_A_TERMINAL}");
         std::process::exit(1);
     }
 
-    let backend = tui_backend(&inv.session, run_overrides, &config_dir)?;
+    let backend = tui_backend(&inv.thread, run_overrides, &config_dir)?;
     run_tui(
         launch,
         inv.tui_prompt.take(),
@@ -787,17 +787,17 @@ pub(crate) async fn run() -> Result<()> {
 /// What the command line asks for, once each subcommand has taken the flags
 /// that apply to it.
 struct Invocation {
-    session: SessionFlags,
+    thread: ThreadFlags,
     flags: ConfigFlags,
-    resume: Option<koda_tui::session_id::Resume>,
+    resume: Option<koda_tui::thread_id::Resume>,
     fork: bool,
-    pick_session: bool,
+    pick_thread: bool,
     /// The TUI's start: its first prompt and images.
     tui_prompt: Option<String>,
     tui_images: Vec<PathBuf>,
     mcp_cli: Option<crate::mcp_cmd::McpCli>,
     serving: Option<ServeArgs>,
-    /// `koda archive` or `koda unarchive`: the session, and which of the two.
+    /// `koda archive` or `koda unarchive`: the thread, and which of the two.
     archiving: Option<(String, bool)>,
     headless_run: Option<headless::Run>,
 }
@@ -823,20 +823,20 @@ impl Invocation {
         root_images: Vec<PathBuf>,
     ) -> Result<headless::Run> {
         let Self {
-            session,
+            thread,
             flags,
             resume,
             ..
         } = self;
-        r.session.inherit(session);
+        r.thread.inherit(thread);
         r.flags.inherit(flags);
-        refuse_resume_flag(&r.session, "koda exec resume");
+        refuse_resume_flag(&r.thread, "koda exec resume");
         let (which, prompt) = r.which.resolve()?;
         let Some(which) = which else {
-            anyhow::bail!("koda exec resume needs a session id, or --last");
+            anyhow::bail!("koda exec resume needs a thread id, or --last");
         };
         *resume = Some(which);
-        *session = std::mem::take(&mut r.session);
+        *thread = std::mem::take(&mut r.thread);
         *flags = std::mem::take(&mut r.flags);
         let mut output = r.output;
         if output.images.is_empty() {
@@ -851,18 +851,18 @@ impl Invocation {
         root_images: Vec<PathBuf>,
     ) -> Result<headless::Run> {
         let Self {
-            session,
+            thread,
             flags,
             resume,
             fork,
             ..
         } = self;
-        f.session.inherit(session);
+        f.thread.inherit(thread);
         f.flags.inherit(flags);
-        refuse_resume_flag(&f.session, "koda exec fork");
+        refuse_resume_flag(&f.thread, "koda exec fork");
         *fork = true;
-        *resume = Some(koda_tui::session_id::Resume::Id(f.session_id));
-        *session = std::mem::take(&mut f.session);
+        *resume = Some(koda_tui::thread_id::Resume::Id(f.thread_id));
+        *thread = std::mem::take(&mut f.thread);
         *flags = std::mem::take(&mut f.flags);
         let mut output = f.output;
         if output.images.is_empty() {
@@ -886,16 +886,16 @@ impl Invocation {
         root_images: Vec<PathBuf>,
     ) -> Result<headless::Run> {
         let Self {
-            session,
+            thread,
             flags,
             resume,
             ..
         } = self;
-        args.session.inherit(session);
+        args.thread.inherit(thread);
         args.flags.inherit(flags);
-        *session = std::mem::take(&mut args.session);
+        *thread = std::mem::take(&mut args.thread);
         *flags = std::mem::take(&mut args.flags);
-        *resume = session.resume.take().map(koda_tui::session_id::Resume::Id);
+        *resume = thread.resume.take().map(koda_tui::thread_id::Resume::Id);
         let mut output = args.output;
         if output.images.is_empty() {
             output.images = root_images;
@@ -903,13 +903,13 @@ impl Invocation {
         exec_run(args.prompt, args.json, args.json_deltas, output)
     }
 
-    fn tui_session(&mut self, command: Command, root_images: Vec<PathBuf>) -> Result<()> {
+    fn tui_thread(&mut self, command: Command, root_images: Vec<PathBuf>) -> Result<()> {
         let Self {
-            session,
+            thread,
             flags,
             resume,
             fork,
-            pick_session,
+            pick_thread,
             tui_prompt,
             tui_images,
             ..
@@ -922,14 +922,14 @@ impl Invocation {
             }
             _ => unreachable!("matched above"),
         };
-        r.session.inherit(session);
+        r.thread.inherit(thread);
         r.flags.inherit(flags);
-        refuse_resume_flag(&r.session, if *fork { "koda fork" } else { "koda resume" });
+        refuse_resume_flag(&r.thread, if *fork { "koda fork" } else { "koda resume" });
         let (which, prompt) = r.which.resolve()?;
-        *pick_session = which.is_none();
+        *pick_thread = which.is_none();
         *resume = which;
         *tui_prompt = prompt.or(tui_prompt.take());
-        *session = std::mem::take(&mut r.session);
+        *thread = std::mem::take(&mut r.thread);
         *flags = std::mem::take(&mut r.flags);
         *tui_images = if r.images.is_empty() {
             root_images
@@ -941,13 +941,13 @@ impl Invocation {
 
     fn serve(&mut self, mut args: ServeArgs) {
         let Self {
-            session,
+            thread,
             flags,
             serving,
             tui_prompt,
             ..
         } = self;
-        if let Some(error) = serve_refusal(&args, session, tui_prompt.is_some()) {
+        if let Some(error) = serve_refusal(&args, thread, tui_prompt.is_some()) {
             eprintln!("error: {error}");
             std::process::exit(2);
         }
@@ -965,13 +965,13 @@ impl Invocation {
 
     fn mcp(&mut self, mcp: crate::mcp_cmd::McpCli) {
         let Self {
-            session,
+            thread,
             flags,
             mcp_cli,
             tui_prompt,
             ..
         } = self;
-        if let Some(error) = mcp_refusal(session, flags, tui_prompt.is_some()) {
+        if let Some(error) = mcp_refusal(thread, flags, tui_prompt.is_some()) {
             eprintln!("error: {error}");
             std::process::exit(2);
         }
@@ -980,7 +980,7 @@ impl Invocation {
 
     fn archive(&mut self, command: Command) {
         let Self {
-            session,
+            thread,
             flags,
             archiving,
             tui_prompt,
@@ -992,16 +992,16 @@ impl Invocation {
             _ => unreachable!("matched above"),
         };
         let name = if unarchive { "unarchive" } else { "archive" };
-        if let Some(error) = archive_refusal(name, session, flags, tui_prompt.is_some()) {
+        if let Some(error) = archive_refusal(name, thread, flags, tui_prompt.is_some()) {
             eprintln!("error: {error}");
             std::process::exit(2);
         }
         // Where the host is, given before the subcommand or after it.
-        session.no_daemon |= args.no_daemon;
+        thread.no_daemon |= args.no_daemon;
         if args.remote.is_some() {
-            session.remote = args.remote;
+            thread.remote = args.remote;
         }
-        if session.no_daemon && session.remote.is_some() {
+        if thread.no_daemon && thread.remote.is_some() {
             eprintln!("error: give --no-daemon or --remote, not both");
             std::process::exit(2);
         }
@@ -1010,7 +1010,7 @@ impl Invocation {
 
     fn plain(&mut self, cli: &Cli, root_images: Vec<PathBuf>) {
         let Self {
-            session,
+            thread,
             resume,
             tui_images,
             ..
@@ -1019,7 +1019,7 @@ impl Invocation {
             eprintln!("{ONE_SHOT_REMOVED}");
             std::process::exit(2);
         }
-        *resume = session.resume.take().map(koda_tui::session_id::Resume::Id);
+        *resume = thread.resume.take().map(koda_tui::thread_id::Resume::Id);
         *tui_images = root_images;
     }
 }
@@ -1028,11 +1028,11 @@ impl Invocation {
 /// before it.
 fn parse_invocation(cli: &mut Cli) -> Result<Invocation> {
     let mut inv = Invocation {
-        session: std::mem::take(&mut cli.session),
+        thread: std::mem::take(&mut cli.thread),
         flags: std::mem::take(&mut cli.flags),
         resume: None,
         fork: false,
-        pick_session: false,
+        pick_thread: false,
         tui_prompt: cli.positional_prompt.take(),
         tui_images: Vec::new(),
         mcp_cli: None,
@@ -1052,7 +1052,7 @@ fn parse_invocation(cli: &mut Cli) -> Result<Invocation> {
     match cli.command.take() {
         Some(Command::Exec(args)) => inv.headless_run = Some(inv.exec(*args, root_images)?),
         Some(command @ (Command::Resume(_) | Command::Fork(_))) => {
-            inv.tui_session(command, root_images)?
+            inv.tui_thread(command, root_images)?
         }
         Some(Command::Serve(args)) => inv.serve(args),
         Some(Command::Mcp(mcp)) => inv.mcp(mcp),
@@ -1065,17 +1065,17 @@ fn parse_invocation(cli: &mut Cli) -> Result<Invocation> {
 /// Refuse the host flags a `koda exec` can't use, and a `--remote` that
 /// isn't a socket.
 fn refuse_host_flags(inv: &Invocation) {
-    let session = &inv.session;
+    let thread = &inv.thread;
     let headless_run = &inv.headless_run;
     // `koda exec` keeps its host in its own process, as Codex's does.
-    if headless_run.is_some() && (session.no_daemon || session.remote.is_some()) {
+    if headless_run.is_some() && (thread.no_daemon || thread.remote.is_some()) {
         eprintln!(
             "error: koda exec runs its host in its own process; --no-daemon and --remote \
              are for the TUI"
         );
         std::process::exit(2);
     }
-    if let Some(remote) = &session.remote
+    if let Some(remote) = &thread.remote
         && remote.strip_prefix("unix://").is_none_or(str::is_empty)
     {
         eprintln!("error: --remote {remote}: expected unix://PATH");
@@ -1089,7 +1089,7 @@ fn apply_config_overrides(
     cli: &mut Cli,
     inv: &Invocation,
 ) -> Result<(bool, Option<(koda_oss::Plan, bool)>)> {
-    let (flags, session) = (&inv.flags, &inv.session);
+    let (flags, thread) = (&inv.flags, &inv.thread);
     // Every flag but the model choice is a config value for this run, as
     // Codex's flags are: after `-c`, so a flag wins over a `-c` value.
     let mut overrides = std::mem::take(&mut cli.config);
@@ -1100,8 +1100,8 @@ fn apply_config_overrides(
 
     // `--oss`: pick the local provider and model now, so the model's effort
     // joins this run's config values before they're fixed.
-    let oss_plan = if session.oss {
-        if session.provider.is_some() || session.base_url.is_some() {
+    let oss_plan = if thread.oss {
+        if thread.provider.is_some() || thread.base_url.is_some() {
             eprintln!(
                 "error: --oss picks the provider and its address; leave out --provider \
                  and --base-url (use --local-provider to choose llama-cpp, lm-studio or \
@@ -1115,9 +1115,9 @@ fn apply_config_overrides(
             .map_err(|e| anyhow::anyhow!("{e}"))?
             .config;
         let plan = koda_oss::plan(
-            session.local_provider.as_deref(),
+            thread.local_provider.as_deref(),
             config.oss_provider.as_deref(),
-            session.model.as_deref(),
+            thread.model.as_deref(),
             config.oss_model.as_deref(),
             koda_oss::unified_memory(),
         )?;
@@ -1168,32 +1168,32 @@ async fn open_worktree(
     project_root_given: bool,
     run_overrides: bool,
     config_dir: &Path,
-) -> Result<Option<WorktreeSession>> {
-    let session = &inv.session;
+) -> Result<Option<WorktreeThread>> {
+    let thread = &inv.thread;
     let resume = &mut inv.resume;
-    let (pick_session, fork) = (inv.pick_session, inv.fork);
-    // `--worktree`: a new session, or a fork of one (`koda fork <id>
-    // --worktree`), in a new checkout, as Codex's flag is for new sessions
+    let (pick_thread, fork) = (inv.pick_thread, inv.fork);
+    // `--worktree`: a new thread, or a fork of one (`koda fork <id>
+    // --worktree`), in a new checkout, as Codex's flag is for new threads
     // and explicit forks only.
-    let worktree = if session.worktree {
-        if (resume.is_some() || pick_session) && !fork {
+    let worktree = if thread.worktree {
+        if (resume.is_some() || pick_thread) && !fork {
             eprintln!(
-                "error: --worktree can't resume a session; to carry one into a new worktree, \
+                "error: --worktree can't resume a thread; to carry one into a new worktree, \
                  fork it: koda fork <id> --worktree, or koda exec fork <id> --worktree"
             );
             std::process::exit(2);
         }
-        // A fork's checkout is of the repository the session worked in,
+        // A fork's checkout is of the repository the thread worked in,
         // as Codex takes a forked thread's cwd, unless --project-root
         // names another.
         let source = if fork {
-            let Some(koda_tui::session_id::Resume::Id(typed)) = &resume else {
-                eprintln!("error: koda fork --worktree needs a session id");
+            let Some(koda_tui::thread_id::Resume::Id(typed)) = &resume else {
+                eprintln!("error: koda fork --worktree needs a thread id");
                 std::process::exit(2);
             };
-            let backend = tui_backend(session, run_overrides, config_dir)?;
+            let backend = tui_backend(thread, run_overrides, config_dir)?;
             let (id, root) = fork_source(&backend, config_dir, typed, project_root).await?;
-            *resume = Some(koda_tui::session_id::Resume::Id(id));
+            *resume = Some(koda_tui::thread_id::Resume::Id(id));
             if project_root_given {
                 project_root.to_path_buf()
             } else {
@@ -1210,7 +1210,7 @@ async fn open_worktree(
             checkout.source_root.display(),
             checkout.head_sha.get(..10).unwrap_or(&checkout.head_sha)
         );
-        Some(WorktreeSession::new(checkout))
+        Some(WorktreeThread::new(checkout))
     } else {
         None
     };
@@ -1287,11 +1287,11 @@ async fn serve_command(
 }
 
 /// `--oss`: start the model's server on llama.cpp (or join the one
-/// running) before the session opens, and point the session at it. It
+/// running) before the thread opens, and point the thread at it. It
 /// is stopped when Koda exits, unless another `koda --oss` still uses it.
 async fn start_oss_server(
     oss_plan: &Option<(koda_oss::Plan, bool)>,
-    session: &mut SessionFlags,
+    thread: &mut ThreadFlags,
     config_dir: &Path,
 ) -> Result<Option<koda_oss::Server>> {
     let mut oss_server: Option<koda_oss::Server> = None;
@@ -1311,11 +1311,11 @@ async fn start_oss_server(
                 !crate::signals::hangup_ignored(),
             )
             .await?;
-            session.base_url = Some(server.base_url());
+            thread.base_url = Some(server.base_url());
             // The llama-cpp provider sends `KODA_API_KEY` to the server.
             koda_config::runtime_env::set("KODA_API_KEY", server.api_key());
             // The server serves one model; Koda reads its id from it.
-            session.model = None;
+            thread.model = None;
             // A signal ends the TUI with an exit that runs no destructors;
             // the server is left first.
             koda_tui::set_signal_hooks(koda_tui::SignalHooks {
@@ -1324,7 +1324,7 @@ async fn start_oss_server(
             });
             oss_server = Some(server);
         }
-        session.provider = Some(plan.provider.provider_id().to_string());
+        thread.provider = Some(plan.provider.provider_id().to_string());
     }
     Ok(oss_server)
 }
@@ -1333,10 +1333,10 @@ async fn start_oss_server(
 struct Launch {
     project_root: PathBuf,
     project_root_given: bool,
-    resume: Option<koda_tui::session_id::Resume>,
+    resume: Option<koda_tui::thread_id::Resume>,
     fork: bool,
-    pick_session: bool,
-    worktree: Option<WorktreeSession>,
+    pick_thread: bool,
+    worktree: Option<WorktreeThread>,
     /// Held until the run ends: dropping it stops the server.
     oss_server: Option<koda_oss::Server>,
     named: tui_app::Named,
@@ -1365,15 +1365,15 @@ async fn run_exec(
         model: named.model,
         mode: named.mode,
     };
-    // An unknown id stops the run before its turn (`session_id`). A new
-    // session is the host's to create.
-    let on_session = worktree.as_ref().map(WorktreeSession::binder);
+    // An unknown id stops the run before its turn (`thread_id`). A new
+    // thread is the host's to create.
+    let on_thread = worktree.as_ref().map(WorktreeThread::binder);
     // A fork opens in its source's folder unless the run names one: its
     // new checkout (`--worktree`), or `--project-root`.
     let fork_cwd =
         (fork && (worktree.is_some() || project_root_given)).then(|| project_root.clone());
     let exit_code =
-        headless::run_headless(project_root, resume, fork, fork_cwd, run, on_session).await?;
+        headless::run_headless(project_root, resume, fork, fork_cwd, run, on_thread).await?;
     if let Some(worktree) = &worktree {
         worktree.kept_notice();
     }
@@ -1388,7 +1388,7 @@ async fn run_exec(
     std::process::exit(exit_code);
 }
 
-/// The interactive session: the full REPL experience.
+/// The interactive thread: the full REPL experience.
 async fn run_tui(
     launch: Launch,
     tui_prompt: Option<String>,
@@ -1405,9 +1405,9 @@ async fn run_tui(
             resume: launch.resume,
             prompt: tui_prompt,
             images: tui_images,
-            pick_session: launch.pick_session,
+            pick_thread: launch.pick_thread,
             fork: launch.fork,
-            on_session: launch.worktree.as_ref().map(WorktreeSession::binder),
+            on_thread: launch.worktree.as_ref().map(WorktreeThread::binder),
             backend,
         },
         version_check,
@@ -1420,10 +1420,10 @@ async fn run_tui(
     ran
 }
 
-/// The session `typed` names for `koda fork <id> --worktree`, by its full
+/// The thread `typed` names for `koda fork <id> --worktree`, by its full
 /// id, and the folder it worked in, asked of the host before the checkout
 /// is made, as Codex's TUI reads a thread with `thread/read`. A shorter id
-/// is matched against `project_root`'s sessions, as `koda fork` matches
+/// is matched against `project_root`'s threads, as `koda fork` matches
 /// one; a full id may be any project's.
 async fn fork_source(
     backend: &koda_tui::backend::Backend,
@@ -1432,24 +1432,24 @@ async fn fork_source(
     project_root: &Path,
 ) -> anyhow::Result<(String, PathBuf)> {
     use koda_client::protocol::methods;
-    use koda_client::protocol::session::SessionReadParams;
+    use koda_client::protocol::thread::ThreadReadParams;
     let client = one_off_client(backend, project_root, home, "koda-fork").await?;
     let found = async {
-        let resume = koda_tui::session_id::Resume::Id(typed.to_string());
-        let id = koda_tui::session_id::resolve_target(&client, &resume).await?;
+        let resume = koda_tui::thread_id::Resume::Id(typed.to_string());
+        let id = koda_tui::thread_id::resolve_target(&client, &resume).await?;
         let read = client
-            .request::<methods::SessionRead>(SessionReadParams {
-                session_id: id.clone(),
+            .request::<methods::ThreadRead>(ThreadReadParams {
+                thread_id: id.clone(),
                 include_turns: false,
             })
             .await
             .map_err(|_| {
                 anyhow::anyhow!(
-                    "no session '{}'. Run `koda resume` to pick one.",
+                    "no thread '{}'. Run `koda resume` to pick one.",
                     typed.trim()
                 )
             })?;
-        anyhow::Ok((id, read.session.cwd))
+        anyhow::Ok((id, read.thread.cwd))
     }
     .await;
     client.shutdown().await;
@@ -1459,31 +1459,31 @@ async fn fork_source(
         .unwrap_or_else(|| project_root.to_path_buf());
     anyhow::ensure!(
         root.is_dir(),
-        "session {id} worked in {}, which is gone; give -C (--cd) to fork it into a \
+        "thread {id} worked in {}, which is gone; give -C (--cd) to fork it into a \
          worktree of another checkout",
         root.display()
     );
     Ok((id, root))
 }
 
-/// A `--worktree` session's checkout, and what Koda says about it.
-struct WorktreeSession {
+/// A `--worktree` thread's checkout, and what Koda says about it.
+struct WorktreeThread {
     checkout: koda_git::worktree::ManagedWorktree,
 }
 
-impl WorktreeSession {
+impl WorktreeThread {
     fn new(checkout: koda_git::worktree::ManagedWorktree) -> Self {
         Self { checkout }
     }
 
-    /// Record the session that opens in the checkout, as Codex binds its
+    /// Record the thread that opens in the checkout, as Codex binds its
     /// thread to the worktree.
-    fn binder(&self) -> koda_tui::tui_app::SessionHook {
+    fn binder(&self) -> koda_tui::tui_app::ThreadHook {
         let root = self.checkout.root.clone();
-        Box::new(move |session_id| {
-            if let Err(e) = koda_git::worktree::bind_session(&root, session_id) {
+        Box::new(move |thread_id| {
+            if let Err(e) = koda_git::worktree::bind_thread(&root, thread_id) {
                 tracing::warn!(
-                    "Couldn't record session {session_id} for {}: {e}",
+                    "Couldn't record thread {thread_id} for {}: {e}",
                     root.display()
                 );
             }
@@ -1491,11 +1491,11 @@ impl WorktreeSession {
     }
 
     /// Where the checkout stays, and how it goes. Leaving keeps it, as
-    /// Codex's CLI does: the work in it is the user's. Archiving the session
+    /// Codex's CLI does: the work in it is the user's. Archiving the thread
     /// removes it, as Claude Code's desktop app does.
     fn kept_notice(&self) {
         eprintln!(
-            "The worktree stays at {}. Archiving the session (koda archive) removes it, \
+            "The worktree stays at {}. Archiving the thread (koda archive) removes it, \
              once its changes are committed; or: git -C {} worktree remove {}",
             self.checkout.root.display(),
             self.checkout.source_root.display(),
@@ -1539,9 +1539,9 @@ fn listen_at(args: &ServeArgs, home: &Path) -> Result<Listen, String> {
 }
 
 /// Why `koda serve` can't run as asked: an unknown `--listen`, or a flag
-/// that names a session's model or prompt, which the client sends in
-/// `session/start` and `turn/start`.
-fn serve_refusal(args: &ServeArgs, session: &SessionFlags, prompt: bool) -> Option<String> {
+/// that names a thread's model or prompt, which the client sends in
+/// `thread/start` and `turn/start`.
+fn serve_refusal(args: &ServeArgs, thread: &ThreadFlags, prompt: bool) -> Option<String> {
     match listen_at(args, Path::new("")) {
         Err(error) => return Some(error),
         Ok(Listen::Stdio) if args.start || args.install || args.managed => {
@@ -1556,13 +1556,13 @@ fn serve_refusal(args: &ServeArgs, session: &SessionFlags, prompt: bool) -> Opti
         }
         Ok(_) => {}
     }
-    let mut given = session.given();
+    let mut given = thread.given();
     if prompt {
         given.push("a prompt");
     }
     given.first().map(|flag| {
         format!(
-            "koda serve doesn't take {flag}: the client sends it in session/start or \
+            "koda serve doesn't take {flag}: the client sends it in thread/start or \
              turn/start. Set a default with -c (as in -c model=...)."
         )
     })
@@ -1570,8 +1570,8 @@ fn serve_refusal(args: &ServeArgs, session: &SessionFlags, prompt: bool) -> Opti
 
 /// Why `koda mcp` refuses a flag given before it: only `--project-root`
 /// and `-c` apply to the stored servers.
-fn mcp_refusal(session: &SessionFlags, flags: &ConfigFlags, prompt: bool) -> Option<String> {
-    let mut given = session.given();
+fn mcp_refusal(thread: &ThreadFlags, flags: &ConfigFlags, prompt: bool) -> Option<String> {
+    let mut given = thread.given();
     given.extend(flags.given_beyond_project_root());
     if prompt {
         given.push("a prompt");
@@ -1585,14 +1585,14 @@ fn mcp_refusal(session: &SessionFlags, flags: &ConfigFlags, prompt: bool) -> Opt
 }
 
 /// Why `koda archive` or `koda unarchive` refuses a flag given before it:
-/// it opens no session, so only where the host is and `-C` apply.
+/// it opens no thread, so only where the host is and `-C` apply.
 fn archive_refusal(
     command: &str,
-    session: &SessionFlags,
+    thread: &ThreadFlags,
     flags: &ConfigFlags,
     prompt: bool,
 ) -> Option<String> {
-    let mut given: Vec<&str> = session
+    let mut given: Vec<&str> = thread
         .given()
         .into_iter()
         .filter(|flag| !matches!(*flag, "--no-daemon" | "--remote"))
@@ -1603,19 +1603,19 @@ fn archive_refusal(
     }
     given.first().map(|flag| {
         format!(
-            "koda {command} doesn't take {flag}; it takes a session id. \
+            "koda {command} doesn't take {flag}; it takes a thread id. \
              Only -C (--cd), -c, --no-daemon and --remote apply."
         )
     })
 }
 
-/// `koda archive <SESSION>` and `koda unarchive <SESSION>`, as Codex's
-/// `codex archive` and `codex unarchive`: find the session, ask the host
-/// (`session/archive`, `session/unarchive`) and say what was done. The
+/// `koda archive <THREAD>` and `koda unarchive <THREAD>`, as Codex's
+/// `codex archive` and `codex unarchive`: find the thread, ask the host
+/// (`thread/archive`, `thread/unarchive`) and say what was done. The
 /// host is the one the TUI would use: the shared server, started when
-/// nothing answers, so a session open there is closed there and its
+/// nothing answers, so a thread open there is closed there and its
 /// clients hear of it; or this process, with `--no-daemon`.
-async fn archive_session(
+async fn archive_thread(
     backend: &koda_tui::backend::Backend,
     project_root: &Path,
     home: &Path,
@@ -1623,7 +1623,7 @@ async fn archive_session(
     unarchive: bool,
 ) -> Result<()> {
     use koda_client::protocol::methods;
-    use koda_client::protocol::session::{SessionArchiveParams, SessionUnarchiveParams};
+    use koda_client::protocol::thread::{ThreadArchiveParams, ThreadUnarchiveParams};
     let name = if unarchive {
         "koda-unarchive"
     } else {
@@ -1636,28 +1636,28 @@ async fn archive_session(
         other => anyhow::anyhow!(other),
     };
     let done = async {
-        let session_id =
-            koda_tui::session_id::resolve_for_archive(&client, target, unarchive).await?;
+        let thread_id =
+            koda_tui::thread_id::resolve_for_archive(&client, target, unarchive).await?;
         if unarchive {
             let restored = client
-                .request::<methods::SessionUnarchive>(SessionUnarchiveParams {
-                    session_id: session_id.clone(),
+                .request::<methods::ThreadUnarchive>(ThreadUnarchiveParams {
+                    thread_id: thread_id.clone(),
                 })
                 .await
                 .map_err(host_error)?;
-            anyhow::Ok(match restored.session.name {
-                Some(name) => format!("Unarchived session {name} ({session_id})."),
-                None => format!("Unarchived session {session_id}."),
+            anyhow::Ok(match restored.thread.name {
+                Some(name) => format!("Unarchived thread {name} ({thread_id})."),
+                None => format!("Unarchived thread {thread_id}."),
             })
         } else {
             client
-                .request::<methods::SessionArchive>(SessionArchiveParams {
-                    session_id: session_id.clone(),
+                .request::<methods::ThreadArchive>(ThreadArchiveParams {
+                    thread_id: thread_id.clone(),
                     discard_worktree_changes: None,
                 })
                 .await
                 .map_err(host_error)?;
-            anyhow::Ok(format!("Archived session {session_id}."))
+            anyhow::Ok(format!("Archived thread {thread_id}."))
         }
     }
     .await;
@@ -1667,7 +1667,7 @@ async fn archive_session(
 }
 
 /// A client of the host the TUI would use, for one request and then exit:
-/// `koda archive`, `koda unarchive`, and the session lookup of `koda fork
+/// `koda archive`, `koda unarchive`, and the thread lookup of `koda fork
 /// --worktree`. On the shared server it starts the server if it isn't up,
 /// as the TUI would.
 async fn one_off_client(
@@ -1715,16 +1715,16 @@ async fn one_off_client(
 /// for `--oss` (its model server and key live in this process) and for a
 /// run with `-c` values (the shared server's config is its own).
 fn tui_backend(
-    session: &SessionFlags,
+    thread: &ThreadFlags,
     run_overrides: bool,
     home: &Path,
 ) -> anyhow::Result<koda_tui::backend::Backend> {
     use koda_tui::backend::Backend;
-    if let Some(remote) = &session.remote {
+    if let Some(remote) = &thread.remote {
         let Some(path) = remote.strip_prefix("unix://").filter(|p| !p.is_empty()) else {
             anyhow::bail!("--remote {remote}: expected unix://PATH");
         };
-        if session.oss || run_overrides {
+        if thread.oss || run_overrides {
             anyhow::bail!(
                 "--remote uses that server's config; leave out --oss, -c and the flags \
                  that set config"
@@ -1735,7 +1735,7 @@ fn tui_backend(
             start: false,
         });
     }
-    if session.no_daemon || session.oss || run_overrides || cfg!(not(unix)) {
+    if thread.no_daemon || thread.oss || run_overrides || cfg!(not(unix)) {
         return Ok(Backend::InProcess);
     }
     Ok(Backend::Shared {
@@ -2131,7 +2131,7 @@ async fn start_server(socket: &Path, project_root: &Path, serve: &ServeArgs) -> 
 }
 
 /// Ctrl+C, SIGTERM or a closed terminal: what stops `koda serve`, and its
-/// sessions' commands with it.
+/// threads' commands with it.
 fn stop_signal() -> impl std::future::Future<Output = ()> + Send {
     // The handlers go in now, not when the future is first polled: a signal
     // that comes once the socket is up but before the server waits would
@@ -2152,7 +2152,7 @@ fn stop_signal() -> impl std::future::Future<Output = ()> + Send {
 /// The flags that set a config value, as `-c` values:
 /// `--reasoning-effort` is `model_reasoning_effort`, `--max-context-tokens`
 /// is `model_context_window`, and so on. The host reads them with the file,
-/// and checks an effort or a thinking budget against the session's model.
+/// and checks an effort or a thinking budget against the thread's model.
 fn flag_overrides(cli: &ConfigFlags) -> Vec<koda_config::Override> {
     use koda_config::Override;
     let mut overrides = Vec::new();
@@ -2237,7 +2237,7 @@ fn exec_run(
 }
 
 /// `koda exec fork` without a prompt: the fork only, as `codex exec fork`
-/// makes one. The copy's id goes to stdout, or `session/started` with
+/// makes one. The copy's id goes to stdout, or `thread/started` with
 /// --json.
 fn exec_fork_only(json: bool) -> headless::Run {
     headless::Run {
@@ -2256,10 +2256,10 @@ fn exec_fork_only(json: bool) -> headless::Run {
     }
 }
 
-/// `koda resume` and `koda exec resume` name the session themselves.
-fn refuse_resume_flag(session: &SessionFlags, command: &str) {
-    if session.resume.is_some() {
-        eprintln!("error: {command} takes the session as its argument, not --resume");
+/// `koda resume` and `koda exec resume` name the thread themselves.
+fn refuse_resume_flag(thread: &ThreadFlags, command: &str) {
+    if thread.resume.is_some() {
+        eprintln!("error: {command} takes the thread as its argument, not --resume");
         std::process::exit(2);
     }
 }
@@ -2380,44 +2380,44 @@ mod tests {
         let Some(Command::Exec(mut args)) = cli.command else {
             panic!("not exec");
         };
-        args.session.inherit(&cli.session);
+        args.thread.inherit(&cli.thread);
         args.flags.inherit(&cli.flags);
-        assert_eq!(args.session.model.as_deref(), Some("own-model"));
+        assert_eq!(args.thread.model.as_deref(), Some("own-model"));
         assert_eq!(args.flags.mode.as_deref(), Some("plan"));
         assert_eq!(args.flags.mcp_config, ["a.json", "b.json"]);
     }
 
-    /// `koda mcp` takes no session or model flag: after it, clap refuses
+    /// `koda mcp` takes no thread or model flag: after it, clap refuses
     /// one; before it, Koda does, rather than ignoring it.
     #[test]
     fn mcp_refuses_flags_it_cannot_use() {
         assert!(Cli::try_parse_from(["koda", "mcp", "list", "--effort", "high"]).is_err());
         assert!(Cli::try_parse_from(["koda", "mcp", "list", "--model", "x"]).is_err());
         let cli = Cli::try_parse_from(["koda", "--model", "x", "mcp", "list"]).unwrap();
-        let error = mcp_refusal(&cli.session, &cli.flags, false).unwrap();
+        let error = mcp_refusal(&cli.thread, &cli.flags, false).unwrap();
         assert!(error.contains("--model"), "{error}");
         let cli =
             Cli::try_parse_from(["koda", "--project-root", "/tmp", "-c", "a=1", "mcp", "list"])
                 .unwrap();
-        assert_eq!(mcp_refusal(&cli.session, &cli.flags, false), None);
+        assert_eq!(mcp_refusal(&cli.thread, &cli.flags, false), None);
     }
 
     /// `koda serve` takes the config flags, but not the ones its client
-    /// sends in `session/start`, before or after `serve`.
+    /// sends in `thread/start`, before or after `serve`.
     #[test]
-    fn serve_takes_config_flags_but_not_the_session_s() {
+    fn serve_takes_config_flags_but_not_the_thread_s() {
         assert!(Cli::try_parse_from(["koda", "serve", "--stdio", "--model", "x"]).is_err());
         let cli = Cli::try_parse_from(["koda", "serve", "--stdio", "--mode", "plan"]).unwrap();
         let Some(Command::Serve(args)) = &cli.command else {
             panic!("not serve");
         };
         assert_eq!(args.flags.mode.as_deref(), Some("plan"));
-        assert_eq!(serve_refusal(args, &cli.session, false), None);
+        assert_eq!(serve_refusal(args, &cli.thread, false), None);
         let cli = Cli::try_parse_from(["koda", "--resume", "abc", "serve", "--stdio"]).unwrap();
         let Some(Command::Serve(args)) = &cli.command else {
             panic!("not serve");
         };
-        let error = serve_refusal(args, &cli.session, false).unwrap();
+        let error = serve_refusal(args, &cli.thread, false).unwrap();
         assert!(error.contains("--resume"), "{error}");
     }
 
@@ -2441,25 +2441,25 @@ mod tests {
     /// `koda resume` and `koda exec resume` read their arguments as Codex's
     /// do: an id and a prompt, or `--last` and a prompt.
     #[test]
-    fn fork_reads_its_session_as_resume_does() {
+    fn fork_reads_its_thread_as_resume_does() {
         let cli = Cli::try_parse_from(["koda", "fork", "--last", "go on"]).unwrap();
         let Some(Command::Fork(r)) = cli.command else {
             panic!("not a fork");
         };
         let (which, prompt) = r.which.resolve().unwrap();
-        assert!(matches!(which, Some(koda_tui::session_id::Resume::Last)));
+        assert!(matches!(which, Some(koda_tui::thread_id::Resume::Last)));
         assert_eq!(prompt.as_deref(), Some("go on"));
 
         let cli = Cli::try_parse_from(["koda", "fork", "abc", "--model", "m"]).unwrap();
         let Some(Command::Fork(r)) = cli.command else {
             panic!("not a fork");
         };
-        assert_eq!(r.session.model.as_deref(), Some("m"));
+        assert_eq!(r.thread.model.as_deref(), Some("m"));
     }
 
     #[test]
     fn resume_reads_an_id_or_last_then_a_prompt() {
-        use koda_tui::session_id::Resume;
+        use koda_tui::thread_id::Resume;
         let which = |args: &[&str]| -> (Option<Resume>, Option<String>) {
             match Cli::try_parse_from(args).unwrap().command {
                 Some(Command::Resume(r)) => r.which.resolve().unwrap(),

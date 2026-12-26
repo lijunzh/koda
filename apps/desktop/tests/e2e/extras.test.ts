@@ -1,4 +1,4 @@
-// A session's goal, its background commands and forking it, driven as a
+// A thread's goal, its background commands and forking it, driven as a
 // user would against a real `koda serve` and a scripted model.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -19,7 +19,7 @@ afterEach(async () => {
   model = undefined;
 });
 
-async function session(replies: Reply[], setUp?: (project: string) => void) {
+async function thread(replies: Reply[], setUp?: (project: string) => void) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
@@ -29,20 +29,20 @@ async function session(replies: Reply[], setUp?: (project: string) => void) {
   setUp?.(project);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   await page.getByRole('textbox', { name: 'Prompt' }).waitFor({ timeout: 30_000 });
   return page;
 }
 
-describe.skipIf(!koda)('session extras', () => {
+describe.skipIf(!koda)('thread extras', () => {
   it('leaves output scrolled back where it is when its command ends', async () => {
     let project = '';
     const lines = 'for n in $(seq 1 200); do echo line $n; done';
-    const page = await session(
+    const page = await thread(
       [
         { tool: 'Bash', args: { command: `${lines}; until [ -e go ]; do sleep 0.1; done`, description: 'Build it', background: true } },
         { tool: 'Bash', args: { command: `echo serving; until [ -e stop ]; do sleep 0.1; done; ${lines}`, description: 'Serve it', background: true } },
@@ -95,7 +95,7 @@ describe.skipIf(!koda)('session extras', () => {
   it('lists a background command by name, shows its output as it comes, and stops it', async () => {
     const command = `echo first line; until [ -e go ]; do sleep 0.1; done; echo second line; sleep 120${' ; true'.repeat(100)}`;
     let project = '';
-    const page = await session(
+    const page = await thread(
       [{ tool: 'Bash', args: { command, description: 'Watch the build', background: true } }, { text: 'Started it.' }],
       (folder) => (project = folder),
     );
@@ -137,7 +137,7 @@ describe.skipIf(!koda)('session extras', () => {
   });
 
   it('stops a background command from the Activity panel', async () => {
-    const page = await session([{ tool: 'Bash', args: { command: 'sleep 120', background: true } }, { text: 'Started it.' }]);
+    const page = await thread([{ tool: 'Bash', args: { command: 'sleep 120', background: true } }, { text: 'Started it.' }]);
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.fill('Start the watcher');
     await box.press('Enter');
@@ -153,7 +153,7 @@ describe.skipIf(!koda)('session extras', () => {
     // The first turn Koda starts on the goal waits at its model call until the
     // test is done clicking: no turn ends, and redraws the goal, meanwhile.
     const goalTurn = gate();
-    const page = await session([{ text: 'All done.' }, { text: 'All done.', after: goalTurn }]);
+    const page = await thread([{ text: 'All done.' }, { text: 'All done.', after: goalTurn }]);
     // What the app hears about the goal and the turns, and when the test
     // clicked, for the failure message: this test failed once on CI (#1859)
     // and in none of 115 runs after, so a recurrence has to say why itself.
@@ -174,13 +174,13 @@ describe.skipIf(!koda)('session extras', () => {
       });
     }, t0);
     const mark = (what: string) => open!.app.evaluate((_e, [what, t0]) => (globalThis as unknown as { goalLog: string[] }).goalLog.push(`${Date.now() - (t0 as number)}ms TEST ${what}`), [what, t0] as const);
-    // A session starts with its first prompt.
+    // A thread starts with its first prompt.
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.fill('Hello');
     await box.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'All done.' }).first().waitFor({ timeout: 30_000 });
     // The first turn has ended (Send is back in place of Stop): the goal is set
-    // on an idle session, and no turn of the user's is counted toward it later.
+    // on an idle thread, and no turn of the user's is counted toward it later.
     const send = page.getByRole('button', { name: 'Send', exact: true });
     await send.waitFor({ timeout: 30_000 });
     // Set with `/goal`, as in Claude Code: the indicator above the prompt box
@@ -216,13 +216,13 @@ describe.skipIf(!koda)('session extras', () => {
     }
   });
 
-  it('forks the session into a copy it opens', async () => {
-    const page = await session([{ text: 'First answer.' }]);
+  it('forks the thread into a copy it opens', async () => {
+    const page = await thread([{ text: 'First answer.' }]);
     const box = page.getByRole('textbox', { name: 'Prompt' });
     await box.fill('Original question');
     await box.press('Enter');
     await page.getByTestId('agent-message').filter({ hasText: 'First answer.' }).waitFor({ timeout: 30_000 });
-    await page.getByRole('button', { name: 'Session menu' }).click();
+    await page.getByRole('button', { name: 'Thread menu' }).click();
     await page.getByRole('menuitem', { name: /Fork/ }).click();
     await page.getByRole('navigation').getByRole('button', { name: /Fork of/ }).waitFor({ timeout: 30_000 });
     // The list hears of the fork in a broadcast; the pane opens it when the
@@ -233,7 +233,7 @@ describe.skipIf(!koda)('session extras', () => {
   });
   it('shows the folder, the branch and the notes vault, each with its menu', async () => {
     let vault = '';
-    const page = await session([{ text: 'Hi.' }], (project) => {
+    const page = await thread([{ text: 'Hi.' }], (project) => {
       const git = (...args: string[]) =>
         execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: project });
       git('init', '-q', '-b', 'feature');

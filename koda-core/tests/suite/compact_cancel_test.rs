@@ -13,7 +13,7 @@ use koda_core::providers::stream_collector::SseCollector;
 use koda_core::providers::{
     ChatMessage, LlmProvider, LlmResponse, ModelInfo, ModelSettings, ToolDefinition,
 };
-use koda_state::session_store::{Role, SessionStore};
+use koda_state::thread_store::{Role, ThreadStore};
 use koda_test_utils::network::EndlessSseServer;
 use koda_test_utils::{EngineEvent, Env};
 use std::time::Duration;
@@ -83,7 +83,7 @@ async fn env_with_history(window: usize, messages: usize, chars: usize) -> Env {
 
 async fn stored(env: &Env) -> Vec<(Option<String>, Option<String>)> {
     env.db
-        .load_context(&env.session_id)
+        .load_context(&env.thread_id)
         .await
         .unwrap()
         .into_iter()

@@ -86,7 +86,7 @@ pub struct OpenAiCompatProvider {
     missing_key_hint: Option<&'static str>,
 }
 
-/// How long a server gets to list its models when a session opens, only to
+/// How long a server gets to list its models when a thread opens, only to
 /// learn a context window that most servers don't give there.
 const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -1047,7 +1047,7 @@ impl OpenAiCompatProvider {
     /// gives the same field.
     ///
     /// Every server that gave no window yet is asked, a company's too, and a
-    /// session waits for the answer: hence [`MODEL_LIST_TIMEOUT`].
+    /// thread waits for the answer: hence [`MODEL_LIST_TIMEOUT`].
     async fn query_vllm_capabilities(&self, model: &str) -> Result<super::ModelCapabilities> {
         let resp = self
             .with_key(self.client.get(format!("{}/models", self.base_url)))

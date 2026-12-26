@@ -3,7 +3,7 @@
 //! Stores styled `Line`s in a `VecDeque` and provides virtual scrolling
 //! with "sticky bottom" behavior. The buffer is a **render cache** — the
 //! host's store is the source of truth. Past its capacity the oldest lines
-//! are dropped; opening the session again draws its turns afresh.
+//! are dropped; opening the thread again draws its turns afresh.
 //!
 //! See #472 for the fullscreen migration RFC.
 
@@ -12,7 +12,7 @@ use std::collections::{HashSet, VecDeque};
 
 /// Maximum lines held in the render cache, folded-away lines included.
 /// A full read keeps its content here for the full view, so this is set
-/// for a session's worth of those, not just ~50 pages of what's shown.
+/// for a thread's worth of those, not just ~50 pages of what's shown.
 const MAX_CACHE_LINES: usize = 10_000;
 
 /// Which view a line belongs to.

@@ -3,13 +3,13 @@
 //! `Monitor` runs a command in the background and hands each line it prints
 //! to stdout to the model as an event while the conversation goes on: the
 //! model needn't poll. It is a background command like `Bash{background}`
-//! (same sandbox, same registry, stopped with the session), except that its
+//! (same sandbox, same registry, stopped with the thread), except that its
 //! stdout and stderr are kept apart, in memory as all background output is
 //! ([`crate::tools::bg_output`]), and Koda reads its stdout as it grows.
 //!
 //! Claude Code's behaviour, kept here:
 //! - inputs `command`, `description` and `timeout_ms`: a deadline of 5
-//!   minutes by default and 30 at most, 10 at most in a session nobody
+//!   minutes by default and 30 at most, 10 at most in a thread nobody
 //!   attends (`koda exec`, Claude Code's `-p`);
 //! - each stdout line is an event; lines that arrive within 200 ms reach the
 //!   model together; stderr isn't an event;
@@ -26,7 +26,7 @@
 //! counted; a monitor stops after 1,000 events; at most 16 run at once.
 //!
 //! Events reach the model the way a background command's exit does: at the
-//! start of the next model step, and an idle session starts a turn for them.
+//! start of the next model step, and an idle thread starts a turn for them.
 
 use crate::providers::ToolDefinition;
 use crate::tools::bg_output::BgOutput;
@@ -368,7 +368,7 @@ impl Tool for MonitorTool {
                     },
                     "timeout_ms": {
                         "type": "integer",
-                        "description": "When to end the watch, in milliseconds (default 300000; at most 1800000, or 600000 when no one attends the session)."
+                        "description": "When to end the watch, in milliseconds (default 300000; at most 1800000, or 600000 when no one attends the thread)."
                     }
                 },
                 "required": ["command", "description"]
@@ -530,7 +530,7 @@ fn stop_agent(ctx: &ToolExecCtx<'_>, id: &str) -> anyhow::Result<String> {
     }
     match ctx.bg_registry.agents().stop(id) {
         Stop::Stopped => Ok(format!(
-            "Stopped background agent {id}. Its session keeps what it did; SendMessage to {id} \
+            "Stopped background agent {id}. Its thread keeps what it did; SendMessage to {id} \
              continues it."
         )),
         Stop::NotRunning(state) => Ok(format!(

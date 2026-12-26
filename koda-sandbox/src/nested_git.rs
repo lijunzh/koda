@@ -1,5 +1,5 @@
 //! Repositories inside the folders a command may write, such as every
-//! repository in a session opened on the folder that holds them.
+//! repository in a thread opened on the folder that holds them.
 //!
 //! The project's own `.git` is read-only as a whole. In one further down, git
 //! runs hooks, and programs its settings name, outside the sandbox at the
@@ -46,7 +46,7 @@ const ENTRIES: usize = 10_000;
 /// patterns hold still.
 const MOST: usize = 300;
 
-/// The folders whose repositories are looked after: the session's own and the
+/// The folders whose repositories are looked after: the thread's own and the
 /// policy's writable ones, resolved, without those inside another. Not a temp
 /// folder everyone shares, where tests and tools make repositories of their
 /// own.
@@ -191,7 +191,7 @@ fn holders(root: &Path, repositories: &[PathBuf]) -> BTreeSet<PathBuf> {
 
 /// Seatbelt's rules, to go after every rule that allows a write.
 ///
-/// In a session on the user's `home` the search leaves out the folders macOS
+/// In a thread on the user's `home` the search leaves out the folders macOS
 /// asks about ([`ASKED_ABOUT`]), and above it there is none. The patterns hold
 /// there too, and only moving a whole repository out and back isn't refused.
 #[cfg(target_os = "macos")]
@@ -440,7 +440,7 @@ mod tests {
         assert!(found.contains(&root.join("a/b/c/four/.git")));
     }
 
-    /// In a session on the home folder what is found is held in place too, but
+    /// In a thread on the home folder what is found is held in place too, but
     /// nothing looks into the folders macOS asks the user about.
     #[cfg(target_os = "macos")]
     #[test]

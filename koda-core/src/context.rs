@@ -1,8 +1,8 @@
 //! Context window arithmetic.
 //!
-//! How full a session's context is reaches its clients per session, as
+//! How full a thread's context is reaches its clients per thread, as
 //! `EngineEvent::ContextUsage`; nothing here is process-wide, since one
-//! server runs many sessions at once.
+//! server runs many threads at once.
 
 /// `used` as a percentage of `max` (0-100, or more when over the window).
 /// Returns 0 when max is zero.

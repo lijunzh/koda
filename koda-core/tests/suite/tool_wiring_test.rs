@@ -109,8 +109,8 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         ("ListSkills", ToolEffect::ReadOnly),
         ("ActivateSkill", ToolEffect::ReadOnly),
         ("RecallContext", ToolEffect::ReadOnly),
-        ("SearchSessions", ToolEffect::ReadOnly),
-        ("ReadSession", ToolEffect::ReadOnly),
+        ("SearchThreads", ToolEffect::ReadOnly),
+        ("ReadThread", ToolEffect::ReadOnly),
         ("AskUser", ToolEffect::ReadOnly),
         // The next-step box changes nothing: the front ends draw it.
         ("WrapUp", ToolEffect::ReadOnly),
@@ -118,12 +118,12 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         ("WebFetch", ToolEffect::RemoteAction),
         ("WebSearch", ToolEffect::ReadOnly),
         ("InvokeAgent", ToolEffect::ReadOnly),
-        // TodoWrite mutates Koda-owned session state (the in-memory todo
+        // TodoWrite mutates Koda-owned thread state (the in-memory todo
         // list), not the user's filesystem. From a user-impact view it's
         // ReadOnly; classifying it as a mutation broke Plan-mode planning
         // entirely (#1212).
         ("TodoWrite", ToolEffect::ReadOnly),
-        // The goal tools change Koda's own record of the session's goal,
+        // The goal tools change Koda's own record of the thread's goal,
         // as TodoWrite changes its plan.
         ("GetGoal", ToolEffect::ReadOnly),
         ("CreateGoal", ToolEffect::ReadOnly),

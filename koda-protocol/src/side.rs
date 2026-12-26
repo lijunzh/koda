@@ -1,5 +1,5 @@
 //! A side conversation: the TUI's `/side` and the desktop app's side chat,
-//! as Codex's `/side` opens one. A client forks the session with
+//! as Codex's `/side` opens one. A client forks the thread with
 //! `ephemeral` and [`side_developer_instructions`] as its
 //! `developer_instructions` (the user's own, from `config/read`, then these,
 //! as Codex's client extends them), sends the boundary ahead of the first

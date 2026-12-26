@@ -250,7 +250,7 @@ mod tests {
         ElicitationForm::new(
             RequestId::Integer(1),
             &McpServerElicitationRequestParams {
-                session_id: "s".into(),
+                thread_id: "s".into(),
                 server_name: "github".into(),
                 message: "Which repository?".into(),
                 requested_schema: Some(schema),
@@ -313,7 +313,7 @@ mod tests {
         let mut form = ElicitationForm::new(
             RequestId::Integer(2),
             &McpServerElicitationRequestParams {
-                session_id: "s".into(),
+                thread_id: "s".into(),
                 server_name: "pay".into(),
                 message: "Approve the charge".into(),
                 requested_schema: None,

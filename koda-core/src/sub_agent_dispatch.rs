@@ -2,7 +2,7 @@
 //!
 //! Extracted from `tool_dispatch.rs` — handles `InvokeAgent` execution,
 //! worktree provisioning, and sub-agent caching.
-//! Each sub-agent gets its own session, provider, and (optionally) worktree
+//! Each sub-agent gets its own thread, provider, and (optionally) worktree
 //! for isolation. Results are cached by `(agent_name, prompt_hash)`.
 
 use crate::config::AgentIsolation;
@@ -13,7 +13,7 @@ use crate::tools::ToolRegistry;
 use crate::trust::{TrustMode, derive_child_trust};
 use crate::turn_context::ToolExecutionContext;
 use koda_state::db::Role;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 
 use anyhow::{Context, Result};
 use koda_sandbox::{CwdProvider, GitWorktreeProvider, WorkspaceProvider};
@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 /// any nesting depth use `Some(N)`.
 ///
 /// `u32::MAX` invocations is comfortably more than any single Code
-/// Puppy session needs; we don't bother with wrap-around handling.
+/// Puppy thread needs; we don't bother with wrap-around handling.
 /// Starts at 1 so `0` can stay reserved for "unset" should the type
 /// ever change.
 static NEXT_INVOCATION_ID: AtomicU32 = AtomicU32::new(1);
@@ -54,7 +54,7 @@ pub(crate) fn next_invocation_id() -> u32 {
 /// `"task"` (`unwrap_or("task")`) so every InvokeAgent call routed
 /// to the generic worker even when the model's prompt was written
 /// for a specialist ("Rust code architect", "security specialist",
-/// etc. — see the bug-review session that opened the issue: 10/10
+/// etc. — see the bug-review thread that opened the issue: 10/10
 /// calls omitted the field).
 ///
 /// On any failure the error message lists the available agents
@@ -155,33 +155,33 @@ pub(crate) struct Parent<'a> {
     pub project_root: &'a std::path::Path,
     pub config: &'a crate::config::KodaConfig,
     pub db: &'a koda_state::db::Database,
-    pub session_id: &'a str,
+    pub thread_id: &'a str,
     pub sink: &'a dyn crate::engine::EngineSink,
     pub cancel: CancellationToken,
     pub sub_agent_cache: &'a crate::sub_agent_cache::SubAgentCache,
     pub bg_agents: &'a std::sync::Arc<crate::child_agent::ChildAgentRegistry>,
-    /// The session's agents table, where a blocking run's mailbox and stop
+    /// The thread's agents table, where a blocking run's mailbox and stop
     /// are held for a client ([`crate::tools::bg_agents::BgAgents::hold_blocking`]).
     pub agents: std::sync::Arc<crate::tools::bg_agents::BgAgents>,
     pub mode: TrustMode,
-    pub session_allows: &'a crate::trust::SessionAllows,
-    /// Every agent in the session draws on one `WebSearch` budget, as in
+    pub thread_allows: &'a crate::trust::ThreadAllows,
+    /// Every agent in the thread draws on one `WebSearch` budget, as in
     /// Claude Code.
     pub web_search_budget: std::sync::Arc<crate::tools::web_search::WebSearchBudget>,
     pub caller_spawner: Option<u32>,
-    /// Where its approvals go: the session's client.
+    /// Where its approvals go: the thread's client.
     pub approver: Option<std::sync::Arc<dyn crate::approval_flow::Approver>>,
-    /// The session's proxies and what they ask, which a sub-agent's
+    /// The thread's proxies and what they ask, which a sub-agent's
     /// commands go through as the parent's do.
     pub network: Inherited,
-    /// The session's notes vault: a sub-agent's edits there ask as the
+    /// The thread's notes vault: a sub-agent's edits there ask as the
     /// main agent's do.
     pub notes_vault: Option<std::path::PathBuf>,
-    /// The session's MCP servers, which a sub-agent's tools include.
+    /// The thread's MCP servers, which a sub-agent's tools include.
     pub mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 }
 
-/// What a sub-agent's commands have from the session's: its egress proxies and
+/// What a sub-agent's commands have from the thread's: its egress proxies and
 /// the questions they ask, the web addresses that don't, and the time limit for
 /// background commands.
 #[derive(Clone)]
@@ -191,7 +191,7 @@ pub(crate) struct Inherited {
     pub approvals: std::sync::Arc<crate::network_approval::NetworkApprovals>,
     pub known_addresses: crate::tools::known_addresses::KnownAddresses,
     pub reviews: crate::auto_review::Reviews,
-    /// The session's time limit for background commands, if it has one.
+    /// The thread's time limit for background commands, if it has one.
     pub time_limit: Option<std::time::Duration>,
 }
 
@@ -228,14 +228,14 @@ impl<'a> Parent<'a> {
             project_root: turn.project_root,
             config: turn.config,
             db: turn.db,
-            session_id: turn.session_id,
+            thread_id: turn.thread_id,
             sink: turn.sink,
             cancel: turn.cancel.clone(),
             sub_agent_cache: turn.sub_agent_cache,
             bg_agents: turn.bg_agents,
             agents: std::sync::Arc::clone(turn.tools.bg_registry.agents()),
             mode: turn.mode,
-            session_allows: turn.session_allows,
+            thread_allows: turn.thread_allows,
             web_search_budget: turn.tools.web_search_budget(),
             caller_spawner: tx.caller_spawner,
             approver: turn.tools.approver(),
@@ -255,17 +255,17 @@ pub(crate) struct Background {
     pub mailbox: crate::tools::bg_agents::Mailbox,
     /// Set while it waits for an approval, for the background list.
     pub waiting: crate::tools::bg_agents::Waiting,
-    /// The agent's session: filled to continue one, and filled by a new
-    /// agent once its session exists.
-    pub session: crate::tools::bg_agents::SessionSlot,
+    /// The agent's thread: filled to continue one, and filled by a new
+    /// agent once its thread exists.
+    pub thread: crate::tools::bg_agents::ThreadSlot,
     /// Where its loop leaves the messages it read but didn't get to.
     pub unread: crate::tools::bg_agents::Unread,
     /// What was attached to the messages it runs on, read at its first step.
     pub attached: Option<crate::engine::Steer>,
-    /// The mode its calls run in, which follows its session's to a
+    /// The mode its calls run in, which follows its thread's to a
     /// stricter one, and which the client's list shows.
     pub mode: crate::trust::FollowedMode,
-    /// Told when it records its session or sets its mode, which the
+    /// Told when it records its thread or sets its mode, which the
     /// client's list shows.
     pub changes: crate::tools::bg_agents::BgChanges,
 }
@@ -291,8 +291,8 @@ pub(crate) fn execute_sub_agent<'a>(
     // registers nothing and sends nothing.
     let cancel = parent.cancel.clone();
     let ended: EndedSlot = Default::default();
-    // Whether the run reached its own session, whose turn then ends here.
-    let session_started: SessionStarted = Default::default();
+    // Whether the run reached its own thread, whose turn then ends here.
+    let thread_started: ThreadStarted = Default::default();
     let sink = parent.sink;
     let run = run_sub_agent(
         parent,
@@ -301,7 +301,7 @@ pub(crate) fn execute_sub_agent<'a>(
         parent_sandbox_policy,
         parent_tool_call_id,
         ended.clone(),
-        session_started.clone(),
+        thread_started.clone(),
         background,
     );
     async move {
@@ -327,7 +327,7 @@ pub(crate) fn execute_sub_agent<'a>(
                 },
             });
         }
-        if *session_started.lock() {
+        if *thread_started.lock() {
             sink.emit_from(
                 parent_tool_call_id,
                 EngineEvent::SubAgentEnd {
@@ -355,24 +355,24 @@ pub(crate) fn stopped_with_turn(output: &str) -> bool {
 }
 
 /// What it returns when it alone was stopped: at one of its approvals, or
-/// by a client (`turn/interrupt` to its session).
-const STOPPED: &str = "[stopped: the user stopped this agent (at one of its approvals, or from its session's view); it did not finish]";
+/// by a client (`turn/interrupt` to its thread).
+const STOPPED: &str = "[stopped: the user stopped this agent (at one of its approvals, or from its thread's view); it did not finish]";
 
 /// Where [`run_sub_agent`] leaves its status emitter once it registers.
 type EndedSlot = std::sync::Arc<parking_lot::Mutex<Option<crate::child_agent::ChildStatusEmitter>>>;
 
-/// Set once a sub-agent's run has its own session ([`EngineEvent::SubAgentSession`]).
-type SessionStarted = std::sync::Arc<parking_lot::Mutex<bool>>;
+/// Set once a sub-agent's run has its own thread ([`EngineEvent::SubAgentThread`]).
+type ThreadStarted = std::sync::Arc<parking_lot::Mutex<bool>>;
 
 /// How much of a sub-agent's output its final `ChildTaskUpdate` carries.
 const ENDED_SUMMARY_CHARS: usize = 200;
 
-/// What a sub-agent runs with: its config, its own session, provider,
+/// What a sub-agent runs with: its config, its own thread, provider,
 /// workspace, tools and prompt. Built once per run by [`prepare`].
 pub(crate) struct Prepared {
     pub sub_config: crate::config::KodaConfig,
     pub max_turns: u32,
-    pub sub_session: String,
+    pub sub_thread: String,
     pub memory_context: Option<String>,
     pub provider: Box<dyn crate::providers::LlmProvider + Send + Sync>,
     pub workspace: Box<dyn WorkspaceProvider + Send + Sync>,
@@ -405,7 +405,7 @@ pub(crate) enum Persona {
 
 /// Set up a sub-agent's run: its config (forked from the parent's, loaded
 /// from its agent file with trust clamped to the parent's runtime mode, or
-/// given), its session (new, or a background agent's own to continue), its
+/// given), its thread (new, or a background agent's own to continue), its
 /// workspace, its tool registry and tools, and its system prompt. One place,
 /// so the run that uses it can move to the main loop.
 #[allow(clippy::too_many_arguments)]
@@ -417,8 +417,8 @@ pub(crate) async fn prepare(
     mode: TrustMode,
     project_root: &std::path::Path,
     db: &koda_state::db::Database,
-    parent_session_id: &str,
-    resume_session: Option<String>,
+    parent_thread_id: &str,
+    resume_thread: Option<String>,
     background: Option<&Background>,
     notes_vault: Option<std::path::PathBuf>,
     sink: &dyn crate::engine::EngineSink,
@@ -438,25 +438,25 @@ pub(crate) async fn prepare(
         resolve_config(persona, agent_name, parent_config, mode, project_root)?;
     // Only as it starts, as in Claude Code: one that goes on has a conversation
     // to answer from if its MCP server is gone, and a fork has its parent's.
-    if !is_fork && resume_session.is_none() {
+    if !is_fork && resume_thread.is_none() {
         refuse_without_tools(agent_name, &sub_config, mcp.as_ref()).await?;
         if let Some(message) = crate::tools::catalog::denied_names_warning(&sub_config) {
             sink.emit(EngineEvent::Warn { message });
         }
     }
 
-    let sub_session = start_session(
+    let sub_thread = start_thread(
         db,
         &sub_config,
         project_root,
-        parent_session_id,
-        resume_session,
+        parent_thread_id,
+        resume_thread,
         background,
         is_fork,
     )
     .await?;
 
-    db.insert_message(&sub_session, &Role::User, Some(prompt), None, None, None)
+    db.insert_message(&sub_thread, &Role::User, Some(prompt), None, None, None)
         .await?;
 
     // The same blocks the main agent's request opens with, the
@@ -474,7 +474,7 @@ pub(crate) async fn prepare(
     let provider = crate::providers::create_provider(&sub_config.provider_settings());
     // What the model is: the parent's findings when it runs the parent's
     // model, as a Codex sub-agent shares its parent's model info; otherwise
-    // its own provider's answer, as the main session's is asked.
+    // its own provider's answer, as the main thread's is asked.
     let mut sub_config = sub_config;
     if !sub_config.inherit_model_facts(parent_config) {
         let asked = Box::pin(sub_config.query_and_apply_capabilities(provider.as_ref()));
@@ -488,7 +488,7 @@ pub(crate) async fn prepare(
         isolation,
         project_root,
         agent_name,
-        &sub_session,
+        &sub_thread,
         sink,
     )
     .await
@@ -522,7 +522,7 @@ pub(crate) async fn prepare(
         &instructions_for(&sub_config.system_prompt, effective_root != project_root),
         &env,
         false, // no person answers a sub-agent
-        // but its requests to leave the sandbox ask in the main session
+        // but its requests to leave the sandbox ask in the main thread
         sink.can_ask(),
         &tools.skill_registry,
         &tool_defs,
@@ -535,7 +535,7 @@ pub(crate) async fn prepare(
     Ok(Setup::Ready(Box::new(Prepared {
         sub_config,
         max_turns,
-        sub_session,
+        sub_thread,
         memory_context,
         provider,
         workspace,
@@ -548,7 +548,7 @@ pub(crate) async fn prepare(
 }
 
 /// Ask the Models API for the newest Claude models if the agent's file names one
-/// by an alias, as a session does before it resolves its own; not for an agent
+/// by an alias, as a thread does before it resolves its own; not for an agent
 /// on another provider, which is refused. A stop doesn't wait for the answer.
 async fn learn_named_model(
     project_root: &std::path::Path,
@@ -643,7 +643,7 @@ fn resolve_config(
         .with_context(|| format!("Failed to load sub-agent: {agent_name}"))?;
 
         // The parent's config with the agent file over it, as Codex builds
-        // a spawned agent's from its parent's turn: the session's provider,
+        // a spawned agent's from its parent's turn: the thread's provider,
         // model, effort and config-file settings, unless the agent names
         // its own (`KodaConfig::for_sub_agent`).
         let mut cfg =
@@ -717,44 +717,44 @@ fn resolve_config(
     Ok(result)
 }
 
-/// The session a sub-agent runs in: the one it resumes, or a new one with
+/// The thread a sub-agent runs in: the one it resumes, or a new one with
 /// the parent's history copied in for a fork.
-async fn start_session(
+async fn start_thread(
     db: &koda_state::db::Database,
     sub_config: &crate::config::KodaConfig,
     project_root: &std::path::Path,
-    parent_session_id: &str,
-    resume_session: Option<String>,
+    parent_thread_id: &str,
+    resume_thread: Option<String>,
     background: Option<&Background>,
     is_fork: bool,
 ) -> Result<String> {
-    // As for any session: opened later by its id, it goes on there, in its
+    // As for any thread: opened later by its id, it goes on there, in its
     // own mode, and its history to no other provider. Before a fork copies
     // any in.
     let store_settings = async |sid: &str| {
         let provider = sub_config.provider_type.to_string();
-        db.set_session_model(sid, &provider, &sub_config.base_url, &sub_config.model)
+        db.set_thread_model(sid, &provider, &sub_config.base_url, &sub_config.model)
             .await?;
-        db.set_session_mode(sid, sub_config.trust.as_str()).await?;
+        db.set_thread_mode(sid, sub_config.trust.as_str()).await?;
         let effort = sub_config.model_settings.reasoning_effort.as_deref();
         db.set_metadata(
             sid,
-            koda_state::session_store::EFFORT_KEY,
+            koda_state::thread_store::EFFORT_KEY,
             effort.unwrap_or(""),
         )
         .await
     };
-    let sub_session = if let Some(sid) = resume_session {
+    let sub_thread = if let Some(sid) = resume_thread {
         store_settings(&sid).await?;
         sid
     } else {
         let sid = db
-            .create_session_from(
+            .create_thread_from(
                 &sub_config.agent_name,
                 project_root,
-                &koda_state::session_store::SessionOrigin {
-                    source: Some(koda_state::session_store::source::SUB_AGENT.to_string()),
-                    parent_session_id: Some(parent_session_id.to_string()),
+                &koda_state::thread_store::ThreadOrigin {
+                    source: Some(koda_state::thread_store::source::SUB_AGENT.to_string()),
+                    parent_thread_id: Some(parent_thread_id.to_string()),
                     ..Default::default()
                 },
             )
@@ -762,32 +762,32 @@ async fn start_session(
         store_settings(&sid).await?;
         db.set_metadata(
             &sid,
-            koda_state::session_store::PARENT_SESSION_KEY,
-            parent_session_id,
+            koda_state::thread_store::PARENT_THREAD_KEY,
+            parent_thread_id,
         )
         .await?;
-        // From here the sub-agent's lines are its own session's.
-        tracing::Span::current().record("session_id", sid.as_str());
-        // Fork: copy parent conversation history into the new session.
+        // From here the sub-agent's lines are its own thread's.
+        tracing::Span::current().record("thread_id", sid.as_str());
+        // Fork: copy parent conversation history into the new thread.
         //
         // **#1022 B20**: was a per-row loop — N×(`insert_message`
         // + `mark_message_complete` for assistant rows), each
         // call its own fsync, on the synchronous fork hot path.
         // For a 200-message parent that's ~600 round-trips and
         // hundreds of ms of disk wait. Now a single transaction
-        // via `copy_messages_into_session` (one fsync at COMMIT,
+        // via `copy_messages_into_thread` (one fsync at COMMIT,
         // `completed_at` written inline for assistant rows).
         if is_fork {
-            let parent_history = db.load_context(parent_session_id).await?;
-            db.copy_messages_into_session(&sid, &parent_history).await?
+            let parent_history = db.load_context(parent_thread_id).await?;
+            db.copy_messages_into_thread(&sid, &parent_history).await?
         }
         if let Some(background) = background {
-            *background.session.lock() = Some(sid.clone());
+            *background.thread.lock() = Some(sid.clone());
             background.changes.notify();
         }
         sid
     };
-    Ok(sub_session)
+    Ok(sub_thread)
 }
 
 /// The sub-agent's workspace, provisioned: the folder it works in. A
@@ -798,7 +798,7 @@ async fn provision_workspace(
     isolation: AgentIsolation,
     project_root: &std::path::Path,
     agent_name: &str,
-    sub_session: &str,
+    sub_thread: &str,
     sink: &dyn crate::engine::EngineSink,
 ) -> std::ops::ControlFlow<String, (Box<dyn WorkspaceProvider + Send + Sync>, std::path::PathBuf)> {
     // A sub-agent writes in the project, like the main agent and like
@@ -830,7 +830,7 @@ async fn provision_workspace(
     } else {
         Box::new(CwdProvider::new(project_root))
     };
-    let effective_root = match workspace.provision(sub_session).await {
+    let effective_root = match workspace.provision(sub_thread).await {
         Ok(path) => {
             if path != project_root {
                 sink.emit(EngineEvent::Info {
@@ -924,9 +924,9 @@ impl ToolWiring<'_> {
         let registry = registry
             .with_sandbox_policy(composed_policy)
             .with_web_search_budget(self.web_search_budget);
-        // Through the session's proxies, as the parent's commands go:
+        // Through the thread's proxies, as the parent's commands go:
         // no unfiltered network, and an unlisted host asks in the main
-        // session.
+        // thread.
         let registry = self.network.attach(registry);
         let registry = match self.parent_cache {
             Some(cache) => registry.with_shared_cache(cache),
@@ -938,7 +938,7 @@ impl ToolWiring<'_> {
             crate::tools::web_fetch::ModelPageReader::new(sub_config),
         )));
         registry.set_notes_vault(self.notes_vault.clone());
-        // The session's MCP servers, as Codex's and Claude Code's
+        // The thread's MCP servers, as Codex's and Claude Code's
         // sub-agents have them: their tools, with each server's
         // instructions in the system prompt.
         if let Some(mcp) = self.mcp {
@@ -997,12 +997,12 @@ fn withheld_tools() -> Vec<String> {
     // The next-step box is the turn's, drawn for the user: a
     // sub-agent's work ends in its report to the main agent.
     names.push("WrapUp");
-    // A goal is the session's, kept by its main agent; a sub-agent
+    // A goal is the thread's, kept by its main agent; a sub-agent
     // works on the task it was given.
     names.extend(crate::goal::GOAL_TOOL_NAMES);
-    // Other sessions are reached through the main agent, whose
+    // Other threads are reached through the main agent, whose
     // registry the host gave the way to them; a sub-agent's has none.
-    names.extend(["SearchSessions", "ReadSession"]);
+    names.extend(["SearchThreads", "ReadThread"]);
     names.into_iter().map(String::from).collect()
 }
 
@@ -1021,7 +1021,7 @@ async fn refuse_without_tools(
     let groups: Vec<String> = [
         ("unrecognized", wrong.unrecognized),
         ("not available to sub-agents", wrong.withheld),
-        ("matched no tools in this session", wrong.absent),
+        ("matched no tools in this thread", wrong.absent),
     ]
     .into_iter()
     .filter(|(_, entries)| !entries.is_empty())
@@ -1076,7 +1076,7 @@ async fn tool_definitions(
     )
 }
 
-#[tracing::instrument(skip_all, fields(agent_name, cached = false, session_id = tracing::field::Empty))]
+#[tracing::instrument(skip_all, fields(agent_name, cached = false, thread_id = tracing::field::Empty))]
 #[allow(clippy::too_many_arguments)]
 fn run_sub_agent<'a>(
     parent: Parent<'a>,
@@ -1089,12 +1089,12 @@ fn run_sub_agent<'a>(
     // when there is no meaningful parent (top-level invocation).
     parent_sandbox_policy: &'a koda_sandbox::SandboxPolicy,
     // **#1108 P2a**: parent's `InvokeAgent` tool_call_id. The
-    // sub-agent's events are persisted to `session_events` with this
+    // sub-agent's events are persisted to `thread_events` with this
     // id as `parent_tool_call_id`, so the transcript renderer folds
     // them under the parent's `InvokeAgent` tool result.
     parent_tool_call_id: Option<&'a str>,
     ended: EndedSlot,
-    session_started: SessionStarted,
+    thread_started: ThreadStarted,
     background: Option<&'a Background>,
 ) -> impl std::future::Future<Output = Result<String>> + Send + 'a {
     async move {
@@ -1105,14 +1105,14 @@ fn run_sub_agent<'a>(
             project_root,
             config: parent_config,
             db,
-            session_id: parent_session_id,
+            thread_id: parent_thread_id,
             sink,
             cancel,
             sub_agent_cache,
             bg_agents,
             agents,
             mode,
-            session_allows,
+            thread_allows,
             web_search_budget,
             caller_spawner: parent_spawner,
             approver,
@@ -1120,8 +1120,8 @@ fn run_sub_agent<'a>(
             notes_vault,
             mcp,
         } = parent;
-        // A background agent being continued works in its own session again.
-        let resume_session = background.and_then(|b| b.session.lock().clone());
+        // A background agent being continued works in its own thread again.
+        let resume_thread = background.and_then(|b| b.thread.lock().clone());
 
         // A turn that spent its token budget starts no sub-agent, as Claude
         // Code refuses one once `--max-budget-usd` is reached.
@@ -1143,7 +1143,7 @@ fn run_sub_agent<'a>(
         // which silently routed every missing-field call to the
         // generic worker even when the model's prompt was written for
         // a specialist ("Rust code architect", "security specialist",
-        // ...). The bug-review session that opened the issue showed
+        // ...). The bug-review thread that opened the issue showed
         // 10/10 InvokeAgent calls hit this path.
         //
         // Validation is extracted into a free function so the
@@ -1239,8 +1239,8 @@ fn run_sub_agent<'a>(
             mode,
             project_root,
             db,
-            parent_session_id,
-            resume_session,
+            parent_thread_id,
+            resume_thread,
             background,
             notes_vault.clone(),
             sink,
@@ -1256,7 +1256,7 @@ fn run_sub_agent<'a>(
         let Prepared {
             sub_config,
             max_turns,
-            sub_session,
+            sub_thread,
             memory_context,
             provider,
             workspace,
@@ -1270,32 +1270,32 @@ fn run_sub_agent<'a>(
             Setup::Failed(marker) => return Ok(marker),
         };
         // A background run's own trust is the clamped one; its calls run in
-        // it, or in the session's mode when that is stricter.
+        // it, or in the thread's mode when that is stricter.
         if let Some(background) = background {
             background.mode.set_own(sub_config.trust);
             background.changes.notify();
         }
         // A blocking run's mailbox and stop, held for a client from before
-        // its session is announced, so one that answers the announcement
+        // its thread is announced, so one that answers the announcement
         // at once finds them (a background run's are its table entry's).
         let mut blocking_inbox = None;
         let _held = background.is_none().then(|| {
             let (inbox, rx) = tokio::sync::mpsc::channel(crate::tools::bg_agents::INBOX_SIZE);
             blocking_inbox = Some(rx);
-            agents.hold_blocking(&sub_session, inbox, cancel.clone())
+            agents.hold_blocking(&sub_thread, inbox, cancel.clone())
         });
-        // From here the run is a turn of its own session, which its
-        // clients see under that session's id, as Codex's child threads.
-        sink.emit(EngineEvent::SubAgentSession {
-            session_id: sub_session.clone(),
+        // From here the run is a turn of its own thread, which its
+        // clients see under that thread's id, as Codex's child threads.
+        sink.emit(EngineEvent::SubAgentThread {
+            thread_id: sub_thread.clone(),
             agent_name: agent_name.to_string(),
             prompt: prompt.to_string(),
             call_id: parent_tool_call_id.map(str::to_string),
             context_window: sub_config.max_context_tokens,
         });
-        *session_started.lock() = true;
+        *thread_started.lock() = true;
         let effective_root_ref = effective_root.as_path();
-        // What this run uses, stored in the sub-agent's own session, as a
+        // What this run uses, stored in the sub-agent's own thread, as a
         // Codex sub-agent's thread records its own context: its model,
         // provider and tools can differ from the parent's, and its trust
         // is the clamped one. Under the parent's `InvokeAgent` call.
@@ -1311,7 +1311,7 @@ fn run_sub_agent<'a>(
             Some(&system_prompt),
             Some(memory_context.as_deref().unwrap_or_default()),
         )
-        .store(db, &sub_session)
+        .store(db, &sub_thread)
         .await;
 
         // #1232 §3a: pre-flight context-budget check.
@@ -1320,7 +1320,7 @@ fn run_sub_agent<'a>(
         // the resolved `max_context_tokens` for this sub-agent. Bail with
         // an actionable breakdown when over budget instead of letting the
         // user see a raw `400 "Context size has been exceeded"` from
-        // upstream (the actual UX in the bug-review session that opened
+        // upstream (the actual UX in the bug-review thread that opened
         // #1232: 4/10 sub-agents failed this way with no usable hint).
         //
         // The estimate is heuristic and conservative — it doesn't account
@@ -1358,7 +1358,7 @@ fn run_sub_agent<'a>(
             // a tempdir on every over-budget sub-agent invocation.
             release_workspace(
                 workspace.as_ref(),
-                &sub_session,
+                &sub_thread,
                 &effective_root,
                 agent_name,
                 sink,
@@ -1385,13 +1385,13 @@ fn run_sub_agent<'a>(
             tools.set_asking_agent(crate::approval_flow::AskingAgent {
                 name: agent_name.to_string(),
                 id: background.map(|b| b.id.clone()),
-                session_id: Some(sub_session.clone()),
+                thread_id: Some(sub_thread.clone()),
                 waiting: background.map(|b| b.waiting.clone()),
             });
             let quiet = crate::engine::sink::SubAgentSink::new(sink);
             // A background agent's command channel carries `SendMessage`'s
             // messages, read as steering text between model calls; a
-            // blocking one's carries what a client sends to its session
+            // blocking one's carries what a client sends to its thread
             // (`turn/steer`), until it ends.
             let mut cmd_rx = match background.and_then(|b| b.mailbox.lock().take()) {
                 Some(rx) => rx,
@@ -1409,7 +1409,7 @@ fn run_sub_agent<'a>(
                     project_root: effective_root_ref,
                     config: &sub_config,
                     db,
-                    session_id: &sub_session,
+                    thread_id: &sub_thread,
                     system_prompt: &system_prompt,
                     memory_context: memory_context.as_deref(),
                     context_notes: None,
@@ -1423,19 +1423,19 @@ fn run_sub_agent<'a>(
                     // In its own trust, clamped to the parent's mode above
                     // (`prepare`), as a Codex child's turns run under the
                     // approval and sandbox policy of its own config: a
-                    // `"trust": "plan"` agent called from an Auto session
+                    // `"trust": "plan"` agent called from an Auto thread
                     // is asked and sandboxed as in Plan, as its registry and
                     // composed policy were built. The parent's mode can't
-                    // change under a blocking run (a session takes a new
+                    // change under a blocking run (a thread takes a new
                     // mode once its turn has ended).
                     mode: sub_config.trust,
                     // A background run outlives the turn that started it,
-                    // so its session's mode can change under it: each call
+                    // so its thread's mode can change under it: each call
                     // runs in the stricter of its own trust and the
-                    // session's mode then, as Claude Code's teammates run in
+                    // thread's mode then, as Claude Code's teammates run in
                     // the lead's current mode. Codex's child keeps the mode
                     // it was spawned with; Koda departs from it here so that
-                    // switching the session to Plan stops background writes
+                    // switching the thread to Plan stops background writes
                     // too. A switch back never widens it past `mode`.
                     follows: background.map(|b| b.mode.clone()),
                     sink: &quiet,
@@ -1443,7 +1443,7 @@ fn run_sub_agent<'a>(
                     cmd_rx: &mut cmd_rx,
                     queued_steers: &mut steers,
                     sent_folder_instructions: &Default::default(),
-                    session_allows,
+                    thread_allows,
                     bg_agents,
                     sub_agent_cache,
                     output_schema: None,
@@ -1465,7 +1465,7 @@ fn run_sub_agent<'a>(
             }
             let hint = release_workspace(
                 workspace.as_ref(),
-                &sub_session,
+                &sub_thread,
                 &effective_root,
                 agent_name,
                 sink,
@@ -1486,7 +1486,7 @@ fn run_sub_agent<'a>(
                 crate::inference::TurnOutcome::Finished { stopped } => stopped,
                 _ => None,
             };
-            let history = db.load_context(&sub_session).await?;
+            let history = db.load_context(&sub_thread).await?;
             let result = with_workspace_hint(
                 final_answer(&history, agent_name, sub_config.max_iterations, stopped),
                 hint,
@@ -1497,22 +1497,22 @@ fn run_sub_agent<'a>(
     }
 }
 
-/// What a review's reviewer takes from the session it reviews for
-/// ([`crate::session::KodaSession::review_as`]).
+/// What a review's reviewer takes from the thread it reviews for
+/// ([`crate::thread::KodaThread::review_as`]).
 pub(crate) struct ReviewParent<'a> {
     pub project_root: &'a std::path::Path,
     pub db: &'a koda_state::db::Database,
-    pub session_id: &'a str,
+    pub thread_id: &'a str,
     /// The review's turn.
     pub turn_id: &'a str,
-    /// The session's tools: their sandbox policy, proxies, `WebSearch`
+    /// The thread's tools: their sandbox policy, proxies, `WebSearch`
     /// budget, read cache and MCP servers, as a sub-agent takes its
     /// caller's.
     pub tools: &'a ToolRegistry,
     pub notes_vault: Option<std::path::PathBuf>,
     pub bg_agents: &'a std::sync::Arc<crate::child_agent::ChildAgentRegistry>,
     pub sub_agent_cache: &'a crate::sub_agent_cache::SubAgentCache,
-    pub session_allows: &'a crate::trust::SessionAllows,
+    pub thread_allows: &'a crate::trust::ThreadAllows,
     pub cancel: CancellationToken,
 }
 
@@ -1532,13 +1532,13 @@ pub(crate) async fn run_reviewer(
     let ReviewParent {
         project_root,
         db,
-        session_id,
+        thread_id,
         turn_id,
         tools: parent_tools,
         notes_vault,
         bg_agents,
         sub_agent_cache,
-        session_allows,
+        thread_allows,
         cancel,
     } = parent;
     let name = crate::review::REVIEWER;
@@ -1555,7 +1555,7 @@ pub(crate) async fn run_reviewer(
         TrustMode::Plan,
         project_root,
         db,
-        session_id,
+        thread_id,
         None,
         None,
         notes_vault,
@@ -1585,7 +1585,7 @@ pub(crate) async fn run_reviewer(
             project_root: &prepared.effective_root,
             config: &prepared.sub_config,
             db,
-            session_id: &prepared.sub_session,
+            thread_id: &prepared.sub_thread,
             system_prompt: &prepared.system_prompt,
             memory_context: prepared.memory_context.as_deref(),
             context_notes: None,
@@ -1603,7 +1603,7 @@ pub(crate) async fn run_reviewer(
             cmd_rx: &mut cmd_rx,
             queued_steers: &mut steers,
             sent_folder_instructions: &Default::default(),
-            session_allows,
+            thread_allows,
             bg_agents,
             sub_agent_cache,
             output_schema: None,
@@ -1614,18 +1614,18 @@ pub(crate) async fn run_reviewer(
     .await;
     release_workspace(
         prepared.workspace.as_ref(),
-        &prepared.sub_session,
+        &prepared.sub_thread,
         &prepared.effective_root,
         name,
         sink,
     )
     .await;
     let outcome = outcome?;
-    let history = db.load_context(&prepared.sub_session).await?;
+    let history = db.load_context(&prepared.sub_thread).await?;
     Ok((outcome, review_answer(&history)))
 }
 
-/// The reviewer's session told what it runs with, and its tools told who
+/// The reviewer's thread told what it runs with, and its tools told who
 /// asks.
 async fn announce_reviewer(
     db: &koda_state::db::Database,
@@ -1642,7 +1642,7 @@ async fn announce_reviewer(
         Some(&prepared.system_prompt),
         Some(prepared.memory_context.as_deref().unwrap_or_default()),
     )
-    .store(db, &prepared.sub_session)
+    .store(db, &prepared.sub_thread)
     .await;
     // Named as a sub-agent so its loop runs as one: it can't start agents
     // and stops at its step limit. No approver: a call that would ask is
@@ -1652,7 +1652,7 @@ async fn announce_reviewer(
         .set_asking_agent(crate::approval_flow::AskingAgent {
             name: name.to_string(),
             id: None,
-            session_id: Some(prepared.sub_session.clone()),
+            thread_id: Some(prepared.sub_thread.clone()),
             waiting: None,
         });
 }
@@ -1889,7 +1889,7 @@ pub(crate) fn send_message(tx: &ToolExecutionContext<'_>, arguments: &str) -> Re
              continue once one finishes.",
             crate::tools::bg_agents::MAX_RUNNING
         ),
-        Delivery::NoSession => anyhow::bail!(
+        Delivery::NoThread => anyhow::bail!(
             "Agent {to} ended before it began work, so there is nothing to continue. Start a \
              new agent instead."
         ),
@@ -1897,9 +1897,9 @@ pub(crate) fn send_message(tx: &ToolExecutionContext<'_>, arguments: &str) -> Re
 }
 
 /// Start `run` of background agent `agent_name` on `message` outside any
-/// tool call: an agent an earlier process of the session ran until it
+/// tool call: an agent an earlier process of the thread ran until it
 /// stopped, taken up in this one
-/// ([`crate::session::KodaSession::continue_background_agent`]). It runs
+/// ([`crate::thread::KodaThread::continue_background_agent`]). It runs
 /// and reports as one `SendMessage` continues.
 pub(crate) fn continue_run(
     tx: &ToolExecutionContext<'_>,
@@ -1912,20 +1912,20 @@ pub(crate) fn continue_run(
     spawn_run(tx, agents, run, arguments.to_string());
 }
 
-/// A background agent's sink: its events reach the session's sink as a
+/// A background agent's sink: its events reach the thread's sink as a
 /// sub-agent's of `parent`, live, as a Codex child's notifications reach its
-/// parent's clients: its steps as its own session's turn, and its usage in
-/// the session's totals and breakdown by agent, as Claude Code counts a
+/// parent's clients: its steps as its own thread's turn, and its usage in
+/// the thread's totals and breakdown by agent, as Claude Code counts a
 /// background agent's. Its report arrives in the conversation as a notice.
 struct ChildSink {
-    session: Option<std::sync::Arc<dyn crate::engine::EngineSink>>,
+    thread: Option<std::sync::Arc<dyn crate::engine::EngineSink>>,
     parent: String,
 }
 
 impl crate::engine::EngineSink for ChildSink {
     fn emit(&self, event: EngineEvent) {
-        if let Some(session) = &self.session {
-            session.emit_child(&self.parent, event);
+        if let Some(thread) = &self.thread {
+            thread.emit_child(&self.parent, event);
         }
     }
 
@@ -1933,17 +1933,15 @@ impl crate::engine::EngineSink for ChildSink {
         self.emit(event);
     }
 
-    /// It asks through the session's approver, in the session's client,
-    /// so someone can answer where the session has someone.
+    /// It asks through the thread's approver, in the thread's client,
+    /// so someone can answer where the thread has someone.
     fn can_ask(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.can_ask())
+        self.thread.as_ref().is_some_and(|thread| thread.can_ask())
     }
 }
 
 /// Run `run` of a background agent on its own task, with owned copies of
-/// what the turn lends a blocking call. It sends nothing to the session's
+/// what the turn lends a blocking call. It sends nothing to the thread's
 /// event stream, whose turns it outlives: its answer arrives as a notice.
 /// A run that ends with messages it hadn't read goes on, on the same task,
 /// with a new run on them.
@@ -1957,7 +1955,7 @@ fn spawn_run(
     let project_root = turn.project_root.to_path_buf();
     let config = turn.config.clone();
     let db = turn.db.clone();
-    let session_id = turn.session_id.to_string();
+    let thread_id = turn.thread_id.to_string();
     let bg_agents = std::sync::Arc::clone(turn.bg_agents);
     let mode = turn.mode;
     let web_search_budget = turn.tools.web_search_budget();
@@ -1971,9 +1969,9 @@ fn spawn_run(
     let network = Inherited::of(turn.tools);
     let notes_vault = turn.tools.notes_vault();
     let mcp = turn.tools.mcp_manager();
-    let session_sink = turn.tools.session_sink();
-    // The session's "allow for session" set, shared.
-    let allows = turn.session_allows.clone();
+    let thread_sink = turn.tools.thread_sink();
+    // The thread's "allow for thread" set, shared.
+    let allows = turn.thread_allows.clone();
     // Until its setup clamps it, the most it can have: the mode it starts,
     // or is continued, in. Each run of it on this task is clamped again
     // to that mode, never to a later, looser one.
@@ -1988,18 +1986,18 @@ fn spawn_run(
             let background = Background {
                 id: run.id.clone(),
                 mailbox: std::sync::Arc::clone(&run.mailbox),
-                session: std::sync::Arc::clone(&run.session),
+                thread: std::sync::Arc::clone(&run.thread),
                 waiting: run.waiting.clone(),
                 unread: std::sync::Arc::clone(&run.unread),
                 attached: attached.take(),
                 mode: run.mode.clone(),
                 changes: run.changes.clone(),
             };
-            // Its steps go to its own session's turn, which the session's
-            // clients hear of live; what it spends goes to the session's
+            // Its steps go to its own thread's turn, which the thread's
+            // clients hear of live; what it spends goes to the thread's
             // totals under its name too.
             let sink = ChildSink {
-                session: session_sink.clone(),
+                thread: thread_sink.clone(),
                 parent: format!("agent-{}", run.id),
             };
             // A background agent is never answered from the result cache:
@@ -2013,13 +2011,13 @@ fn spawn_run(
                 project_root: &project_root,
                 config: &config,
                 db: &db,
-                session_id: &session_id,
+                thread_id: &thread_id,
                 sink: &sink,
                 cancel: run.cancel.clone(),
                 sub_agent_cache: &cache,
                 bg_agents: &bg_agents,
                 mode,
-                session_allows: &allows,
+                thread_allows: &allows,
                 web_search_budget: web_search_budget.clone(),
                 caller_spawner,
                 approver: approver.clone(),
@@ -2361,7 +2359,7 @@ mod error_chain_format_tests {
     //! strings include the **entire** anyhow context chain, not just
     //! the topmost label.
     //!
-    //! The bug-review session that opened #1232 logged:
+    //! The bug-review thread that opened #1232 logged:
     //!   * msg #8–11: `Error invoking sub-agent: LLM API returned 400
     //!     Bad Request: {"error":"Context size has been exceeded."}`
     //!     — useful, the upstream HTTP body is a single `anyhow::bail!`
@@ -2446,12 +2444,12 @@ mod network_tests {
     use super::Inherited;
     use crate::tools::ToolRegistry;
 
-    /// A sub-agent's commands go through the session's proxies, and its
+    /// A sub-agent's commands go through the thread's proxies, and its
     /// network questions go where the parent's do: with no proxy its Bash
     /// had the network unfiltered. What one agent's search found, the others
     /// may open.
     #[test]
-    fn a_sub_agent_uses_the_sessions_proxies() {
+    fn a_sub_agent_uses_the_threads_proxies() {
         let dir = tempfile::tempdir().unwrap();
         let parent = ToolRegistry::new(dir.path().to_path_buf(), 100_000);
         parent.set_proxy_port(Some(4001));
@@ -2468,10 +2466,10 @@ mod network_tests {
         assert!(parent.known_addresses().contains("https://example.com/a"));
     }
 
-    /// A command that a sub-agent waits for can't hold up a session nobody
+    /// A command that a sub-agent waits for can't hold up a thread nobody
     /// attends.
     #[test]
-    fn a_sub_agents_background_commands_have_the_sessions_time_limit() {
+    fn a_sub_agents_background_commands_have_the_threads_time_limit() {
         let dir = tempfile::tempdir().unwrap();
         let parent = ToolRegistry::new(dir.path().to_path_buf(), 100_000);
         let limit = Some(std::time::Duration::from_secs(600));
@@ -2490,7 +2488,7 @@ mod answer_tests {
     fn message(role: Role, content: Option<&str>, tool_calls: Option<&str>) -> Message {
         Message {
             id: 0,
-            session_id: String::new(),
+            thread_id: String::new(),
             role,
             content: content.map(String::from),
             full_content: None,
@@ -2641,7 +2639,7 @@ mod resolve_config_tests {
     }
 
     /// The parent's config says the mode it started in; a fork runs in the
-    /// mode the session is in now.
+    /// mode the thread is in now.
     #[test]
     fn a_fork_takes_the_parents_config_at_its_runtime_mode() {
         let mut started_in_auto = parent();

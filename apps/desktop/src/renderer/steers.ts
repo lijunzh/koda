@@ -30,7 +30,7 @@ export function settle(sent: readonly SentSteer[], turns: readonly TurnView[]): 
   const dropped: SentSteer[] = [];
   for (const steer of sent) {
     const turn = turns.find((t) => t.id === steer.turnId);
-    // A turn this transcript doesn't show (another session's) says nothing yet.
+    // A turn this transcript doesn't show (another thread's) says nothing yet.
     if (!turn) waiting.push(steer);
     else if (turn.items.some((item) => item.type === 'userMessage' && item.clientUserMessageIds.includes(steer.id))) continue;
     else if (turn.status === 'inProgress') waiting.push(steer);

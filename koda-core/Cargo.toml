@@ -22,7 +22,7 @@ path = "src/lib.rs"
 # ugrep and bfs, which `koda` carries; search through the shell runs them
 # (`shell_search`).
 koda-search = { workspace = true }
-# The git context at session start runs git outside the sandbox, hardened.
+# The git context at thread start runs git outside the sandbox, hardened.
 koda-git = { workspace = true }
 # `@` mentions of images, read by the host.
 base64 = { workspace = true }

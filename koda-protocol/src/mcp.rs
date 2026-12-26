@@ -52,7 +52,7 @@ pub struct McpServerConfigValue {
     /// Seconds a tool call has (default 120).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_timeout_sec: Option<u64>,
-    /// A session doesn't start without it: `session/start` fails when it
+    /// A thread doesn't start without it: `thread/start` fails when it
     /// fails to start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub required: bool,
@@ -135,10 +135,10 @@ impl From<&str> for McpServerEnvVar {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListMcpServerStatusParams {
-    /// The session whose servers to list. Without one, the configured servers,
+    /// The thread whose servers to list. Without one, the configured servers,
     /// none of them started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    pub thread_id: Option<String>,
     /// Only this server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_name: Option<String>,
@@ -152,7 +152,7 @@ pub struct ListMcpServerStatusResponse {
     pub data: Vec<McpServerStatus>,
 }
 
-/// One server as a session has it.
+/// One server as a thread has it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerStatus {
@@ -170,7 +170,7 @@ pub struct McpServerStatus {
     #[serde(default)]
     pub resources: Vec<McpResource>,
     /// How Koda authenticates to it, as Codex's `authStatus`. Given in the
-    /// configured listing (no `sessionId`).
+    /// configured listing (no `threadId`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_status: Option<McpAuthStatus>,
 }
@@ -194,7 +194,7 @@ pub enum McpAuthStatus {
 /// `mcpServer/oauth/login`: sign in to a configured streamable HTTP server
 /// with OAuth, as Codex's. The answer gives the page to open; the host waits
 /// for the browser's redirect, stores the tokens and sends
-/// `mcpServer/oauthLogin/completed`. Open sessions then reconnect to their
+/// `mcpServer/oauthLogin/completed`. Open threads then reconnect to their
 /// servers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -280,7 +280,7 @@ pub struct McpTool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum McpServerConnectionStatus {
-    /// Not started: stored, but no session has it.
+    /// Not started: stored, but no thread has it.
     NotStarted,
     /// Starting.
     Starting,
@@ -290,9 +290,9 @@ pub enum McpServerConnectionStatus {
     Failed,
 }
 
-/// `config/mcpServer/reload`: every open session takes the configured servers
+/// `config/mcpServer/reload`: every open thread takes the configured servers
 /// again, starting new ones, stopping removed ones and restarting changed
-/// or failed ones, before its next turn. Answered once the idle sessions
+/// or failed ones, before its next turn. Answered once the idle threads
 /// have taken them, so a `mcpServerStatus/list` that follows shows the
 /// change; new servers are then still starting.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -304,13 +304,13 @@ pub struct McpServerRefreshParams {}
 #[serde(rename_all = "camelCase")]
 pub struct McpServerRefreshResponse {}
 
-/// `mcpServer/startupStatus/updated`: a session's server started, failed
+/// `mcpServer/startupStatus/updated`: a thread's server started, failed
 /// or was stopped while starting.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerStatusUpdatedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The server.
     pub name: String,
     /// Where its startup stands.
@@ -341,8 +341,8 @@ pub enum McpServerStartupState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerElicitationRequestParams {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The server asking.
     pub server_name: String,
     /// What the server says it needs.

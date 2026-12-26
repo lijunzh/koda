@@ -8,13 +8,13 @@ export interface PromptSuggestionsDeps {
   request(method: string, params: unknown): Promise<unknown>;
 }
 
-/** Whether new sessions suggest the next prompt: on unless config.toml says `false`. */
+/** Whether new threads suggest the next prompt: on unless config.toml says `false`. */
 export async function readPromptSuggestions(deps: PromptSuggestionsDeps): Promise<boolean> {
   const answer = (await deps.request('config/read', {})) as { config?: { prompt_suggestions?: unknown } } | null;
   return answer?.config?.prompt_suggestions !== false;
 }
 
-/** Turn them on or off for sessions that start or resume from now; resolves with the setting now. */
+/** Turn them on or off for threads that start or resume from now; resolves with the setting now. */
 export async function setPromptSuggestions(deps: PromptSuggestionsDeps, sent: unknown): Promise<boolean> {
   if (typeof sent !== 'boolean') throw new Error('refused: on or off');
   await deps.request('config/batchWrite', {

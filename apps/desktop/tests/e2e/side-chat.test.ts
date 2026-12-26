@@ -1,5 +1,5 @@
 // The side chat, as Claude Code's desktop app has one: Cmd+; opens it in the
-// side panel, it answers from the session's history without adding to it,
+// side panel, it answers from the thread's history without adding to it,
 // `/btw` asks in it from the prompt box, and closing its tab deletes it.
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -24,7 +24,7 @@ interface TestSideChats {
 }
 
 describe.skipIf(!koda)('the side chat', () => {
-  it('answers beside the session, leaves it alone, and goes when closed', async () => {
+  it('answers beside the thread, leaves it alone, and goes when closed', async () => {
     const home = scratch();
     homes.push(home);
     const project = path.join(home, 'project');
@@ -37,11 +37,11 @@ describe.skipIf(!koda)('the side chat', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Where are the retries set?');
     await prompt.press('Enter');
@@ -55,23 +55,23 @@ describe.skipIf(!koda)('the side chat', () => {
     await side.getByText('No messages yet').waitFor({ timeout: 15_000 });
     expect(await page.getByRole('tab', { name: /Side chat/ }).getAttribute('aria-selected')).toBe('true');
 
-    // A question there is answered there, from the session's history.
+    // A question there is answered there, from the thread's history.
     const ask = page.getByRole('textbox', { name: 'Side chat prompt' });
     expect(await ask.getAttribute('placeholder')).toBe('Ask a quick question');
     await ask.fill('How many retries?');
     await ask.press('Enter');
     await side.getByTestId('agent-message').filter({ hasText: 'Side answer' }).waitFor({ timeout: 30_000 });
     // The question shows as typed, without Codex's boundary, and the
-    // session's own turn isn't repeated in it.
+    // thread's own turn isn't repeated in it.
     expect(await side.getByTestId('user-message').allTextContents()).toEqual(['How many retries?']);
     expect(await side.getByText('config.toml').count()).toBe(0);
-    // The request carried the session's history, the side instructions and the boundary.
+    // The request carried the thread's history, the side instructions and the boundary.
     const sent = model.bodies()[1];
     expect(sent).toContain('Where are the retries set?');
     expect(sent).toContain('You are in a side conversation');
     expect(sent).toContain('side_conversation_boundary');
-    // The session itself is as it was.
-    const main = page.getByTestId('session-view').getByTestId('transcript').first();
+    // The thread itself is as it was.
+    const main = page.getByTestId('thread-view').getByTestId('transcript').first();
     expect(await main.getByText('Side answer').count()).toBe(0);
 
     // Closing its tab deletes it.

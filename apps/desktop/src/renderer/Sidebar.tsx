@@ -1,40 +1,40 @@
-// The session list, as Claude Code's desktop app has it: New session and
-// Search at the top; every folder's sessions, the most recently active
-// first; a mark on a session that is working or waiting for you; and a "…"
+// The thread list, as Claude Code's desktop app has it: New thread and
+// Search at the top; every folder's threads, the most recently active
+// first; a mark on a thread that is working or waiting for you; and a "…"
 // menu on each (also on a right-click) to open it beside another, rename,
-// fork, archive or delete it. Option-click opens a session in split view.
-// "Archived" shows the sessions put away, to read, unarchive or delete.
+// fork, archive or delete it. Option-click opens a thread in split view.
+// "Archived" shows the threads put away, to read, unarchive or delete.
 // Search narrows the list by title as you type and, under those, lists the
-// sessions in which the text was said (`search.ts`).
+// threads in which the text was said (`search.ts`).
 import { useEffect, useRef, useState } from 'react';
-import type { Session } from '../protocol/types.gen';
+import type { Thread } from '../protocol/types.gen';
 import { call } from './bridge';
 import { onAppAction } from './appActions';
 import { ArchiveIcon, GearIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton, MenuList } from './Menu';
 import { answered, asking, emptyLine, failed as searchFailed, type Found, IDLE, marked, SEARCH_DELAY_MS, SEARCH_LIMIT, type SearchState, searchTerm, unshown } from './search';
 import { useUnread } from './seen';
-import { byFolder, folderName, type ListedSession, listedPage, type SessionsState, statusLabel, title } from './sessions';
+import { byFolder, folderName, type ListedThread, listedPage, type ThreadsState, statusLabel, title } from './threads';
 
-/** How many archived sessions the list asks for: the most recent ones. */
+/** How many archived threads the list asks for: the most recent ones. */
 const ARCHIVED_SHOWN = 100;
 
 interface Props {
-  sessions: SessionsState;
-  /** The sessions open in panes, and the one in the focused pane. */
+  threads: ThreadsState;
+  /** The threads open in panes, and the one in the focused pane. */
   openIds: string[];
   selectedId: string | null;
   /** Whether another pane fits. */
   canSplit: boolean;
-  /** Open a session; `beside`, in a new pane (Claude Code's split view). */
+  /** Open a thread; `beside`, in a new pane (Claude Code's split view). */
   onOpen(id: string, beside: boolean): void;
-  /** Open a session the server just made (a fork). */
-  onOpenSession(session: Session): void;
-  /** Open an archived session, to read. */
+  /** Open a thread the server just made (a fork). */
+  onOpenThread(thread: Thread): void;
+  /** Open an archived thread, to read. */
   onOpenArchived(id: string): void;
-  /** Open a session search found, at what matched: `beside`, in a new pane; an `archived` one, to read. */
+  /** Open a thread search found, at what matched: `beside`, in a new pane; an `archived` one, to read. */
   onOpenFound(found: Found, how: { beside: boolean; archived: boolean }): void;
-  /** Goes up when a session is archived, unarchived or deleted. */
+  /** Goes up when a thread is archived, unarchived or deleted. */
   archiveTick: number;
   onNew(): void;
   onMore(): void;
@@ -45,14 +45,14 @@ interface Props {
   hidden: boolean;
 }
 
-export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpenSession, onOpenArchived, onOpenFound, archiveTick, onNew, onMore, onSettings, connectedTo, hidden }: Props) {
+export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpenThread, onOpenArchived, onOpenFound, archiveTick, onNew, onMore, onSettings, connectedTo, hidden }: Props) {
   const [query, setQuery] = useState<string | null>(null);
-  // `/resume` alone opens the search, where any session can be found.
+  // `/resume` alone opens the search, where any thread can be found.
   useEffect(() => onAppAction((action) => action === 'search' && setQuery('')), []);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // A right-click opens the session's menu at the pointer.
-  const [menu, setMenu] = useState<{ session: ListedSession; x: number; y: number } | null>(null);
+  // A right-click opens the thread's menu at the pointer.
+  const [menu, setMenu] = useState<{ thread: ListedThread; x: number; y: number } | null>(null);
   const menuAt = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
@@ -73,11 +73,11 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
 
   // The Archived list, asked for while it shows and again when it changes.
   const [archivedShown, setArchivedShown] = useState(false);
-  const [archived, setArchived] = useState<ListedSession[] | null>(null);
+  const [archived, setArchived] = useState<ListedThread[] | null>(null);
   useEffect(() => {
     if (!archivedShown) return;
     let current = true;
-    call('session/list', { archived: true, limit: ARCHIVED_SHOWN, sortKey: 'updated_at' }).then(
+    call('thread/list', { archived: true, limit: ARCHIVED_SHOWN, sortKey: 'updated_at' }).then(
       (page) => current && setArchived(listedPage(page)),
       (e: Error) => current && setError(e.message),
     );
@@ -89,7 +89,7 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
   const wanted = query?.trim().toLowerCase() ?? '';
   const failed = (e: Error) => setError(e.message);
 
-  // What was said in sessions, asked for once the typing rests; with the
+  // What was said in threads, asked for once the typing rests; with the
   // Archived list showing, in the archive. Each change of the query starts
   // over, and an answer to an earlier one is dropped (`answered`).
   const term = searchTerm(query);
@@ -99,7 +99,7 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
     setSearch(asking(asked));
     if (!asked) return;
     const timer = setTimeout(() => {
-      call('session/search', {
+      call('thread/search', {
         searchTerm: asked.term,
         limit: SEARCH_LIMIT,
         sortKey: 'updated_at',
@@ -111,26 +111,26 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
     }, SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
   }, [term, archivedShown, archiveTick]);
-  const archivedEntries = (session: ListedSession): Entry[] => [
-    { type: 'item', id: 'open', label: 'Open', onPick: () => onOpenArchived(session.id) },
+  const archivedEntries = (thread: ListedThread): Entry[] => [
+    { type: 'item', id: 'open', label: 'Open', onPick: () => onOpenArchived(thread.id) },
     {
       type: 'item',
       id: 'unarchive',
       label: 'Unarchive',
-      onPick: () => void call('session/unarchive', { sessionId: session.id }).catch(failed),
+      onPick: () => void call('thread/unarchive', { threadId: thread.id }).catch(failed),
     },
     { type: 'separator' },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteSession(session.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
   ];
-  const groups = byFolder(sessions)
+  const groups = byFolder(threads)
     .map((group) => ({
       ...group,
-      sessions: wanted ? group.sessions.filter((s) => title(s).toLowerCase().includes(wanted)) : group.sessions,
+      threads: wanted ? group.threads.filter((s) => title(s).toLowerCase().includes(wanted)) : group.threads,
     }))
-    .filter((group) => group.sessions.length);
+    .filter((group) => group.threads.length);
   const archivedMatches = (archived ?? []).filter((s) => !wanted || title(s).toLowerCase().includes(wanted));
-  // "In conversations": not the sessions the title filter shows already.
-  const titleMatches = archivedShown ? archivedMatches : groups.flatMap((group) => group.sessions);
+  // "In conversations": not the threads the title filter shows already.
+  const titleMatches = archivedShown ? archivedMatches : groups.flatMap((group) => group.threads);
   const results = unshown(search.found, new Set(titleMatches.map((s) => s.id)));
   const empty = emptyLine(query, titleMatches.length, results.length, search);
   const conversations = term !== null && (
@@ -146,15 +146,15 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
           <h2>In conversations</h2>
           <ul>
             {results.map((found) => (
-              <li key={found.session.id} className="session-row">
+              <li key={found.thread.id} className="thread-row">
                 <button
-                  className={found.session.id === selectedId ? 'session found selected' : 'session found'}
-                  title={found.session.cwd ?? undefined}
+                  className={found.thread.id === selectedId ? 'thread found selected' : 'thread found'}
+                  title={found.thread.cwd ?? undefined}
                   onClick={(e) => onOpenFound(found, { beside: e.altKey && !archivedShown, archived: archivedShown })}
                 >
                   <span className="found-head">
-                    <span className="session-title">{title(found.session)}</span>
-                    <span className="session-folder">{folderName(found.session.cwd ?? null)}</span>
+                    <span className="thread-title">{title(found.thread)}</span>
+                    <span className="thread-folder">{folderName(found.thread.cwd ?? null)}</span>
                   </span>
                   <span className="snippet">
                     {marked(found.snippet, term).map((part, i) => (part.hit ? <mark key={i}>{part.text}</mark> : part.text))}
@@ -169,24 +169,24 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
   );
 
   const unread = useUnread();
-  const entriesFor = (session: ListedSession): Entry[] => [
-    { type: 'item', id: 'open', label: 'Open', onPick: () => onOpen(session.id, false) },
+  const entriesFor = (thread: ListedThread): Entry[] => [
+    { type: 'item', id: 'open', label: 'Open', onPick: () => onOpen(thread.id, false) },
     {
       type: 'item',
       id: 'split',
       label: 'Open in split view',
-      disabled: !canSplit || openIds.includes(session.id),
-      onPick: () => onOpen(session.id, true),
+      disabled: !canSplit || openIds.includes(thread.id),
+      onPick: () => onOpen(thread.id, true),
     },
     { type: 'separator' },
-    { type: 'item', id: 'rename', label: 'Rename', onPick: () => setRenaming({ id: session.id, name: session.name ?? '' }) },
+    { type: 'item', id: 'rename', label: 'Rename', onPick: () => setRenaming({ id: thread.id, name: thread.name ?? '' }) },
     {
       type: 'item',
       id: 'fork',
       label: 'Fork',
       onPick: () =>
-        void call('session/fork', { sessionId: session.id }).then(
-          (answer) => onOpenSession(answer.session),
+        void call('thread/fork', { threadId: thread.id }).then(
+          (answer) => onOpenThread(answer.thread),
           (e: Error) => setError(e.message),
         ),
     },
@@ -196,17 +196,17 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
       id: 'archive',
       label: 'Archive',
       // Through the main process: a worktree with changes asks first.
-      onPick: () => void window.koda.archiveSession(session.id).catch(failed),
+      onPick: () => void window.koda.archiveThread(thread.id).catch(failed),
     },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteSession(session.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
   ];
 
   return (
-    <nav className="sidebar" aria-label="Sessions" hidden={hidden}>
+    <nav className="sidebar" aria-label="Threads" hidden={hidden}>
       <div className="sidebar-top">
         <button className="side-action" onClick={onNew}>
           <PlusIcon />
-          New session
+          New thread
         </button>
         {query === null ? (
           <button className="side-action" onClick={() => setQuery('')}>
@@ -216,8 +216,8 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
         ) : (
           <input
             className="search-input"
-            aria-label="Search sessions"
-            placeholder="Search sessions"
+            aria-label="Search threads"
+            placeholder="Search threads"
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -235,20 +235,20 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
           {error && <p className="problem empty">{error}</p>}
           <section className="group">
             <h2>Archived</h2>
-            {archived && archived.length === 0 && <p className="empty">No archived sessions.</p>}
+            {archived && archived.length === 0 && <p className="empty">No archived threads.</p>}
             {archived && archived.length > 0 && wanted && empty && <p className="empty">{empty}</p>}
             <ul>
-              {archivedMatches.map((session) => (
-                <li key={session.id} className="session-row">
+              {archivedMatches.map((thread) => (
+                <li key={thread.id} className="thread-row">
                   <button
-                    className={session.id === selectedId ? 'session selected' : 'session'}
-                    title={session.cwd ?? undefined}
-                    onClick={() => onOpenArchived(session.id)}
+                    className={thread.id === selectedId ? 'thread selected' : 'thread'}
+                    title={thread.cwd ?? undefined}
+                    onClick={() => onOpenArchived(thread.id)}
                   >
-                    <span className="session-title">{title(session)}</span>
-                    <span className="session-folder">{folderName(session.cwd)}</span>
+                    <span className="thread-title">{title(thread)}</span>
+                    <span className="thread-folder">{folderName(thread.cwd)}</span>
                   </button>
-                  <MenuButton label="Session actions" entries={archivedEntries(session)} className="row-menu" right>
+                  <MenuButton label="Thread actions" entries={archivedEntries(thread)} className="row-menu" right>
                     <MoreIcon />
                   </MenuButton>
                 </li>
@@ -259,31 +259,31 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
         </div>
       )}
       <div className="groups" hidden={archivedShown}>
-        {sessions.loaded && !archivedShown && empty && <p className="empty">{empty}</p>}
+        {threads.loaded && !archivedShown && empty && <p className="empty">{empty}</p>}
         {error && <p className="problem empty">{error}</p>}
         {groups.map((group) => (
           <section key={group.folder ?? ''} className="group" data-testid="folder-group">
             <h2 title={group.folder ?? undefined}>{folderName(group.folder)}</h2>
             <ul>
-              {group.sessions.map((session) => {
-                const label = statusLabel(session.status);
-                const shown = openIds.includes(session.id);
-                const classes = ['session', session.id === selectedId && 'selected', shown && 'shown'].filter(Boolean);
-                if (renaming?.id === session.id) {
+              {group.threads.map((thread) => {
+                const label = statusLabel(thread.status);
+                const shown = openIds.includes(thread.id);
+                const classes = ['thread', thread.id === selectedId && 'selected', shown && 'shown'].filter(Boolean);
+                if (renaming?.id === thread.id) {
                   return (
-                    <li key={session.id}>
+                    <li key={thread.id}>
                       <input
                         className="rename-row"
-                        aria-label="Session name"
+                        aria-label="Thread name"
                         autoFocus
                         maxLength={100}
                         value={renaming.name}
-                        onChange={(e) => setRenaming({ id: session.id, name: e.target.value })}
+                        onChange={(e) => setRenaming({ id: thread.id, name: e.target.value })}
                         onBlur={() => setRenaming(null)}
                         onKeyDown={(e) => {
                           if (e.key === 'Escape') setRenaming(null);
                           if (e.key === 'Enter' && renaming.name.trim() && !e.nativeEvent.isComposing) {
-                            void call('session/name/set', { sessionId: session.id, name: renaming.name.trim() }).finally(() =>
+                            void call('thread/name/set', { threadId: thread.id, name: renaming.name.trim() }).finally(() =>
                               setRenaming(null),
                             );
                           }
@@ -293,32 +293,32 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
                   );
                 }
                 return (
-                  <li key={session.id} className="session-row">
+                  <li key={thread.id} className="thread-row">
                     <button
                       className={classes.join(' ')}
-                      aria-current={session.id === selectedId ? 'true' : undefined}
+                      aria-current={thread.id === selectedId ? 'true' : undefined}
                       draggable
                       onDragStart={(e) => {
-                        e.dataTransfer.setData('application/x-koda-session', session.id);
+                        e.dataTransfer.setData('application/x-koda-thread', thread.id);
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
                       // Option-click opens it beside the open one, as in Claude Code.
-                      onClick={(e) => onOpen(session.id, e.altKey)}
+                      onClick={(e) => onOpen(thread.id, e.altKey)}
                       onContextMenu={(e) => {
                         e.preventDefault();
-                        setMenu({ session, x: e.clientX, y: e.clientY });
+                        setMenu({ thread, x: e.clientX, y: e.clientY });
                       }}
                     >
-                      <span className="session-title">{title(session)}</span>
+                      <span className="thread-title">{title(thread)}</span>
                       {label === 'working' && (
                         <span className="mark working" role="img" aria-label="working" title="Working" />
                       )}
-                      {label !== 'working' && label !== 'needs you' && unread.has(session.id) && (
+                      {label !== 'working' && label !== 'needs you' && unread.has(thread.id) && (
                         <span className="mark unread" role="img" aria-label="new since you last looked" title="New since you last looked" />
                       )}
                       {label === 'needs you' && <span className="badge needs-you">needs you</span>}
                     </button>
-                    <MenuButton label="Session actions" entries={entriesFor(session)} className="row-menu" right>
+                    <MenuButton label="Thread actions" entries={entriesFor(thread)} className="row-menu" right>
                       <MoreIcon />
                     </MenuButton>
                   </li>
@@ -327,7 +327,7 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
             </ul>
           </section>
         ))}
-        {sessions.nextCursor && !wanted && (
+        {threads.nextCursor && !wanted && (
           <button className="more" onClick={onMore}>
             Show more
           </button>
@@ -337,8 +337,8 @@ export function Sidebar({ sessions, openIds, selectedId, canSplit, onOpen, onOpe
       {menu && (
         <div ref={menuAt}>
           <MenuList
-            entries={entriesFor(menu.session)}
-            label="Session actions"
+            entries={entriesFor(menu.thread)}
+            label="Thread actions"
             className="menu"
             style={{ left: menu.x, top: menu.y }}
             close={() => setMenu(null)}

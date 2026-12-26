@@ -25,26 +25,26 @@ use ratatui::{
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
-/// Called with a session's id once it opens.
-pub type SessionHook = Box<dyn FnOnce(&str) + Send>;
+/// Called with a thread's id once it opens.
+pub type ThreadHook = Box<dyn FnOnce(&str) + Send>;
 
 /// Run the main interactive event loop with persistent TUI.
-/// How the TUI starts: which session, and what it does first.
+/// How the TUI starts: which thread, and what it does first.
 pub struct Start {
-    /// An earlier session to open (`--resume`, `koda resume`).
-    pub resume: Option<crate::session_id::Resume>,
-    /// A prompt to send once the session opens (`koda "prompt"`).
+    /// An earlier thread to open (`--resume`, `koda resume`).
+    pub resume: Option<crate::thread_id::Resume>,
+    /// A prompt to send once the thread opens (`koda "prompt"`).
     pub prompt: Option<String>,
     /// Images to send with it (`--image`), read already.
     pub images: Vec<crate::input::ImageData>,
-    /// Open the session list first (`koda resume` with no session named).
-    pub pick_session: bool,
-    /// Fork the session rather than resume it (`koda fork`): `resume`'s,
+    /// Open the thread list first (`koda resume` with no thread named).
+    pub pick_thread: bool,
+    /// Fork the thread rather than resume it (`koda fork`): `resume`'s,
     /// or the one picked from the list.
     pub fork: bool,
-    /// Called with the first session's id once it opens (`--worktree`
+    /// Called with the first thread's id once it opens (`--worktree`
     /// records it in the worktree).
-    pub on_session: Option<SessionHook>,
+    pub on_thread: Option<ThreadHook>,
     /// Where the host is: the shared server, or this process.
     pub backend: crate::backend::Backend,
 }
@@ -60,9 +60,9 @@ pub async fn run(
         resume,
         prompt,
         images,
-        pick_session,
+        pick_thread,
         fork,
-        on_session,
+        on_thread,
         backend,
     } = start;
     let mode = named.mode;
@@ -77,8 +77,8 @@ pub async fn run(
         crate::tui_types::TuiIo::Terminal,
     )
     .await?;
-    if let Some(on_session) = on_session {
-        on_session(&ctx.session.id);
+    if let Some(on_thread) = on_thread {
+        on_thread(&ctx.thread.id);
     }
     let first_run = ctx.first_run;
 
@@ -103,9 +103,9 @@ pub async fn run(
 
     // `koda "prompt"` sends it, as `codex "prompt"` does, with any
     // `--image` as `[Image #N]` markers ahead of it. On a first run, or
-    // when `koda resume` opens the session list first, it waits in the
+    // when `koda resume` opens the thread list first, it waits in the
     // input box instead.
-    let send_now = !first_run && !pick_session;
+    let send_now = !first_run && !pick_thread;
     match prompt {
         Some(prompt) if send_now => {
             let mut text = String::new();
@@ -131,9 +131,9 @@ pub async fn run(
             }
         }
     }
-    // `koda resume` or `koda fork` with no session named: the list, as
-    // `/resume` opens it; `koda fork`'s forks the session picked.
-    if pick_session {
+    // `koda resume` or `koda fork` with no thread named: the list, as
+    // `/resume` opens it; `koda fork`'s forks the thread picked.
+    if pick_thread {
         ctx.fork_on_pick = fork;
         ctx.mode_on_pick = mode;
         ctx.pending_command = Some("/resume".to_string());

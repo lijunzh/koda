@@ -145,7 +145,7 @@ fn unknown_skill_returns_not_found_gracefully() {
 //                        explore, so the tool dispatch returns an
 //                        error; the agent then consumes the "final text"
 //                        response and finishes.
-//   Main agent turn 2  → consumes "final text" → session completes.
+//   Main agent turn 2  → consumes "final text" → thread completes.
 //
 //   Assertion: stderr contains the agent name from SubAgentStart.
 

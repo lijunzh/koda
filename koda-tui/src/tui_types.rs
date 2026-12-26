@@ -153,7 +153,7 @@ pub(crate) type ProviderDropdown =
 pub(crate) type FileDropdown =
     crate::widgets::dropdown::DropdownState<crate::widgets::file_menu::FileItem>;
 
-// ── Session state ────────────────────────────────────────────
+// ── Thread state ────────────────────────────────────────────
 
 /// What the TUI is currently doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,22 +185,22 @@ pub enum MenuContent {
     ),
     /// Key management — pick a provider to set its API key (`/key`).
     Key(ProviderDropdown),
-    /// Session picker dropdown (`/resume` with no args); typing in it
+    /// Thread picker dropdown (`/resume` with no args); typing in it
     /// searches.
-    Session(crate::widgets::session_menu::SessionPicker),
+    Thread(crate::widgets::thread_menu::ThreadPicker),
     /// `/feedback`: the kind of report, then, once `classification` is
-    /// chosen, whether to include logs and session history.
+    /// chosen, whether to include logs and thread history.
     Feedback {
         dropdown:
             crate::widgets::dropdown::DropdownState<crate::widgets::feedback_menu::FeedbackItem>,
         classification: Option<&'static str>,
     },
-    /// "Archive this session?", after `/archive`.
+    /// "Archive this thread?", after `/archive`.
     ArchiveConfirm(
         crate::widgets::dropdown::DropdownState<crate::widgets::archive_menu::ArchiveChoice>,
     ),
     /// `/rewind` alone, or Esc twice on an empty prompt: your prompts in
-    /// this session, newest first, to rewind to before one.
+    /// this thread, newest first, to rewind to before one.
     Rewind(crate::widgets::dropdown::DropdownState<crate::widgets::rewind_menu::RewindItem>),
     /// "Implement this plan?", after a Plan turn that proposed one.
     PlanImplement(crate::widgets::dropdown::DropdownState<crate::widgets::plan_menu::PlanChoice>),
@@ -221,12 +221,12 @@ pub enum MenuContent {
         detail: String,
         /// What it says about a command, when it is about one.
         about: Option<crate::approval_menu::AboutCommand>,
-        /// Whether `s` (yes for the rest of the session) is offered.
+        /// Whether `s` (yes for the rest of the thread) is offered.
         allow_for_session: bool,
         /// What `s` covers, when it's more than the call itself: a command
-        /// prefix (`` `git commit …` this session ``) or a host
-        /// (`example.com this session`).
-        session_label: Option<String>,
+        /// prefix (`` `git commit …` this thread ``) or a host
+        /// (`example.com this thread`).
+        thread_label: Option<String>,
         /// The commands `s` covers when they are several, a row each.
         session_commands: Vec<String>,
         /// A network request's host, when the request offers to allow it

@@ -1,10 +1,10 @@
 # Mixing local and remote models
 
-A session stays on the provider it started with: picking another provider's model starts a new
-session. To use both in one session, give a [custom agent](./agents.md) a provider of its own. The
+A thread stays on the provider it started with: picking another provider's model starts a new
+thread. To use both in one thread, give a [custom agent](./agents.md) a provider of its own. The
 main model hands it work and gets its answer back.
 
-## A remote session with a local agent
+## A remote thread with a local agent
 
 The main model plans and decides, and a model on your machine does the reading. Start the local
 server ([Local models](./local-models.md)), then save this as
@@ -29,7 +29,7 @@ Use the local-reader agent to read every .md file here and give me each service'
 
 `model` is the ID the server lists. `"trust": "plan"` lets the agent only read.
 
-## A local session with a remote agent
+## A local thread with a remote agent
 
 The other way round: the work stays on the local model, and a hosted one is asked when you want a
 second opinion. The provider needs its [API key](./providers.md).
@@ -57,7 +57,7 @@ The agent can still read them, as any file.
 
 - **Put the file in your own agents folder.** In a project's `.koda/agents/`, `provider` and
   `base_url` are ignored, and `model` with them. A project's agent of the same name wins over yours,
-  and runs on the session's provider.
+  and runs on the thread's provider.
 - **`model` is an ID or an [alias](./providers.md#model-aliases)** such as `claude-haiku`. An alias
   needs its own provider: with another one, the agent doesn't start.
 - **A server at another address:** the agent uses the `base_url` that `config.toml` has for its
@@ -71,7 +71,7 @@ The agent can still read them, as any file.
 
 ## What leaves your machine
 
-- **With a remote main model,** everything in the main session goes to its provider: your prompts,
+- **With a remote main model,** everything in the main thread goes to its provider: your prompts,
   what it reads or runs itself, and the local agent's answers. What only the agent reads stays on
   your machine, but for what its answer says about it, and what it sends out itself through web
   search, a web page, an MCP tool or a command.

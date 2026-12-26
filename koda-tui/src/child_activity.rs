@@ -1,5 +1,5 @@
 //! What the activity overlay shows: the turn's sub-agents and the
-//! session's background processes (#1210).
+//! thread's background processes (#1210).
 //!
 //! Stateful counterpart to the pure-render
 //! [`crate::widgets::child_activity_overlay`] widget. Both kinds of row
@@ -11,10 +11,10 @@
 //!   turn's end clears any left. Claude Code's panel below the prompt
 //!   works the same way.
 //! - **Background processes and agents** from what the host says of them:
-//!   `session/backgroundTerminals/changed`, the whole list each time it
+//!   `thread/backgroundTerminals/changed`, the whole list each time it
 //!   changes, as Claude Code's `background_tasks_changed` carries its live
-//!   set, after one `session/backgroundTerminals/list` when the TUI comes
-//!   to a session (opening it, switching, reconnecting). Nothing is asked
+//!   set, after one `thread/backgroundTerminals/list` when the TUI comes
+//!   to a thread (opening it, switching, reconnecting). Nothing is asked
 //!   again on a timer. They outlive the turn; `/stop` stops them.
 //!
 //! The hint row says what stops what: Esc interrupts the turn and its
@@ -23,7 +23,7 @@
 //!
 //! It is also a panel, as Claude Code's subagent panel below the prompt:
 //! `↓` on an empty prompt focuses its first row, `↑`/`↓` move, Enter opens
-//! a sub-agent's session ([`crate::tui_context::agent_view`]), `x` stops
+//! a sub-agent's thread ([`crate::tui_context::agent_view`]), `x` stops
 //! the row's agent or process, and Esc gives the prompt its keys back.
 
 use crate::widgets::child_activity_overlay::{ActivityRow, ActivityStatus, MAX_VISIBLE};
@@ -42,18 +42,18 @@ struct AgentRow {
     activity: Option<String>,
     /// Esc asked the turn to stop; the row goes red until its call ends.
     cancelling: bool,
-    /// Its own session, once its turn there has started.
-    session: Option<String>,
+    /// Its own thread, once its turn there has started.
+    thread: Option<String>,
 }
 
 /// What a panel row is: what Enter opens and `x` stops.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PanelTarget {
-    /// A sub-agent: its name, its session once it has one, and a
+    /// A sub-agent: its name, its thread once it has one, and a
     /// background one's id.
     Agent {
         name: String,
-        session: Option<String>,
+        thread: Option<String>,
         id: Option<String>,
     },
     /// A background process.
@@ -68,7 +68,7 @@ pub enum PanelKey {
     NotMine,
     /// It moved the focus, or gave the prompt its keys back.
     Handled,
-    /// Enter on a sub-agent with a session: open it.
+    /// Enter on a sub-agent with a thread: open it.
     Open(PanelTarget),
     /// `x`: stop the row's agent or process.
     Stop(PanelTarget),
@@ -85,7 +85,7 @@ pub struct ChildActivityTracker {
     /// The model's background agents, as the host last listed them, oldest
     /// first.
     background_agents: Vec<BackgroundAgent>,
-    /// The session they are listed for: another needs one list, then its
+    /// The thread they are listed for: another needs one list, then its
     /// `changed` notifications keep it current.
     listed_for: Option<String>,
     /// The row the panel's focus is on, in [`Self::targets`]' order.
@@ -113,15 +113,15 @@ impl ChildActivityTracker {
             started: Instant::now(),
             activity: None,
             cancelling: false,
-            session: None,
+            thread: None,
         });
     }
 
     /// A sub-agent found running when the TUI follows a turn it didn't
     /// see start ([`crate::tui_context::TuiContext::backfill_agents`]): its
-    /// row, with the session it runs in and how long it has run. A row it
+    /// row, with the thread it runs in and how long it has run. A row it
     /// already has keeps its own start.
-    pub fn agent_running(&mut self, call: &str, name: &str, session: &str, ran: Duration) {
+    pub fn agent_running(&mut self, call: &str, name: &str, thread: &str, ran: Duration) {
         if !self.agents.iter().any(|a| a.call == call) {
             let now = Instant::now();
             self.agents.push(AgentRow {
@@ -130,24 +130,24 @@ impl ChildActivityTracker {
                 started: now.checked_sub(ran).unwrap_or(now),
                 activity: None,
                 cancelling: false,
-                session: None,
+                thread: None,
             });
         }
-        self.agent_session(call, session);
+        self.agent_thread(call, thread);
     }
 
-    /// The sessions of the background agents the host last listed.
-    pub fn background_sessions(&self) -> impl Iterator<Item = &str> {
+    /// The threads of the background agents the host last listed.
+    pub fn background_threads(&self) -> impl Iterator<Item = &str> {
         self.background_agents
             .iter()
-            .filter_map(|a| a.session_id.as_deref())
+            .filter_map(|a| a.thread_id.as_deref())
     }
 
-    /// The sub-agent of `call` runs in `session`: its turn there has
+    /// The sub-agent of `call` runs in `thread`: its turn there has
     /// started.
-    pub fn agent_session(&mut self, call: &str, session: &str) {
+    pub fn agent_thread(&mut self, call: &str, thread: &str) {
         if let Some(row) = self.agents.iter_mut().find(|a| a.call == call) {
-            row.session = Some(session.to_string());
+            row.thread = Some(thread.to_string());
         }
     }
 
@@ -155,12 +155,12 @@ impl ChildActivityTracker {
     pub fn targets(&self) -> Vec<PanelTarget> {
         let agents = self.agents.iter().map(|a| PanelTarget::Agent {
             name: a.name.clone(),
-            session: a.session.clone(),
+            thread: a.thread.clone(),
             id: None,
         });
         let background = self.background_agents.iter().map(|a| PanelTarget::Agent {
             name: a.agent_name.clone(),
-            session: a.session_id.clone(),
+            thread: a.thread_id.clone(),
             id: Some(a.agent_id.clone()),
         });
         let processes = self.processes.iter().map(|p| PanelTarget::Process {
@@ -224,7 +224,7 @@ impl ChildActivityTracker {
             }
             KeyCode::Enter => match &targets[at] {
                 target @ PanelTarget::Agent {
-                    session: Some(_), ..
+                    thread: Some(_), ..
                 } => {
                     self.focus = None;
                     PanelKey::Open(target.clone())
@@ -272,32 +272,32 @@ impl ChildActivityTracker {
     }
 
     /// The background processes and background agents the host now lists
-    /// for `session`, answering `list` or in a `changed` notification.
+    /// for `thread`, answering `list` or in a `changed` notification.
     pub fn set_background(
         &mut self,
-        session: &str,
+        thread: &str,
         processes: Vec<BackgroundTerminal>,
         agents: Vec<BackgroundAgent>,
     ) {
         self.background_agents = agents;
         self.set_processes(processes);
-        self.listed_for = Some(session.to_string());
+        self.listed_for = Some(thread.to_string());
     }
 
-    /// Whether to ask the host for `session`'s background work: once, when
+    /// Whether to ask the host for `thread`'s background work: once, when
     /// the TUI comes to it. From then on the host says when it changes.
-    pub fn list_due(&self, session: &str) -> bool {
-        self.listed_for.as_deref() != Some(session)
+    pub fn list_due(&self, thread: &str) -> bool {
+        self.listed_for.as_deref() != Some(thread)
     }
 
-    /// Asked for `session`'s list, whatever the answer: a session the host
+    /// Asked for `thread`'s list, whatever the answer: a thread the host
     /// can't list (a sub-agent's, viewed) isn't asked again and again.
-    pub fn listed(&mut self, session: &str) {
-        self.listed_for = Some(session.to_string());
+    pub fn listed(&mut self, thread: &str) {
+        self.listed_for = Some(thread.to_string());
     }
 
     /// The connection to the host went: what it said before may be stale,
-    /// so the next session the TUI shows is listed again.
+    /// so the next thread the TUI shows is listed again.
     pub fn forget_listing(&mut self) {
         self.listed_for = None;
     }
@@ -341,7 +341,7 @@ impl ChildActivityTracker {
         });
         let background_agents = self.background_agents.iter().map(|a| ActivityRow {
             icon: "\u{1f916}", // 🤖
-            // The mode its next call runs in: a session switched to Plan
+            // The mode its next call runs in: a thread switched to Plan
             // shows its background agents in Plan too.
             label: format!(
                 "{} {} \u{b7} {}",
@@ -517,7 +517,7 @@ mod tests {
                 prompt: "write the tests\nand run them".into(),
                 started_at: 0,
                 waiting_for_approval: false,
-                session_id: None,
+                thread_id: None,
                 mode: koda_client::protocol::state::TrustMode::Auto,
             }],
         );
@@ -535,7 +535,7 @@ mod tests {
                 prompt: "write the tests".into(),
                 started_at: 0,
                 waiting_for_approval: true,
-                session_id: None,
+                thread_id: None,
                 mode: koda_client::protocol::state::TrustMode::Plan,
             }],
         );
@@ -589,18 +589,18 @@ mod tests {
         assert_eq!(total, 7);
     }
 
-    /// A session is listed once, when the TUI comes to it; its `changed`
+    /// A thread is listed once, when the TUI comes to it; its `changed`
     /// notifications keep it current from then on, however long a process
-    /// runs. Another session, or a reconnect, is listed again.
+    /// runs. Another thread, or a reconnect, is listed again.
     #[test]
-    fn a_session_is_listed_once_and_then_kept_by_its_notifications() {
+    fn a_thread_is_listed_once_and_then_kept_by_its_notifications() {
         let mut t = ChildActivityTracker::default();
         assert!(t.list_due("s1"));
         t.set_background("s1", vec![process(42, "sleep 30", 1)], Vec::new());
         assert!(!t.list_due("s1"), "listed again while a process runs");
         t.set_background("s1", Vec::new(), Vec::new());
         assert!(!t.list_due("s1"));
-        assert!(t.list_due("s2"), "another session needs its own list");
+        assert!(t.list_due("s2"), "another thread needs its own list");
         t.listed("s2");
         assert!(!t.list_due("s2"));
         t.forget_listing();
@@ -685,7 +685,7 @@ mod tests {
     }
 
     /// The panel takes keys as Claude Code's subagent panel does: focused,
-    /// `↑`/`↓` move, Enter opens a sub-agent with a session, `x` stops the
+    /// `↑`/`↓` move, Enter opens a sub-agent with a thread, `x` stops the
     /// row's work, and Esc, `↑` on the first row or any other key gives
     /// the prompt its keys back.
     #[test]
@@ -704,19 +704,19 @@ mod tests {
                 prompt: "write the tests".into(),
                 started_at: 0,
                 waiting_for_approval: false,
-                session_id: Some("bg-session".into()),
+                thread_id: Some("bg-thread".into()),
                 mode: koda_client::protocol::state::TrustMode::Auto,
             }],
         );
         assert!(t.focus_panel());
         assert!(t.build_rows().0[0].selected);
         assert!(t.hint().contains("Enter to open"));
-        // Its session not known yet: nothing to open.
+        // Its thread not known yet: nothing to open.
         assert_eq!(t.panel_key(key(KeyCode::Enter)), PanelKey::Handled);
-        t.agent_session("call-1", "child");
+        t.agent_thread("call-1", "child");
         let explore = PanelTarget::Agent {
             name: "explore".into(),
-            session: Some("child".into()),
+            thread: Some("child".into()),
             id: None,
         };
         assert_eq!(
@@ -740,7 +740,7 @@ mod tests {
             t.panel_key(key(KeyCode::Enter)),
             PanelKey::Open(PanelTarget::Agent {
                 name: "task".into(),
-                session: Some("bg-session".into()),
+                thread: Some("bg-thread".into()),
                 id: Some("a1b2".into()),
             })
         );
@@ -763,7 +763,7 @@ mod tests {
             t.panel_key(key(KeyCode::Char('x'))),
             PanelKey::Stop(PanelTarget::Agent {
                 name: "task".into(),
-                session: Some("bg-session".into()),
+                thread: Some("bg-thread".into()),
                 id: Some("a1b2".into()),
             })
         );

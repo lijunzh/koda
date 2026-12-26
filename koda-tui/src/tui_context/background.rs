@@ -1,11 +1,11 @@
 //! Background processes and agent definitions through Koda's host (6f).
 //!
-//! The overlay's process rows come from `session/backgroundTerminals/list`,
-//! asked once when the TUI comes to a session, then from the host's
-//! `session/backgroundTerminals/changed`, which carries the whole list each
-//! time it changes ([`TuiContext::note_session`]);
+//! The overlay's process rows come from `thread/backgroundTerminals/list`,
+//! asked once when the TUI comes to a thread, then from the host's
+//! `thread/backgroundTerminals/changed`, which carries the whole list each
+//! time it changes ([`TuiContext::note_thread`]);
 //! `/stop` (alias `/clean`, as in Codex) stops them all with
-//! `session/backgroundTerminals/clean`, during a turn as between turns.
+//! `thread/backgroundTerminals/clean`, during a turn as between turns.
 //! Esc and Ctrl+C stop only the turn. `/agents` lists the agent definitions
 //! with `agent/list`.
 
@@ -23,14 +23,14 @@ use crate::scroll_buffer::ScrollBuffer;
 use crate::tui_output::{self, BOLD, CYAN, DIM};
 
 impl TuiContext {
-    /// List the session's background work if the TUI hasn't for this
-    /// session yet: it has just opened, switched to or reconnected to it.
+    /// List the thread's background work if the TUI hasn't for this
+    /// thread yet: it has just opened, switched to or reconnected to it.
     /// The host says when it changes from then on.
     pub(crate) async fn list_background_once(&mut self) {
-        if self.child_activity.list_due(&self.session.id) {
+        if self.child_activity.list_due(&self.thread.id) {
             list_background(
                 &self.client.request_handle(),
-                &self.session.id,
+                &self.thread.id,
                 &mut self.child_activity,
             )
             .await;
@@ -41,37 +41,37 @@ impl TuiContext {
 /// Ask the host which background processes run, for the overlay.
 pub(crate) async fn list_background(
     requests: &RequestHandle,
-    session_id: &str,
+    thread_id: &str,
     tracker: &mut ChildActivityTracker,
 ) {
     let params = BackgroundTerminalsListParams {
-        session_id: session_id.to_string(),
+        thread_id: thread_id.to_string(),
     };
     match requests
-        .request::<methods::SessionBackgroundTerminalsList>(params)
+        .request::<methods::ThreadBackgroundTerminalsList>(params)
         .await
     {
-        Ok(listed) => tracker.set_background(session_id, listed.data, listed.agents),
-        // Keep the last list; a sub-agent's session, viewed, has none of
+        Ok(listed) => tracker.set_background(thread_id, listed.data, listed.agents),
+        // Keep the last list; a sub-agent's thread, viewed, has none of
         // its own, and isn't asked again.
         Err(e) => {
-            tracing::debug!("session/backgroundTerminals/list: {e}");
-            tracker.listed(session_id);
+            tracing::debug!("thread/backgroundTerminals/list: {e}");
+            tracker.listed(thread_id);
         }
     }
 }
 
-/// `/stop`: stop every background process the session started.
+/// `/stop`: stop every background process the thread started.
 pub(crate) async fn stop_background(
     requests: &RequestHandle,
-    session_id: &str,
+    thread_id: &str,
     buffer: &mut ScrollBuffer,
 ) {
     let params = BackgroundTerminalsCleanParams {
-        session_id: session_id.to_string(),
+        thread_id: thread_id.to_string(),
     };
     match requests
-        .request::<methods::SessionBackgroundTerminalsClean>(params)
+        .request::<methods::ThreadBackgroundTerminalsClean>(params)
         .await
     {
         Ok(cleaned) if cleaned.terminated == 0 => {
@@ -91,11 +91,11 @@ pub(crate) async fn stop_background(
 /// user's or the project's agent folder.
 pub(crate) async fn show_agents(
     requests: &RequestHandle,
-    session_id: &str,
+    thread_id: &str,
     buffer: &mut ScrollBuffer,
 ) {
     let params = AgentListParams {
-        session_id: session_id.to_string(),
+        thread_id: thread_id.to_string(),
     };
     match requests.request::<methods::AgentList>(params).await {
         Ok(listed) => render_agents(buffer, &listed.data),

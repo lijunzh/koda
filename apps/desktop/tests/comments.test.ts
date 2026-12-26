@@ -121,7 +121,7 @@ describe('the message', () => {
     const content = [{ type: 'text', text: '> one' }, { type: 'text', text: 'Why?' }, { type: 'skill', name: 'review', path: 'p' }];
     const turn = { id: 't', status: 'completed', items: [{ type: 'userMessage', id: 'u', content, clientUserMessageIds: [] }] };
     expect(promptOf(turn as unknown as TurnView)).toBe('> one\n\nWhy? $review');
-    // The same for the name of a session it started, until the server gives it one.
+    // The same for the name of a thread it started, until the server gives it one.
     expect(textIn(content)).toBe('> one\n\nWhy?');
   });
 });

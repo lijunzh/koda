@@ -1,16 +1,16 @@
-// The session folder's instruction file in a window, as Claude Code's
+// The thread folder's instruction file in a window, as Claude Code's
 // desktop app opens it from the Environment card: the text to edit, the
 // file's name, Draft for me while there is none, and the user's own
 // instructions, which go with every folder, a click away.
 import { useEffect, useRef, useState } from 'react';
 import { CloseIcon, BackIcon, ChevronRightIcon } from './Icons';
-import { folderName } from './sessions';
+import { folderName } from './threads';
 
 type Scope = 'folder' | 'personal';
 
 interface Props {
-  sessionId: string;
-  /** The session's folder. */
+  threadId: string;
+  /** The thread's folder. */
   folder: string;
   /** Have the model draft the file, as `/init`; why it can't, or null once it has started. */
   onDraft(): string | null;
@@ -64,7 +64,7 @@ const changedOnDisk = (file: string) => `${file} changed on disk since you wrote
 
 const message = (e: Error) => e.message.replace(/^.*refused: /, '');
 
-export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClose }: Props) {
+export function InstructionsDialog({ threadId, folder, onDraft, onSaved, onClose }: Props) {
   const [scope, setScope] = useState<Scope>('folder');
   const [found, setFound] = useState<Awaited<ReturnType<typeof window.koda.instructions>> | null>(null);
   const [text, setText] = useState('');
@@ -82,7 +82,7 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
     setFound(null);
     setText('');
     setStatus(null);
-    window.koda.instructions({ sessionId, scope }).then(
+    window.koda.instructions({ threadId, scope }).then(
       (file) => {
         if (!live) return;
         setFound(file);
@@ -96,7 +96,7 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
     return () => {
       live = false;
     };
-  }, [sessionId, scope, of]);
+  }, [threadId, scope, of]);
   useEffect(() => dialog.current?.focus(), []);
 
   const changed = found !== null && text !== inBox(found.text);
@@ -125,11 +125,11 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
     const crlf = found.text?.includes('\n') && !/(^|[^\r])\n/.test(found.text);
     const next = crlf ? text.replaceAll('\n', '\r\n') : text;
     window.koda
-      .saveInstructions({ sessionId, scope, file: found.file, text: next, base: found.text })
+      .saveInstructions({ threadId, scope, file: found.file, text: next, base: found.text })
       .then(async (saved) => {
         if (!saved) {
           // What it says now is what the next save replaces.
-          const now = await window.koda.instructions({ sessionId, scope });
+          const now = await window.koda.instructions({ threadId, scope });
           unsavedOver(of, now.text);
           if (shownScope.current !== scope) return;
           setFound(now);
@@ -203,7 +203,7 @@ export function InstructionsDialog({ sessionId, folder, onDraft, onSaved, onClos
           </button>
         </header>
         <p className="meta">
-          {scope === 'folder' ? 'Koda follows this in every session in this folder.' : 'Koda follows this in every session, in any folder.'}
+          {scope === 'folder' ? 'Koda follows this in every thread in this folder.' : 'Koda follows this in every thread, in any folder.'}
         </p>
         <div className="instructions-text">
           <textarea

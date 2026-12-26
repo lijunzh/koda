@@ -1,7 +1,7 @@
 // The side chat's tab, laid out as Claude Code's desktop app lays out its
 // side chat: the conversation, "No messages yet" until there is one, and a
 // prompt box that says "Ask a quick question". What it asks (an approval, a
-// question) shows above the box, as in a session.
+// question) shows above the box, as in a thread.
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
 import { HeldBack, Requests } from './RequestCards';
@@ -20,11 +20,11 @@ interface Props {
 
 export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
   const transcript = chat.transcript;
-  // The turns the fork inherited are the session's: the side chat shows its own.
+  // The turns the fork inherited are the thread's: the side chat shows its own.
   const own = ownTurns(chat);
   const running = transcript ? runningTurn(transcript) : undefined;
   return (
-    // Its own place for a card's keys: Esc here answers the side chat's card, not the session's.
+    // Its own place for a card's keys: Esc here answers the side chat's card, not the thread's.
     <div className="side-chat" data-testid="side-chat" data-request-scope>
       {chat.error && <p className="problem">{chat.error}</p>}
       {transcript && own.turns.length > 0 ? (
@@ -34,11 +34,11 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
       )}
       <div className="bottom">
         <Requests requests={requests} onAnswer={onAnswer} />
-        {requests.length === 0 && chat.id && <HeldBack sessionId={chat.id} commands={transcript?.heldBack ?? []} runningTurn={running?.id} />}
+        {requests.length === 0 && chat.id && <HeldBack threadId={chat.id} commands={transcript?.heldBack ?? []} runningTurn={running?.id} />}
         <Composer
-          // Kept as a session's box is, under the fork's id once it exists
+          // Kept as a thread's box is, under the fork's id once it exists
           // (`sideChat.ts`), so a switch away and back keeps it.
-          sessionId={chat.box}
+          threadId={chat.box}
           running={running}
           turns={transcript?.turns ?? NO_TURNS}
           ready={Boolean(chat.id)}
@@ -55,9 +55,9 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
   );
 }
 
-/** The side chat's transcript without the turns its fork inherited from the session. */
+/** The side chat's transcript without the turns its fork inherited from the thread. */
 function ownTurns(chat: SideChat) {
-  const transcript = chat.transcript ?? { sessionId: '', turns: [] };
+  const transcript = chat.transcript ?? { threadId: '', turns: [] };
   const turns = transcript.turns.slice(chat.inherited);
   return { ...transcript, turns };
 }

@@ -28,7 +28,7 @@ async function start(replies: Reply[], config = '') {
   mkdirSync(project);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
@@ -38,7 +38,7 @@ async function start(replies: Reply[], config = '') {
     await box.press('Enter');
   };
   const begin = async (prompt: string) => {
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     await expect.poll(() => page.getByTestId('agent-message').count()).toBe(0);
     await ask(prompt);
   };
@@ -70,12 +70,12 @@ describe.skipIf(!koda)('the layout', () => {
     await box.press('Escape');
     await box.press('Enter');
     const context = page.getByRole('dialog', { name: 'Context' });
-    await context.getByRole('button', { name: 'Compact session' }).waitFor({ timeout: 30_000 });
+    await context.getByRole('button', { name: 'Compact thread' }).waitFor({ timeout: 30_000 });
     await page.getByTestId('transcript').click({ position: { x: 5, y: 5 } });
     await expect.poll(() => context.count()).toBe(0);
   });
 
-  it("lists the session's MCP servers, a failed one first, and opens the dialog there", async () => {
+  it("lists the thread's MCP servers, a failed one first, and opens the dialog there", async () => {
     const servers = ['one', 'two', 'three', 'broken'].map((name) => `[mcp_servers.${name}]\ncommand = "/nonexistent/${name}"\n`).join('\n');
     const { page, begin, said } = await start([{ text: 'Hi.' }], servers);
     await begin('Hello');
@@ -109,7 +109,7 @@ describe.skipIf(!koda)('the layout', () => {
     await ask('Go on');
     await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(2);
 
-    // It ends while another session is on screen.
+    // It ends while another thread is on screen.
     await begin('Beta question');
     await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(3);
     await said('Beta one.');

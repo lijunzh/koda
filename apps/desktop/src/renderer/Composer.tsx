@@ -1,13 +1,13 @@
 // The prompt box: Enter sends (or adds to the running turn, as the TUI
 // steers), Shift+Enter starts a new line, Stop or Esc stops the turn. Enter
-// while the session is still opening sends once it is open. A message added
+// while the thread is still opening sends once it is open. A message added
 // to a turn that was stopped or failed before the model took it comes back
 // here, with what was attached to it.
 // Files go with the prompt as Claude Code's desktop app attaches them: the
 // "+" button, a drop, a paste, or `@` (`Attachments.tsx`). `/` and `$` open
 // Claude's menu of skills and commands (`CommandMenu.tsx`), and a command
 // typed at the start runs in the app. What is typed, attached and queued is
-// the session's, kept while another session is on screen (`drafts.ts`), and
+// the thread's, kept while another thread is on screen (`drafts.ts`), and
 // so are the comments on replies and files that go with the next prompt.
 import { type ReactNode, type SetStateAction, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { UserInput } from '../protocol/types.gen';
@@ -28,13 +28,13 @@ import { stopTurn } from './stop';
 import { commandStartedAt, statusLine, type TurnView, workedFor } from './transcript';
 
 interface Props {
-  sessionId: string;
+  threadId: string;
   running: TurnView | undefined;
-  /** The session's turns: they show what became of text added to one. */
+  /** The thread's turns: they show what became of text added to one. */
   turns: readonly TurnView[];
-  /** Whether the session is open on the server and can take a prompt. */
+  /** Whether the thread is open on the server and can take a prompt. */
   ready: boolean;
-  /** The session couldn't be opened: nothing typed here can be sent. */
+  /** The thread couldn't be opened: nothing typed here can be sent. */
   failed?: boolean;
   /** What the server waits on the user for, if anything: the status line says so. */
   waiting: string | null;
@@ -52,7 +52,7 @@ interface Props {
   placeholder?: string;
   /** What a new turn's prompt becomes before it goes (the side chat's boundary). */
   prepare?(input: UserInput[]): UserInput[];
-  /** The session's folder, whose skills `/` and `$` offer. */
+  /** The thread's folder, whose skills `/` and `$` offer. */
   folder?: string | null;
   /** The commands `/` offers, run by `onCommand`; none, none offered. */
   commands?: readonly Command[];
@@ -108,7 +108,7 @@ function waitingLabel(method: string): string {
 }
 
 export function Composer({
-  sessionId,
+  threadId,
   running,
   turns,
   ready,
@@ -130,13 +130,13 @@ export function Composer({
   suggestion,
   onCommentedFile,
 }: Props) {
-  // What is typed and queued is the session's, kept while it is off screen
+  // What is typed and queued is the thread's, kept while it is off screen
   // (`drafts.ts`); the side chat's under its fork's id (`sideChat.ts`).
-  const key = sessionId;
+  const key = threadId;
   const [draft, edit] = useDraft(key);
-  // Once the session is open here, this box sends its queue as it sees the
+  // Once the thread is open here, this box sends its queue as it sees the
   // turn end; until then (and once it is gone) `drafts.ts` does, so a turn
-  // that ends as the session comes back on screen isn't missed by both.
+  // that ends as the thread comes back on screen isn't missed by both.
   useEffect(() => (ready ? showDraft(key) : undefined), [key, ready]);
   const text = draft.text;
   const setText = fieldSetter(edit, 'text');
@@ -149,7 +149,7 @@ export function Composer({
   }, [text, onText]);
   const error = draft.error;
   const setError = fieldSetter(edit, 'error');
-  // Enter came while the session was opening: the prompt goes once it is open.
+  // Enter came while the thread was opening: the prompt goes once it is open.
   const [pending, setPending] = useState(false);
   // Messages added to a running turn that the model hasn't taken yet.
   const steers = draft.steers;
@@ -157,7 +157,7 @@ export function Composer({
   // Prompts queued with ⌘↩ while a turn runs, as Claude Code's desktop app
   // queues them and Codex's Tab does: each goes out as its own turn once the
   // one before completes; a turn stopped or failed gives them all back. One
-  // whose turn ends while the session is off screen goes from `drafts.ts`.
+  // whose turn ends while the thread is off screen goes from `drafts.ts`.
   const queued = draft.queued;
   // Whether a comment waits, or one being written says something.
   const commented = draft.comments.length > 0 || Boolean(draft.commenting?.note.trim());
@@ -174,7 +174,7 @@ export function Composer({
     if (beforeCall) answeredAt.current = Date.now();
   }, [beforeCall, now]);
   const commandStarted = running && !waiting ? commandStartedAt(running) : null;
-  const attach = useAttachments({ sessionId }, box, {
+  const attach = useAttachments({ threadId }, box, {
     attachments: draft.attachments,
     mentions: draft.mentions,
     setAttachments: fieldSetter(edit, 'attachments'),
@@ -204,13 +204,13 @@ export function Composer({
   useEffect(() => {
     // An open window keeps the keys.
     if (!windowOpen()) box.current?.focus();
-  }, [sessionId]);
+  }, [threadId]);
 
   const stop = () => {
-    if (running) void stopTurn(call, sessionId, running.id).catch(() => {});
+    if (running) void stopTurn(call, threadId, running.id).catch(() => {});
   };
 
-  const readFile = (path: string) => fileText(sessionId, path);
+  const readFile = (path: string) => fileText(threadId, path);
   const lastRead = useRef<Promise<unknown>>(Promise.resolve());
 
   // The turn running as last drawn, for a message whose answer comes later.
@@ -236,7 +236,7 @@ export function Composer({
       if (running) {
         try {
           const id = steerId(running.id);
-          await call('turn/steer', { sessionId, expectedTurnId: running.id, input, clientUserMessageId: id });
+          await call('turn/steer', { threadId, expectedTurnId: running.id, input, clientUserMessageId: id });
           // Kept once the server has it: one it refused starts the next turn below.
           setSteers((sent) => [...sent, { ...held, id, turnId: running.id }]);
           return;
@@ -247,7 +247,7 @@ export function Composer({
           // The turn ended meanwhile: this starts the next one.
         }
       }
-      await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
+      await call('turn/start', { threadId, input: prepare ? prepare(input) : input });
     } catch (e) {
       // In front of what was typed since.
       edit((d) => withBack(d, [held]));
@@ -263,7 +263,7 @@ export function Composer({
     if (typed?.command.name === 'archive' && !typed.args) return setError('/archive stops the turn and can\'t be queued. Press Enter to archive now.');
     // A command that runs at any time does so now, and one that can't run says why.
     if (typed && (!waitsForTurn(typed) || (typed.args && takesNothing(typed.command)))) return send();
-    if (prompt) recallHistory.remember(prompt, sessionId);
+    if (prompt) recallHistory.remember(prompt, threadId);
     if (!typed) return void deliver(prompt, 'queue');
     // Comments go with a prompt, which only `/plan` has.
     const comments = typed.command.name === 'plan' ? takeComments(key) : [];
@@ -296,7 +296,7 @@ export function Composer({
     setQueued(rest);
     const start = async () => {
       const input = await queuedInput(next, readFile);
-      await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
+      await call('turn/start', { threadId, input: prepare ? prepare(input) : input });
     };
     void start().catch((e: Error) => {
       starting.current = false;
@@ -316,8 +316,8 @@ export function Composer({
     const last = turns.at(-1);
     // Not over yet as the transcript has it: wait for its status.
     if (running || last?.status === 'inProgress') return;
-    // As the session opens here, what is queued was left for this box: a
-    // command, or a message whose turn ended as the session came back.
+    // As the thread opens here, what is queued was left for this box: a
+    // command, or a message whose turn ended as the thread came back.
     if (!last || before?.has(last.id)) return;
     starting.current = false;
     if (!queued.length) return;
@@ -342,7 +342,7 @@ export function Composer({
     // One that starts a turn of its own waits for this one's end, as in Codex
     // and Claude Code.
     if (typed && running && waitsForTurn(typed) && !(typed.args && takesNothing(typed.command))) return queue();
-    if (prompt) recallHistory.remember(prompt, sessionId);
+    if (prompt) recallHistory.remember(prompt, threadId);
     if (typed?.args && takesNothing(typed.command)) return setError(`/${typed.command.name} takes no arguments.`);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
       // The menu itself: every command, or every skill.
@@ -362,7 +362,7 @@ export function Composer({
       return;
     }
     if (!ready) {
-      // Kept, and sent when the session is open; one that failed to open keeps the text.
+      // Kept, and sent when the thread is open; one that failed to open keeps the text.
       if (!failed) setPending(true);
       return;
     }
@@ -378,7 +378,7 @@ export function Composer({
   };
   useEffect(() => onSendComments(key, () => sendWithComments.current()), [key]);
 
-  // The session is open: what was sent while it opened goes now, once. Editing
+  // The thread is open: what was sent while it opened goes now, once. Editing
   // the text or Esc took `pending` back, so the text is the one Enter was pressed on.
   useEffect(() => {
     if (!pending) return;
@@ -387,7 +387,7 @@ export function Composer({
       setPending(false);
       void deliver(text.trim());
     }
-    // `deliver` and `text` are this render's: the one in which the session opened.
+    // `deliver` and `text` are this render's: the one in which the thread opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending, ready, failed]);
 
@@ -418,7 +418,7 @@ export function Composer({
           <span className="spinner" aria-hidden>
             ✻
           </span>{' '}
-          Opening the session… your message is sent when it's open <span className="meta">(Esc to take it back)</span>
+          Opening the thread… your message is sent when it's open <span className="meta">(Esc to take it back)</span>
         </div>
       )}
       {running && (

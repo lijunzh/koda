@@ -1,5 +1,5 @@
 // Which instruction file the Environment card's Instructions opens: the
-// session folder's own, among those the session reads (`instructions.ts`).
+// thread folder's own, among those the thread reads (`instructions.ts`).
 import { describe, expect, it } from 'vitest';
 import { folderInstructionFile } from '../src/renderer/instructions';
 

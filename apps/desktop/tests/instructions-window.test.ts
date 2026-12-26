@@ -16,7 +16,7 @@ function setup() {
     configDir,
     request: async (method, params) => {
       const { path: file, dataBase64 } = params as { path: string; dataBase64: string };
-      if (method === 'session/read') return { session: { cwd: folder } };
+      if (method === 'thread/read') return { thread: { cwd: folder } };
       if (method === 'fs/getMetadata') return { isFile: statSync(file).isFile(), sizeBytes: statSync(file).size };
       if (method === 'fs/readFile') return { dataBase64: readFileSync(file).toString('base64') };
       if (method === 'fs/writeFile') return writeFileSync(file, Buffer.from(dataBase64, 'base64'));
@@ -28,8 +28,8 @@ function setup() {
   };
   return { root, folder, configDir, deps };
 }
-const here = { sessionId: 's', scope: 'folder' };
-const mine = { sessionId: 's', scope: 'personal' };
+const here = { threadId: 's', scope: 'folder' };
+const mine = { threadId: 's', scope: 'personal' };
 
 describe('the Instructions window', () => {
   it('opens the file Koda reads in the folder: the first there is, a blank one too', async () => {
@@ -70,7 +70,7 @@ describe('the Instructions window', () => {
     expect(await readInstructions(deps, mine)).toMatchObject({ file: 'AGENTS.override.md', text: 'Linked.\n' });
     expect(await writeInstructions(deps, { ...mine, file: 'AGENTS.override.md', text: 'New.\n', base: 'Linked.\n' })).toBe(true);
     expect(readFileSync(path.join(root, 'dotfile.md'), 'utf8')).toBe('New.\n');
-    // A link out of the session's folder isn't followed.
+    // A link out of the thread's folder isn't followed.
     symlinkSync(path.join(root, 'dotfile.md'), path.join(folder, 'AGENTS.md'));
     await expect(readInstructions(deps, here)).rejects.toThrow(/refused/);
   });

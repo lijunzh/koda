@@ -1,7 +1,7 @@
 //! E2E tests: sub-agent invocation and caching.
 
 use koda_core::engine::EngineEvent;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::network::FakeLlmServer;
 use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
 
@@ -75,11 +75,7 @@ async fn test_sub_agent_invocation_e2e() {
     // The parent's second mock response ("Sub-agent says: ...") still
     // fires — the parent's loop pulls it on iter 2 once it has the
     // spawn-confirmation tool result. The DB-side check holds.
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("Sub-agent says"),
         "final response should reference sub-agent output: {last}"
@@ -191,25 +187,25 @@ async fn sub_agent_marks_assistant_messages_complete_so_loop_progresses() {
 
     // **#1366 phase 1 (sync sub-agent dispatch)**: dispatch is
     // synchronous — by the time `run_inference` returns the sub-
-    // agent has already created its DB session and persisted its
+    // agent has already created its DB thread and persisted its
     // assistant rows. No need to wait on terminal `ChildTaskUpdate`
     // events anymore (the FG path doesn't emit them anyway). The
     // pre-#1163 wait-free assertion shape is back. We do still want
-    // to confirm the sub-agent's session exists so the DB checks
+    // to confirm the sub-agent's thread exists so the DB checks
     // below have something to read.
     let _ = events; // events vec retained only for symmetry / debug.
 
-    // Find the sub-agent's session. `list_sessions` returns newest-first,
-    // so the loop-test-agent session is at the top (created after the
-    // parent test session, before the parent's final text response).
-    let sessions = env.db.list_sessions(10, &env.root).await.unwrap();
-    let sub_session = sessions
+    // Find the sub-agent's thread. `list_threads` returns newest-first,
+    // so the loop-test-agent thread is at the top (created after the
+    // parent test thread, before the parent's final text response).
+    let threads = env.db.list_threads(10, &env.root).await.unwrap();
+    let sub_thread = threads
         .iter()
         .find(|s| s.agent_name == "loop-test-agent")
         .unwrap_or_else(|| {
             panic!(
-                "loop-test-agent session must exist; got: {:?}",
-                sessions.iter().map(|s| &s.agent_name).collect::<Vec<_>>()
+                "loop-test-agent thread must exist; got: {:?}",
+                threads.iter().map(|s| &s.agent_name).collect::<Vec<_>>()
             )
         });
 
@@ -217,10 +213,10 @@ async fn sub_agent_marks_assistant_messages_complete_so_loop_progresses() {
     // the sub-agent's loop applies. If any assistant row has
     // `completed_at IS NULL`, it'll be missing here, which is the
     // exact mechanism that caused the loop spin.
-    let context = env.db.load_context(&sub_session.id).await.unwrap();
+    let context = env.db.load_context(&sub_thread.id).await.unwrap();
     let assistant_turns = context
         .iter()
-        .filter(|m| matches!(m.role, koda_state::session_store::Role::Assistant))
+        .filter(|m| matches!(m.role, koda_state::thread_store::Role::Assistant))
         .count();
     assert!(
         assistant_turns >= 1,
@@ -233,10 +229,10 @@ async fn sub_agent_marks_assistant_messages_complete_so_loop_progresses() {
     // filter, so any drift between the two counts pinpoints incomplete
     // assistant rows even if `assistant_turns` happens to be ≥1
     // for some other reason.
-    let all = env.db.load_all_messages(&sub_session.id).await.unwrap();
+    let all = env.db.load_all_messages(&sub_thread.id).await.unwrap();
     let all_assistant = all
         .iter()
-        .filter(|m| matches!(m.role, koda_state::session_store::Role::Assistant))
+        .filter(|m| matches!(m.role, koda_state::thread_store::Role::Assistant))
         .count();
     assert_eq!(
         all_assistant, assistant_turns,
@@ -416,11 +412,7 @@ async fn test_sub_agent_cache_hit_skips_llm() {
         .any(|e| matches!(e, EngineEvent::Info { message } if message.contains("cache hit")));
     assert!(cache_hit, "expected cache hit event, got: {events:?}");
 
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("Done with both calls"),
         "should complete with final response: {last}"
@@ -431,7 +423,7 @@ async fn test_sub_agent_cache_hit_skips_llm() {
 
 /// Helper: creates `agents/<name>.json` under `env.root`.
 fn write_agent_config(env: &mut Env, server: &FakeLlmServer, name: &str, skip_memory: bool) {
-    // The sub-agent takes the session\'s provider; a project agent file
+    // The sub-agent takes the thread\'s provider; a project agent file
     // can\'t name its own.
     env.config.base_url = server.url();
     let agents_dir = env.root.join(".koda/agents");
@@ -547,7 +539,7 @@ async fn a_sub_agents_request_opens_with_the_instructions() {
         first["content"].as_str().expect("text").to_string()
     }
 
-    // The session's Koda folder is the test's own, never the real one.
+    // The thread's Koda folder is the test's own, never the real one.
     let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
     std::fs::write(env.root.join("AGENTS.md"), "Use tabs.").unwrap();
@@ -613,11 +605,7 @@ async fn sub_agent_invoke_agent_is_refused_with_clear_message() {
     // The sub-agent's final text reached the parent — i.e. the refusal
     // did not abort the sub-agent loop, and the parent received a
     // useful result.
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("parent done"),
         "parent must complete after sub-agent refusal cycle; got: {last}"
@@ -992,7 +980,7 @@ async fn sub_agent_preflight_bails_when_context_exceeds_window() {
     //    was bypassed.
     let last = env
         .db
-        .last_assistant_message(&env.session_id)
+        .last_assistant_message(&env.thread_id)
         .await
         .unwrap_or_default();
     assert!(
@@ -1057,7 +1045,7 @@ async fn sub_agent_preflight_passes_under_normal_budget() {
 
 /// When the model emits `InvokeAgent` without `agent_name`, dispatch must
 /// surface an actionable validation error (with the available-agent list)
-/// instead of silently routing to `task` — the bug-review session showed
+/// instead of silently routing to `task` — the bug-review thread showed
 /// 10/10 calls hit the silent-default path, so every "Rust code architect"
 /// / "security specialist" prompt was actually answered by the generic
 /// worker.
@@ -1110,14 +1098,14 @@ async fn invoke_agent_without_agent_name_is_rejected_with_actionable_error() {
     );
 }
 
-/// A sub-agent's session stores the context of its run, as a Codex
+/// A sub-agent's thread stores the context of its run, as a Codex
 /// sub-agent's thread records its own: its own model and the trust it
-/// was clamped to, under the parent's `InvokeAgent` call. The session
+/// was clamped to, under the parent's `InvokeAgent` call. The thread
 /// itself stores where it ran, in which mode and at which effort, which
 /// resuming it by its id goes back to: its history went to the default
 /// provider instead, and a read-only agent's went on in Auto.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sub_agent_session_stores_its_own_context() {
+async fn a_sub_agent_thread_stores_its_own_context() {
     let _lock = ENV_MUTEX.lock().await;
     let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
@@ -1159,18 +1147,18 @@ async fn a_sub_agent_session_stores_its_own_context() {
 
     let (child,): (String,) =
         sqlx::query_as("SELECT session_id FROM session_metadata WHERE key = ? AND value = ?")
-            .bind(koda_state::session_store::PARENT_SESSION_KEY)
-            .bind(&env.session_id)
+            .bind(koda_state::thread_store::PARENT_THREAD_KEY)
+            .bind(&env.thread_id)
             .fetch_one(env.db.pool())
             .await
             .unwrap();
-    let contexts: Vec<koda_state::session_store::TurnContextItem> = env
+    let contexts: Vec<koda_state::thread_store::TurnContextItem> = env
         .db
         .load_turn_records(&child)
         .await
         .unwrap()
         .into_iter()
-        .filter(|record| record.kind == koda_state::session_store::TURN_CONTEXT_KIND)
+        .filter(|record| record.kind == koda_state::thread_store::TURN_CONTEXT_KIND)
         .map(|record| serde_json::from_str(&record.payload).unwrap())
         .collect();
 
@@ -1182,14 +1170,14 @@ async fn a_sub_agent_session_stores_its_own_context() {
     assert_eq!(context.trust_mode, "plan");
     assert!(context.system_prompt_sha256.is_some());
 
-    let sessions = env.db.list_sessions(10, &env.root).await.unwrap();
-    let stored = sessions.into_iter().find(|s| s.id == child).unwrap();
+    let threads = env.db.list_threads(10, &env.root).await.unwrap();
+    let stored = threads.into_iter().find(|s| s.id == child).unwrap();
     let provider = env.config.provider_type.to_string();
     assert_eq!(stored.provider, Some(provider));
     assert_eq!(stored.base_url, Some(server.url()));
     assert_eq!(stored.model.as_deref(), Some("sub-model"));
     assert_eq!(stored.mode.as_deref(), Some("plan"));
-    let effort = koda_state::session_store::EFFORT_KEY;
+    let effort = koda_state::thread_store::EFFORT_KEY;
     let effort = env.db.get_metadata(&child, effort).await.unwrap();
     assert_eq!(effort.as_deref(), Some("low"));
 }
@@ -1273,12 +1261,12 @@ async fn parallel_sub_agents_each_play_their_own_script() {
     assert_eq!(server.chat_messages().await.len(), 4);
 }
 
-/// A sub-agent isn't offered `SearchSessions` or `ReadSession`: other
-/// sessions are reached through the main agent, whose tools the host gave
+/// A sub-agent isn't offered `SearchThreads` or `ReadThread`: other
+/// threads are reached through the main agent, whose tools the host gave
 /// the way to them, and a tool that could only refuse would cost every
 /// call of the sub-agent its definition.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sub_agent_is_not_offered_the_tools_for_other_sessions() {
+async fn a_sub_agent_is_not_offered_the_tools_for_other_threads() {
     let _lock = ENV_MUTEX.lock().await;
     let mut env = Env::new().await;
     let server = FakeLlmServer::spawn().await;
@@ -1316,7 +1304,7 @@ async fn a_sub_agent_is_not_offered_the_tools_for_other_sessions() {
         .filter_map(|tool| tool["function"]["name"].as_str())
         .collect();
     assert!(offered.contains(&"Read"), "{offered:?}");
-    for name in ["SearchSessions", "ReadSession"] {
+    for name in ["SearchThreads", "ReadThread"] {
         assert!(!offered.contains(&name), "{name} in {offered:?}");
         assert!(
             env.tool_defs().iter().any(|tool| tool.name == name),

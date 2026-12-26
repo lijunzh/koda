@@ -14,7 +14,7 @@ import {
   powerSaveBlocker,
   protocol,
   screen,
-  session,
+  thread,
   shell,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -54,15 +54,15 @@ import { readAutoReview, setAutoReview } from './auto-review';
 import { readAllowedCommands, removeAllowedCommand } from './allowed-commands';
 import { readNetworkHosts, removeNetworkHost } from './network-hosts';
 import {
-  archiveSession,
-  deleteSession,
+  archiveThread,
+  deleteThread,
   folderIsRepository,
   pickFolder,
   type PickedFolders,
-  startSession,
-  type SessionActionDeps,
+  startThread,
+  type ThreadActionDeps,
   setMode,
-} from './sessions';
+} from './threads';
 import { removeApiKey, setApiKey } from './keys';
 import { attention, NO_ATTENTION, notification } from './attention';
 import { mcpSignIn } from './mcp';
@@ -178,14 +178,14 @@ async function main() {
     });
   });
   // Only the clipboard write, for the page's Copy buttons; nothing else.
-  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
+  thread.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
     callback(pageMayUse(permission, details.requestingUrl, ORIGIN)),
   );
-  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
+  thread.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
     pageMayUse(permission, requestingOrigin, ORIGIN),
   );
   // Nothing from outside the app: every other request is cancelled.
-  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+  thread.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     const ours = details.url.startsWith(ORIGIN + '/') || details.url.startsWith('devtools:');
     callback({ cancel: !ours });
   });
@@ -253,8 +253,8 @@ async function main() {
       awake.set(prefs.keepAwake);
     }),
   );
-  // As Claude Code's: about a session of the list you aren't viewing, named
-  // by it; clicked, it opens that session.
+  // As Claude Code's: about a thread of the list you aren't viewing, named
+  // by it; clicked, it opens that thread.
   let watched = NO_ATTENTION;
   ipcMain.handle(
     'koda:attention',
@@ -266,8 +266,8 @@ async function main() {
     if (!prefs.notifications || !win || !Notification.isSupported()) return;
     const focused = win.isFocused();
     for (const message of batch) {
-      const session = message.params?.sessionId;
-      const shown = notification(watched, session, notice(message), focused);
+      const thread = message.params?.threadId;
+      const shown = notification(watched, thread, notice(message), focused);
       if (!shown) continue;
       const note = new Notification(shown);
       note.on('click', () => {
@@ -275,7 +275,7 @@ async function main() {
         if (win.isMinimized()) win.restore();
         win.show();
         win.focus();
-        win.webContents.send('koda:openSession', session);
+        win.webContents.send('koda:openThread', thread);
       });
       // The tests' window never has the keyboard: each turn they end would notify whoever is at the computer.
       if (!TEST) note.show();
@@ -290,13 +290,13 @@ async function main() {
       void conn.open(turns as RunningTurns);
     }),
   );
-  // Sessions the main process starts and deletes, with the system's dialogs.
-  const sessionDeps: SessionActionDeps = {
+  // Threads the main process starts and deletes, with the system's dialogs.
+  const threadDeps: ThreadActionDeps = {
     request: (method, params) => conn.request(method, params),
     pickFolder: async () => {
       const picked = win
         ? await dialog.showOpenDialog(win, {
-            title: 'Folder for the new session',
+            title: 'Folder for the new thread',
             buttonLabel: 'Use this folder',
             properties: ['openDirectory', 'createDirectory'],
           })
@@ -350,12 +350,12 @@ async function main() {
     },
   };
   const pickedFolders: PickedFolders = new Set();
-  ipcMain.handle('koda:pickFolder', guarded(() => pickFolder(sessionDeps, pickedFolders)));
-  ipcMain.handle('koda:startSession', guarded((options: unknown) => startSession(sessionDeps, pickedFolders, options)));
-  ipcMain.handle('koda:isRepository', guarded((folder: unknown) => folderIsRepository(sessionDeps, pickedFolders, folder)));
-  ipcMain.handle('koda:archiveSession', guarded((id: unknown) => archiveSession(sessionDeps, id)));
-  ipcMain.handle('koda:deleteSession', guarded((id: unknown) => deleteSession(sessionDeps, id)));
-  ipcMain.handle('koda:setMode', guarded((id: unknown, mode: unknown) => setMode(sessionDeps, id, mode)));
+  ipcMain.handle('koda:pickFolder', guarded(() => pickFolder(threadDeps, pickedFolders)));
+  ipcMain.handle('koda:startThread', guarded((options: unknown) => startThread(threadDeps, pickedFolders, options)));
+  ipcMain.handle('koda:isRepository', guarded((folder: unknown) => folderIsRepository(threadDeps, pickedFolders, folder)));
+  ipcMain.handle('koda:archiveThread', guarded((id: unknown) => archiveThread(threadDeps, id)));
+  ipcMain.handle('koda:deleteThread', guarded((id: unknown) => deleteThread(threadDeps, id)));
+  ipcMain.handle('koda:setMode', guarded((id: unknown, mode: unknown) => setMode(threadDeps, id, mode)));
   // The notes vault Settings shows: read and changed here, in config.toml,
   // to a folder the user picks in the system's dialog.
   const vaultDeps: NotesVaultDeps = {
@@ -377,13 +377,13 @@ async function main() {
   // Prompt suggestions, which Settings turns on and off in config.toml.
   ipcMain.handle('koda:promptSuggestions', guarded(() => readPromptSuggestions(vaultDeps)));
   ipcMain.handle('koda:setPromptSuggestions', guarded((sent: unknown) => setPromptSuggestions(vaultDeps, sent)));
-  // The model new sessions start on, which the model menu saves.
+  // The model new threads start on, which the model menu saves.
   ipcMain.handle('koda:saveDefaultModel', guarded((sent: unknown) => saveDefaultModel(vaultDeps, sent)));
   ipcMain.handle('koda:saveDefaultEffort', guarded((sent: unknown) => saveDefaultEffort(vaultDeps, sent)));
   // What was typed, shared with the TUI's history file, for ↑/↓ and Ctrl+R.
   ipcMain.handle('koda:history', guarded(() => readHistory(historyFile())));
   ipcMain.handle('koda:appendHistory', guarded((sent: unknown) => appendHistory(historyFile(), sent)));
-  // Where sessions compact, which the Context card's menu sets in config.toml.
+  // Where threads compact, which the Context card's menu sets in config.toml.
   ipcMain.handle('koda:autoCompactLimit', guarded(() => readAutoCompactLimit(vaultDeps)));
   ipcMain.handle('koda:setAutoCompactLimit', guarded((sent: unknown) => setAutoCompactLimit(vaultDeps, sent)));
   // The hosts allowed or refused for good, which Settings lists and removes.
@@ -442,7 +442,7 @@ async function main() {
   };
   ipcMain.handle('koda:setApiKey', guarded((target: unknown, key: unknown) => setApiKey(keyDeps, target, key)));
   ipcMain.handle('koda:removeApiKey', guarded((target: unknown) => removeApiKey(keyDeps, target)));
-  // `/review [target]`: the target read with git in the session's folder (`main/review.ts`).
+  // `/review [target]`: the target read with git in the thread's folder (`main/review.ts`).
   const reviewDeps = {
     ...folderDeps,
     git: (cwd: string, args: string[]) =>
@@ -450,9 +450,9 @@ async function main() {
         execFile('git', args, { cwd, timeout: 10_000 }, (error, stdout) => resolve(error ? null : stdout.trim() || null)),
       ),
   };
-  ipcMain.handle('koda:startReview', guarded((sessionId: unknown, arg: unknown) => startReview(reviewDeps, sessionId, arg)));
+  ipcMain.handle('koda:startReview', guarded((threadId: unknown, arg: unknown) => startReview(reviewDeps, threadId, arg)));
   ipcMain.handle('koda:workingTreeDiff', guarded((sent: unknown) => workingTreeDiff(folderDeps, sent)));
-  // The pull requests a session opened: `gh` from the login shell's PATH, never asking anything itself.
+  // The pull requests a thread opened: `gh` from the login shell's PATH, never asking anything itself.
   const pullRequestDeps: PullRequestDeps = {
     gh: (args) =>
       new Promise((resolve) =>
@@ -535,7 +535,7 @@ async function main() {
       const answer = await dialog.showMessageBox(win, {
         type: 'warning',
         message: 'Open a terminal outside Koda\'s sandbox?',
-        detail: `The shell runs as you in ${folder}: it can change any file you can and reach the network. Terminals otherwise run in Koda's sandbox, which lets them write only in the session's folder.`,
+        detail: `The shell runs as you in ${folder}: it can change any file you can and reach the network. Terminals otherwise run in Koda's sandbox, which lets them write only in the thread's folder.`,
         buttons: ['Open outside the sandbox', 'Cancel'],
         defaultId: 1,
         cancelId: 1,
@@ -549,20 +549,20 @@ async function main() {
     (state) => win?.webContents.send('koda:browserState', state),
     {
       stored: path.join(app.getPath('userData'), 'browser-storage.json'),
-      partitions: path.join(app.getPath('sessionData'), 'Partitions'),
+      partitions: path.join(app.getPath('threadData'), 'Partitions'),
     },
     (keep) => win?.webContents.send('koda:browserKeepCookies', keep),
   );
-  // A session's shells, pages and side chat outlive its pane, as the
-  // session's own; archived or deleted, here or by another client, it takes
+  // A thread's shells, pages and side chat outlive its pane, as the
+  // thread's own; archived or deleted, here or by another client, it takes
   // them with it.
-  conn.on('messages', (batch: Array<{ method?: string; params?: { sessionId?: unknown } }>) => {
+  conn.on('messages', (batch: Array<{ method?: string; params?: { threadId?: unknown } }>) => {
     for (const message of batch) {
-      const id = message.params?.sessionId;
-      if (typeof id !== 'string' || (message.method !== 'session/archived' && message.method !== 'session/deleted')) continue;
-      void terminals.closeSession(terminalDeps, id);
-      browsers.closeSession(id);
-      void sideChats.closeSession(sideDeps, id);
+      const id = message.params?.threadId;
+      if (typeof id !== 'string' || (message.method !== 'thread/archived' && message.method !== 'thread/deleted')) continue;
+      void terminals.closeThread(terminalDeps, id);
+      browsers.closeThread(id);
+      void sideChats.closeThread(sideDeps, id);
     }
   });
   ipcMain.handle('koda:browserOpen', guarded((id: unknown, owner: unknown) => browsers.open(id, owner)));
@@ -582,7 +582,7 @@ async function main() {
   );
   ipcMain.handle('koda:browserImported', guarded((id: unknown) => browsers.imported(id)));
   ipcMain.handle('koda:browserRemoveImported', guarded((id: unknown, site: unknown) => browsers.removeImported(id, site)));
-  // The Files pane: the session's folder only (`files.ts`).
+  // The Files pane: the thread's folder only (`files.ts`).
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));
   ipcMain.handle('koda:fileWrite', guarded((sent: unknown) => writeFileIn(folderDeps, sent)));
@@ -683,7 +683,7 @@ async function main() {
         .showMessageBox(win, {
           type: 'error',
           message: 'Koda’s window stopped',
-          detail: `Its page ended (${reason}). Your sessions are kept by Koda’s server, and running turns go on; open the window again to see them.`,
+          detail: `Its page ended (${reason}). Your threads are kept by Koda’s server, and running turns go on; open the window again to see them.`,
           buttons: ['Open again', 'Quit'],
           defaultId: 0,
           cancelId: 1,

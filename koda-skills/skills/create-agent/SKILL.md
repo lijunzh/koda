@@ -36,11 +36,11 @@ the user can immediately invoke via `InvokeAgent`.
 | `auto`  | Edits and commands inside the sandbox (project writable, `.git` not). | Workers that change files.                                           |
 
 There are only these two (`safe` was removed in 0.8.0 and now loads as
-`plan` with a warning). The session's mode caps the agent: in a Plan
-session every agent is read-only. Whatever would ask the user for the
+`plan` with a warning). The thread's mode caps the agent: in a Plan
+thread every agent is read-only. Whatever would ask the user for the
 main agent (a destructive command such as `rm -rf` or `git push --force`,
 leaving the sandbox, an edit of `.git`) asks for a sub-agent too, in the
-main session.
+main thread.
 
 ## Process
 
@@ -100,8 +100,8 @@ tokens since read-only agents don't need memory context.
 
 Use this shape for: refactorers, fixers, generators, anything that
 modifies the workspace. `trust: "auto"` runs its edits and commands in
-the sandbox, in the session's mode (a Plan session keeps it read-only);
-destructive commands ask in the main session. `model` override lets you
+the sandbox, in the thread's mode (a Plan thread keeps it read-only);
+destructive commands ask in the main thread. `model` override lets you
 save cost for high-volume workers.
 
 #### Read-only-with-execution
@@ -188,7 +188,7 @@ and `mcp__*`, in `disallowed_tools` only, every server's.
   names them) and causes opaque "no such tool" failures. This is the #1
   footgun. Always declare `trust` explicitly.
 - **Don't give a read-only agent `trust: "auto"`.** Use `plan` unless it
-  must change files (or build: see the tester shape above); the session's
+  must change files (or build: see the tester shape above); the thread's
   mode caps it either way.
 - **Don't put both `allowed_tools` and `disallowed_tools`.** Pick one.
   `disallowed_tools` is applied first, so a tool in both is removed.

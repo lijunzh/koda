@@ -1,5 +1,5 @@
 //! What fills the context window, by category: the numbers behind
-//! `session/context/read`, the TUI's `/context` and the desktop app's
+//! `thread/context/read`, the TUI's `/context` and the desktop app's
 //! Context card, as Claude Code's `/context` breaks its window down.
 //!
 //! Every number is an estimate made the way Koda's context meter makes its

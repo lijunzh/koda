@@ -57,7 +57,7 @@ const DRAIN: Duration = Duration::from_secs(5);
 pub struct ServeArgs {
     /// The config file, as [`crate::in_process::HostStart::config_file`].
     pub config_file: ConfigFile,
-    /// The project sessions work in.
+    /// The project threads work in.
     pub project_root: PathBuf,
     /// Koda's folder, as [`crate::in_process::HostStart::home`].
     pub home: PathBuf,
@@ -65,7 +65,7 @@ pub struct ServeArgs {
 
 /// Serve one client: read its messages from `input`, write Koda's to
 /// `output`, until `input` ends, `output` breaks or `stop` completes. New
-/// sessions start from the config file, as `koda_client::InProcessClient::start`'s do.
+/// threads start from the config file, as `koda_client::InProcessClient::start`'s do.
 /// A config file or database that can't be opened stops it before anything
 /// is read.
 pub async fn serve<R, W>(
@@ -81,7 +81,7 @@ where
     serve_on(args, None, input, output, stop).await
 }
 
-/// [`serve`] with new sessions starting from `config`, for tests that need
+/// [`serve`] with new threads starting from `config`, for tests that need
 /// settings no key gives (a scripted server's address).
 #[doc(hidden)]
 pub async fn serve_with_config<R, W>(
@@ -127,9 +127,9 @@ where
         let outbox = Arc::clone(&outbox);
         tokio::spawn(async move {
             while let Some(message) = events.recv().await {
-                // A sub-agent's session's parent: the one client here hears
-                // every session's messages already.
-                if matches!(message, crate::events::Outgoing::ChildSession { .. }) {
+                // A sub-agent's thread's parent: the one client here hears
+                // every thread's messages already.
+                if matches!(message, crate::events::Outgoing::ChildThread { .. }) {
                     continue;
                 }
                 match message.to_json() {
@@ -180,7 +180,7 @@ where
     })
     .await;
     drop(commands);
-    // Everything the stopping sessions sent is queued once the pump has
+    // Everything the stopping threads sent is queued once the pump has
     // seen the last of them.
     let _ = tokio::time::timeout(DRAIN, pump).await;
     outbox.close();
@@ -434,7 +434,7 @@ struct Taking {
 impl Outbox {
     /// An outbox whose client counts as gone once `limit` lines wait, as
     /// Codex drops a socket client whose queue fills; the client reattaches
-    /// and reads the session again.
+    /// and reads the thread again.
     pub(crate) fn bounded(limit: usize) -> Self {
         Self {
             limit: Some(limit),
@@ -611,7 +611,7 @@ mod tests {
         })));
         assert!(!plain.skips(delta));
         // Nothing is experimental yet, so nothing is refused.
-        assert!(plain.refuses("session/start").is_none());
+        assert!(plain.refuses("thread/start").is_none());
     }
 
     fn error_of(line: &str) -> Value {

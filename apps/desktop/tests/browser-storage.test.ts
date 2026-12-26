@@ -1,5 +1,5 @@
 // Where the Browser keeps cookies (`main/browser-storage.ts`), as Claude's
-// Keep cookies: Until quit in memory, Shared per project, Per session, and
+// Keep cookies: Until quit in memory, Shared per project, Per thread, and
 // what a change deletes.
 import { describe, expect, it } from 'vitest';
 import {
@@ -11,44 +11,44 @@ import {
   partitionFor,
   recorded,
   savedFolder,
-  SESSION_BROWSERS_KEPT,
+  THREAD_BROWSERS_KEPT,
   unused,
   used,
 } from '../src/main/browser-storage';
 
-const a = { sessionId: 'AAA-1', folder: '/work/app' };
-const b = { sessionId: 'bbb-2', folder: '/work/app' };
-const other = { sessionId: 'ccc-3', folder: '/work/site' };
+const a = { threadId: 'AAA-1', folder: '/work/app' };
+const b = { threadId: 'bbb-2', folder: '/work/app' };
+const other = { threadId: 'ccc-3', folder: '/work/site' };
 
 describe('partitionFor', () => {
-  it('keeps nothing until quit, in one session in memory', () => {
+  it('keeps nothing until quit, in one thread in memory', () => {
     expect(partitionFor('none', a)).toBe(MEMORY_PARTITION);
     expect(savedFolder(MEMORY_PARTITION)).toBeNull();
   });
 
-  it('shares a saved browser between a project’s sessions, not across projects', () => {
+  it('shares a saved browser between a project’s threads, not across projects', () => {
     expect(partitionFor('shared', a)).toBe(partitionFor('shared', b));
     expect(partitionFor('shared', a)).not.toBe(partitionFor('shared', other));
     expect(partitionFor('shared', a)).toMatch(/^persist:koda-browser-project-[0-9a-f]{16}$/);
     // No folder, no project to share with: in memory.
-    expect(partitionFor('shared', { sessionId: 'x', folder: null })).toBe(MEMORY_PARTITION);
+    expect(partitionFor('shared', { threadId: 'x', folder: null })).toBe(MEMORY_PARTITION);
   });
 
-  it('gives each session its own, in lower case as Electron names the folder', () => {
-    expect(partitionFor('session', a)).toBe('persist:koda-browser-session-aaa-1');
-    expect(partitionFor('session', a)).not.toBe(partitionFor('session', b));
-    expect(savedFolder(partitionFor('session', a))).toBe('koda-browser-session-aaa-1');
+  it('gives each thread its own, in lower case as Electron names the folder', () => {
+    expect(partitionFor('thread', a)).toBe('persist:koda-browser-session-aaa-1');
+    expect(partitionFor('thread', a)).not.toBe(partitionFor('thread', b));
+    expect(savedFolder(partitionFor('thread', a))).toBe('koda-browser-session-aaa-1');
   });
 });
 
 describe('unused', () => {
   const project = savedFolder(partitionFor('shared', a))!;
-  const session = savedFolder(partitionFor('session', a))!;
+  const thread = savedFolder(partitionFor('thread', a))!;
 
   it('deletes what the earlier setting saved', () => {
-    expect([unused(project, 'none'), unused(session, 'none')]).toEqual([true, true]);
-    expect([unused(project, 'shared'), unused(session, 'shared')]).toEqual([false, true]);
-    expect([unused(project, 'session'), unused(session, 'session')]).toEqual([true, false]);
+    expect([unused(project, 'none'), unused(thread, 'none')]).toEqual([true, true]);
+    expect([unused(project, 'shared'), unused(thread, 'shared')]).toEqual([false, true]);
+    expect([unused(project, 'thread'), unused(thread, 'thread')]).toEqual([true, false]);
   });
 
   it('never touches a folder that isn’t the Browser’s', () => {
@@ -58,29 +58,29 @@ describe('unused', () => {
 });
 
 describe('used', () => {
-  it('puts the session last and drops the least recently used past the cap', () => {
-    expect(used(['x', 'y'], 'x')).toEqual({ sessions: ['y', 'x'], dropped: [] });
-    const many = Array.from({ length: SESSION_BROWSERS_KEPT }, (_, i) => `s${i}`);
-    expect(SESSION_BROWSERS_KEPT).toBe(32);
+  it('puts the thread last and drops the least recently used past the cap', () => {
+    expect(used(['x', 'y'], 'x')).toEqual({ threads: ['y', 'x'], dropped: [] });
+    const many = Array.from({ length: THREAD_BROWSERS_KEPT }, (_, i) => `s${i}`);
+    expect(THREAD_BROWSERS_KEPT).toBe(32);
     const next = used(many, 'new');
     expect(next.dropped).toEqual(['s0']);
-    expect(next.sessions).toHaveLength(32);
-    expect(next.sessions.at(-1)).toBe('new');
+    expect(next.threads).toHaveLength(32);
+    expect(next.threads.at(-1)).toBe('new');
   });
 });
 
 describe('what is stored and sent', () => {
   it('reads the file, and the default for anything it can’t', () => {
-    expect(parseStored('{"keepCookies":"session","sessions":["a","../b",3]}')).toEqual({ keepCookies: 'session', sessions: ['a'], imported: {} });
-    expect(parseStored('{"keepCookies":"forever"}')).toEqual({ keepCookies: 'none', sessions: [], imported: {} });
-    expect(parseStored(null)).toEqual({ keepCookies: 'none', sessions: [], imported: {} });
+    expect(parseStored('{"keepCookies":"thread","threads":["a","../b",3]}')).toEqual({ keepCookies: 'thread', threads: ['a'], imported: {} });
+    expect(parseStored('{"keepCookies":"forever"}')).toEqual({ keepCookies: 'none', threads: [], imported: {} });
+    expect(parseStored(null)).toEqual({ keepCookies: 'none', threads: [], imported: {} });
   });
 
   it('keeps the record of imported sites only for Koda’s browsers', () => {
     const site = { site: 'example.com', at: '2026-12-02T00:00:00.000Z', origins: ['https://example.com'] };
     const text = JSON.stringify({
       keepCookies: 'shared',
-      sessions: [],
+      threads: [],
       imported: { 'persist:koda-browser-project-abc': [site, { site: 3 }], 'persist:other': [site], 'koda-browser': [site] },
     });
     expect(parseStored(text).imported).toEqual({ 'persist:koda-browser-project-abc': [site], 'koda-browser': [site] });
@@ -105,9 +105,9 @@ describe('imported sites', () => {
 
   it('refuses a setting or an owner it doesn’t know', () => {
     expect(keepCookies('shared')).toBe('shared');
-    expect(() => keepCookies('always')).toThrow(/none, shared or session/);
-    expect(owner({ sessionId: 'abc-1', folder: null })).toEqual({ sessionId: 'abc-1', folder: null });
-    expect(() => owner({ sessionId: '../x', folder: '/a' })).toThrow(/belongs to a session/);
-    expect(() => owner({ sessionId: 'abc', folder: 3 })).toThrow(/folder/);
+    expect(() => keepCookies('always')).toThrow(/none, shared or thread/);
+    expect(owner({ threadId: 'abc-1', folder: null })).toEqual({ threadId: 'abc-1', folder: null });
+    expect(() => owner({ threadId: '../x', folder: '/a' })).toThrow(/belongs to a thread/);
+    expect(() => owner({ threadId: 'abc', folder: 3 })).toThrow(/folder/);
   });
 });

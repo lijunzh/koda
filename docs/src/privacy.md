@@ -13,18 +13,18 @@ Koda has **no telemetry**. It collects no usage data, crash reports or analytics
 
 Two things you may not expect:
 
-- **The model can read your other sessions** (`SearchSessions`, `ReadSession`). So a session on
+- **The model can read your other threads** (`SearchThreads`, `ReadThread`). So a thread on
   a hosted provider can send there what was said in one on a local model.
-- **`[memories] generate_memories`,** off by default, sends the text of earlier sessions to the
+- **`[memories] generate_memories`,** off by default, sends the text of earlier threads to the
   provider of the current one ([Memory from past
-  sessions](./memory.md#memory-from-past-sessions)).
+  threads](./memory.md#memory-from-past-threads)).
 
 To see each request, write it to [a log file](./troubleshooting.md#the-log):
 `RUST_LOG=koda_providers=trace koda -c log_dir=logs`.
 
 ## What stays on your machine
 
-Everything Koda keeps is in `~/.config/koda` ([the files](./configuration.md#files)). Sessions
+Everything Koda keeps is in `~/.config/koda` ([the files](./configuration.md#files)). Threads
 and saved API keys are in one SQLite database, `db/koda.db`, which only you can read. Settings are
 in `config.toml`, without API keys. The desktop app has a folder of its own,
 `~/Library/Application Support/Koda`, for its settings and what its
@@ -32,7 +32,7 @@ in `config.toml`, without API keys. The desktop app has a folder of its own,
 
 ## Deleting it
 
-`/resume delete <id>` deletes one of this project's sessions, though not the one you are in, or an
+`/resume delete <id>` deletes one of this project's threads, though not the one you are in, or an
 archived one until you bring it back. Its lines in the log go within ten days. **Settings > API
 keys** in the desktop app deletes a single key.
 
@@ -42,10 +42,10 @@ undone:
 
 | What goes | Command |
 |---|---|
-| Every session, and the saved API keys | `rm ~/.config/koda/db/koda.db*` |
+| Every thread, and the saved API keys | `rm ~/.config/koda/db/koda.db*` |
 | The log | `rm ~/.config/koda/db/logs_1.db*` |
 | Log files, if you had them written to `logs` | `rm -r ~/.config/koda/logs` |
-| Summaries of past sessions, if you turned them on | `rm ~/.config/koda/db/memories_1.db*` |
+| Summaries of past threads, if you turned them on | `rm ~/.config/koda/db/memories_1.db*` |
 | What you typed, in the TUI and the app | `rm ~/.config/koda/history.jsonl` |
 | Images you pasted into the app | `rm -r "$TMPDIR/koda-app-pasted"` |
 | Reports that `/feedback` saved | `rm -r ~/.config/koda/feedback` |

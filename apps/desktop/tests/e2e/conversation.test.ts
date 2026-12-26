@@ -20,8 +20,8 @@ afterEach(async () => {
   model = undefined;
 });
 
-/** The app on a scratch home whose sessions run on `replies`, with a new session open in a project folder. */
-async function session(replies: Parameters<typeof scriptedModel>[0]) {
+/** The app on a scratch home whose threads run on `replies`, with a new thread open in a project folder. */
+async function thread(replies: Parameters<typeof scriptedModel>[0]) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
@@ -31,18 +31,18 @@ async function session(replies: Parameters<typeof scriptedModel>[0]) {
   writeFileSync(path.join(project, 'README.md'), '# Demo\n');
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   await page.getByRole('textbox', { name: 'Prompt' }).waitFor();
   return page;
 }
 
 describe.skipIf(!koda)('the conversation', () => {
   it('runs a turn: lookups fold to one row, the answer streams as Markdown, the steps stay', async () => {
-    const page = await session([
+    const page = await thread([
       { tool: 'Bash', args: { command: 'ls' } },
       { tool: 'Bash', args: { command: 'cat README.md' } },
       { text: 'The project has **one file**:\n\n| File | Kind |\n|---|---|\n| README.md | Markdown |\n', pieces: 6, delayMs: 30 },
@@ -55,7 +55,7 @@ describe.skipIf(!koda)('the conversation', () => {
     const answer = page.getByTestId('agent-message').last();
     await expect.poll(() => answer.locator('strong').textContent(), { timeout: 30_000 }).toBe('one file');
     await expect.poll(() => answer.locator('td').first().textContent()).toBe('README.md');
-    // The list names the session by its first prompt.
+    // The list names the thread by its first prompt.
     await page.getByRole('navigation').getByRole('button', { name: /What is in this project\?/ }).waitFor();
 
     // Done: the steps stay, as in Claude Code; the lookups are one row.
@@ -76,18 +76,18 @@ describe.skipIf(!koda)('the conversation', () => {
     expect(await page.getByTestId('lookup-calls').count()).toBe(0);
 
     // Verbose shows each call; Ctrl+O cycles Normal, Thinking, Verbose.
-    // The session's menu holds the views: Verbose shows each call; Ctrl+O cycles Normal, Thinking, Verbose.
-    await page.getByRole('button', { name: 'Session menu' }).click();
+    // The thread's menu holds the views: Verbose shows each call; Ctrl+O cycles Normal, Thinking, Verbose.
+    await page.getByRole('button', { name: 'Thread menu' }).click();
     await page.getByRole('menuitem', { name: /Transcript view/ }).click();
     await page.getByRole('menuitemradio', { name: 'Verbose' }).click();
     expect(await page.getByTestId('tool-call').count()).toBe(2);
     await page.keyboard.press('Control+O');
-    expect(await page.getByTestId('session-view').getAttribute('data-view')).toBe('normal');
+    expect(await page.getByTestId('thread-view').getAttribute('data-view')).toBe('normal');
     expect(await page.getByTestId('tool-call').count()).toBe(0);
   });
 
   it('stops a running turn', async () => {
-    const page = await session([{ text: 'word '.repeat(400), pieces: 400, delayMs: 50 }]);
+    const page = await thread([{ text: 'word '.repeat(400), pieces: 400, delayMs: 50 }]);
     const prompt = page.getByRole('textbox', { name: 'Prompt' });
     await prompt.fill('Write a lot');
     await prompt.press('Enter');

@@ -1,7 +1,7 @@
 // The Browser pane, as Claude Code's desktop app has one: Shift+Cmd+B, an
 // address bar over a page the main process draws, Back and Forward; no
 // file: address typed; the page steps aside while a menu is open over it.
-// Keep cookies, as Claude's: Per session survives a restart, and Until quit
+// Keep cookies, as Claude's: Per thread survives a restart, and Until quit
 // deletes what was saved. Import cookies, as Claude's, from a stand-in
 // Chrome profile: cookies and local storage come in, and Manage removes them.
 import http from 'node:http';
@@ -53,11 +53,11 @@ describe.skipIf(!koda)('the browser pane', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Hi');
     await prompt.press('Enter');
@@ -134,7 +134,7 @@ describe.skipIf(!koda)('the browser pane', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
@@ -207,11 +207,11 @@ describe.skipIf(!koda)('the browser pane', () => {
     useModel(home, model);
     open = await openApp(home);
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Hi');
     await prompt.press('Enter');
@@ -242,11 +242,11 @@ describe.skipIf(!koda)('the browser pane', () => {
 
     // Loaded again (DevTools can still reload it): the old page's view goes with it.
     await page.reload();
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await expect.poll(views, { timeout: 15_000 }).toBe(0);
   });
 
-  it('keeps a session’s cookies across a restart, and deletes them for Until quit', async () => {
+  it('keeps a thread’s cookies across a restart, and deletes them for Until quit', async () => {
     site = http.createServer((req, res) => {
       const headers: Record<string, string> = { 'content-type': 'text/html' };
       if (req.url === '/set') headers['set-cookie'] = 'seen=yes; Max-Age=3600; Path=/';
@@ -263,11 +263,11 @@ describe.skipIf(!koda)('the browser pane', () => {
     model = await scriptedModel([{ text: 'Hello.' }]);
     useModel(home, model);
     open = await openApp(home);
-    await open.page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await open.page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await open.app.evaluate(({ dialog }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     }, realpathSync(project));
-    await open.page.getByRole('button', { name: 'New session' }).click();
+    await open.page.getByRole('button', { name: 'New thread' }).click();
     const prompt = open.page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Cookie work');
     await prompt.press('Enter');
@@ -293,16 +293,16 @@ describe.skipIf(!koda)('the browser pane', () => {
       return existsSync(folder) ? readdirSync(folder).filter((n) => n.startsWith('koda-browser-')) : [];
     };
 
-    // Per session: the page moves to the session's saved browser and sets a cookie there.
+    // Per thread: the page moves to the thread's saved browser and sets a cookie there.
     await open.page.keyboard.press('Meta+Shift+b');
     await open.page.getByTestId('browser-pane').getByText('Type a URL to open a site.').waitFor({ timeout: 15_000 });
-    await keep('Per session');
+    await keep('Per thread');
     await expect.poll(() => open!.page.getByRole('menu').count()).toBe(0);
     await browse(`${base}/set`);
     await expect.poll(title, { timeout: 15_000 }).toBe('set');
     await expect.poll(saved, { timeout: 15_000 }).toEqual([expect.stringMatching(/^koda-browser-session-/)]);
 
-    // After a restart, the session's browser still has it.
+    // After a restart, the thread's browser still has it.
     await shutDown(open, [home]);
     open = await openApp(home);
     await open.page.getByRole('navigation').getByRole('button', { name: /Cookie work/ }).click({ timeout: 30_000 });
@@ -344,7 +344,7 @@ describe.skipIf(!koda)('the browser pane', () => {
     useModel(home, model);
     open = await openApp(home, { KODA_TEST_BROWSER_DATA: support, KODA_TEST_SAFE_STORAGE: 'stand-in' });
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     let asked = 0;
     await app.evaluate(({ dialog, systemPreferences }, picked) => {
       dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
@@ -356,7 +356,7 @@ describe.skipIf(!koda)('the browser pane', () => {
         return { response: 0, checkboxChecked: false };
       }) as typeof dialog.showMessageBox;
     }, realpathSync(project));
-    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByRole('button', { name: 'New thread' }).click();
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('Import work');
     await prompt.press('Enter');
@@ -402,7 +402,7 @@ describe.skipIf(!koda)('the browser pane', () => {
     await expect.poll(title, { timeout: 15_000 }).toBe('cookie sid=secret-1');
     await browse(`${base}/storage`);
     await expect.poll(title, { timeout: 15_000 }).toBe('storage abc');
-    const other = await app.evaluate(async ({ session }) => (await session.fromPartition('koda-browser').cookies.get({ domain: 'other.example' })).length);
+    const other = await app.evaluate(async ({ thread }) => (await session.fromPartition('koda-browser').cookies.get({ domain: 'other.example' })).length);
     expect(other).toBe(0);
 
     // Manage imported cookies removes the site: its cookies and its storage.

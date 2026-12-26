@@ -1,4 +1,4 @@
-//! What a session's engine events become on the protocol.
+//! What a thread's engine events become on the protocol.
 //!
 //! The engine's [`EngineEvent`] stays internal and can change freely; this
 //! is where each one gets its protocol form, or none. Engine events are
@@ -8,7 +8,7 @@
 //! open tool calls, and the server requests waiting for an answer.
 //!
 //! Not on the protocol: spinners, the status bar and the footer are
-//! presentation; the session's own `Info` lines (tools run in parallel,
+//! presentation; the thread's own `Info` lines (tools run in parallel,
 //! steering text injected) say what the items already show. A sub-agent's
 //! own turn events are folded into its parent's tool call, and its notices are
 //! that call's progress.
@@ -35,9 +35,7 @@ use koda_protocol::rpc::RequestId;
 use koda_protocol::server::{
     ErrorNotification, Retry, RetryReason, ServerRequestResolvedNotification, WarningNotification,
 };
-use koda_protocol::session::{
-    SessionTokenUsageUpdatedNotification, TokenUsage, TokenUsageBreakdown,
-};
+use koda_protocol::thread::{ThreadTokenUsageUpdatedNotification, TokenUsage, TokenUsageBreakdown};
 use koda_protocol::turn::{
     LoopCapParams, PlanStep, PlanStepStatus, Turn, TurnCompletedNotification,
     TurnDiffUpdatedNotification, TurnError, TurnLoopGuardNotification, TurnPlanUpdatedNotification,
@@ -55,29 +53,29 @@ pub enum Outgoing {
     Notification(ServerNotification),
     /// Koda needs an answer.
     Request(ServerRequest),
-    /// Koda's own, never sent to a client: a sub-agent's session is about
-    /// to send its turn, which goes to the clients of the session that
+    /// Koda's own, never sent to a client: a sub-agent's thread is about
+    /// to send its turn, which goes to the clients of the thread that
     /// started it, as Codex subscribes a parent's connections to a new
     /// child thread. Sent before the child's first message.
     #[doc(hidden)]
-    ChildSession {
-        /// The sub-agent's session.
-        session_id: String,
-        /// The session that started it.
-        parent_session_id: String,
+    ChildThread {
+        /// The sub-agent's thread.
+        thread_id: String,
+        /// The thread that started it.
+        parent_thread_id: String,
     },
-    /// Koda's own, never sent to a client: a session's answer to a client
+    /// Koda's own, never sent to a client: a thread's answer to a client
     /// that asked to join it while it was open. It travels with the
-    /// session's messages, so the client is subscribed at exactly this
-    /// point: what came before is in `session`, what comes after it hears.
+    /// thread's messages, so the client is subscribed at exactly this
+    /// point: what came before is in `thread`, what comes after it hears.
     #[doc(hidden)]
     Joined {
         /// The join it answers.
         token: u64,
-        /// The session as it stands, its running turn included.
-        session: Box<koda_protocol::session::Session>,
+        /// The thread as it stands, its running turn included.
+        thread: Box<koda_protocol::thread::Thread>,
         /// What the joiner is sent after the answer, since it wasn't there
-        /// to hear it: the session's token counts, its plan and its turn's
+        /// to hear it: the thread's token counts, its plan and its turn's
         /// diff as last sent, as Codex replays a thread's usage to a client
         /// that rejoins.
         replay: Vec<Outgoing>,
@@ -93,8 +91,8 @@ impl Outgoing {
             Self::Joined { .. } => Err(serde::ser::Error::custom(
                 "a join's answer isn't a message for a client",
             )),
-            Self::ChildSession { .. } => Err(serde::ser::Error::custom(
-                "a sub-agent's session's parent isn't a message for a client",
+            Self::ChildThread { .. } => Err(serde::ser::Error::custom(
+                "a sub-agent's thread's parent isn't a message for a client",
             )),
         }
     }
@@ -126,7 +124,7 @@ struct OpenCall {
     changes: Vec<FileUpdateChange>,
     /// The notices sent about it.
     progress: Vec<String>,
-    /// The file change it makes, for the turn's diff: set for the session's
+    /// The file change it makes, for the turn's diff: set for the thread's
     /// own `Edit` and `Write` calls when Koda could preview them.
     applied: Option<AppliedEdit>,
     /// How many output lines it has sent.
@@ -199,10 +197,10 @@ struct OpenCompaction {
     context_percent: Option<u64>,
 }
 
-/// Turns one session's engine events into protocol messages.
+/// Turns one thread's engine events into protocol messages.
 #[derive(Debug)]
 pub struct EventProjector {
-    session_id: String,
+    thread_id: String,
     turn_id: Option<String>,
     /// When the running turn started, in Unix seconds.
     turn_started_at: Option<i64>,
@@ -215,30 +213,30 @@ pub struct EventProjector {
     requests: HashMap<String, RequestId>,
     next_item: u64,
     /// What sets this projector's item ids apart from those of the
-    /// session's earlier openings, whose stored items a client still
-    /// holds: the count alone starts over each time a session is opened.
+    /// thread's earlier openings, whose stored items a client still
+    /// holds: the count alone starts over each time a thread is opened.
     item_scope: String,
     next_request: i64,
-    /// Request ids shared with the host's other sessions, so a response
-    /// names one session's request. `None` numbers them per projector.
+    /// Request ids shared with the host's other threads, so a response
+    /// names one thread's request. `None` numbers them per projector.
     shared_request_ids: Option<Arc<AtomicI64>>,
-    /// The session's token counts since it was created.
+    /// The thread's token counts since it was created.
     tokens: TokenUsage,
     /// Each running sub-agent's name, by the `InvokeAgent` call it runs
     /// under, from its `SubAgentStart`: parallel calls start after their
     /// sub-agents have run, so the call can't say whose usage it is.
     agent_names: HashMap<String, String>,
-    /// The sessions of the sub-agents each `InvokeAgent` call ran, for
-    /// its item's `receiverSessionIds` once it completes.
-    agent_sessions: HashMap<String, Vec<String>>,
-    /// The session's agent, whose tools (MCP ones included) classify each
+    /// The threads of the sub-agents each `InvokeAgent` call ran, for
+    /// its item's `receiverThreadIds` once it completes.
+    agent_threads: HashMap<String, Vec<String>>,
+    /// The thread's agent, whose tools (MCP ones included) classify each
     /// call's effect; without one, the built-in tools'.
-    agent: Option<SessionAgent>,
+    agent: Option<ThreadAgent>,
     /// The turn's edits so far, for `turn/diff/updated`.
     turn_diff: TurnDiff,
-    /// The session's context as last measured: by its latest model call,
-    /// or by `session/context/read` while idle, uncalibrated. Its
-    /// `since_last_update` grows by what each later call of the session's
+    /// The thread's context as last measured: by its latest model call,
+    /// or by `thread/context/read` while idle, uncalibrated. Its
+    /// `since_last_update` grows by what each later call of the thread's
     /// own replied.
     context: Option<ContextBreakdown>,
     /// What scales the estimates to the provider's count: from the latest
@@ -248,21 +246,21 @@ pub struct EventProjector {
     last_counted: Option<u64>,
 }
 
-/// The session's agent, for classifying its calls. Shown by name only.
+/// The thread's agent, for classifying its calls. Shown by name only.
 #[derive(Clone)]
-struct SessionAgent(Arc<koda_core::agent::KodaAgent>);
+struct ThreadAgent(Arc<koda_core::agent::KodaAgent>);
 
-impl std::fmt::Debug for SessionAgent {
+impl std::fmt::Debug for ThreadAgent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SessionAgent")
+        f.write_str("ThreadAgent")
     }
 }
 
 impl EventProjector {
-    /// A projector for this session.
-    pub fn new(session_id: &str) -> Self {
+    /// A projector for this thread.
+    pub fn new(thread_id: &str) -> Self {
         Self {
-            session_id: session_id.to_string(),
+            thread_id: thread_id.to_string(),
             turn_id: None,
             turn_started_at: None,
             usage: None,
@@ -277,7 +275,7 @@ impl EventProjector {
             shared_request_ids: None,
             tokens: TokenUsage::default(),
             agent_names: HashMap::new(),
-            agent_sessions: HashMap::new(),
+            agent_threads: HashMap::new(),
             agent: None,
             turn_diff: TurnDiff::new(),
             context: None,
@@ -286,8 +284,8 @@ impl EventProjector {
         }
     }
 
-    /// The session's context for `session/context/read`: `measured` if the
-    /// session has just measured it, else as its latest model call measured
+    /// The thread's context for `thread/context/read`: `measured` if the
+    /// thread has just measured it, else as its latest model call measured
     /// it plus what replies have added since; its estimates scaled to the
     /// provider's count of the latest call. `None` if neither has measured.
     pub fn context(&mut self, measured: Option<ContextBreakdown>) -> Option<ContextBreakdown> {
@@ -304,20 +302,20 @@ impl EventProjector {
         // The estimate, the factor and the provider's count, for debugging
         // the numbers: the clients don't show them.
         tracing::debug!(
-            session_id = %self.session_id,
+            thread_id = %self.thread_id,
             estimated_used = estimated,
             calibration = ?self.calibration,
             used = context.used,
             since_last_update = context.categories.since_last_update,
             provider_last_call_input = ?self.last_counted,
-            "session/context/read"
+            "thread/context/read"
         );
         Some(context)
     }
 
-    /// A sub-agent's session's projector, for one run: its items' ids are
-    /// scoped to the run, as its session's other runs count from one too.
-    pub fn for_sub_agent(session_id: &str) -> Self {
+    /// A sub-agent's thread's projector, for one run: its items' ids are
+    /// scoped to the run, as its thread's other runs count from one too.
+    pub fn for_sub_agent(thread_id: &str) -> Self {
         let run = uuid::Uuid::new_v4().simple().to_string();
         #[expect(
             clippy::string_slice,
@@ -326,21 +324,21 @@ impl EventProjector {
         let item_scope = run[..8].to_string();
         Self {
             item_scope,
-            ..Self::new(session_id)
+            ..Self::new(thread_id)
         }
     }
 
-    /// The `InvokeAgent` call `call` ran its sub-agent in session `session`.
-    pub fn agent_session(&mut self, call: &str, session: &str) {
-        self.agent_sessions
+    /// The `InvokeAgent` call `call` ran its sub-agent in thread `thread`.
+    pub fn agent_thread(&mut self, call: &str, thread: &str) {
+        self.agent_threads
             .entry(call.to_string())
             .or_default()
-            .push(session.to_string());
+            .push(thread.to_string());
     }
 
     /// A projector whose server requests take their ids from `ids`, which
-    /// the host's other sessions share.
-    pub fn with_request_ids(session_id: &str, ids: Arc<AtomicI64>) -> Self {
+    /// the host's other threads share.
+    pub fn with_request_ids(thread_id: &str, ids: Arc<AtomicI64>) -> Self {
         let opening = uuid::Uuid::new_v4().simple().to_string();
         #[expect(
             clippy::string_slice,
@@ -350,11 +348,11 @@ impl EventProjector {
         Self {
             shared_request_ids: Some(ids),
             item_scope,
-            ..Self::new(session_id)
+            ..Self::new(thread_id)
         }
     }
 
-    /// Start the session's counts from what its stored calls used, by
+    /// Start the thread's counts from what its stored calls used, by
     /// agent, as Codex restores a resumed thread's: `by_agent` as the
     /// protocol counts it, and the context window it runs with. Returns the
     /// counts, for the client that resumed it.
@@ -380,7 +378,7 @@ impl EventProjector {
         }
         self.tokens = TokenUsage {
             total,
-            // The session's latest call, as stored: how full its context
+            // The thread's latest call, as stored: how full its context
             // was, so a meter is right before the next call, as Codex
             // restores a thread's last token count.
             last: last.unwrap_or_default(),
@@ -390,12 +388,12 @@ impl EventProjector {
         self.tokens.clone()
     }
 
-    /// The session's token counts so far.
+    /// The thread's token counts so far.
     pub fn token_usage(&self) -> &TokenUsage {
         &self.tokens
     }
 
-    /// Whose model call this is: `main` for the session's own, else the
+    /// Whose model call this is: `main` for the thread's own, else the
     /// name of the sub-agent whose `InvokeAgent` call `parent` is.
     fn agent_of(&self, parent: Option<&str>) -> String {
         let Some(parent) = parent else {
@@ -420,7 +418,7 @@ impl EventProjector {
     /// approvals are.
     pub fn with_agent(self, agent: Arc<koda_core::agent::KodaAgent>) -> Self {
         Self {
-            agent: Some(SessionAgent(agent)),
+            agent: Some(ThreadAgent(agent)),
             ..self
         }
     }
@@ -428,7 +426,7 @@ impl EventProjector {
     /// What a call of `name` with `arguments` does.
     fn effect_of_call(&self, name: &str, arguments: &Value) -> ToolEffect {
         let effect = match &self.agent {
-            Some(SessionAgent(agent)) => agent.tools.catalog().classify_call(name, arguments),
+            Some(ThreadAgent(agent)) => agent.tools.catalog().classify_call(name, arguments),
             None => koda_core::tools::ToolCatalog::default_static().classify_call(name, arguments),
         };
         effect_of(effect)
@@ -468,9 +466,9 @@ impl EventProjector {
         vec![self.item_started(item.clone()), self.item_completed(item)]
     }
 
-    /// The session's id.
-    pub fn session_id(&self) -> &str {
-        &self.session_id
+    /// The thread's id.
+    pub fn thread_id(&self) -> &str {
+        &self.thread_id
     }
 
     /// `serverRequest/resolved` for the engine request `engine_id`, once it
@@ -479,7 +477,7 @@ impl EventProjector {
         let request_id = self.requests.remove(engine_id)?;
         Some(Outgoing::Notification(
             ServerNotification::ServerRequestResolved(ServerRequestResolvedNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 request_id,
             }),
         ))
@@ -566,14 +564,14 @@ impl EventProjector {
                 self.tokens.model_context_window = Some(max as u64);
             }
             EngineEvent::HeldBack { commands } if parent.is_none() => {
-                out.push(notification(ServerNotification::SessionHeldBack(
-                    koda_protocol::turn::SessionHeldBackNotification {
-                        session_id: self.session_id.clone(),
+                out.push(notification(ServerNotification::ThreadHeldBack(
+                    koda_protocol::turn::ThreadHeldBackNotification {
+                        thread_id: self.thread_id.clone(),
                         commands,
                     },
                 )));
             }
-            // Kept for `session/context/read`, not sent.
+            // Kept for `thread/context/read`, not sent.
             EngineEvent::ContextBreakdown { breakdown } if parent.is_none() => {
                 self.context = Some(breakdown);
             }
@@ -613,7 +611,7 @@ impl EventProjector {
         self.turn_diff = TurnDiff::new();
         out.push(notification(ServerNotification::TurnStarted(
             TurnStartedNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn: Turn {
                     id: turn_id,
                     status: TurnStatus::InProgress,
@@ -675,7 +673,7 @@ impl EventProjector {
         }
         out.push(notification(ServerNotification::TurnCompleted(
             TurnCompletedNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn: Turn {
                     id: turn_id,
                     status,
@@ -770,7 +768,7 @@ impl EventProjector {
             detail: None,
             changes: changes.clone(),
             progress: Vec::new(),
-            receiver_session_ids: Vec::new(),
+            receiver_thread_ids: Vec::new(),
         };
         self.calls.insert(
             id,
@@ -816,7 +814,7 @@ impl EventProjector {
         }
         out.push(notification(ServerNotification::ToolCallOutputDelta(
             ToolCallOutputDeltaNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 item_id: id,
                 delta: format!("{line}\n"),
@@ -848,7 +846,7 @@ impl EventProjector {
             return;
         };
         self.agent_names.remove(&id);
-        let receiver_session_ids = self.agent_sessions.remove(&id).unwrap_or_default();
+        let receiver_thread_ids = self.agent_threads.remove(&id).unwrap_or_default();
         let call = self.calls.remove(&id);
         let (tool, arguments, effect, call_parent, detail, changes, progress, applied) = match call
         {
@@ -890,7 +888,7 @@ impl EventProjector {
             detail,
             changes,
             progress,
-            receiver_session_ids,
+            receiver_thread_ids,
         };
         out.push(self.item_completed(item));
         if tracked {
@@ -924,7 +922,7 @@ impl EventProjector {
             id: request_id,
             params: with_command(
                 ToolCallApprovalParams {
-                    session_id: self.session_id.clone(),
+                    thread_id: self.thread_id.clone(),
                     turn_id: self.turn(),
                     item_id: tool_call_id,
                     tool: tool_name,
@@ -963,7 +961,7 @@ impl EventProjector {
         out.push(Outgoing::Request(ServerRequest::UserInput {
             id: request_id,
             params: UserInputParams {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 item_id: tool_call_id,
                 question,
@@ -983,7 +981,7 @@ impl EventProjector {
         out.push(Outgoing::Request(ServerRequest::LoopCap {
             id: request_id,
             params: LoopCapParams {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 cap,
                 recent_tools,
@@ -992,9 +990,9 @@ impl EventProjector {
     }
 
     fn goal_updated(&self, out: &mut Vec<Outgoing>, goal: koda_core::goal::Goal) {
-        out.push(notification(ServerNotification::SessionGoalUpdated(
-            koda_protocol::goal::SessionGoalUpdatedNotification {
-                session_id: self.session_id.clone(),
+        out.push(notification(ServerNotification::ThreadGoalUpdated(
+            koda_protocol::goal::ThreadGoalUpdatedNotification {
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn_id.clone(),
                 goal: crate::goal::to_wire(&goal),
             },
@@ -1006,9 +1004,9 @@ impl EventProjector {
             BackgroundTerminalExit, BackgroundTerminalsExitedNotification,
         };
         out.push(notification(
-            ServerNotification::SessionBackgroundTerminalsExited(
+            ServerNotification::ThreadBackgroundTerminalsExited(
                 BackgroundTerminalsExitedNotification {
-                    session_id: self.session_id.clone(),
+                    thread_id: self.thread_id.clone(),
                     turn_id: self.turn(),
                     data: exits
                         .into_iter()
@@ -1029,9 +1027,9 @@ impl EventProjector {
         verdict: koda_protocol::goal::GoalVerdict,
         reason: Option<String>,
     ) {
-        out.push(notification(ServerNotification::SessionGoalJudged(
-            koda_protocol::goal::SessionGoalJudgedNotification {
-                session_id: self.session_id.clone(),
+        out.push(notification(ServerNotification::ThreadGoalJudged(
+            koda_protocol::goal::ThreadGoalJudgedNotification {
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 verdict,
                 reason,
@@ -1042,7 +1040,7 @@ impl EventProjector {
     fn plan_updated(&self, out: &mut Vec<Outgoing>, items: Vec<koda_core::tools::todo::TodoItem>) {
         out.push(notification(ServerNotification::TurnPlanUpdated(
             TurnPlanUpdatedNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 plan: items
                     .into_iter()
@@ -1085,7 +1083,7 @@ impl EventProjector {
             None => format!("model call failed (attempt {attempt} of {max_attempts})"),
         };
         out.push(notification(ServerNotification::Error(ErrorNotification {
-            session_id: self.session_id.clone(),
+            thread_id: self.thread_id.clone(),
             turn_id: self.turn_id.clone(),
             error: TurnError {
                 message,
@@ -1109,7 +1107,7 @@ impl EventProjector {
     ) {
         out.push(notification(ServerNotification::TurnLoopGuard(
             TurnLoopGuardNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 action,
                 detail,
@@ -1126,7 +1124,7 @@ impl EventProjector {
             }
             out.push(notification(ServerNotification::ToolCallProgress(
                 ToolCallProgressNotification {
-                    session_id: self.session_id.clone(),
+                    thread_id: self.thread_id.clone(),
                     turn_id: self.turn(),
                     item_id,
                     message,
@@ -1151,9 +1149,9 @@ impl EventProjector {
         if parent.is_none() {
             self.tokens.last = call;
         }
-        out.push(notification(ServerNotification::SessionTokenUsageUpdated(
-            SessionTokenUsageUpdatedNotification {
-                session_id: self.session_id.clone(),
+        out.push(notification(ServerNotification::ThreadTokenUsageUpdated(
+            ThreadTokenUsageUpdatedNotification {
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 token_usage: self.tokens.clone(),
             },
@@ -1180,7 +1178,7 @@ impl EventProjector {
     fn warning(&self, out: &mut Vec<Outgoing>, message: String) {
         out.push(notification(ServerNotification::Warning(
             WarningNotification {
-                session_id: Some(self.session_id.clone()),
+                thread_id: Some(self.thread_id.clone()),
                 message,
             },
         )));
@@ -1188,7 +1186,7 @@ impl EventProjector {
 
     fn error_reported(&self, out: &mut Vec<Outgoing>, message: String) {
         out.push(notification(ServerNotification::Error(ErrorNotification {
-            session_id: self.session_id.clone(),
+            thread_id: self.thread_id.clone(),
             turn_id: self.turn_id.clone(),
             error: TurnError {
                 message,
@@ -1229,12 +1227,12 @@ impl EventProjector {
         }
     }
 
-    /// `path` relative to the session's folder with `/` between parts, as
+    /// `path` relative to the thread's folder with `/` between parts, as
     /// git names it; a path outside the folder stays as given.
     fn diff_path(&self, path: &str) -> String {
         let path = std::path::Path::new(path);
         let relative = match &self.agent {
-            Some(SessionAgent(agent)) => path.strip_prefix(&agent.project_root).unwrap_or(path),
+            Some(ThreadAgent(agent)) => path.strip_prefix(&agent.project_root).unwrap_or(path),
             None => path,
         };
         if relative.is_absolute() {
@@ -1268,7 +1266,7 @@ impl EventProjector {
     fn turn_diff_updated(&self, diff: String) -> Outgoing {
         notification(ServerNotification::TurnDiffUpdated(
             TurnDiffUpdatedNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 diff,
             },
@@ -1305,7 +1303,7 @@ impl EventProjector {
             reason: None,
             outside_sandbox: false,
             background: false,
-            session_id: self.session_id.clone(),
+            thread_id: self.thread_id.clone(),
             turn_id: self.turn(),
             item_id: request.tool_call_id,
             tool: request.tool_name,
@@ -1316,7 +1314,7 @@ impl EventProjector {
             agent: Some(koda_protocol::item::ApprovalAgent {
                 name: request.agent_name,
                 id: request.agent_id,
-                session_id: request.session_id,
+                thread_id: request.thread_id,
             }),
             session_commands: None,
             grant_root: grant_root_of(request.allow_for_session, request.grant_root),
@@ -1343,7 +1341,7 @@ impl EventProjector {
         };
         let params =
             ToolCallApprovalParams {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 // With no command running, the question names none, and its
                 // command is Codex's `network-access <target>`.
@@ -1415,9 +1413,9 @@ impl EventProjector {
         id
     }
 
-    /// An id no other item of the session has, as Codex's item ids are
+    /// An id no other item of the thread has, as Codex's item ids are
     /// unique in a thread: a host's projector adds its opening's scope,
-    /// since a session opened again counts from one again.
+    /// since a thread opened again counts from one again.
     fn new_item_id(&mut self, prefix: &str) -> String {
         self.next_item += 1;
         if self.item_scope.is_empty() {
@@ -1429,7 +1427,7 @@ impl EventProjector {
 
     fn text_delta(&self, item_id: String, delta: String) -> TextDeltaNotification {
         TextDeltaNotification {
-            session_id: self.session_id.clone(),
+            thread_id: self.thread_id.clone(),
             turn_id: self.turn(),
             item_id,
             delta,
@@ -1438,7 +1436,7 @@ impl EventProjector {
 
     fn item_started(&self, item: Item) -> Outgoing {
         notification(ServerNotification::ItemStarted(ItemStartedNotification {
-            session_id: self.session_id.clone(),
+            thread_id: self.thread_id.clone(),
             turn_id: self.turn(),
             item,
             started_at_ms: now_ms(),
@@ -1448,7 +1446,7 @@ impl EventProjector {
     fn item_completed(&self, item: Item) -> Outgoing {
         notification(ServerNotification::ItemCompleted(
             ItemCompletedNotification {
-                session_id: self.session_id.clone(),
+                thread_id: self.thread_id.clone(),
                 turn_id: self.turn(),
                 item,
                 completed_at_ms: now_ms(),
@@ -1602,7 +1600,7 @@ impl EventProjector {
                 detail: call.detail,
                 changes: call.changes,
                 progress: call.progress,
-                receiver_session_ids: Vec::new(),
+                receiver_thread_ids: Vec::new(),
             };
             out.push(self.item_completed(item));
         }
@@ -2005,7 +2003,7 @@ mod tests {
         assert!(lines[0]["params"]["turn"]["completedAt"].is_null());
         assert_eq!(turn["startedAt"], started);
         assert!(turn["completedAt"].as_i64().unwrap() >= started);
-        assert!(lines.iter().all(|l| l["params"]["sessionId"] == "s1"));
+        assert!(lines.iter().all(|l| l["params"]["threadId"] == "s1"));
     }
 
     /// An edit nobody was asked about carries its changes from its start
@@ -2118,10 +2116,10 @@ mod tests {
         );
     }
 
-    /// An edit in the notes vault says which folder "for the session"
+    /// An edit in the notes vault says which folder "for the thread"
     /// covers, as Codex's `grantRoot`; with no such answer offered, none.
     #[test]
-    fn a_vault_edits_approval_names_the_folder_the_session_answer_covers() {
+    fn a_vault_edits_approval_names_the_folder_the_thread_answer_covers() {
         for (offered, want) in [(true, json!("/home/me/notes")), (false, Value::Null)] {
             let mut p = EventProjector::new("s1");
             let lines = run(
@@ -2216,10 +2214,10 @@ mod tests {
         assert_eq!(call["detail"], "rm -rf build");
     }
 
-    /// What a yes for the session covers reaches the client as the prompt
+    /// What a yes for the thread covers reaches the client as the prompt
     /// shows it, and only when that answer is offered.
     #[test]
-    fn a_joined_command_s_approval_lists_what_the_session_answer_covers() {
+    fn a_joined_command_s_approval_lists_what_the_thread_answer_covers() {
         let repository = tempfile::tempdir().unwrap();
         std::fs::create_dir(repository.path().join(".git")).unwrap();
         for (allow_for_session, listed) in [
@@ -2259,11 +2257,11 @@ mod tests {
     }
 
     #[test]
-    /// A sub-agent's events with no session of their own (a review's
-    /// reviewer, a cached answer) go out in the session's turn, flat, as
+    /// A sub-agent's events with no thread of their own (a review's
+    /// reviewer, a cached answer) go out in the thread's turn, flat, as
     /// Codex forwards its reviewer's: no turn of their own, no parent mark.
-    /// A sub-agent with a session has its own turn there (the host sink's).
-    fn a_sub_agent_s_events_without_a_session_are_the_turn_s_own_items() {
+    /// A sub-agent with a thread has its own turn there (the host sink's).
+    fn a_sub_agent_s_events_without_a_thread_are_the_turn_s_own_items() {
         let mut p = EventProjector::new("s1");
         let lines = run(
             &mut p,
@@ -2412,7 +2410,7 @@ mod tests {
     }
 
     /// A sub-agent's notice is its call's progress: sent at once, and kept
-    /// on the completed item. The session's own `Info` lines aren't sent.
+    /// on the completed item. The thread's own `Info` lines aren't sent.
     #[test]
     fn a_notice_about_a_call_is_its_progress() {
         let mut p = EventProjector::new("s1");
@@ -2456,7 +2454,7 @@ mod tests {
     }
 
     /// A background agent's calls, sent after its turn has ended, count in
-    /// the session's total and under the agent's name.
+    /// the thread's total and under the agent's name.
     #[test]
     fn a_background_agents_usage_counts_under_its_name_outside_a_turn() {
         let mut p = EventProjector::new("s1");
@@ -2477,7 +2475,7 @@ mod tests {
                 (Some("agent-a1"), EngineEvent::ModelUsage { usage }),
             ],
         );
-        assert_eq!(methods(&lines), ["session/tokenUsage/updated"]);
+        assert_eq!(methods(&lines), ["thread/tokenUsage/updated"]);
         assert_eq!(p.tokens.total.input_tokens, 70);
         let explore = p.tokens.by_agent.get("explore").expect("under its name");
         assert_eq!(explore.input_tokens, 70);
@@ -2485,9 +2483,9 @@ mod tests {
         assert!(!p.tokens.by_agent.contains_key("main"));
     }
 
-    /// `session/context/read` during a turn: the breakdown of the session's
+    /// `thread/context/read` during a turn: the breakdown of the thread's
     /// own latest request, scaled by the provider's count of it, plus the
-    /// replies of its calls since. Another model call of the session (a
+    /// replies of its calls since. Another model call of the thread (a
     /// goal judge's, a web tool's) and a sub-agent's request don't count; a
     /// new measure starts the replies over and keeps the calibration.
     #[test]
@@ -2554,7 +2552,7 @@ mod tests {
         assert_eq!(context.used, 240, "160 at the same factor");
     }
 
-    /// Token counts go out after each call: the session's own calls as
+    /// Token counts go out after each call: the thread's own calls as
     /// `last`, every call in `total`, a sub-agent's included.
     #[test]
     fn token_usage_goes_out_after_every_call() {
@@ -2605,8 +2603,8 @@ mod tests {
             methods(&lines),
             [
                 "turn/started",
-                "session/tokenUsage/updated",
-                "session/tokenUsage/updated"
+                "thread/tokenUsage/updated",
+                "thread/tokenUsage/updated"
             ]
         );
         assert_eq!(lines[1]["params"]["tokenUsage"]["last"]["totalTokens"], 110);
@@ -2620,10 +2618,10 @@ mod tests {
         assert_eq!(lines[2]["params"]["turnId"], "t1");
     }
 
-    /// A session opened twice doesn't give two items one id: a client
+    /// A thread opened twice doesn't give two items one id: a client
     /// holds the first opening's stored items beside the second's new ones.
     #[test]
-    fn item_ids_dont_repeat_across_a_sessions_openings() {
+    fn item_ids_dont_repeat_across_a_threads_openings() {
         let ids = Arc::new(AtomicI64::new(0));
         let mut seen = std::collections::HashSet::new();
         for _ in 0..2 {
@@ -2725,7 +2723,7 @@ mod tests {
             .iter()
             .filter(|l| l["method"] == "turn/diff/updated")
             .map(|l| {
-                assert_eq!(l["params"]["sessionId"], "s1");
+                assert_eq!(l["params"]["threadId"], "s1");
                 assert_eq!(l["params"]["turnId"], "t1");
                 l["params"]["diff"].as_str().unwrap().to_string()
             })
@@ -2773,7 +2771,7 @@ mod tests {
     /// leave the diff alone; an edit that undoes the turn's change sends it
     /// empty.
     #[test]
-    fn only_the_sessions_applied_edits_are_in_the_diff() {
+    fn only_the_threads_applied_edits_are_in_the_diff() {
         let mut p = EventProjector::new("s1");
         let lines = run(
             &mut p,

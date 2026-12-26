@@ -152,8 +152,8 @@ export class Connection extends EventEmitter {
   }
 
   /**
-   * What this connection's server said that belongs to no session (config
-   * warnings, a warning about no session, an MCP sign-in's end), for a
+   * What this connection's server said that belongs to no thread (config
+   * warnings, a warning about no thread, an MCP sign-in's end), for a
    * window that wasn't listening yet when it came (`serverNotes.ts`).
    */
   get serverNotes(): RpcMessage[] {
@@ -162,11 +162,11 @@ export class Connection extends EventEmitter {
 
   private received(batch: RpcMessage[]) {
     for (const message of batch) {
-      const params = message.params as { sessionId?: string } | undefined;
+      const params = message.params as { threadId?: string } | undefined;
       if (
         message.method === 'configWarning' ||
         message.method === 'mcpServer/oauthLogin/completed' ||
-        (message.method === 'warning' && !params?.sessionId)
+        (message.method === 'warning' && !params?.threadId)
       ) {
         this.notes.push(message);
       }

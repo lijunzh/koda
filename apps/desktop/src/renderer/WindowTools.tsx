@@ -1,6 +1,6 @@
 // The buttons at the window's top left, beside the system's own on a Mac, as
 // in Claude Code's desktop app: hide or show the sidebar (Cmd+B), and Back
-// and Forward (Cmd+[ and Cmd+]) through the sessions the window has shown.
+// and Forward (Cmd+[ and Cmd+]) through the threads the window has shown.
 import { BackIcon, ForwardIcon, SidebarIcon } from './Icons';
 
 interface Props {

@@ -11,19 +11,19 @@
 //! - Overflow recovery: provider returns a "context too long" error →
 //!   `try_overflow_recovery` runs compaction → retries the chat call →
 //!   succeeds on the second attempt.
-//! - Overflow recovery bubbling up when the session is too short for
+//! - Overflow recovery bubbling up when the thread is too short for
 //!   compaction to do anything (`CompactSkip::TooShort`).
 //!
 //! ## Anatomy of a compaction round-trip in test land
 //!
 //! Compaction makes its *own* LLM call (the summarization prompt — see
-//! `compact::compact_session_with_provider`). `MockProvider::chat` and
+//! `compact::compact_thread_with_provider`). `MockProvider::chat` and
 //! `chat_stream` consume from the same queued response vector, so the
 //! ordering of `MockResponse` entries matters:
 //!
 //! ```text
 //! Pre-flight path:
-//!   [0] Text("SUMMARY")     ← compact_session_with_provider via .chat()
+//!   [0] Text("SUMMARY")     ← compact_thread_with_provider via .chat()
 //!   [1] Text("answer")      ← inference loop via .chat_stream()
 //!
 //! Overflow recovery path:
@@ -35,17 +35,17 @@
 //! ## The compaction breaker
 //!
 //! The auto-compact circuit breaker (three failures in a row trip it) counts
-//! per session, and every test builds its own, so the tests run in parallel.
+//! per thread, and every test builds its own, so the tests run in parallel.
 //! `compact::test_circuit_breaker` covers the breaker's state machine.
 
 use koda_core::engine::{CompactionStatus, CompactionTrigger, EngineEvent};
-use koda_state::session_store::Role;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::Role;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::{Env, MockProvider, MockResponse};
 
 // ── Helpers ──────────────────────────────────────────────────
 
-/// Stuff `n` user/assistant message pairs into the test session DB so
+/// Stuff `n` user/assistant message pairs into the test thread DB so
 /// the heuristic token estimate inside `assemble_context` lands above
 /// [`AUTO_COMPACT_THRESHOLD`] for the configured `max_context_tokens`.
 ///
@@ -150,16 +150,12 @@ async fn preflight_compact_sends_summary_as_user_and_keeps_final_reply() {
                     .is_some_and(|c| c.contains("context was compacted"))
         }));
 
-        let response = env
-            .db
-            .last_assistant_message(&env.session_id)
-            .await
-            .unwrap();
+        let response = env.db.last_assistant_message(&env.thread_id).await.unwrap();
         assert_eq!(response, expected);
     }
 }
 
-/// `inference_loop` runs `compact_session_with_provider` *before* the
+/// `inference_loop` runs `compact_thread_with_provider` *before* the
 /// chat call. The user sees a "📦 Context at X% — compacting..." Info
 /// event followed by "✅ Compacted N messages...".
 ///
@@ -170,7 +166,7 @@ async fn preflight_compact_sends_summary_as_user_and_keeps_final_reply() {
 #[tokio::test]
 async fn preflight_compact_fires_above_85pct_threshold() {
     // ── Sizing ───────────────────────────────────────────────
-    // `compact_session_with_provider` reserves 4096 tokens for the
+    // `compact_thread_with_provider` reserves 4096 tokens for the
     // summary output (`available = max - 4096`), so `max` has to
     // sit comfortably above that *and* the heuristic estimate has to
     // hit ≥85% of `max`. Math (CHARS_PER_TOKEN = 3.5,
@@ -205,7 +201,7 @@ async fn preflight_compact_fires_above_85pct_threshold() {
     // The headline assertion: the threshold-triggered preflight branch
     // *was entered*. This is what the test name promises and what the
     // #1264 P4 issue body asks for. Whether the downstream
-    // `compact_session_with_provider` call ultimately returned
+    // `compact_thread_with_provider` call ultimately returned
     // `Ok(Ok(_))`, `Ok(Err(skip))`, or `Err(_)` is a `compact.rs`
     // concern with its own dedicated unit + integration tests
     // (`compact::tests::*`).
@@ -291,7 +287,7 @@ async fn preflight_compact_skipped_below_85pct_threshold() {
     );
 }
 
-/// Negative for overflow recovery: when the session is too short for
+/// Negative for overflow recovery: when the thread is too short for
 /// compaction to reduce anything (history < 4 messages →
 /// `CompactSkip::TooShort`), `try_overflow_recovery` cannot save the
 /// turn and the original overflow error must propagate. Without this
@@ -301,7 +297,7 @@ async fn preflight_compact_skipped_below_85pct_threshold() {
 /// branch at `inference.rs::try_overflow_recovery`'s `_ => return Err`
 /// arm.
 #[tokio::test]
-async fn overflow_recovery_propagates_when_session_too_short_to_compact() {
+async fn overflow_recovery_propagates_when_thread_too_short_to_compact() {
     let env = Env::builder().max_context_tokens(8_000).build().await;
     // Only the single trailing user message — total history = 1, well
     // below the compaction floor of 4.
@@ -372,9 +368,9 @@ async fn a_failed_overflow_compaction_counts_toward_the_breaker() {
             .await;
     }
     env.insert_user_message("and now?").await;
-    record_compact_failure(&env.session_id);
-    record_compact_failure(&env.session_id);
-    assert!(!is_compact_circuit_broken(&env.session_id));
+    record_compact_failure(&env.thread_id);
+    record_compact_failure(&env.thread_id);
+    assert!(!is_compact_circuit_broken(&env.thread_id));
     let provider = MockProvider::new(vec![
         MockResponse::ContextOverflow,
         MockResponse::Declined {
@@ -391,7 +387,7 @@ async fn a_failed_overflow_compaction_counts_toward_the_breaker() {
 
     assert!(result.is_err(), "{events:?}");
     assert!(
-        is_compact_circuit_broken(&env.session_id),
+        is_compact_circuit_broken(&env.thread_id),
         "the failed summary wasn't counted"
     );
     let said = events.iter().any(
@@ -399,8 +395,8 @@ async fn a_failed_overflow_compaction_counts_toward_the_breaker() {
     );
     assert!(said, "turning it off went unsaid: {events:?}");
     // Once: a later failure doesn't say it again.
-    assert!(!record_compact_failure(&env.session_id));
-    koda_core::compact::reset_compact_failures(&env.session_id);
+    assert!(!record_compact_failure(&env.thread_id));
+    koda_core::compact::reset_compact_failures(&env.thread_id);
 }
 
 /// Every call of a turn goes with the turn's call settings, as Codex

@@ -5,15 +5,15 @@
 //! (`finish_reason: "length"`), compaction failed, and after three failures
 //! the circuit breaker let requests go out far past the window.
 //!
-//! The breaker counts failures per session, and every test has a session of
+//! The breaker counts failures per thread, and every test has a thread of
 //! its own, so the tests run in parallel.
 
 use koda_core::compact::{
     self, CompactResult, CompactSkip, is_compact_circuit_broken, record_compact_failure,
 };
 use koda_core::engine::EngineEvent;
-use koda_state::session_store::Role;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::Role;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::{Env, MockProvider, MockResponse};
 
 /// Twenty short messages, enough for a partial compaction (oldest 10 go).
@@ -36,9 +36,9 @@ async fn compact_with(env: &Env, provider: &MockProvider) -> CompactResult {
 }
 
 async fn try_compact_with(env: &Env, provider: &MockProvider) -> anyhow::Result<CompactResult> {
-    let outcome = compact::compact_session_with_provider(
+    let outcome = compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         env.config.max_context_tokens,
         &env.config.model_settings,
         provider,
@@ -49,7 +49,7 @@ async fn try_compact_with(env: &Env, provider: &MockProvider) -> anyhow::Result<
 }
 
 async fn history_text(env: &Env) -> String {
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     history
         .iter()
         .filter_map(|m| m.content.as_deref())
@@ -75,7 +75,7 @@ async fn compact_summarizes_with_room_for_thinking() {
     let text = history_text(&env).await;
     assert!(text.contains("The user asked ten questions."));
     assert!(!text.contains("scratch"));
-    assert!(!is_compact_circuit_broken(&env.session_id));
+    assert!(!is_compact_circuit_broken(&env.thread_id));
 }
 
 /// A summary's row sorts after the tail it was stored with. The next
@@ -107,7 +107,7 @@ async fn the_next_compaction_reads_the_last_summary_and_replaces_it() {
     );
     assert!(conversation.contains("MIDDLE END"), "{conversation}");
 
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     let summaries: Vec<_> = history
         .iter()
         .filter(|m| m.role == Role::System)
@@ -160,9 +160,9 @@ async fn an_oversized_compaction_keeps_the_last_summary_whole() {
         env.insert_message(&Role::User, &format!("later question {i}"))
             .await;
     }
-    let result = compact::compact_session_with_provider(
+    let result = compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         12_000,
         &env.config.model_settings,
         &provider,
@@ -215,13 +215,13 @@ async fn compact_retries_an_empty_length_reply_with_a_larger_cap() {
         vec![Some(32_768), Some(65_536)]
     );
     assert!(history_text(&env).await.contains("Recovered summary."));
-    assert!(!is_compact_circuit_broken(&env.session_id));
+    assert!(!is_compact_circuit_broken(&env.thread_id));
 }
 
 #[tokio::test]
 async fn compact_leaves_a_marker_when_the_retry_is_empty_too() {
     let env = env_with_history(100_000).await;
-    let before = env.db.load_context(&env.session_id).await.unwrap().len();
+    let before = env.db.load_context(&env.thread_id).await.unwrap().len();
     let provider = MockProvider::new(vec![
         MockResponse::TextMaxTokens(String::new()),
         MockResponse::TextMaxTokens(String::new()),
@@ -235,7 +235,7 @@ async fn compact_leaves_a_marker_when_the_retry_is_empty_too() {
         2,
         "one retry, no more"
     );
-    let after = env.db.load_context(&env.session_id).await.unwrap();
+    let after = env.db.load_context(&env.thread_id).await.unwrap();
     assert!(
         after.len() < before,
         "history must shrink: {before} -> {}",
@@ -273,7 +273,7 @@ async fn compact_retries_a_cut_off_reply_that_has_partial_text() {
         !text.contains("conversation so far contains"),
         "the preamble is not stored"
     );
-    assert!(!is_compact_circuit_broken(&env.session_id));
+    assert!(!is_compact_circuit_broken(&env.thread_id));
 }
 
 /// A summary the provider's safety checks decline partway is no summary,
@@ -396,7 +396,7 @@ async fn compact_does_not_retry_an_empty_reply_that_was_not_cut_off() {
 /// Text the model would be sent, across every message in the context.
 async fn context_text(env: &Env) -> String {
     env.db
-        .load_context(&env.session_id)
+        .load_context(&env.thread_id)
         .await
         .unwrap()
         .iter()
@@ -423,7 +423,7 @@ async fn dropping_without_a_summary_keeps_the_task_through_two_drops() {
     let env = env_with_task("Fix the parser in lexer.rs").await;
 
     for _ in 0..2 {
-        let result = compact::compact_without_summary(&env.db, &env.session_id)
+        let result = compact::compact_without_summary(&env.db, &env.thread_id)
             .await
             .unwrap()
             .unwrap();
@@ -432,7 +432,7 @@ async fn dropping_without_a_summary_keeps_the_task_through_two_drops() {
 
     let text = context_text(&env).await;
     assert!(text.contains("Fix the parser in lexer.rs"), "{text}");
-    for msg in env.db.load_context(&env.session_id).await.unwrap() {
+    for msg in env.db.load_context(&env.thread_id).await.unwrap() {
         let row = msg.content.unwrap_or_default();
         assert!(row.matches("(no summary available)").count() <= 1, "{row}");
     }
@@ -466,7 +466,7 @@ async fn insert_tool_batch(env: &Env, batch: usize) {
     let id = env
         .db
         .insert_message(
-            &env.session_id,
+            &env.thread_id,
             &Role::Assistant,
             None,
             Some(&serde_json::to_string(&calls).unwrap()),
@@ -489,7 +489,7 @@ async fn insert_tool_batch(env: &Env, batch: usize) {
 async fn insert_tool_result(env: &Env, call_id: &str, text: &str) {
     env.db
         .insert_message(
-            &env.session_id,
+            &env.thread_id,
             &Role::Tool,
             Some(text),
             None,
@@ -658,7 +658,7 @@ async fn a_summary_too_short_to_mean_anything_keeps_the_task() {
 async fn carried_text_stays_within_the_cap() {
     let env = env_with_task(&"é".repeat(20_000)).await;
 
-    let result = compact::compact_without_summary(&env.db, &env.session_id)
+    let result = compact::compact_without_summary(&env.db, &env.thread_id)
         .await
         .unwrap()
         .unwrap();
@@ -671,7 +671,7 @@ async fn compact_without_summary_skips_a_short_history() {
     let env = Env::new().await;
     env.insert_user_message("hello").await;
 
-    let result = compact::compact_without_summary(&env.db, &env.session_id)
+    let result = compact::compact_without_summary(&env.db, &env.thread_id)
         .await
         .unwrap();
 
@@ -696,9 +696,9 @@ async fn preflight_shrinks_history_past_the_window_when_the_breaker_is_tripped()
     env.insert_user_message("now answer the real question")
         .await;
     for _ in 0..3 {
-        record_compact_failure(&env.session_id);
+        record_compact_failure(&env.thread_id);
     }
-    assert!(is_compact_circuit_broken(&env.session_id));
+    assert!(is_compact_circuit_broken(&env.thread_id));
 
     let provider = MockProvider::new(vec![MockResponse::Text("the real answer".into())]);
     let (result, events) = env.run_inference_result(&provider).await;

@@ -444,7 +444,7 @@ enum Fetched {
 }
 
 /// Pages fetched in the last [`CACHE_TTL`], by URL, as Claude Code keeps
-/// them. Process-wide: every session's fetches of a URL are the same page.
+/// them. Process-wide: every thread's fetches of a URL are the same page.
 fn cache()
 -> &'static std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Fetched)>> {
     static CACHE: std::sync::OnceLock<
@@ -767,7 +767,7 @@ pub fn is_preapproved(url: &str) -> bool {
     })
 }
 
-/// The host a fetch of `url` goes to, for "allow for session".
+/// The host a fetch of `url` goes to, for "allow for thread".
 pub(crate) fn host_of(url: &str) -> Option<String> {
     url::Url::parse(&https_upgraded(url))
         .ok()?
@@ -791,8 +791,8 @@ pub trait PageReader: Send + Sync {
 /// The model Claude Code uses for its side calls, used on Claude models.
 pub const CLAUDE_READER_MODEL: &str = "claude-haiku-5-5";
 
-/// [`PageReader`] on the session's provider: Haiku on a Claude model, the
-/// session's own model on any other (decided 2026-11-23).
+/// [`PageReader`] on the thread's provider: Haiku on a Claude model, the
+/// thread's own model on any other (decided 2026-11-23).
 pub struct ModelPageReader {
     settings: koda_providers::ProviderSettings,
     model: koda_providers::ModelSettings,
@@ -804,7 +804,7 @@ impl ModelPageReader {
         let mut model = config.model_settings.clone();
         if model.model.starts_with("claude-") {
             model.model = CLAUDE_READER_MODEL.to_string();
-            // Haiku's window, whatever the session's model has.
+            // Haiku's window, whatever the thread's model has.
             model.max_context_tokens = 200_000;
         }
         model.max_tokens = Some(4096);
@@ -1352,7 +1352,7 @@ mod tests {
         ] {
             assert_eq!(effort(local).as_deref(), Some("none"), "{local}");
         }
-        // Elsewhere the session's effort isn't passed on, and nothing replaces it.
+        // Elsewhere the thread's effort isn't passed on, and nothing replaces it.
         for other in [ProviderType::Anthropic, ProviderType::OpenAI] {
             assert_eq!(effort(other), None, "{other}");
         }

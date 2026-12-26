@@ -36,7 +36,7 @@ pub(crate) fn utc_now() -> OffsetDateTime {
     OffsetDateTime::now_utc()
 }
 
-/// A time in Unix seconds, as `2026-04-11 14:30` in UTC, the way session
+/// A time in Unix seconds, as `2026-04-11 14:30` in UTC, the way thread
 /// times have always been shown. `?` for one out of range.
 pub(crate) fn unix_minutes(secs: i64) -> String {
     match OffsetDateTime::from_unix_timestamp(secs) {

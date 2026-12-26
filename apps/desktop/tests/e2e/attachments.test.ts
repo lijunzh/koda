@@ -1,6 +1,6 @@
 // Attaching to a prompt, driven as a user would against a real `koda serve`
 // and a scripted model: the "+" button's "Add files or photos", `@` with a
-// file of the session's folder, and a pasted image. The model must get what
+// file of the thread's folder, and a pasted image. The model must get what
 // was attached, and the page must not attach a file the user didn't give it;
 // a file or link dragged anywhere but the prompt box is refused.
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -28,8 +28,8 @@ const PNG = Buffer.from(
   'base64',
 );
 
-/** The app on the new-session screen, in `project`; the system's file dialog picks `files`. */
-async function newSession(replies: Reply[], files: (project: string) => string[]) {
+/** The app on the new-thread screen, in `project`; the system's file dialog picks `files`. */
+async function newThread(replies: Reply[], files: (project: string) => string[]) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
@@ -43,11 +43,11 @@ async function newSession(replies: Reply[], files: (project: string) => string[]
   writeFileSync(path.join(project, 'src', 'main.rs'), 'fn main() { println!("MANGO-7"); }\n');
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   const real = realpathSync(project);
   await app.evaluate(
     ({ dialog }, { folder, picked }) => {
-      // A folder for the session, the files for "+".
+      // A folder for the thread, the files for "+".
       dialog.showOpenDialog = (async (_win: unknown, options: { properties?: string[] }) =>
         options.properties?.includes('openFile')
           ? { canceled: false, filePaths: picked }
@@ -55,7 +55,7 @@ async function newSession(replies: Reply[], files: (project: string) => string[]
     },
     { folder: real, picked: files(real) },
   );
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   await page.getByRole('textbox', { name: 'Prompt' }).waitFor({ timeout: 30_000 });
   return { page, project: real };
 }
@@ -73,7 +73,7 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
   it('adds files, an image and a mention to the running turn, and gives them back when it stops or ↑ takes them', async () => {
     const first = gate();
     const second = gate();
-    const { page } = await newSession(
+    const { page } = await newThread(
       [{ text: 'Ready.', after: first }, { text: 'File read.' }, { text: 'Never said.', after: second }, { text: 'Both read.' }],
       (project) => [path.join(project, 'notes.md')],
     );
@@ -143,7 +143,7 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
   });
 
   it('sends a file added with +, then one @ found, and shows each with its message', async () => {
-    const { page } = await newSession([{ text: 'It says PAPAYA-42.' }, { text: 'It prints MANGO-7.' }], (project) => [
+    const { page } = await newThread([{ text: 'It says PAPAYA-42.' }, { text: 'It prints MANGO-7.' }], (project) => [
       path.join(project, 'notes.md'),
     ]);
     const box = page.getByRole('textbox', { name: 'Prompt' });
@@ -161,7 +161,7 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
     expect(await first.getByLabel('Attached').textContent()).toContain('notes.md');
     expect(await page.getByTestId('attachments').count()).toBe(0);
 
-    // `@` lists the session's files; Enter puts the path in the text.
+    // `@` lists the thread's files; Enter puts the path in the text.
     await box.click();
     await box.pressSequentially('explain @mai');
     const list = page.getByTestId('mention-list');
@@ -178,7 +178,7 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
   });
 
   it('attaches a pasted image, and nothing the page made up', async () => {
-    const { page } = await newSession([{ text: 'A dot.' }], () => []);
+    const { page } = await newThread([{ text: 'A dot.' }], () => []);
     const box = page.getByRole('textbox', { name: 'Prompt' });
 
     // A paste with an image's bytes: the main process saves it to attach.
@@ -238,9 +238,9 @@ describe.skipIf(!koda)('attaching to a prompt', () => {
     // The page can't send a path of its own past the main process either.
     const refused = await page.evaluate(async () => {
       try {
-        // Refused before the session is looked at: the path is the page's own.
+        // Refused before the thread is looked at: the path is the page's own.
         await window.koda.request('turn/start', {
-          sessionId: 'any',
+          threadId: 'any',
           input: [{ type: 'mention', name: 'hosts', path: '/etc/hosts' }],
         });
         return 'sent';

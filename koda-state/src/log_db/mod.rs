@@ -2,13 +2,13 @@
 //! its logs in `logs_2.sqlite`.
 //!
 //! A `tracing` layer ([`LogDbLayer`]) queues every event and a background
-//! task stores them in batches ([`LogStore`]). Each line carries the session
-//! it was logged in, read from the `session_id` field of the spans around
-//! it, so one session's lines can be read alone, as Codex reads a thread's
-//! for `/feedback`. Lines outside any session belong to the process.
+//! task stores them in batches ([`LogStore`]). Each line carries the thread
+//! it was logged in, read from the `thread_id` field of the spans around
+//! it, so one thread's lines can be read alone, as Codex reads a thread's
+//! for `/feedback`. Lines outside any thread belong to the process.
 //!
-//! Limits, Codex's: 1,000 lines and 10 MiB per session (and per process for
-//! lines outside sessions), 10 days, 64 MiB in all. A complete record of a
+//! Limits, Codex's: 1,000 lines and 10 MiB per thread (and per process for
+//! lines outside threads), 10 days, 64 MiB in all. A complete record of a
 //! long run is the opt-in log file (`log_dir` in `config.toml`), as Codex's
 //! is.
 //!
@@ -57,21 +57,21 @@ pub fn flush_blocking(limit: Duration) {
     }
 }
 
-/// The lines of `session_ids`, with this process's lines outside any
-/// session (startup, the TUI, a panic), in the order they were stored: what
-/// a report about those sessions needs, as Codex's feedback logs take a
+/// The lines of `thread_ids`, with this process's lines outside any
+/// thread (startup, the TUI, a panic), in the order they were stored: what
+/// a report about those threads needs, as Codex's feedback logs take a
 /// thread's lines and its process's threadless ones. Empty without an
 /// installed log database.
-pub async fn session_lines(session_ids: &[String]) -> anyhow::Result<Vec<LogRow>> {
+pub async fn thread_lines(thread_ids: &[String]) -> anyhow::Result<Vec<LogRow>> {
     let Some((_, store)) = installed() else {
         return Ok(Vec::new());
     };
     flush().await;
     let mut rows = Vec::new();
-    if !session_ids.is_empty() {
+    if !thread_ids.is_empty() {
         rows = store
             .query(&LogQuery {
-                session_ids: session_ids.to_vec(),
+                thread_ids: thread_ids.to_vec(),
                 ..LogQuery::default()
             })
             .await?;
@@ -79,7 +79,7 @@ pub async fn session_lines(session_ids: &[String]) -> anyhow::Result<Vec<LogRow>
     rows.extend(
         store
             .query(&LogQuery {
-                sessionless: true,
+                threadless: true,
                 process_uuid: Some(process_uuid().to_string()),
                 ..LogQuery::default()
             })
@@ -109,14 +109,14 @@ pub struct LogEntry {
     pub file: Option<String>,
     /// The source line it was logged from.
     pub line: Option<i64>,
-    /// The session it was logged in, if any.
-    pub session_id: Option<String>,
+    /// The thread it was logged in, if any.
+    pub thread_id: Option<String>,
     /// The process that logged it ([`process_uuid`]).
     pub process_uuid: Option<String>,
 }
 
 impl LogEntry {
-    /// The bytes it counts against its session's limit, as Codex counts.
+    /// The bytes it counts against its thread's limit, as Codex counts.
     pub(crate) fn estimated_bytes(&self) -> i64 {
         [
             self.body.as_deref(),
@@ -147,8 +147,8 @@ pub struct LogRow {
     pub target: String,
     /// Spans, message and fields.
     pub body: Option<String>,
-    /// The session it was logged in, if any.
-    pub session_id: Option<String>,
+    /// The thread it was logged in, if any.
+    pub thread_id: Option<String>,
     /// The process that logged it.
     pub process_uuid: Option<String>,
     /// The source file it was logged from.
@@ -194,10 +194,10 @@ pub struct LogQuery {
     pub to_ts: Option<i64>,
     /// Targets to keep, each a prefix, such as `koda_providers`.
     pub targets: Vec<String>,
-    /// Sessions to keep.
-    pub session_ids: Vec<String>,
-    /// Keep lines outside any session too.
-    pub sessionless: bool,
+    /// Threads to keep.
+    pub thread_ids: Vec<String>,
+    /// Keep lines outside any thread too.
+    pub threadless: bool,
     /// Lines from this process only.
     pub process_uuid: Option<String>,
     /// Text the line must contain.

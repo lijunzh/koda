@@ -2,9 +2,9 @@
 //!
 //! The TUI reads one stream of host messages, as Codex's TUI reads one
 //! stream of `EventMsg`s. A wait for one message, such as the settings
-//! report after `session/settings/update`, sets aside every other one in
+//! report after `thread/settings/update`, sets aside every other one in
 //! [`TuiContext::held`], oldest first, and every reader takes those before
-//! the client's next. A turn Koda starts on the session's goal while a wait
+//! the client's next. A turn Koda starts on the thread's goal while a wait
 //! runs is followed afterwards, with its approvals, rather than lost.
 
 use std::collections::VecDeque;
@@ -28,11 +28,11 @@ pub(crate) async fn next_host_event(
     }
 }
 
-/// The session `session_id`'s `turn/started`: the turn's id.
-pub(crate) fn turn_started<'a>(message: &'a ServerEvent, session_id: &str) -> Option<&'a str> {
+/// The thread `thread_id`'s `turn/started`: the turn's id.
+pub(crate) fn turn_started<'a>(message: &'a ServerEvent, thread_id: &str) -> Option<&'a str> {
     match message {
         ServerEvent::Notification(ServerNotification::TurnStarted(started))
-            if started.session_id == session_id =>
+            if started.thread_id == thread_id =>
         {
             Some(&started.turn.id)
         }
@@ -57,27 +57,27 @@ impl TuiContext {
     }
 
     /// One of the host's messages while the TUI follows no turn of the
-    /// session: a main session's, while in a side conversation, is kept
+    /// thread: a main thread's, while in a side conversation, is kept
     /// for the return; settings are mirrored; the goal, MCP servers, a
     /// background agent's request, an update of the server and a warning
-    /// (the session's, one about no session, the config's) are shown. A
+    /// (the thread's, one about no thread, the config's) are shown. A
     /// turn starting is the caller's to follow, before this.
     pub(crate) fn absorb_idle_message(&mut self, message: ServerEvent) {
-        // Another client rewound the session: the prompts listed to rewind
+        // Another client rewound the thread: the prompts listed to rewind
         // to may be gone.
-        if let ServerEvent::Notification(ServerNotification::SessionReverted(reverted)) = &message
-            && reverted.session_id == self.session.id
+        if let ServerEvent::Notification(ServerNotification::ThreadReverted(reverted)) = &message
+            && reverted.thread_id == self.thread.id
         {
             self.close_rewind_list();
         }
-        if self.note_main_session(&message) {
+        if self.note_main_thread(&message) {
             return;
         }
         if self.mirror_settings(&message) {
             return;
         }
-        self.note_session(&message);
-        if self.mcp.observe(&self.session.id, &message) {
+        self.note_thread(&message);
+        if self.mcp.observe(&self.thread.id, &message) {
             self.mcp_stale = true;
         }
         // A background agent may ask while no turn runs.
@@ -87,12 +87,12 @@ impl TuiContext {
         if self.note_update(&message) {
             return;
         }
-        // The session's, such as an assumed context window after `/model`,
-        // or one about no session, such as a Claude model this Koda doesn't
+        // The thread's, such as an assumed context window after `/model`,
+        // or one about no thread, such as a Claude model this Koda doesn't
         // support yet, which the host says once the Models API has answered.
         match message {
             ServerEvent::Notification(ServerNotification::Warning(w))
-                if w.session_id.as_deref().is_none_or(|s| s == self.session.id) =>
+                if w.thread_id.as_deref().is_none_or(|s| s == self.thread.id) =>
             {
                 crate::tui_output::warn_msg(&mut self.scroll_buffer, w.message);
             }

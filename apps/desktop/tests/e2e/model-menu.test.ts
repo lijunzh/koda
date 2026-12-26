@@ -1,4 +1,4 @@
-// The model menu under the prompt box, on the new-session screen: Claude
+// The model menu under the prompt box, on the new-thread screen: Claude
 // models by name, efforts in words, the recommended one tagged and Max
 // marked as costly; and what a pick saves. The list is made up and there is
 // no key, so nothing asks Anthropic.
@@ -27,7 +27,7 @@ describe.skipIf(!koda)('the model menu', () => {
     writeFileSync(config, 'model_provider = "anthropic"\nmodel = "claude-haiku"\n');
     open = await openApp(home, { ANTHROPIC_API_KEY: '' });
     const { app, page } = open;
-    await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
     await answerRequests(app, 'model/list', {
       data: [
         {
@@ -73,7 +73,7 @@ describe.skipIf(!koda)('the model menu', () => {
     await levels.nth(3).click();
     await expect.poll(() => button.textContent()).toBe('Opus 5.6 Extra');
     await expect.poll(saved).toContain('model_reasoning_effort = "xhigh"');
-    // The next new session shows the saved effort, which it will run at.
+    // The next new thread shows the saved effort, which it will run at.
     await page.reload();
     await expect.poll(() => button.textContent(), { timeout: 30_000 }).toBe('Opus 5.6 Extra');
 

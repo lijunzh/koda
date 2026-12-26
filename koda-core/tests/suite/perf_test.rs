@@ -6,7 +6,7 @@
 //! their wall-clock bounds failed.
 //! Run with: cargo test -p koda-core --test all -- perf_test
 
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use std::time::Instant;
 use tempfile::TempDir;
 
@@ -20,7 +20,7 @@ mod db_perf {
     async fn test_load_context_500_messages_under_1s() {
         let tmp = TempDir::new().unwrap();
         let db = Database::init(tmp.path()).await.unwrap();
-        let session_id = db.create_session("test", tmp.path()).await.unwrap();
+        let thread_id = db.create_thread("test", tmp.path()).await.unwrap();
 
         // Insert 500 messages
         for i in 0..500 {
@@ -30,13 +30,13 @@ mod db_perf {
                 koda_state::db::Role::Assistant
             };
             let content = format!("Message {i}: realistic content with `code` and explanations.");
-            db.insert_message(&session_id, &role, Some(&content), None, None, None)
+            db.insert_message(&thread_id, &role, Some(&content), None, None, None)
                 .await
                 .unwrap();
         }
 
         let start = Instant::now();
-        let messages = db.load_context(&session_id).await.unwrap();
+        let messages = db.load_context(&thread_id).await.unwrap();
         let elapsed = start.elapsed();
 
         assert!(!messages.is_empty());
@@ -51,12 +51,12 @@ mod db_perf {
     async fn test_insert_message_under_500ms() {
         let tmp = TempDir::new().unwrap();
         let db = Database::init(tmp.path()).await.unwrap();
-        let session_id = db.create_session("test", tmp.path()).await.unwrap();
+        let thread_id = db.create_thread("test", tmp.path()).await.unwrap();
 
         let start = Instant::now();
         for _ in 0..10 {
             db.insert_message(
-                &session_id,
+                &thread_id,
                 &koda_state::db::Role::User,
                 Some("A typical user message"),
                 None,

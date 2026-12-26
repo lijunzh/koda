@@ -355,9 +355,9 @@ async fn task_stop_stops_a_terminal_commands_jobs() {
     assert_session_gone(pid, job).await;
 }
 
-/// A session that closes stops its terminal commands' jobs too.
+/// A thread that closes stops its terminal commands' jobs too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn closing_the_session_stops_a_terminal_commands_jobs() {
+async fn closing_the_thread_stops_a_terminal_commands_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let registry = registry(tmp.path());
     let (pid, job) = start_a_shell_with_a_job(&registry).await;
@@ -365,7 +365,7 @@ async fn closing_the_session_stops_a_terminal_commands_jobs() {
     assert_session_gone(pid, job).await;
 }
 
-/// So does the time limit of a session nobody attends.
+/// So does the time limit of a thread nobody attends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_time_limit_stops_a_terminal_commands_jobs() {
     let tmp = tempfile::tempdir().unwrap();

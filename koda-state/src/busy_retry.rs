@@ -151,7 +151,7 @@ mod tests {
     use super::*;
 
     async fn pool(path: &std::path::Path) -> SqlitePool {
-        let pool = crate::sqlite::SESSIONS_DB.open(path).await.unwrap();
+        let pool = crate::sqlite::THREADS_DB.open(path).await.unwrap();
         sqlx::query("CREATE TABLE IF NOT EXISTS t (v INTEGER)")
             .execute(&pool)
             .await

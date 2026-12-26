@@ -210,7 +210,7 @@ impl ProviderType {
 
     /// Whether this kind of provider is a server the user runs (LM Studio,
     /// Ollama, vLLM, llama.cpp), not a company's API. The kind alone: where
-    /// a session's endpoint points is [`Self::runs_locally`]'s to say.
+    /// a thread's endpoint points is [`Self::runs_locally`]'s to say.
     pub fn is_local(&self) -> bool {
         match self {
             Self::LMStudio | Self::Ollama | Self::Vllm | Self::LlamaCpp => true,
@@ -441,7 +441,7 @@ mod tests {
 
     /// A provider's kind is local exactly when its own endpoint is on
     /// this machine: the two are written apart, and a new provider must
-    /// agree. Without an endpoint of its own a session runs where its kind
+    /// agree. Without an endpoint of its own a thread runs where its kind
     /// does.
     #[test]
     fn a_provider_is_local_when_its_default_endpoint_is_this_machine() {

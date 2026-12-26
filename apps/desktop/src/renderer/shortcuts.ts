@@ -2,7 +2,7 @@
 // (docs/src/desktop-app.md) has the same rows, which a test checks.
 export const SHORTCUTS: Array<[string, string]> = [
   ['⌘/', 'Show keyboard shortcuts'],
-  ['⌘N', 'New session'],
+  ['⌘N', 'New thread'],
   ['⌘,', 'Settings'],
   ['⌘B', 'Hide or show the sidebar'],
   ['⌘[  ⌘]', 'Back and Forward'],
@@ -21,7 +21,7 @@ export const SHORTCUTS: Array<[string, string]> = [
   ['⌘;', 'Open a side chat'],
   ['⌘F', 'Find in the conversation; in a side pane (Changes, Terminal), find there'],
   ['⇧⌘Y', "Show or hide the Changes pane's file list"],
-  ['⌥ click', 'Open a session in split view'],
-  ['⌘⌃W', 'Take the session out of split view'],
+  ['⌥ click', 'Open a thread in split view'],
+  ['⌘⌃W', 'Take the thread out of split view'],
   ['⌘↵', 'Send comments; submit an answer'],
 ];

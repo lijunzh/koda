@@ -1,5 +1,5 @@
 // The Background tasks pane, laid out as Claude Code's (as of
-// 2026-11-29): the session's background work in groups,
+// 2026-11-29): the thread's background work in groups,
 // "Running" and "Finished" with their counts, one row a task with how long
 // it ran at the right ("Failed" in red for one that failed); a row opens to
 // show the command, its folder and what it printed, live while it runs, with
@@ -9,14 +9,14 @@
 // Koda's server lists only what still runs (commands, and sub-agents the
 // model sent to the background), so what finished is kept here, while the
 // app runs: a task that leaves the list has finished, with the exit code
-// `session/backgroundTerminals/exited` gave, the status an agent's
+// `thread/backgroundTerminals/exited` gave, the status an agent's
 // `agentEnded` gave, or stopped from here. A command's exit is sent with the
 // turn that tells the model of it, so it can come after the list that
 // dropped the command: the finished row takes it then. The server sends the whole list
-// each time it changes (`session/backgroundTerminals/changed`), as Claude
+// each time it changes (`thread/backgroundTerminals/changed`), as Claude
 // Code's `background_tasks_changed` carries its live set, and once more to
-// a window that joins the session; the app lists it itself only when it
-// opens the session or gets its connection back. The session's view keeps
+// a window that joins the thread; the app lists it itself only when it
+// opens the thread or gets its connection back. The thread's view keeps
 // watching (`useBackgroundTracking`) whether the pane is open or not.
 // The Activity panel's Background card (`BackgroundCard`) shows the same tasks.
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -45,12 +45,12 @@ export interface Task {
   cwd?: string;
   agentName?: string;
   startedAt: number;
-  /** An agent's own session, where its runs are turns, once it has one. */
-  sessionId?: string | null;
+  /** An agent's own thread, where its runs are turns, once it has one. */
+  threadId?: string | null;
   /** A blocking sub-agent's, from the conversation: the turn waits on it. */
   blocking?: boolean;
   /**
-   * A background agent's: the mode its next call runs in, the session's
+   * A background agent's: the mode its next call runs in, the thread's
    * when that is stricter than its own (a switch to Plan reaches it).
    */
   mode?: TrustMode;
@@ -82,7 +82,7 @@ export function endLabel(task: FinishedTask): string {
   return workedFor(task.endedAt - task.startedAt);
 }
 
-/** The running tasks in a `session/backgroundTerminals/list` answer. */
+/** The running tasks in a `thread/backgroundTerminals/list` answer. */
 export function runningTasks(list: BackgroundTerminalsListResponse | null): Task[] {
   if (!list) return [];
   return [
@@ -104,32 +104,32 @@ export function runningTasks(list: BackgroundTerminalsListResponse | null): Task
         detail: a.prompt,
         agentName: a.agentName,
         startedAt: a.startedAt,
-        sessionId: a.sessionId ?? null,
+        threadId: a.threadId ?? null,
         mode: a.mode,
       }),
     ),
   ];
 }
 
-/** A session's background work: what runs now, and what finished, newest first. */
+/** A thread's background work: what runs now, and what finished, newest first. */
 export interface Tasks {
   running: Task[];
   finished: FinishedTask[];
 }
 
-// By session, kept while the app runs.
-const bySession = new Map<string, Tasks>();
+// By thread, kept while the app runs.
+const byThread = new Map<string, Tasks>();
 const watchers = new Set<() => void>();
 const NONE: Tasks = { running: [], finished: [] };
 
-function set(sessionId: string, tasks: Tasks) {
-  bySession.set(sessionId, tasks);
+function set(threadId: string, tasks: Tasks) {
+  byThread.set(threadId, tasks);
   for (const watch of watchers) watch();
 }
 
 /** The list now has `running`: the tasks that left it finished, ending as `endings` say. */
-export function update(sessionId: string, running: Task[], endings: ReadonlyMap<string, FinishedTask['ending']>, now = Date.now()) {
-  const before = bySession.get(sessionId) ?? NONE;
+export function update(threadId: string, running: Task[], endings: ReadonlyMap<string, FinishedTask['ending']>, now = Date.now()) {
+  const before = byThread.get(threadId) ?? NONE;
   // An agent that goes on with a new prompt starts again under its id, and
   // hasn't ended; a process's id with another start is another process.
   const same = (t: Task) => (t.kind === 'agent' ? t.id : rowKey(t));
@@ -138,46 +138,46 @@ export function update(sessionId: string, running: Task[], endings: ReadonlyMap<
     .filter((t) => !t.blocking && !still.has(same(t)))
     .map((t): FinishedTask => ({ ...t, endedAt: now, ending: endings.get(t.id) ?? { kind: 'done' } }));
   const blocking = before.running.filter((t) => t.blocking);
-  set(sessionId, { running: [...blocking, ...running], finished: [...ended, ...before.finished] });
+  set(threadId, { running: [...blocking, ...running], finished: [...ended, ...before.finished] });
 }
 
 /**
  * The blocking sub-agents running now, as the conversation has them: they
  * are listed with the background work, as Claude Code's tasks pane lists a
- * session's sub-agents, and finish when their call does.
+ * thread's sub-agents, and finish when their call does.
  */
-export function updateBlocking(sessionId: string, blocking: Task[], now = Date.now()) {
-  const before = bySession.get(sessionId) ?? NONE;
+export function updateBlocking(threadId: string, blocking: Task[], now = Date.now()) {
+  const before = byThread.get(threadId) ?? NONE;
   const was = before.running.filter((t) => t.blocking);
   const ids = new Set(blocking.map((t) => t.id));
-  if (was.length === blocking.length && was.every((t, i) => t.id === blocking[i].id && t.sessionId === blocking[i].sessionId)) {
+  if (was.length === blocking.length && was.every((t, i) => t.id === blocking[i].id && t.threadId === blocking[i].threadId)) {
     return;
   }
   const ended = was
     .filter((t) => !ids.has(t.id))
     .map((t): FinishedTask => ({ ...t, endedAt: now, ending: { kind: 'done' } }));
   const listed = before.running.filter((t) => !t.blocking);
-  set(sessionId, { running: [...blocking, ...listed], finished: [...ended, ...before.finished] });
+  set(threadId, { running: [...blocking, ...listed], finished: [...ended, ...before.finished] });
 }
 
-/** What the session has now. */
-export function tasksOf(sessionId: string): Tasks {
-  return bySession.get(sessionId) ?? NONE;
+/** What the thread has now. */
+export function tasksOf(threadId: string): Tasks {
+  return byThread.get(threadId) ?? NONE;
 }
 
 /**
  * Exits that came after the list dropped their commands: a row filed as
  * having run its time takes the exit it had.
  */
-function lateEndings(sessionId: string, late: ReadonlyMap<string, FinishedTask['ending']>) {
-  const before = bySession.get(sessionId);
+function lateEndings(threadId: string, late: ReadonlyMap<string, FinishedTask['ending']>) {
+  const before = byThread.get(threadId);
   const filed = (t: FinishedTask) => t.ending.kind === 'done' && late.has(t.id);
   if (!before?.finished.some(filed)) return;
-  set(sessionId, { ...before, finished: before.finished.map((t) => (filed(t) ? { ...t, ending: late.get(t.id)! } : t)) });
+  set(threadId, { ...before, finished: before.finished.map((t) => (filed(t) ? { ...t, ending: late.get(t.id)! } : t)) });
 }
 
-export function clearFinished(sessionId: string) {
-  set(sessionId, { ...(bySession.get(sessionId) ?? NONE), finished: [] });
+export function clearFinished(threadId: string) {
+  set(threadId, { ...(byThread.get(threadId) ?? NONE), finished: [] });
 }
 
 function watchStore(watch: () => void) {
@@ -185,14 +185,14 @@ function watchStore(watch: () => void) {
   return () => void watchers.delete(watch);
 }
 
-export function useTasks(sessionId: string): Tasks {
-  return useSyncExternalStore(watchStore, () => bySession.get(sessionId) ?? NONE);
+export function useTasks(threadId: string): Tasks {
+  return useSyncExternalStore(watchStore, () => byThread.get(threadId) ?? NONE);
 }
 
-/** The rows open in each session's Background tasks, by `rowKey`. */
+/** The rows open in each thread's Background tasks, by `rowKey`. */
 const openRows = new Map<string, ReadonlySet<string>>();
 const NO_ROWS: ReadonlySet<string> = new Set();
-/** What was last picked in each session's Activity panel, until Background tasks has shown it. */
+/** What was last picked in each thread's Activity panel, until Background tasks has shown it. */
 interface Pick {
   /** Its row; null for what finished. */
   row: string | null;
@@ -200,114 +200,114 @@ interface Pick {
 }
 const picks = new Map<string, Pick>();
 
-/** A task's row: a process's id can come back in a long session, for another command. */
+/** A task's row: a process's id can come back in a long thread, for another command. */
 export function rowKey(task: Task): string {
   return `${task.id}@${task.startedAt}`;
 }
 
-/** Whether a later task of the session took `task`'s id: the server answers for that one. */
+/** Whether a later task of the thread took `task`'s id: the server answers for that one. */
 export function replaced(task: Task, { running, finished }: Tasks): boolean {
   return [...running, ...finished].some((t) => t.id === task.id && t.startedAt > task.startedAt);
 }
 
-export function openRowsOf(sessionId: string): ReadonlySet<string> {
-  return openRows.get(sessionId) ?? NO_ROWS;
+export function openRowsOf(threadId: string): ReadonlySet<string> {
+  return openRows.get(threadId) ?? NO_ROWS;
 }
 
-function setRow(sessionId: string, row: string, open: boolean) {
-  const next = new Set(openRowsOf(sessionId));
+function setRow(threadId: string, row: string, open: boolean) {
+  const next = new Set(openRowsOf(threadId));
   if (open) next.add(row);
   else next.delete(row);
-  openRows.set(sessionId, next);
+  openRows.set(threadId, next);
   for (const watch of watchers) watch();
 }
 
 /** Show `task` in Background tasks, its row open, or what finished: it was picked in the Activity panel. */
-export function showTask(sessionId: string, task: Task | null) {
-  picks.set(sessionId, { row: task && rowKey(task), shown: false });
-  if (task) setRow(sessionId, rowKey(task), true);
+export function showTask(threadId: string, task: Task | null) {
+  picks.set(threadId, { row: task && rowKey(task), shown: false });
+  if (task) setRow(threadId, rowKey(task), true);
   else for (const watch of watchers) watch();
 }
 
-/** How the session's tasks ended, as the server said or this window did, by id. */
-const endingsBySession = new Map<string, Map<string, FinishedTask['ending']>>();
-function endings(sessionId: string) {
-  let map = endingsBySession.get(sessionId);
-  if (!map) endingsBySession.set(sessionId, (map = new Map()));
+/** How the thread's tasks ended, as the server said or this window did, by id. */
+const endingsByThread = new Map<string, Map<string, FinishedTask['ending']>>();
+function endings(threadId: string) {
+  let map = endingsByThread.get(threadId);
+  if (!map) endingsByThread.set(threadId, (map = new Map()));
   return map;
 }
 
 /** Take the server's list, `running`. How an id's last task ended says nothing of a new one with that id. */
-function take(sessionId: string, running: Task[], now = Date.now()) {
-  const before = new Set(tasksOf(sessionId).running.map(rowKey));
-  update(sessionId, running, endings(sessionId), now);
-  for (const t of running) if (!before.has(rowKey(t))) endings(sessionId).delete(t.id);
+function take(threadId: string, running: Task[], now = Date.now()) {
+  const before = new Set(tasksOf(threadId).running.map(rowKey));
+  update(threadId, running, endings(threadId), now);
+  for (const t of running) if (!before.has(rowKey(t))) endings(threadId).delete(t.id);
 }
 
-/** Read the list now: once as the session opens, or the connection comes back. */
-function refresh(sessionId: string) {
-  call('session/backgroundTerminals/list', { sessionId }).then(
-    (list) => take(sessionId, runningTasks(list)),
+/** Read the list now: once as the thread opens, or the connection comes back. */
+function refresh(threadId: string) {
+  call('thread/backgroundTerminals/list', { threadId }).then(
+    (list) => take(threadId, runningTasks(list)),
     () => {},
   );
 }
 
 /** Stop a running task from here: it finishes as stopped, when the server's list drops it. */
-export function stopTask(sessionId: string, task: Task) {
-  endings(sessionId).set(task.id, { kind: 'stopped' });
-  void call('session/backgroundTerminals/terminate', { sessionId, processId: task.id }).catch(() => {});
+export function stopTask(threadId: string, task: Task) {
+  endings(threadId).set(task.id, { kind: 'stopped' });
+  void call('thread/backgroundTerminals/terminate', { threadId, processId: task.id }).catch(() => {});
 }
 
 /**
- * Take what the server says of session `sessionId`'s background work from
+ * Take what the server says of thread `threadId`'s background work from
  * `batch`: how processes exited and agents ended, then each whole list,
  * which replaces what was running. The server sends an agent's end before
  * the list that drops it, as Claude Code does; a command's exit comes with
  * the turn that tells the model, before or after that list.
  */
-export function applyMessages(sessionId: string, batch: RpcMessage[], now = Date.now()) {
+export function applyMessages(threadId: string, batch: RpcMessage[], now = Date.now()) {
   for (const m of batch) {
-    if ((m.params as { sessionId?: string } | undefined)?.sessionId !== sessionId) continue;
-    if (m.method === 'session/backgroundTerminals/exited') {
+    if ((m.params as { threadId?: string } | undefined)?.threadId !== threadId) continue;
+    if (m.method === 'thread/backgroundTerminals/exited') {
       const exited = m.params as BackgroundTerminalsExitedNotification;
       const late = new Map<string, FinishedTask['ending']>();
       for (const exit of exited.data) late.set(exit.processId, { kind: 'exit', code: exit.exitCode ?? null });
-      for (const [id, ending] of late) endings(sessionId).set(id, ending);
-      lateEndings(sessionId, late);
-    } else if (m.method === 'session/backgroundTerminals/agentEnded') {
+      for (const [id, ending] of late) endings(threadId).set(id, ending);
+      lateEndings(threadId, late);
+    } else if (m.method === 'thread/backgroundTerminals/agentEnded') {
       const ended = m.params as BackgroundAgentEndedNotification;
-      endings(sessionId).set(ended.agentId, ended.status === 'completed' ? { kind: 'done' } : { kind: ended.status });
-    } else if (m.method === 'session/backgroundTerminals/changed') {
-      take(sessionId, runningTasks(m.params as BackgroundTerminalsChangedNotification), now);
+      endings(threadId).set(ended.agentId, ended.status === 'completed' ? { kind: 'done' } : { kind: ended.status });
+    } else if (m.method === 'thread/backgroundTerminals/changed') {
+      take(threadId, runningTasks(m.params as BackgroundTerminalsChangedNotification), now);
     }
   }
 }
 
 /**
- * Keep the session's tasks current while it is open: listed once as it
+ * Keep the thread's tasks current while it is open: listed once as it
  * opens and each time the connection comes back, then kept by the server's
  * `changed`, `exited` and `agentEnded`. Nothing is asked again on its own
  * events.
  */
-export function useBackgroundTracking(sessionId: string, enabled: boolean) {
+export function useBackgroundTracking(threadId: string, enabled: boolean) {
   const reconnects = useReconnects();
   useEffect(() => {
     if (!enabled) return;
-    refresh(sessionId);
-    return window.koda.onMessages((batch: RpcMessage[]) => applyMessages(sessionId, batch));
-  }, [sessionId, enabled, reconnects]);
+    refresh(threadId);
+    return window.koda.onMessages((batch: RpcMessage[]) => applyMessages(threadId, batch));
+  }, [threadId, enabled, reconnects]);
 }
 
 /** The trash at the tab row's right, while Background tasks is in front. */
-export function ClearFinished({ sessionId }: { sessionId: string }) {
-  const { finished } = useTasks(sessionId);
+export function ClearFinished({ threadId }: { threadId: string }) {
+  const { finished } = useTasks(threadId);
   return (
     <button
       className="icon-button"
       aria-label="Clear finished tasks"
       title="Clear finished tasks"
       disabled={!finished.length}
-      onClick={() => clearFinished(sessionId)}
+      onClick={() => clearFinished(threadId)}
     >
       <TrashIcon />
     </button>
@@ -317,24 +317,24 @@ export function ClearFinished({ sessionId }: { sessionId: string }) {
 const SHOWN = 10;
 
 interface Props {
-  sessionId: string;
+  threadId: string;
   /** Open an agent's run in the sub-agent pane, as Claude Code's tasks pane does. */
   onOpenAgent?(task: Task): void;
 }
 
-export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
-  const tasks = useTasks(sessionId);
+export function BackgroundTasks({ threadId, onOpenAgent }: Props) {
+  const tasks = useTasks(threadId);
   const { running, finished } = tasks;
-  const open = useSyncExternalStore(watchStore, () => openRowsOf(sessionId));
+  const open = useSyncExternalStore(watchStore, () => openRowsOf(threadId));
   const [groups, setGroups] = useState({ running: true, finished: true });
   const [shown, setShown] = useState(SHOWN);
   const now = useClock(running.length > 0);
 
-  const stop = (task: Task) => stopTask(sessionId, task);
-  const toggle = (task: Task) => setRow(sessionId, rowKey(task), !open.has(rowKey(task)));
+  const stop = (task: Task) => stopTask(threadId, task);
+  const toggle = (task: Task) => setRow(threadId, rowKey(task), !open.has(rowKey(task)));
   // What was picked in the Activity panel is brought to the top, once, its
   // group unfolded first.
-  const pick = useSyncExternalStore(watchStore, () => picks.get(sessionId));
+  const pick = useSyncExternalStore(watchStore, () => picks.get(threadId));
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => {
     if (!pick || pick.shown) return;
@@ -349,8 +349,8 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
     return <EmptyPane title="Nothing is running in the background." />;
   }
   const row = (task: Task, right: string, bad: boolean, live: boolean) => {
-    // An agent with a session opens it; anything else opens in place.
-    const agent = task.kind === 'agent' && task.sessionId && onOpenAgent;
+    // An agent with a thread opens it; anything else opens in place.
+    const agent = task.kind === 'agent' && task.threadId && onOpenAgent;
     const opened = !agent && open.has(rowKey(task));
     return (
       <li key={rowKey(task)} data-row={rowKey(task)} className="task" data-testid="background-task">
@@ -374,7 +374,7 @@ export function BackgroundTasks({ sessionId, onOpenAgent }: Props) {
         {opened && (
           <div className="task-detail">
             <TaskCommand task={task} />
-            {task.kind === 'command' && <TaskOutput sessionId={sessionId} task={task} tasks={tasks} live={live} />}
+            {task.kind === 'command' && <TaskOutput threadId={threadId} task={task} tasks={tasks} live={live} />}
             {/* A blocking agent isn't the server's to stop: its own pane has its Stop. */}
             {live && !task.blocking && <button onClick={() => stop(task)}>Stop</button>}
           </div>
@@ -461,12 +461,12 @@ function TaskCommand({ task }: { task: Task }) {
 const READ_AGAIN_MS = 1000;
 
 /**
- * The end of what a command printed (`session/backgroundTerminals/read`):
+ * The end of what a command printed (`thread/backgroundTerminals/read`):
  * read again each second while it runs, and twice once it has ended, a
  * second apart, for the last of it. Only the rows that are open are read,
  * and only while the pane is in view: what came meanwhile is read then.
  */
-function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task: Task; tasks: Tasks; live: boolean }) {
+function TaskOutput({ threadId, task, tasks, live }: { threadId: string; task: Task; tasks: Tasks; live: boolean }) {
   const { id } = task;
   const noLonger = replaced(task, tasks);
   const [read, setRead] = useState<BackgroundTerminalsReadResponse | null>(null);
@@ -488,7 +488,7 @@ function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task:
         return;
       }
       try {
-        const answer = await call('session/backgroundTerminals/read', { sessionId, processId: id });
+        const answer = await call('thread/backgroundTerminals/read', { threadId, processId: id });
         if (gone) return;
         // New text would clear a selection, and once the start is left out
         // it would move what is being read: that waits.
@@ -508,7 +508,7 @@ function TaskOutput({ sessionId, task, tasks, live }: { sessionId: string; task:
       gone = true;
       clearTimeout(timer);
     };
-  }, [sessionId, id, live, noLonger]);
+  }, [threadId, id, live, noLonger]);
 
   // Kept there as more comes, and as its row moves in the list, which
   // scrolls it back to its start.
@@ -559,8 +559,8 @@ export function outputNote(read: BackgroundTerminalsReadResponse | null, failed:
  * with Stop, and how many finished. A row opens the task in the side panel.
  * Not drawn while there is nothing to show, as the pane isn't offered then.
  */
-export function BackgroundCard({ sessionId, onTask }: { sessionId: string; onTask(task: Task | null): void }) {
-  const { running, finished } = useTasks(sessionId);
+export function BackgroundCard({ threadId, onTask }: { threadId: string; onTask(task: Task | null): void }) {
+  const { running, finished } = useTasks(threadId);
   const now = useClock(running.length > 0);
   if (!running.length && !finished.length) return null;
   return (
@@ -580,7 +580,7 @@ export function BackgroundCard({ sessionId, onTask }: { sessionId: string; onTas
               </button>
               {/* A blocking agent isn't the server's to stop here: its pane has its Stop. */}
               {!task.blocking && (
-                <button className="card-task-stop" aria-label={`Stop ${task.title}`} title="Stop" onClick={() => stopTask(sessionId, task)}>
+                <button className="card-task-stop" aria-label={`Stop ${task.title}`} title="Stop" onClick={() => stopTask(threadId, task)}>
                   <StopIcon />
                 </button>
               )}

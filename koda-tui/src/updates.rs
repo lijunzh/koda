@@ -7,7 +7,7 @@
 //!
 //! ## Behavior
 //!
-//! - Runs once per session at startup
+//! - Runs once per thread at startup
 //! - Timeout: 3 seconds (fails silently on slow networks)
 //! - Compares `semver::Version` of current binary vs latest on crates.io
 //! - Shows: `✨ Update available: 0.2.1 → 0.3.0  (brew upgrade koda)`, with the

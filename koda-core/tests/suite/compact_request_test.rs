@@ -1,5 +1,5 @@
 //! The summary request, as Codex sends it: the conversation's own request
-//! with the summary instruction after it, at the session's effort.
+//! with the summary instruction after it, at the thread's effort.
 //!
 //! Sent that way it starts exactly as the conversation's requests do, so a
 //! prompt cache (a local server's, or the provider's) reuses the
@@ -13,7 +13,7 @@ use koda_core::compact::{self, ConversationRequest};
 use koda_core::providers::{
     ChatMessage, LlmProvider, LlmResponse, ModelInfo, ModelSettings, TokenUsage, ToolDefinition,
 };
-use koda_state::session_store::{Role, SessionStore};
+use koda_state::thread_store::{Role, ThreadStore};
 use koda_test_utils::Env;
 use std::sync::Mutex;
 
@@ -180,7 +180,7 @@ fn json(messages: &[ChatMessage]) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_summary_is_asked_after_the_conversations_own_request() {
     let env = env_with_history("xhigh").await;
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     let system = ChatMessage::text("system", "You are Koda.");
     let messages = koda_core::inference_helpers::request_messages(
         &system,
@@ -191,9 +191,9 @@ async fn the_summary_is_asked_after_the_conversations_own_request() {
     let tools = [tool("Read"), tool("Bash")];
     let provider = Recording::default();
 
-    let result = compact::compact_session_with_provider(
+    let result = compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         env.config.max_context_tokens,
         &env.config.model_settings,
         &provider,
@@ -221,7 +221,7 @@ async fn the_summary_is_asked_after_the_conversations_own_request() {
             .contains("Do NOT call any tools"),
         "{last:?}"
     );
-    // Its tools, the session's effort, and the main loop's call, which
+    // Its tools, the thread's effort, and the main loop's call, which
     // builds the request as the loop's own are built.
     assert_eq!(call.tools, ["Read", "Bash"]);
     assert_eq!(call.effort.as_deref(), Some("xhigh"));
@@ -233,9 +233,9 @@ async fn without_the_request_the_older_history_goes_as_text() {
     let env = env_with_history("xhigh").await;
     let provider = Recording::default();
 
-    compact::compact_session_with_provider(
+    compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         env.config.max_context_tokens,
         &env.config.model_settings,
         &provider,
@@ -258,7 +258,7 @@ async fn without_the_request_the_older_history_goes_as_text() {
     assert_eq!(
         call.effort.as_deref(),
         Some("xhigh"),
-        "the session's effort, no longer low"
+        "the thread's effort, no longer low"
     );
 }
 
@@ -267,15 +267,15 @@ async fn without_the_request_the_older_history_goes_as_text() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_with_no_room_left_falls_back_to_text() {
     let env = env_with_history("high").await;
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     let system = ChatMessage::text("system", &"You are Koda. ".repeat(4_000));
     let messages =
         koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
     let provider = Recording::default();
 
-    compact::compact_session_with_provider(
+    compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         12_000,
         &env.config.model_settings,
         &provider,
@@ -299,7 +299,7 @@ async fn a_request_with_no_room_left_falls_back_to_text() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_summary_cut_off_with_no_room_left_goes_as_text() {
     let env = env_with_history("high").await;
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     // About 32,000 tokens of a 44,000 window: some 12,000 left, enough to
     // try the conversation, under the 11,000 cap's double for a retry.
     let system = ChatMessage::text("system", &"You are Koda. ".repeat(8_000));
@@ -310,9 +310,9 @@ async fn a_summary_cut_off_with_no_room_left_goes_as_text() {
         ..Default::default()
     };
 
-    let result = compact::compact_session_with_provider(
+    let result = compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         44_000,
         &env.config.model_settings,
         &provider,
@@ -338,7 +338,7 @@ async fn a_summary_cut_off_with_no_room_left_goes_as_text() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversation_the_server_finds_too_long_goes_as_text() {
     let env = env_with_history("high").await;
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     let system = ChatMessage::text("system", "You are Koda.");
     let messages =
         koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
@@ -347,9 +347,9 @@ async fn a_conversation_the_server_finds_too_long_goes_as_text() {
         ..Default::default()
     };
 
-    let result = compact::compact_session_with_provider(
+    let result = compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         env.config.max_context_tokens,
         &env.config.model_settings,
         &provider,
@@ -376,15 +376,15 @@ async fn a_conversation_the_server_finds_too_long_goes_as_text() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_instruction_says_which_messages_stay() {
     let env = env_with_history("high").await;
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     let system = ChatMessage::text("system", "You are Koda.");
     let messages =
         koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
     let provider = Recording::default();
 
-    compact::compact_session_with_provider(
+    compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         env.config.max_context_tokens,
         &env.config.model_settings,
         &provider,
@@ -412,16 +412,16 @@ async fn the_instruction_says_which_messages_stay() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversation_leaving_under_8k_goes_as_text_at_once() {
     let env = env_with_history("high").await;
-    let history = env.db.load_context(&env.session_id).await.unwrap();
+    let history = env.db.load_context(&env.thread_id).await.unwrap();
     // About 32,000 tokens of a 38,000 window: some 6,000 left.
     let system = ChatMessage::text("system", &"You are Koda. ".repeat(8_000));
     let messages =
         koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
     let provider = Recording::default();
 
-    compact::compact_session_with_provider(
+    compact::compact_thread_with_provider(
         &env.db,
-        &env.session_id,
+        &env.thread_id,
         38_000,
         &env.config.model_settings,
         &provider,
@@ -449,7 +449,7 @@ async fn a_conversation_leaving_under_8k_goes_as_text_at_once() {
 async fn a_tool_call_in_place_of_the_summary_is_asked_again_as_text() {
     for tool_choice_loses_cache in [false, true] {
         let env = env_with_history("high").await;
-        let history = env.db.load_context(&env.session_id).await.unwrap();
+        let history = env.db.load_context(&env.thread_id).await.unwrap();
         let system = ChatMessage::text("system", "You are Koda.");
         let messages =
             koda_core::inference_helpers::request_messages(&system, &history, None, &env.config);
@@ -459,9 +459,9 @@ async fn a_tool_call_in_place_of_the_summary_is_asked_again_as_text() {
             ..Default::default()
         };
 
-        let result = compact::compact_session_with_provider(
+        let result = compact::compact_thread_with_provider(
             &env.db,
-            &env.session_id,
+            &env.thread_id,
             env.config.max_context_tokens,
             &env.config.model_settings,
             &provider,
@@ -478,7 +478,7 @@ async fn a_tool_call_in_place_of_the_summary_is_asked_again_as_text() {
         assert!(!result.no_summary, "{case}: the marker was stored");
         let stored: String = env
             .db
-            .load_context(&env.session_id)
+            .load_context(&env.thread_id)
             .await
             .unwrap()
             .iter()

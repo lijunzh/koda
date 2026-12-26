@@ -20,7 +20,7 @@ const BASELINE: f64 = 100_000.0;
 /// Maximum scale multiplier (4× base values).
 const MAX_SCALE: f64 = 4.0;
 
-/// Pre-computed output caps for all tools in a session.
+/// Pre-computed output caps for all tools in a thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputCaps {
     /// Max chars for tool results stored in conversation history, and for one

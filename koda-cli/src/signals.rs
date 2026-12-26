@@ -3,7 +3,7 @@
 //!
 //! Koda's commands lead sessions of their own, so none of these reaches them:
 //! a Koda that a signal simply ended would leave them running. `koda exec`
-//! and `koda serve` therefore take the signals and stop their sessions first.
+//! and `koda serve` therefore take the signals and stop their threads first.
 //! The TUI has its own handler, which puts the terminal back as well.
 
 use tokio::signal::unix::{Signal, SignalKind, signal};

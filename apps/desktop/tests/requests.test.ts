@@ -2,13 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
 import { readAllowedCommands, removeAllowedCommand } from '../src/main/allowed-commands';
-import { approvalQuestion, elicitationEscape, formContent, formFields, forSession, recommendation, withRequests, without } from '../src/renderer/requests';
+import { approvalQuestion, elicitationEscape, formContent, formFields, forThread, recommendation, withRequests, without } from '../src/renderer/requests';
 
-const ask = (id: number, sessionId = 's1', method = 'item/toolCall/requestApproval') => ({
+const ask = (id: number, threadId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
   id,
   method,
-  params: { sessionId, tool: 'Bash', detail: 'rm -f a' },
+  params: { threadId, tool: 'Bash', detail: 'rm -f a' },
 });
 const resolved = (requestId: number) => ({ jsonrpc: '2.0' as const, method: 'serverRequest/resolved', params: { requestId } });
 
@@ -16,7 +16,7 @@ describe('requests', () => {
   it('keeps what waits, in order, once each, until it is answered anywhere', () => {
     let pending = withRequests([], [ask(1), ask(2, 's2'), ask(1), { jsonrpc: '2.0', method: 'turn/started', params: {} }]);
     expect(pending.map((p) => p.id)).toEqual([1, 2]);
-    expect(forSession([...pending], 's2').map((p) => p.id)).toEqual([2]);
+    expect(forThread([...pending], 's2').map((p) => p.id)).toEqual([2]);
     pending = withRequests(pending, [resolved(1)]);
     expect(pending.map((p) => p.id)).toEqual([2]);
     expect(without(pending, 2)).toEqual([]);
@@ -64,7 +64,7 @@ describe("a question's choice", () => {
 describe('an approval', () => {
   type Params = Parameters<typeof approvalQuestion>[0];
   const asks = (extra: Partial<Params>) =>
-    approvalQuestion({ sessionId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', effect: 'destructive', allowForSession: false, ...extra } as Params);
+    approvalQuestion({ threadId: 's1', turnId: 't1', itemId: 'c1', tool: 'Bash', detail: 'x', effect: 'destructive', allowForSession: false, ...extra } as Params);
   const labels = (extra: Partial<Params>) => asks(extra).answers.map((answer) => answer.label);
   const reading = (tone: 'warning' | 'clear', extra = {}) => ({ lines: [{ tone, text: 'x' }], steps: ['x'], yes: 'Yes, run it', ...extra });
 
@@ -95,14 +95,14 @@ describe('an approval', () => {
       sessionCommands: ['git commit …', 'git push'],
       repository: '/Users/me/repo/koda',
     });
-    expect(answers.map((answer) => answer.label)).toEqual(['Yes', "Yes, and don't ask again this session", "Yes, and don't ask again in koda", 'No']);
+    expect(answers.map((answer) => answer.label)).toEqual(['Yes', "Yes, and don't ask again this thread", "Yes, and don't ask again in koda", 'No']);
     expect(answers[1].description).toBe('For `git commit …` and `git push`. A forced push still asks');
     expect(answers[2].response).toEqual({ decision: 'acceptForRepository' });
     expect(labels({ tool: 'Edit', allowForSession: true, grantRoot: '/notes' })).toHaveLength(3);
     expect(asks({ tool: 'Edit', allowForSession: true, grantRoot: '/notes' }).answers[1].description).toContain('`/notes`');
   });
 
-  it('asks about a host for the session or for good', () => {
+  it('asks about a host for the thread or for good', () => {
     const host = {
       allowForSession: true,
       networkApprovalContext: { host: 'github.com', protocol: 'https' as const },
@@ -118,7 +118,7 @@ describe('an approval', () => {
       { decision: { applyNetworkPolicyAmendment: { networkPolicyAmendment: { host: 'github.com', action: 'allow' } } } },
       { decision: 'decline' },
     ]);
-    expect(labels({ ...host, proposedNetworkPolicyAmendments: [] })).toEqual(['Yes, for this session', 'No']);
+    expect(labels({ ...host, proposedNetworkPolicyAmendments: [] })).toEqual(['Yes, for this thread', 'No']);
   });
 });
 
@@ -155,7 +155,7 @@ describe('answers', () => {
   });
 
   it('refuses one that does not', () => {
-    expect(answerRefusal(approval(false), { decision: 'acceptForSession' })).toMatch(/for the session/);
+    expect(answerRefusal(approval(false), { decision: 'acceptForSession' })).toMatch(/for the thread/);
     expect(answerRefusal(approval(true), { decision: 'acceptForRepository' })).toMatch(/for the repository/);
     expect(answerRefusal(approval(false), { decision: 'approve' })).toMatch(/not a decision/);
     expect(answerRefusal(approval(false), {})).toMatch(/not a decision/);

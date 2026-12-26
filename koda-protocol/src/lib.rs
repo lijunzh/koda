@@ -5,7 +5,7 @@
 //! a connection opens with `initialize`, methods are named `noun/verb`, and
 //! fields are camelCase. Koda differs in three ways. Messages keep
 //! `"jsonrpc": "2.0"`, so standard JSON-RPC libraries work unmodified. A
-//! conversation is a session, not a thread. And the catalog is Koda's own,
+//! conversation is a thread, not a thread. And the catalog is Koda's own,
 //! much smaller one.
 //!
 //! The protocol grows with the code that serves it: a method or
@@ -27,7 +27,7 @@
 //! The wire protocol has no version of its own, as Codex's app-server has
 //! none: Koda's own clients and its server ship together and run one
 //! version, so the Koda version (`serverInfo.version` from `initialize`,
-//! `kodaVersion` on `session/started`) says which protocol it speaks, and a
+//! `kodaVersion` on `thread/started`) says which protocol it speaks, and a
 //! release may change it. A reader of `koda exec --json` goes by that.
 
 pub mod agent;
@@ -50,11 +50,11 @@ pub mod rpc;
 pub mod search;
 pub mod serve;
 pub mod server;
-pub mod session;
 pub mod side;
 pub mod skills;
 pub mod slash_commands;
 pub mod state;
+pub mod thread;
 pub mod turn;
 
 pub use request::{ClientRequest, DecodeError, Method, encode, methods};
@@ -128,7 +128,7 @@ mod tests {
         for page in ["serve.md", "headless.md"] {
             let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/src/").to_string() + page;
             let text = std::fs::read_to_string(path).expect(page);
-            // `session/start` in prose, "session/start" in an example.
+            // `thread/start` in prose, "thread/start" in an example.
             let named: Vec<&str> = text
                 .split(['`', '"'])
                 .filter(|word| {

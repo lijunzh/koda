@@ -1,8 +1,8 @@
 //! `/goal`: a goal Koda keeps working on, turn after turn, until the model
 //! finds it achieved, as Codex's `/goal`.
 //!
-//! - `/goal` shows the session's goal.
-//! - `/goal <objective>` sets it, replacing any goal the session has.
+//! - `/goal` shows the thread's goal.
+//! - `/goal <objective>` sets it, replacing any goal the thread has.
 //! - `/goal pause`, `/goal resume` and `/goal clear` stop it, go on with it,
 //!   and remove it.
 //! - `/goal budget <tokens>` limits the tokens it may use; `/goal budget
@@ -11,15 +11,14 @@
 //! It runs during a turn too: `/goal pause` pauses the goal and lets the
 //! turn finish, where stopping the turn (Esc) pauses it as well. What
 //! changes is said
-//! as the host reports it (`session/goal/updated`), whoever changed it: the
+//! as the host reports it (`thread/goal/updated`), whoever changed it: the
 //! user, the model, or Koda as it stops a goal that can't go on.
 
 use koda_client::RequestHandle;
 use koda_client::ServerEvent;
 use koda_client::protocol::ServerNotification;
 use koda_client::protocol::goal::{
-    Goal, GoalStatus, GoalVerdict, SessionGoalClearParams, SessionGoalGetParams,
-    SessionGoalSetParams,
+    Goal, GoalStatus, GoalVerdict, ThreadGoalClearParams, ThreadGoalGetParams, ThreadGoalSetParams,
 };
 use koda_client::protocol::methods;
 
@@ -30,36 +29,35 @@ use crate::tui_output;
 /// Run `/goal` with what follows it.
 pub(crate) async fn command(
     requests: &RequestHandle,
-    session_id: &str,
+    thread_id: &str,
     arg: &str,
     buffer: &mut ScrollBuffer,
 ) {
     let arg = arg.trim();
-    let set =
-        |status: Option<GoalStatus>, token_budget: Option<Option<i64>>| SessionGoalSetParams {
-            session_id: session_id.to_string(),
-            objective: None,
-            status,
-            token_budget,
-        };
+    let set = |status: Option<GoalStatus>, token_budget: Option<Option<i64>>| ThreadGoalSetParams {
+        thread_id: thread_id.to_string(),
+        objective: None,
+        status,
+        token_budget,
+    };
     let result = match arg
         .split_once(' ')
         .map_or((arg, ""), |(a, b)| (a, b.trim()))
     {
         ("", _) => {
-            show(requests, session_id, buffer).await;
+            show(requests, thread_id, buffer).await;
             return;
         }
         ("pause", "") => send(requests, set(Some(GoalStatus::Paused), None)).await,
         ("resume", "") => send(requests, set(Some(GoalStatus::Active), None)).await,
         ("clear", "") => requests
-            .request::<methods::SessionGoalClear>(SessionGoalClearParams {
-                session_id: session_id.to_string(),
+            .request::<methods::ThreadGoalClear>(ThreadGoalClearParams {
+                thread_id: thread_id.to_string(),
             })
             .await
             .map(|cleared| {
                 if !cleared.cleared {
-                    tui_output::dim_msg(buffer, "This session has no goal.".into());
+                    tui_output::dim_msg(buffer, "This thread has no goal.".into());
                 }
             })
             .map_err(|e| e.to_string()),
@@ -68,39 +66,35 @@ pub(crate) async fn command(
             Some(tokens) => send(requests, set(None, Some(Some(tokens)))).await,
             None => Err("Give the budget in tokens, such as 200000 or 200k, or `off`.".into()),
         },
-        _ => replace(requests, session_id, arg).await,
+        _ => replace(requests, thread_id, arg).await,
     };
     if let Err(why) = result {
         tui_output::err_msg(buffer, format!("Goal: {why}"));
     }
 }
 
-async fn send(requests: &RequestHandle, params: SessionGoalSetParams) -> Result<(), String> {
+async fn send(requests: &RequestHandle, params: ThreadGoalSetParams) -> Result<(), String> {
     requests
-        .request::<methods::SessionGoalSet>(params)
+        .request::<methods::ThreadGoalSet>(params)
         .await
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
 
-/// Set a new goal, clearing the one the session has first, so the new one
+/// Set a new goal, clearing the one the thread has first, so the new one
 /// starts with nothing used. One the host would refuse leaves that one alone.
-async fn replace(
-    requests: &RequestHandle,
-    session_id: &str,
-    objective: &str,
-) -> Result<(), String> {
+async fn replace(requests: &RequestHandle, thread_id: &str, objective: &str) -> Result<(), String> {
     koda_state::db::goals::validate_objective(objective)?;
     requests
-        .request::<methods::SessionGoalClear>(SessionGoalClearParams {
-            session_id: session_id.to_string(),
+        .request::<methods::ThreadGoalClear>(ThreadGoalClearParams {
+            thread_id: thread_id.to_string(),
         })
         .await
         .map_err(|e| e.to_string())?;
     send(
         requests,
-        SessionGoalSetParams {
-            session_id: session_id.to_string(),
+        ThreadGoalSetParams {
+            thread_id: thread_id.to_string(),
             objective: Some(objective.to_string()),
             status: Some(GoalStatus::Active),
             token_budget: None,
@@ -109,11 +103,11 @@ async fn replace(
     .await
 }
 
-async fn show(requests: &RequestHandle, session_id: &str, buffer: &mut ScrollBuffer) {
-    let params = SessionGoalGetParams {
-        session_id: session_id.to_string(),
+async fn show(requests: &RequestHandle, thread_id: &str, buffer: &mut ScrollBuffer) {
+    let params = ThreadGoalGetParams {
+        thread_id: thread_id.to_string(),
     };
-    match requests.request::<methods::SessionGoalGet>(params).await {
+    match requests.request::<methods::ThreadGoalGet>(params).await {
         Ok(answer) => match answer.goal {
             Some(goal) => {
                 tui_output::ok_msg(
@@ -208,12 +202,11 @@ fn verdict(verdict: GoalVerdict, reason: Option<&str>) -> String {
 
 /// What a change to the goal says, given the goal as last reported.
 fn change(before: Option<&Goal>, now: &Goal) -> Option<String> {
-    let same = before.filter(|before| {
-        before.session_id == now.session_id && before.created_at == now.created_at
-    });
+    let same = before
+        .filter(|before| before.thread_id == now.thread_id && before.created_at == now.created_at);
     let Some(before) = same else {
         // A new goal has used nothing; one this TUI hasn't seen yet, as in
-        // a resumed session, is shown as it stands.
+        // a resumed thread, is shown as it stands.
         let fresh = now.tokens_used == 0 && now.time_used_seconds == 0;
         return Some(match now.status {
             GoalStatus::Active if fresh => format!("Goal set: {}", now.objective),
@@ -242,16 +235,16 @@ fn change(before: Option<&Goal>, now: &Goal) -> Option<String> {
 }
 
 impl TuiContext {
-    /// Say what changed when the host reports the session's goal changed,
+    /// Say what changed when the host reports the thread's goal changed,
     /// that background commands exited (the model is being told), or that
-    /// the session was archived.
-    pub(crate) fn note_session(&mut self, message: &ServerEvent) {
+    /// the thread was archived.
+    pub(crate) fn note_thread(&mut self, message: &ServerEvent) {
         let ServerEvent::Notification(notification) = message else {
             return;
         };
         match notification {
-            ServerNotification::SessionGoalUpdated(updated)
-                if updated.session_id == self.session.id =>
+            ServerNotification::ThreadGoalUpdated(updated)
+                if updated.thread_id == self.thread.id =>
             {
                 let line = change(self.goal.as_ref(), &updated.goal);
                 self.goal = Some(updated.goal.clone());
@@ -259,36 +252,34 @@ impl TuiContext {
                     tui_output::ok_msg(&mut self.scroll_buffer, line);
                 }
             }
-            ServerNotification::SessionHeldBack(held) if held.session_id == self.session.id => {
+            ServerNotification::ThreadHeldBack(held) if held.thread_id == self.thread.id => {
                 self.note_held_back(held);
             }
-            ServerNotification::SessionGoalJudged(judged)
-                if judged.session_id == self.session.id =>
-            {
+            ServerNotification::ThreadGoalJudged(judged) if judged.thread_id == self.thread.id => {
                 let line = verdict(judged.verdict, judged.reason.as_deref());
                 match judged.verdict {
                     GoalVerdict::NotYet => tui_output::dim_msg(&mut self.scroll_buffer, line),
                     _ => tui_output::ok_msg(&mut self.scroll_buffer, line),
                 }
             }
-            ServerNotification::SessionBackgroundTerminalsExited(exited)
-                if exited.session_id == self.session.id =>
+            ServerNotification::ThreadBackgroundTerminalsExited(exited)
+                if exited.thread_id == self.thread.id =>
             {
                 for exit in &exited.data {
                     tui_output::dim_msg(&mut self.scroll_buffer, exit_line(exit));
                 }
             }
             // The whole list, each time it changes: the overlay's rows.
-            ServerNotification::SessionBackgroundTerminalsChanged(changed)
-                if changed.session_id == self.session.id =>
+            ServerNotification::ThreadBackgroundTerminalsChanged(changed)
+                if changed.thread_id == self.thread.id =>
             {
                 self.child_activity.set_background(
-                    &changed.session_id,
+                    &changed.thread_id,
                     changed.list.data.clone(),
                     changed.list.agents.clone(),
                 );
             }
-            ServerNotification::SessionGoalHeld(held) if held.session_id == self.session.id => {
+            ServerNotification::ThreadGoalHeld(held) if held.thread_id == self.thread.id => {
                 tui_output::warn_msg(
                     &mut self.scroll_buffer,
                     format!(
@@ -298,21 +289,21 @@ impl TuiContext {
                     ),
                 );
             }
-            ServerNotification::SessionGoalCleared(cleared)
-                if cleared.session_id == self.session.id =>
+            ServerNotification::ThreadGoalCleared(cleared)
+                if cleared.thread_id == self.thread.id =>
             {
                 self.goal = None;
                 tui_output::dim_msg(&mut self.scroll_buffer, "Goal cleared.".into());
             }
             // Another client archived it (`koda archive`), and the host
-            // has closed it. Nothing more is sent to it as an open session:
+            // has closed it. Nothing more is sent to it as an open thread:
             // the next prompt opens it again first, which the host refuses
             // until it is unarchived.
-            ServerNotification::SessionArchived(archived)
-                if archived.session_id == self.session.id =>
+            ServerNotification::ThreadArchived(archived)
+                if archived.thread_id == self.thread.id =>
             {
-                self.host_session.clear();
-                self.archived_in = self.session.id.clone();
+                self.host_thread.clear();
+                self.archived_in = self.thread.id.clone();
                 // Its input box starts afresh, as Codex builds the
                 // composer of a thread it resumes after an unarchive; a
                 // `/vim` from here on holds when it opens again.
@@ -320,9 +311,9 @@ impl TuiContext {
                 tui_output::warn_msg(
                     &mut self.scroll_buffer,
                     format!(
-                        "This session was archived. Run `koda unarchive {}` to go on with \
+                        "This thread was archived. Run `koda unarchive {}` to go on with \
                          it, or /new to start another.",
-                        self.session.id
+                        self.thread.id
                     ),
                 );
             }
@@ -337,7 +328,7 @@ mod tests {
 
     fn goal(status: GoalStatus, objective: &str) -> Goal {
         Goal {
-            session_id: "s".into(),
+            thread_id: "s".into(),
             objective: objective.into(),
             status,
             token_budget: Some(200_000),

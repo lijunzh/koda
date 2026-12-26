@@ -1,15 +1,15 @@
 //! Extraction, the first phase of the background memory pipeline: what
-//! one past session becomes before a model is asked to summarize it, what
+//! one past thread becomes before a model is asked to summarize it, what
 //! the model is asked, and what is kept of its answer. Codex's memories
 //! v2 is the model (`codex-rs/memories/write`: `rollout_input.rs`,
 //! `phase1_output.rs` and its `stage_one_*_v2.md` templates), and Koda
-//! follows it with "session" where Codex says "rollout".
+//! follows it with "thread" where Codex says "rollout".
 //!
-//! Nothing here reads a session, calls a model or stores anything: the
+//! Nothing here reads a thread, calls a model or stores anything: the
 //! host does (`koda-server`'s `host/memories.rs`), over the state in
 //! `koda_state::memories`. This module is the text in between:
 //!
-//! - **[`select_input`]** takes the session as labelled rows
+//! - **[`select_input`]** takes the thread as labelled rows
 //!   ([`Evidence`]) and chooses what fits the model's window by whose
 //!   words they are: the user's first, then the assistant's final
 //!   answers, then other agents, the assistant's notes on the way, and
@@ -22,7 +22,7 @@
 //!   holds, a page a tool fetched say, it can't start a line, so it can't
 //!   pass for another row or for the user's words.
 //! - **[`SYSTEM_PROMPT`] and [`input_message`]** are the request: the
-//!   rules, and the session as material that is not to be followed.
+//!   rules, and the thread as material that is not to be followed.
 //! - **[`StageOneOutput::parse`]** reads the answer, a JSON object of a
 //!   summary and a slug, redacts it again, cuts the summary to
 //!   [`MAX_SUMMARY_BYTES`] and makes the slug safe as part of a file's
@@ -42,7 +42,7 @@ pub const SYSTEM_PROMPT: &str = include_str!("extraction/stage_one_system.md");
 
 const INPUT_TEMPLATE: &str = include_str!("extraction/stage_one_input.md");
 
-/// The share of the extraction model's context window the session's rows
+/// The share of the extraction model's context window the thread's rows
 /// may fill, in percent: Codex's. The rest is for the prompt and the
 /// answer.
 pub const CONTEXT_WINDOW_PERCENT: usize = 70;
@@ -122,7 +122,7 @@ impl EvidenceKind {
 
 const TIERS: u8 = 5;
 
-/// One row of a session: whose it is, and its text.
+/// One row of a thread: whose it is, and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Evidence {
     /// Whose words.
@@ -190,7 +190,7 @@ fn encode_within(text: &str, max_bytes: usize) -> Option<String> {
     None
 }
 
-/// The rows of a session as the extraction model reads them, within
+/// The rows of a thread as the extraction model reads them, within
 /// `token_limit` tokens.
 ///
 /// Each row is redacted, cut (a tool's output to about
@@ -265,22 +265,22 @@ pub fn select_input(rows: &[Evidence], token_limit: usize) -> String {
     rendered
 }
 
-/// The request's user message: the session's rows, already marked as
-/// untrusted content by the caller, with the folder the session ran in
+/// The request's user message: the thread's rows, already marked as
+/// untrusted content by the caller, with the folder the thread ran in
 /// and the reminders that go with them. Each is put where the template
 /// names it and nowhere else: a folder whose name holds the rows'
 /// placeholder doesn't receive the rows.
-pub fn input_message(session_cwd: &str, session_contents: &str) -> String {
-    const CWD: &str = "{{ session_cwd }}";
-    const CONTENTS: &str = "{{ session_contents }}";
+pub fn input_message(thread_cwd: &str, thread_contents: &str) -> String {
+    const CWD: &str = "{{ thread_cwd }}";
+    const CONTENTS: &str = "{{ thread_contents }}";
     // The folder is one line, whatever its name holds.
-    let cwd: String = session_cwd
+    let cwd: String = thread_cwd
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     // One pass over the template, so nothing put in is read again.
     let mut message =
-        String::with_capacity(INPUT_TEMPLATE.len() + cwd.len() + session_contents.len());
+        String::with_capacity(INPUT_TEMPLATE.len() + cwd.len() + thread_contents.len());
     let mut rest = INPUT_TEMPLATE;
     while let Some(at) = rest.find("{{ ") {
         #[expect(
@@ -294,7 +294,7 @@ pub fn input_message(session_cwd: &str, session_contents: &str) -> String {
             message.push_str(&cwd);
             rest = after;
         } else if let Some(after) = rest.strip_prefix(CONTENTS) {
-            message.push_str(session_contents);
+            message.push_str(thread_contents);
             rest = after;
         } else {
             message.push_str("{{ ");
@@ -316,10 +316,10 @@ pub fn output_schema() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "session_summary": { "type": "string" },
-            "session_slug": { "type": "string" }
+            "thread_summary": { "type": "string" },
+            "thread_slug": { "type": "string" }
         },
-        "required": ["session_summary", "session_slug"],
+        "required": ["thread_summary", "thread_slug"],
         "additionalProperties": false
     })
 }
@@ -327,13 +327,13 @@ pub fn output_schema() -> serde_json::Value {
 /// What the extraction model answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StageOneOutput {
-    /// The account of the session, redacted and cut to
+    /// The account of the thread, redacted and cut to
     /// [`MAX_SUMMARY_BYTES`].
-    pub session_summary: String,
+    pub thread_summary: String,
     /// A short name for it, redacted and safe as part of a file's name
     /// ([`MAX_SLUG_BYTES`] of lower-case ASCII letters, digits, `-` and
     /// `_`); empty when the model's had nothing of the kind.
-    pub session_slug: String,
+    pub thread_slug: String,
 }
 
 /// `slug` as part of a file's name, whatever the model wrote: ASCII
@@ -358,8 +358,8 @@ fn safe_slug(slug: &str) -> String {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Answer {
-    session_summary: String,
-    session_slug: String,
+    thread_summary: String,
+    thread_slug: String,
 }
 
 impl StageOneOutput {
@@ -393,17 +393,17 @@ impl StageOneOutput {
             }
         };
         Ok(Self {
-            session_summary: truncate_middle(
-                &redact_secrets(&answer.session_summary),
+            thread_summary: truncate_middle(
+                &redact_secrets(&answer.thread_summary),
                 MAX_SUMMARY_BYTES,
             ),
-            session_slug: safe_slug(&redact_secrets(&answer.session_slug)),
+            thread_slug: safe_slug(&redact_secrets(&answer.thread_slug)),
         })
     }
 
     /// Whether the model found nothing worth keeping: an empty summary.
     pub fn is_empty(&self) -> bool {
-        self.session_summary.trim().is_empty()
+        self.thread_summary.trim().is_empty()
     }
 }
 

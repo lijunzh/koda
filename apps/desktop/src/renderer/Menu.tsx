@@ -1,7 +1,7 @@
 // The app's own menus, in place of the browser's select: a button that opens
 // a list of entries, some checked, some with a line of description or a
 // number key, some opening a further list, as Claude Code's desktop app has
-// for the model, the effort, the mode and a session's actions.
+// for the model, the effort, the mode and a thread's actions.
 import { type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react';
 import { ChevronRightIcon } from './Icons';
 

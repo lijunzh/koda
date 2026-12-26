@@ -6,7 +6,7 @@
 //! Codex's TUI hook logs `panic: {info}` with `tracing::error!` too. Before
 //! the log database, Koda also wrote `panic.log` (#1122): a separate file
 //! was the only record that outlived the per-process log files' pruning.
-//! The database keeps the panic with the session it happened in.
+//! The database keeps the panic with the thread it happened in.
 //!
 //! Best-effort throughout: a panic inside the hook would abort before the
 //! original hook prints the message, so nothing here can fail loudly.

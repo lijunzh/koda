@@ -133,7 +133,7 @@ pub struct ToolExecCtx<'a> {
     /// every per-tool function today.
     pub project_root: &'a std::path::Path,
 
-    /// The user's notes vault, if the session has one. `Write` and `Edit`
+    /// The user's notes vault, if the thread has one. `Write` and `Edit`
     /// land there only when [`Self::vault_approved`].
     pub notes_vault: Option<&'a std::path::Path>,
 
@@ -236,23 +236,23 @@ pub struct ToolExecCtx<'a> {
     /// SOCKS5 proxy port. Same shape and consumers as `proxy_port`.
     pub socks5_port: Option<u16>,
 
-    /// Optional session handle — (`Database`, `session_id`) pair for
-    /// tools that read/write per-session state. `None` means "no
-    /// active session" — tools that need it should return a
-    /// graceful 'requires an active session' message in that case.
+    /// Optional thread handle — (`Database`, `thread_id`) pair for
+    /// tools that read/write per-thread state. `None` means "no
+    /// active thread" — tools that need it should return a
+    /// graceful 'requires an active thread' message in that case.
     ///
     /// Added in PR-7 of #1265 item 5 because `TodoWrite`,
     /// `RecallContext` (and the bg-task tools, in PR-8) all need
-    /// the session pair. Pre-#1265 the dispatch arms snapshotted
+    /// the thread pair. Pre-#1265 the dispatch arms snapshotted
     /// these from `RwLock`s on the registry; the fast path now
     /// does the same snapshot once and threads borrows through
     /// the context.
-    pub session: Option<(&'a koda_state::db::Database, &'a str)>,
+    pub thread: Option<(&'a koda_state::db::Database, &'a str)>,
 
-    /// The other sessions, for `SearchSessions` and `ReadSession`; `None`
-    /// in a sub-agent and in a session no host opened. Other tools ignore
+    /// The other threads, for `SearchThreads` and `ReadThread`; `None`
+    /// in a sub-agent and in a thread no host opened. Other tools ignore
     /// this.
-    pub session_archive: Option<std::sync::Arc<dyn crate::tools::session_archive::SessionArchive>>,
+    pub thread_archive: Option<std::sync::Arc<dyn crate::tools::thread_archive::ThreadArchive>>,
 
     /// Skill registry for `ListSkills` / `ActivateSkill`. Other
     /// tools ignore this. Added in PR-8 of #1265 item 5.
@@ -267,7 +267,7 @@ pub struct ToolExecCtx<'a> {
     /// `None` returns the page itself. Other tools ignore this.
     pub page_reader: Option<std::sync::Arc<dyn crate::tools::web_fetch::PageReader>>,
 
-    /// The session's `WebSearch` budget, shared by every agent in it;
+    /// The thread's `WebSearch` budget, shared by every agent in it;
     /// `None` searches without one. Other tools ignore this.
     pub web_search_budget: Option<&'a crate::tools::web_search::WebSearchBudget>,
 
@@ -450,7 +450,7 @@ impl<'a> ToolExecCtx<'a> {
     ///
     /// **Hard rule:** every field default here must be safe to use in
     /// production too — a test calling `for_test` should never
-    /// observe behavior that wouldn't happen in a real session with
+    /// observe behavior that wouldn't happen in a real thread with
     /// the same set of provided values. If a future field can't be
     /// safely defaulted, this constructor stops compiling and the
     /// test author has to think about the field. Good failure mode.
@@ -495,8 +495,8 @@ impl<'a> ToolExecCtx<'a> {
             sandbox_policy,
             proxy_port: None,
             socks5_port: None,
-            session: None,
-            session_archive: None,
+            thread: None,
+            thread_archive: None,
             skill_registry,
             web_searcher: None,
             page_reader: None,
@@ -639,8 +639,8 @@ mod tests {
             sandbox_policy: policy,
             proxy_port: None,
             socks5_port: None,
-            session: None,
-            session_archive: None,
+            thread: None,
+            thread_archive: None,
             skill_registry: skills,
             takes_images: false,
             takes_pdfs: false,

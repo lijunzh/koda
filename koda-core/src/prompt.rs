@@ -11,7 +11,7 @@
 //! 1. **Base prompt** — from the agent's `system_prompt` field
 //! 2. **Behavioral instructions** — `instructions.md` (how to act)
 //! 3. **Environment** — working dir, platform, shell, model
-//! 4. **Quick Reference** — trust modes and file history (interactive sessions only)
+//! 4. **Quick Reference** — trust modes and file history (interactive threads only)
 //! 5. **Sub-agents** — available agents with descriptions and delegation guidance
 //! 6. **Skills** — live listing with `when_to_use` hints; model MUST activate before responding
 //! 7. **Memory** — where project and global memory live
@@ -32,7 +32,7 @@ use crate::skills::SkillRegistry;
 const MEMORY_MAX_CHARS: usize = 32_768;
 
 /// Opens the system prompt's list of skills, which runs to
-/// [`MEMORY_HEADING`]. `session/context/read` counts it apart.
+/// [`MEMORY_HEADING`]. `thread/context/read` counts it apart.
 pub(crate) const SKILLS_HEADING: &str = "\n## Skills\n";
 
 /// Opens the system prompt's section after the skills.
@@ -85,14 +85,14 @@ const SANDBOX_NEVER: &str = "\n## The sandbox\n\n\
 
 /// Build the system prompt with instructions, environment, and tool schemas.
 ///
-/// `interactive` is whether a person answers this session's questions: it
+/// `interactive` is whether a person answers this thread's questions: it
 /// adds a short quick reference (trust modes, file history). Sub-agents
-/// and sessions nobody answers (`koda exec`, approval policy `never`) leave
+/// and threads nobody answers (`koda exec`, approval policy `never`) leave
 /// it out. The client's slash commands aren't listed, as Codex's prompt
 /// lists none: the host builds the prompt, and `/help` lists them.
 ///
 /// `can_approve` is whether a person can approve a command leaving the
-/// sandbox: in a session a person answers, a sub-agent's included. It picks
+/// sandbox: in a thread a person answers, a sub-agent's included. It picks
 /// the sandbox section, as Codex picks its permissions text by approval
 /// policy (`on_request` or `never`).
 ///
@@ -107,7 +107,7 @@ const SANDBOX_NEVER: &str = "\n## The sandbox\n\n\
 /// Note on MCP server instructions: these are not built in here. Each
 /// request adds them as the servers stand then
 /// ([`render_mcp_instructions_section`]), because servers connect after this
-/// prompt is built and `/mcp` can change them mid-session.
+/// prompt is built and `/mcp` can change them mid-thread.
 pub fn build_system_prompt(
     base_prompt: &str,
     env: &EnvironmentInfo<'_>,
@@ -145,7 +145,7 @@ pub fn build_system_prompt(
         SANDBOX_NEVER
     });
 
-    // Quick reference for a session a person is in. Headless runs and
+    // Quick reference for a thread a person is in. Headless runs and
     // sub-agents leave it out; none of it applies to them.
     if interactive {
         prompt.push_str("\n## Koda Quick Reference\n\n");
@@ -409,7 +409,7 @@ pub fn render_deferred_tools_section(servers: &[String], resources: bool) -> Str
 
 /// The system prompt's `# MCP Server Instructions` section, one entry per
 /// server that sent `instructions` when it connected, in Claude Code's
-/// shape; empty when none did, so a session without them pays nothing.
+/// shape; empty when none did, so a thread without them pays nothing.
 ///
 /// In the system prompt, once, as Claude Code puts them. Codex makes them
 /// the description of the server's tool namespace, and lists them in its
@@ -474,10 +474,10 @@ fn list_available_agents(
         .collect()
 }
 
-/// When and how to call `WrapUp`, in a session a person is in: the rules
+/// When and how to call `WrapUp`, in a thread a person is in: the rules
 /// Claude Code's desktop app gives its model for its next-step box, in
 /// Koda's words, less what Koda has no counterpart for (app actions, the
-/// sidebar status, other sessions).
+/// sidebar status, other threads).
 const WRAP_UP: &str = "\n## Ending a turn\n\n\
 Every turn in which you changed files, ran commands or did multi-step work ends with one \
 `WrapUp` call, made once the work is done and before your closing message. Skip it for short \
@@ -747,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_session_a_person_is_in_is_told_to_wrap_up() {
+    fn only_a_thread_a_person_is_in_is_told_to_wrap_up() {
         let env = test_env();
         let registry = SkillRegistry::default();
         let attended = build_system_prompt("Base.", &env, true, true, &registry, &every_tool());
@@ -760,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn an_interactive_session_gets_the_quick_reference_without_commands() {
+    fn an_interactive_thread_gets_the_quick_reference_without_commands() {
         let env = test_env();
         let registry = SkillRegistry::default();
         let result = build_system_prompt("Base.", &env, true, true, &registry, &every_tool());
@@ -878,7 +878,7 @@ mod tests {
     /// The fix routes discovery through `discover_all_agents`, the
     /// same 3-tier resolver `/agents` and `ListAgents` already used.
     /// We assert on the built-in `explore` specifically because it's
-    /// the agent the user asked for in the original repro session.
+    /// the agent the user asked for in the original repro thread.
     #[test]
     fn built_in_agents_appear_in_prompt_with_no_installed_agents() {
         let dir = TempDir::new().unwrap();
@@ -954,7 +954,7 @@ mod tests {
 
     #[test]
     fn test_build_system_prompt_no_longer_includes_mcp_block() {
-        // After #922 redesign, MCP is composed per-turn in session.rs,
+        // After #922 redesign, MCP is composed per-turn in thread.rs,
         // not baked into the static system prompt. Guard against accidental
         // re-introduction that would re-create the bootstrap-order bug.
         let env = test_env();

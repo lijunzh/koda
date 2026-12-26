@@ -1,9 +1,9 @@
-//! What a session runs with: its provider, endpoint and model, chosen at
-//! `session/start` and changed with `session/settings/update`, and the
+//! What a thread runs with: its provider, endpoint and model, chosen at
+//! `thread/start` and changed with `thread/settings/update`, and the
 //! lists a client picks them from (`model/list`, `modelProvider/list`).
 //!
-//! A session's provider is fixed, as a Codex thread's is: switching
-//! provider means a new session. A model is an id or an alias; an alias
+//! A thread's provider is fixed, as a Codex thread's is: switching
+//! provider means a new thread. A model is an id or an alias; an alias
 //! such as `claude-opus` follows its line, so the choice is kept as made
 //! and resolved again on resume: the latest model comes first.
 
@@ -19,23 +19,23 @@ use koda_protocol::model::{
     Model, ModelListParams, ModelListResponse, ModelProviderListResponse, ModelProviderSummary,
 };
 use koda_protocol::rpc::ErrorObject;
-use koda_protocol::session::SessionSettings;
 use koda_protocol::state::SandboxState;
+use koda_protocol::thread::ThreadSettings;
 
-use crate::session::{internal, invalid};
+use crate::thread::{internal, invalid};
 
 /// How long a provider gets to list its models.
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A provider, endpoint and model, as asked for. Each is optional: what's
-/// missing comes from the session's earlier choice or the host's.
+/// missing comes from the thread's earlier choice or the host's.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ModelChoice {
     pub provider: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
     /// Whether the request's `config` names the mode, which a resumed
-    /// session or a fork then opens in instead of its own.
+    /// thread or a fork then opens in instead of its own.
     pub mode_named: bool,
 }
 
@@ -53,10 +53,10 @@ pub(crate) fn provider(id: &str) -> Result<ProviderType, ErrorObject> {
 }
 
 /// Refuse an effort or thinking budget given for this run (`--effort` or
-/// `-c`) that the session's Claude model doesn't
+/// `-c`) that the thread's Claude model doesn't
 /// take: a person typed it and can fix the command. The file's and an
 /// agent's are corrected at request time instead, and so are the run's for
-/// sessions after the first.
+/// threads after the first.
 pub(crate) fn check_run_reasoning(
     config: &KodaConfig,
     loaded: &koda_config::Loaded,
@@ -95,8 +95,8 @@ fn resolve_model(
     }
     match model_alias::resolve(model) {
         Some(resolved) if resolved.provider != ptype => Err(invalid(format!(
-            "{model} is a {} model and this session uses {ptype}; a session's provider \
-             doesn't change, so start a new session with that provider",
+            "{model} is a {} model and this thread uses {ptype}; a thread's provider \
+             doesn't change, so start a new thread with that provider",
             resolved.provider
         ))),
         Some(resolved) => Ok((resolved.model_id, Some(resolved.alias))),
@@ -104,7 +104,7 @@ fn resolve_model(
     }
 }
 
-/// Refuse `model` for `ptype` as a session would: `local`, or an alias of
+/// Refuse `model` for `ptype` as a thread would: `local`, or an alias of
 /// another provider.
 pub(crate) fn check_model(model: &str, ptype: ProviderType) -> Result<(), ErrorObject> {
     resolve_model(model, ptype).map(|_| ())
@@ -130,7 +130,7 @@ async fn learn_levels(model: &str, ptype: ProviderType) {
     }
 }
 
-/// Refuse to take a stored session of `provider` from the address it ran on,
+/// Refuse to take a stored thread of `provider` from the address it ran on,
 /// `stored`, to `url`, when that would send the provider's key to a host that
 /// isn't its own: nobody named the provider for that address. Another path on
 /// the server it ran on is no other address.
@@ -147,14 +147,14 @@ pub(crate) fn check_moved(
         return Ok(());
     }
     Err(invalid(format!(
-        "this session runs on {provider}, and this address isn't known as {provider}'s. Go on in \
+        "this thread runs on {provider}, and this address isn't known as {provider}'s. Go on in \
          a copy that names the provider, too. To send your {provider} key there: koda fork <id> \
          --provider {provider} --base-url <address>. For a server of your own, name its kind \
          there instead, such as --provider llama-cpp, and the model"
     )))
 }
 
-/// Where a session on `ptype` that names no endpoint goes: the one the config
+/// Where a thread on `ptype` that names no endpoint goes: the one the config
 /// file gives the provider, else the host's for its own provider, else the
 /// provider's default.
 fn endpoint(
@@ -174,7 +174,7 @@ fn endpoint(
         })
 }
 
-/// Apply `choice` to `config`, for a session that starts or resumes. A
+/// Apply `choice` to `config`, for a thread that starts or resumes. A
 /// provider can be named, or picked by an alias (`claude-opus` picks
 /// Anthropic); a provider without a model gets its default, which is kept
 /// as its line's alias when it is that line's newest. Without a named
@@ -252,7 +252,7 @@ pub(crate) async fn apply_start(
     Ok(alias)
 }
 
-/// What `session/settings/update` would change, checked without applying
+/// What `thread/settings/update` would change, checked without applying
 /// it: an alias of another provider, or an effort the model doesn't take
 /// on Anthropic, is refused. Returns the model's id and alias when it
 /// changes.
@@ -285,13 +285,13 @@ pub(crate) async fn resolve_update(
     Ok(resolved)
 }
 
-/// The settings a session reports.
+/// The settings a thread reports.
 pub(crate) fn report(
     config: &KodaConfig,
     alias: Option<&str>,
     mode: koda_core::trust::TrustMode,
-) -> SessionSettings {
-    SessionSettings {
+) -> ThreadSettings {
+    ThreadSettings {
         model: config.model.clone(),
         alias: alias.map(str::to_string),
         model_provider: config.provider_type.to_string(),
@@ -309,7 +309,7 @@ pub(crate) fn report(
 /// `model/list`: the provider's aliases, then the models it lists that no
 /// alias names. For Anthropic that is the newest model of each line. A
 /// provider that can't be reached lists only its aliases. It is asked at the
-/// [`endpoint`] a session on it would use, unless the request names one.
+/// [`endpoint`] a thread on it would use, unless the request names one.
 pub(crate) async fn list_models(
     host: &KodaConfig,
     endpoints: &BTreeMap<String, ModelProviderConfigValue>,
@@ -317,7 +317,7 @@ pub(crate) async fn list_models(
 ) -> Result<ModelListResponse, ErrorObject> {
     let ptype = match (&params.model_provider, &params.base_url) {
         (Some(id), _) => provider(id)?,
-        // As for a session: the host's own provider's key isn't for it.
+        // As for a thread: the host's own provider's key isn't for it.
         (None, Some(url)) => ProviderType::from_url(url),
         (None, None) => host.provider_type,
     };
@@ -357,7 +357,7 @@ pub(crate) async fn list_models(
         Ok(Err(e)) => tracing::info!("model/list: {ptype} listed nothing: {e:#}"),
         Err(_) => tracing::info!("model/list: {ptype} didn't answer in {LIST_TIMEOUT:?}"),
     }
-    // What each takes, and which a new session gets: the host's model for
+    // What each takes, and which a new thread gets: the host's model for
     // its own provider, else the provider's default.
     let default = if ptype == host.provider_type {
         host.model.clone()
@@ -416,7 +416,7 @@ pub(crate) fn list_providers(host: &KodaConfig) -> ModelProviderListResponse {
 
 // ── The saved choice (config) ───────────────────────────────────────────
 
-/// A new session's choice with the config file's filling in what the
+/// A new thread's choice with the config file's filling in what the
 /// client didn't name: what's named always wins, and a named provider or
 /// endpoint takes the saved model only when it's the saved provider, since
 /// a model id belongs to its provider. Endpoints are per provider and
@@ -449,7 +449,7 @@ pub(crate) fn with_saved(mut choice: ModelChoice, saved: &KodaConfigValues) -> M
 // ── API keys ────────────────────────────────────────────────────────────
 
 /// `modelProvider/apiKey/set`: store the key and put it where this host's
-/// sessions read it. A key in the environment Koda started with is
+/// threads read it. A key in the environment Koda started with is
 /// replaced for this run, as the TUI's key wizard did.
 pub(crate) async fn set_api_key(
     db: &koda_state::db::Database,
@@ -513,7 +513,7 @@ pub(crate) fn web_search_key() -> WebSearchApiKeyReadResponse {
 }
 
 /// `webSearch/apiKey/set`: store the Brave Search key, as a provider's
-/// key is stored. `WebSearch` reads it at each search, so open sessions
+/// key is stored. `WebSearch` reads it at each search, so open threads
 /// use it from their next one.
 pub(crate) async fn set_web_search_key(
     db: &koda_state::db::Database,
@@ -643,7 +643,7 @@ mod tests {
     }
 
     /// A provider's endpoint from the config file applies whenever a new
-    /// session runs on it and names none, whichever provider is saved.
+    /// thread runs on it and names none, whichever provider is saved.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_configured_endpoint_applies_to_its_provider() {
         let endpoints = saved_lm_studio().model_providers;
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(config.base_url, ProviderType::Ollama.default_base_url());
     }
 
-    /// A session that runs as an agent whose file names its model by an alias
+    /// A thread that runs as an agent whose file names its model by an alias
     /// runs on the model. Another provider's alias is refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_agents_own_model_can_be_an_alias() {
@@ -723,7 +723,7 @@ mod tests {
         }
     }
 
-    /// A provider's models are listed from the endpoint a session started on
+    /// A provider's models are listed from the endpoint a thread started on
     /// it uses, whichever provider is the host's. An address given alone names
     /// its provider: this one isn't Anthropic's, so its key and models stay out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -770,7 +770,7 @@ mod tests {
 
     /// A provider's key goes to an address only if the address is the
     /// provider's or the provider is named with it: neither an alias nor a
-    /// stored session's provider sends it to another.
+    /// stored thread's provider sends it to another.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_address_gets_the_key_of_a_provider_named_with_it() {
         let gateway = "http://gateway.invalid/v1";
@@ -830,7 +830,7 @@ mod tests {
         assert!(err.message.contains("lm-studio"), "{err:?}");
     }
 
-    /// `--effort` and `-c model_thinking_budget` are checked against the session's
+    /// `--effort` and `-c model_thinking_budget` are checked against the thread's
     /// Claude model; the file's own values aren't.
     #[test]
     fn a_run_effort_or_budget_the_claude_model_doesnt_take_is_refused() {

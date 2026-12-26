@@ -25,7 +25,7 @@ review this diff with $my-checklist
 
 Put a `SKILL.md` in a folder of its own, in `.koda/skills/` for a project or
 `~/.config/koda/skills/` for yourself. The folder may be a link to one kept elsewhere. New
-sessions pick it up. A project's skill wins over yours of the same name, and yours over a
+threads pick it up. A project's skill wins over yours of the same name, and yours over a
 built-in one.
 
 ```markdown

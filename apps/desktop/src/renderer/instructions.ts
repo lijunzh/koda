@@ -1,7 +1,7 @@
-// The session folder's instruction file, as Claude Code's desktop app shows
+// The thread folder's instruction file, as Claude Code's desktop app shows
 // its `CLAUDE.md` under the Environment card's Instructions.
 
-/** The session folder's own instruction file among `sources`, by its name there; none, null. */
+/** The thread folder's own instruction file among `sources`, by its name there; none, null. */
 export function folderInstructionFile(sources: readonly string[] | null | undefined, folder: string | null): string | null {
   if (!folder || !sources) return null;
   const base = folder.replace(/\/+$/, '');

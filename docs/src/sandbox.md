@@ -18,7 +18,7 @@ kernel. It stops a command that tries to:
 - **read** the API keys and sign-ins Koda keeps;
 - **stop** your other programs, such as a dev server, with `kill` or `pkill`;
 - **get more through a sub-agent,** whose sandbox is never wider than its
-  session's.
+  thread's.
 
 It doesn't protect against:
 
@@ -35,8 +35,8 @@ It doesn't protect against:
 |---|---|---|
 | **Write the project** | Yes, but not `.git`, `.koda/agents` or `.koda/skills`, nor hooks and settings of [repositories in it](#what-a-command-can-do) | No |
 | **Write `/tmp` and `$TMPDIR`** | Yes | Yes |
-| **Change credentials** such as `~/.ssh` and `~/.gitconfig` | No, not even in a session on your home folder. On Linux a command there can make a file that is missing | No |
-| **Write anywhere else** | No. Your [notes vault](./approval.md#the-notes-vault) once you allow it for the session | No |
+| **Change credentials** such as `~/.ssh` and `~/.gitconfig` | No, not even in a thread on your home folder. On Linux a command there can make a file that is missing | No |
+| **Write anywhere else** | No. Your [notes vault](./approval.md#the-notes-vault) once you allow it for the thread | No |
 | **Read files** | All but Koda's keys, sign-ins and server socket | The same |
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
 | **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Koda doesn't pass on API keys or tokens | The same |
@@ -57,7 +57,7 @@ Six things follow that you may notice:
   - **On macOS a command can't move one** that Koda finds, nor a folder that holds one, and
     can't make or copy a `.git` there.
   - **The limits:** Koda looks for 300 of them, up to three folders down, and further in a
-    folder of usual size. In a session on your home folder on macOS it doesn't look in
+    folder of usual size. In a thread on your home folder on macOS it doesn't look in
     Desktop, Documents, Downloads and the like. On macOS what git runs programs from is
     closed in the others, too, but a command can move them.
   - **Not covered:** a bare repository, one that keeps its data apart from its `.git`, one
@@ -66,7 +66,7 @@ Six things follow that you may notice:
     closed then.
 - **Builds that download ask.** Package caches in your home folder (`~/.cargo`,
   `~/.npm`) are read-only. A build that has everything already runs inside.
-- **Commands can't use `tmux` and `screen`,** and so don't reach your sessions. The model
+- **Commands can't use `tmux` and `screen`,** and so don't reach your threads. The model
   asks to run one that needs them outside.
 - **On macOS, commands can't** use the clipboard, connect to Docker or `ssh-agent`, or
   run `ps`, `top`, `pgrep` or `pkill`; `lsof` works. On Linux a command can connect to a
@@ -101,16 +101,16 @@ time a command reaches for one, Koda asks:
   Let Koda's commands reach docs.rs?
   › Changes `page.html`
   › Runs `curl` inside the sandbox
-  [y] approve  [s] docs.rs this session  [a] docs.rs always  [n] reject  [c] command  [f] feedback  [esc] stop
+  [y] approve  [s] docs.rs this thread  [a] docs.rs always  [n] reject  [c] command  [f] feedback  [esc] stop
 ```
 
-`y` lets this connection through, `s` the host on this port for the session, and `a` the
+`y` lets this connection through, `s` the host on this port for the thread, and `a` the
 host for good. `n` stops the command. When several commands run at once, a new host is
 refused without asking, because Koda can't tell which one wants it. So is one that a
 background command reaches for while no turn runs.
 
 A host you allow for good is open to every later command, also to send something there,
-such as a comment with `gh`. The desktop app asks about the session or for good, and lists
+such as a comment with `gh`. The desktop app asks about the thread or for good, and lists
 the hosts you settled for good under **Settings > Permissions**.
 
 ### Allowing or denying hosts in your config
@@ -160,7 +160,7 @@ reads in the command itself:
   why: The push goes over SSH, which the sandbox blocks
   › Pushes to `origin`
   › Runs `git push` outside the sandbox
-  [y] push  [s] `git push origin main` this session  [a] always in project  [n] reject  [c] command  [f] feedback  [esc] stop
+  [y] push  [s] `git push origin main` this thread  [a] always in project  [n] reject  [c] command  [f] feedback  [esc] stop
 ```
 
 [What a prompt tells you](./approval.md#what-a-prompt-tells-you) explains the lines.

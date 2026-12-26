@@ -135,23 +135,23 @@ async fn a_server_reads_koda_s_folder_from_its_home_not_the_environment() {
         &mut output,
         &mut seen,
         2,
-        "session/start",
+        "thread/start",
         json!({}),
     )
     .await;
-    let session = started["session"]["id"].as_str().unwrap().to_string();
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
 
-    // The client is told which instruction file the session reads.
+    // The client is told which instruction file the thread reads.
     let sources = loop {
-        if let Some(line) = seen.iter().find(|l| l["method"] == "session/started") {
-            break line["params"]["session"]["instructionSources"].clone();
+        if let Some(line) = seen.iter().find(|l| l["method"] == "thread/started") {
+            break line["params"]["thread"]["instructionSources"].clone();
         }
         seen.push(next(&mut output).await);
     };
     assert_eq!(
         sources,
         json!([home.join("AGENTS.md").display().to_string()]),
-        "the session's instruction file isn't the server's"
+        "the thread's instruction file isn't the server's"
     );
 
     // The skills a client lists are the server's.
@@ -169,7 +169,7 @@ async fn a_server_reads_koda_s_folder_from_its_home_not_the_environment() {
     assert!(!skills.contains(ENV_SKILL), "{skills}");
 
     // A turn: what the model is sent comes from the server's home alone.
-    let turn = json!({"sessionId": session, "input": [{"type": "text", "text": "Hi"}]});
+    let turn = json!({"threadId": thread, "input": [{"type": "text", "text": "Hi"}]});
     call(&mut input, &mut output, &mut seen, 4, "turn/start", turn).await;
     while !seen.iter().any(|l| l["method"] == "turn/completed") {
         seen.push(next(&mut output).await);

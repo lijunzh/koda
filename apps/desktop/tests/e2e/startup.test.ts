@@ -29,7 +29,7 @@ function home(): string {
 }
 
 /**
- * A server of an older Koda on `socket`, with a turn running in one session:
+ * A server of an older Koda on `socket`, with a turn running in one thread:
  * asked only if idle, it says so; told to stop, it stops.
  */
 function olderServer(socket: string): Promise<net.Server> {
@@ -49,7 +49,7 @@ function olderServer(socket: string): Promise<net.Server> {
         if (request.method === 'initialize') {
           answer({ serverInfo: { name: 'koda', version: '0.0.1' } });
         } else if (request.method === 'serve/stop' && request.params?.ifIdle) {
-          answer({ stopped: false, working: 1, reason: '1 session(s) working' });
+          answer({ stopped: false, working: 1, reason: '1 thread(s) working' });
         } else if (request.method === 'serve/stop') {
           answer({ stopped: true, working: 1 });
           server.close();
@@ -104,7 +104,7 @@ describe.skipIf(!koda)('the app and the server', () => {
     open = await openApp(h);
     const busy = open.page.getByTestId('busy');
     await busy.waitFor({ timeout: 30_000 });
-    expect(await busy.textContent()).toContain('with 1 session working');
+    expect(await busy.textContent()).toContain('with 1 thread working');
     await open.page.getByRole('button', { name: /Restart it now/ }).click();
     await open.page.getByTestId('connected').waitFor({ timeout: 30_000 });
     expect(older.listening).toBe(false);
@@ -155,8 +155,8 @@ describe.skipIf(!koda)('the app and the server', () => {
     const banner = open.page.getByTestId('update');
     await banner.waitFor({ timeout: 10_000 });
     expect(await banner.textContent()).toContain(`Koda 99.0.0 is installed; this window is ${appVersion}.`);
-    // The window still works: the session list is there.
-    expect(await open.page.getByRole('button', { name: /New session/ }).first().isVisible()).toBe(true);
+    // The window still works: the thread list is there.
+    expect(await open.page.getByRole('button', { name: /New thread/ }).first().isVisible()).toBe(true);
 
     // Later puts it away until a newer one still is installed.
     await open.page.getByRole('button', { name: 'Later' }).click();

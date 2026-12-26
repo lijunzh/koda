@@ -1,6 +1,6 @@
-//! `state/read`: what a new session starts with.
+//! `state/read`: what a new thread starts with.
 //!
-//! It reads the defaults a new session gets. Reading an open session's own
+//! It reads the defaults a new thread gets. Reading an open thread's own
 //! state comes with the request areas that change it (model, provider,
 //! mode).
 
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub struct StateReadParams {}
 
 /// The model, provider, effort, context window, mode and sandbox a new
-/// session starts with.
+/// thread starts with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct StateReadResponse {
@@ -22,7 +22,7 @@ pub struct StateReadResponse {
     /// The provider, such as `lm-studio` or `anthropic`. Codex's
     /// `modelProvider`.
     pub model_provider: String,
-    /// The reasoning effort chosen for new sessions; absent when none is, so
+    /// The reasoning effort chosen for new threads; absent when none is, so
     /// each model runs at its own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -43,7 +43,7 @@ pub struct StateReadResponse {
 /// As Codex's sandbox modes: Plan runs every command in a read-only
 /// sandbox, Auto in one that can write the project. What needs more asks to
 /// leave the sandbox. Ordered `Plan < Auto`, so [`TrustMode::clamp`] keeps
-/// a sub-agent from exceeding the session that started it.
+/// a sub-agent from exceeding the thread that started it.
 ///
 /// ```
 /// use koda_protocol::state::TrustMode;

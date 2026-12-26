@@ -1,4 +1,4 @@
-//! The sub-agents a session's model can call (`InvokeAgent`): Koda's own
+//! The sub-agents a thread's model can call (`InvokeAgent`): Koda's own
 //! `agent/list`. Codex's sub-agents are threads it shows through items, and
 //! its roles aren't listed over its protocol; Claude Code's `/agents`
 //! manages definitions like these.
@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentListParams {
-    /// An open session; its project's agents are listed.
-    pub session_id: String,
+    /// An open thread; its project's agents are listed.
+    pub thread_id: String,
 }
 
 /// Where an agent's definition comes from. A project's overrides a

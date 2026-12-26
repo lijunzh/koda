@@ -7,7 +7,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 ```toml
 # ── Model ──────────────────────────────────────────────────────────────
 
-# The provider a new session starts with: anthropic, openai, gemini, groq,
+# The provider a new thread starts with: anthropic, openai, gemini, groq,
 # grok, deepseek, mistral, minimax, openrouter, together, fireworks,
 # lm-studio, ollama, vllm or llama-cpp. Unset: lm-studio on this machine.
 # model_provider = "anthropic"
@@ -52,18 +52,18 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # macOS: don't start a model while the GPU is busy. Unset: true.
 # oss_check_gpu = false
 
-# ── Sessions ───────────────────────────────────────────────────────────
+# ── Threads ───────────────────────────────────────────────────────────
 
-# The mode a new session starts in: auto or plan. Unset: auto.
+# The mode a new thread starts in: auto or plan. Unset: auto.
 # mode = "plan"
 
-# The agent sessions run as. Unset: default.
+# The agent threads run as. Unset: default.
 # agent = "default"
 
 # Text added to the end of the system prompt. Unset: none.
 # developer_instructions = "Answer in British English."
 
-# The folder you keep notes in. Sessions are told where it is, and writing
+# The folder you keep notes in. Threads are told where it is, and writing
 # there asks. Absolute, or starting with "~/". Unset: none.
 # notes_vault = "~/notes"
 
@@ -88,7 +88,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # or "user", you. Works with Claude models. Unset: "auto_review".
 # approvals_reviewer = "user"
 
-# The model /review runs on. Unset: the session's.
+# The model /review runs on. Unset: the thread's.
 # review_model = "claude-haiku-5-5"
 
 # ── Limits ─────────────────────────────────────────────────────────────
@@ -104,12 +104,12 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # The most tokens one turn may spend, at least 20000. Unset: no limit.
 # turn_token_budget = 200000
 
-# Web searches a session may make, and how many it gets back per hour.
-# Unset: 200, and 100 an hour in a session you attend, else 0.
-# max_web_searches_per_session = 200
+# Web searches a thread may make, and how many it gets back per hour.
+# Unset: 200, and 100 an hour in a thread you attend, else 0.
+# max_web_searches_per_thread = 200
 # web_search_refills_per_hour = 100
 
-# Minutes a background command may run in a session nobody attends, such as
+# Minutes a background command may run in a thread nobody attends, such as
 # koda exec. 0: no limit. Unset: 10.
 # background_time_limit_minutes = 30
 
@@ -136,9 +136,9 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # the answer is no. Unset: 86400, a day.
 # approval_wait_timeout_secs = 3600
 
-# Seconds a session with no window and nothing running stays open.
+# Seconds a thread with no window and nothing running stays open.
 # Unset: 60.
-# session_unload_delay_secs = 86400
+# thread_unload_delay_secs = 86400
 
 # Seconds the server waits for background work when a newer Koda takes over,
 # 0 to 300. Unset: 60.
@@ -224,21 +224,21 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # [sandbox.commands]
 # "/home/you/project" = ["git commit *", "git push"]
 
-# ── Memory from past sessions ──────────────────────────────────────────
+# ── Memory from past threads ──────────────────────────────────────────
 # Experimental and unfinished: nothing uses the summaries yet.
 
 # [memories]
-# Summarize earlier sessions in the background, one model call each.
+# Summarize earlier threads in the background, one model call each.
 # Unset: false.
 # generate_memories = true
-# The model for it. Unset: the session's.
+# The model for it. Unset: the thread's.
 # extract_model = "claude-haiku-5-5"
-# Sessions to summarize at a time (1-128). Unset: 2.
-# max_sessions_per_startup = 2
+# Threads to summarize at a time (1-128). Unset: 2.
+# max_threads_per_startup = 2
 # How many days back to look (0-90). Unset: 10.
-# max_session_age_days = 10
-# Hours a session must have been left alone (1-48). Unset: 6.
-# min_session_idle_hours = 6
+# max_thread_age_days = 10
+# Hours a thread must have been left alone (1-48). Unset: 6.
+# min_thread_idle_hours = 6
 # Minutes Koda must have been idle, on a local model (1-1440). Unset: 15.
 # local_idle_minutes = 15
 # Days an unused summary is kept (0-365). Unset: 30.

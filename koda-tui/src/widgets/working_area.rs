@@ -54,7 +54,7 @@ struct Running {
 pub(crate) struct WorkingArea {
     /// What the model is doing when no call runs, and since when.
     step: (Step, Instant),
-    /// The session's own calls running, oldest first. The status line names
+    /// The thread's own calls running, oldest first. The status line names
     /// the latest.
     running: Vec<Running>,
     /// The turn's plan, as the host last sent it.
@@ -83,7 +83,7 @@ impl WorkingArea {
         }
     }
 
-    /// One of the session's calls started.
+    /// One of the thread's calls started.
     pub(crate) fn call_started(
         &mut self,
         id: &str,
@@ -98,7 +98,7 @@ impl WorkingArea {
         });
     }
 
-    /// One of the session's calls ended. When none runs, Koda waits on the
+    /// One of the thread's calls ended. When none runs, Koda waits on the
     /// model again, from now.
     pub(crate) fn call_ended(&mut self, id: &str) {
         let before = self.running.len();

@@ -1,4 +1,4 @@
-// The session's MCP servers, as Claude Code's desktop app shows them: `/mcp`
+// The thread's MCP servers, as Claude Code's desktop app shows them: `/mcp`
 // in the prompt box opens an "MCP servers" dialog, each server with its
 // state and **View details**, and **Reconnect** where it isn't connected.
 // Sign in starts a server's OAuth sign-in in the browser; Sign out forgets
@@ -46,8 +46,8 @@ export function mcpState(server: McpServerStatus, startup: McpStartup | undefine
 }
 
 interface Props {
-  sessionId: string;
-  /** The session's servers' startup as last reported, to list them again as they change. */
+  threadId: string;
+  /** The thread's servers' startup as last reported, to list them again as they change. */
   startup: Record<string, McpStartup> | undefined;
   /** `/mcp verbose`: every server's details open. */
   verbose?: boolean;
@@ -56,7 +56,7 @@ interface Props {
   onClose(): void;
 }
 
-export function McpDialog({ sessionId, startup, verbose, server: picked, onClose }: Props) {
+export function McpDialog({ threadId, startup, verbose, server: picked, onClose }: Props) {
   const [servers, setServers] = useState<McpServerStatus[] | null>(null);
   const [auth, setAuth] = useState<Record<string, McpAuthStatus | undefined>>({});
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set(picked ? [picked] : []));
@@ -66,9 +66,9 @@ export function McpDialog({ sessionId, startup, verbose, server: picked, onClose
   const startupKey = JSON.stringify(startup ?? {});
   useEffect(() => {
     let live = true;
-    // The session's servers as they run, and how each signs in (which only
+    // The thread's servers as they run, and how each signs in (which only
     // the configured listing says).
-    Promise.all([call('mcpServerStatus/list', { sessionId }), call('mcpServerStatus/list', {})]).then(
+    Promise.all([call('mcpServerStatus/list', { threadId }), call('mcpServerStatus/list', {})]).then(
       ([running, configured]) => {
         if (!live) return;
         setServers(running.data ?? []);
@@ -80,7 +80,7 @@ export function McpDialog({ sessionId, startup, verbose, server: picked, onClose
     return () => {
       live = false;
     };
-  }, [sessionId, startupKey, tick, verbose]);
+  }, [threadId, startupKey, tick, verbose]);
   const reconnect = () => {
     setStatus('Reconnecting…');
     call('config/mcpServer/reload', {}).then(

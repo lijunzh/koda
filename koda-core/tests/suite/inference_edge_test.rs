@@ -13,7 +13,7 @@ use koda_core::{
     },
     loop_guard::{MAX_REPEATED_REPLIES, MAX_TRUNCATED_REPLIES},
 };
-use koda_state::session_store::{Role, SessionStore};
+use koda_state::thread_store::{Role, ThreadStore};
 use koda_test_utils::{Env, MockProvider, MockResponse};
 
 // ── Rate limit retry ─────────────────────────────────────────
@@ -62,11 +62,7 @@ async fn a_server_error_is_retried() {
         )),
         "{events:?}"
     );
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(last.contains("recovered"), "DB: {last}");
 }
 
@@ -103,11 +99,7 @@ async fn the_call_that_reformats_a_reply_is_retried() {
                 .any(|e| matches!(e, EngineEvent::Retry { reason: r, .. } if *r == reason)),
             "{reason:?}: {events:?}"
         );
-        let last = env
-            .db
-            .last_assistant_message(&env.session_id)
-            .await
-            .unwrap();
+        let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
         assert_eq!(last, "{\"passed\": true}", "{reason:?}");
     }
 }
@@ -190,8 +182,8 @@ async fn network_error_mid_stream_discards_response() {
         .any(|e| matches!(e, EngineEvent::Warn { message } if message.contains("Stream failed")));
     assert!(has_warn, "expected connection warning in: {events:?}");
 
-    // The partial response must NOT be persisted (would corrupt session).
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    // The partial response must NOT be persisted (would corrupt thread).
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     let assistant_msgs: Vec<_> = messages
         .iter()
         .filter(|m| m.role.as_str() == "assistant")
@@ -231,7 +223,7 @@ async fn a_dropped_stream_starts_the_reply_over() {
         "{events:?}"
     );
 
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     let replies: Vec<_> = messages
         .iter()
         .filter(|m| m.role == Role::Assistant)
@@ -307,11 +299,7 @@ async fn empty_response_after_tool_use_retries_once() {
     assert!(has_retry, "expected retry on empty response: {events:?}");
 
     // Final response should be persisted.
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(last.contains("Done!"), "DB: {last}");
 }
 
@@ -342,7 +330,7 @@ async fn an_empty_reply_counts_in_the_usage_and_the_db() {
     let events = env.run_inference(&provider).await;
 
     assert_eq!(turn_usage(&events), (30, 6), "{events:?}");
-    let usage = env.db.session_token_usage(&env.session_id).await.unwrap();
+    let usage = env.db.thread_token_usage(&env.thread_id).await.unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (30, 6));
 }
 
@@ -358,7 +346,7 @@ async fn an_empty_reply_stays_out_of_the_conversation() {
     ]);
     env.run_inference(&provider).await;
 
-    let context = env.db.load_context(&env.session_id).await.unwrap();
+    let context = env.db.load_context(&env.thread_id).await.unwrap();
     let blank = context.iter().find(|m| {
         m.role == Role::Assistant
             && m.tool_calls.is_none()
@@ -381,7 +369,7 @@ fn declined(partial_text: &str, calls: Vec<koda_core::providers::ToolCall>) -> M
 }
 
 /// The turn ends there, whether the request declined was its first or one
-/// after a tool ran: the same model isn't asked again. `session_test` has
+/// after a tool ran: the same model isn't asked again. `thread_test` has
 /// what the turn's end says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_declined_request_ends_the_turn_and_is_not_retried() {
@@ -401,7 +389,7 @@ async fn a_declined_request_ends_the_turn_and_is_not_retried() {
         assert_eq!(provider.recorded_calls().len(), calls, "{events:?}");
         // The API bills some of these, so they count.
         assert_eq!(turn_usage(&events), usage, "{events:?}");
-        let stored = env.db.session_token_usage(&env.session_id).await.unwrap();
+        let stored = env.db.thread_token_usage(&env.thread_id).await.unwrap();
         assert_eq!((stored.prompt_tokens, stored.completion_tokens), usage);
     }
 }
@@ -432,7 +420,7 @@ async fn a_reply_declined_partway_is_discarded_with_its_tool_calls() {
             .any(|e| matches!(e, EngineEvent::TextDone { tools_follow: None })),
         "the part that came back reads as a finished reply: {events:?}"
     );
-    let context = env.db.load_context(&env.session_id).await.unwrap();
+    let context = env.db.load_context(&env.thread_id).await.unwrap();
     assert!(
         context.iter().all(|m| m.role != Role::Assistant),
         "{context:?}"
@@ -456,7 +444,7 @@ async fn a_declined_reformat_fails_with_its_reason() {
     let error = format!("{:#}", result.expect_err("the reformat was declined"));
     assert!(error.contains("It could enable cyber harm."), "{error}");
     assert_eq!(provider.recorded_calls().len(), 2, "{events:?}");
-    let stored = env.db.session_token_usage(&env.session_id).await.unwrap();
+    let stored = env.db.thread_token_usage(&env.thread_id).await.unwrap();
     assert_eq!(
         (stored.prompt_tokens, stored.completion_tokens),
         turn_usage(&events)
@@ -478,13 +466,13 @@ async fn a_declined_goal_check_gives_no_verdict() {
         env.config.goal_judge = koda_config::GoalJudge::Evaluator;
         env.insert_user_message("do it").await;
         env.db
-            .replace_goal(&env.session_id, "do it", GoalStatus::Active, None)
+            .replace_goal(&env.thread_id, "do it", GoalStatus::Active, None)
             .await
             .unwrap();
         let provider = MockProvider::new(vec![MockResponse::Text("Done.".into()), check]);
         let events = env.run_inference(&provider).await;
 
-        let goal = env.db.get_goal(&env.session_id).await.unwrap().unwrap();
+        let goal = env.db.get_goal(&env.thread_id).await.unwrap().unwrap();
         assert_eq!(goal.status, status, "{events:?}");
         assert_eq!(provider.recorded_calls().len(), 2);
         let said = events.iter().any(|e| {
@@ -537,11 +525,7 @@ async fn max_tokens_continues_loop() {
     assert!(has_warn, "expected max_tokens warning: {events:?}");
 
     // The second response should be the final one persisted.
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("conclusion"),
         "should have continued after truncation: {last}"
@@ -560,7 +544,7 @@ async fn a_truncated_reply_counts_in_the_usage() {
     let events = env.run_inference(&provider).await;
 
     assert_eq!(turn_usage(&events), (20, 101), "{events:?}");
-    let usage = env.db.session_token_usage(&env.session_id).await.unwrap();
+    let usage = env.db.thread_token_usage(&env.thread_id).await.unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (20, 101));
 }
 
@@ -850,9 +834,9 @@ async fn multi_step_tool_chain_persists_all() {
     let content = std::fs::read_to_string(&target).unwrap();
     assert_eq!(content, "chain test");
 
-    // Session history should have user, assistant (write), tool result,
+    // Thread history should have user, assistant (write), tool result,
     // assistant (read), tool result, assistant (final).
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     assert!(
         messages.len() >= 5,
         "expected at least 5 messages, got {}",
@@ -873,7 +857,7 @@ fn looping_reply() -> MockResponse {
     MockResponse::Text(LOOPING_PARAGRAPH.repeat(40))
 }
 
-fn user_messages(messages: &[koda_state::session_store::Message]) -> Vec<String> {
+fn user_messages(messages: &[koda_state::thread_store::Message]) -> Vec<String> {
     messages
         .iter()
         .filter(|m| m.role == Role::User)
@@ -898,7 +882,7 @@ async fn a_reply_repeating_itself_is_stopped_and_the_model_told() {
         )),
         "{events:?}"
     );
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     let replies: Vec<_> = messages
         .iter()
         .filter(|m| m.role == Role::Assistant)
@@ -981,7 +965,7 @@ async fn a_cut_off_reply_tells_the_model_where_it_stopped() {
     ]);
     env.run_inference(&provider).await;
 
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     let nudge = user_messages(&messages);
     assert!(
         nudge
@@ -1003,7 +987,7 @@ async fn a_reply_cut_off_while_reasoning_is_asked_to_reason_less() {
     ]);
     env.run_inference(&provider).await;
 
-    let messages = env.db.load_context(&env.session_id).await.unwrap();
+    let messages = env.db.load_context(&env.thread_id).await.unwrap();
     let nudge = user_messages(&messages);
     assert!(
         nudge.last().unwrap().contains("Reason much more briefly"),

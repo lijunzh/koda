@@ -230,12 +230,12 @@ fn a_sandboxed_command_cannot_reach_the_server() {
     assert!(UnixStream::connect(&socket).is_ok(), "{text}");
 }
 
-/// A session started in the home folder makes Koda's own folder part of
+/// A thread started in the home folder makes Koda's own folder part of
 /// what a command may write. Its settings stay read-only all the same, as
 /// Codex keeps `.codex` inside a writable root: an added MCP server would
-/// run outside the sandbox in the next session.
+/// run outside the sandbox in the next thread.
 #[test]
-fn kodas_settings_cant_be_written_from_a_session_in_the_home_folder() {
+fn kodas_settings_cant_be_written_from_a_thread_in_the_home_folder() {
     if !available() {
         koda_sandbox::skip_test("no working sandbox here");
         return;
@@ -261,17 +261,17 @@ fn kodas_settings_cant_be_written_from_a_session_in_the_home_folder() {
         "{text}"
     );
     assert!(!planted.exists(), "{text}");
-    // The rest of the folder is the session's to write, and the settings
+    // The rest of the folder is the thread's to write, and the settings
     // can still be read.
     assert!(note.exists(), "{text}");
     assert!(text.contains("model = \"stub\""), "{text}");
 }
 
 /// The checkouts Koda makes for `--worktree` and for sub-agents are inside
-/// its folder: a session in one writes its checkout, and nothing else of
+/// its folder: a thread in one writes its checkout, and nothing else of
 /// Koda's.
 #[test]
-fn a_session_in_one_of_kodas_worktrees_writes_its_checkout_only() {
+fn a_thread_in_one_of_kodas_worktrees_writes_its_checkout_only() {
     if !available() {
         koda_sandbox::skip_test("no working sandbox here");
         return;
@@ -412,10 +412,10 @@ fn a_server_that_starts_later_is_closed_to_a_running_command() {
     });
 }
 
-/// `koda serve --listen unix://…`: the server's own sessions can't reach it
+/// `koda serve --listen unix://…`: the server's own threads can't reach it
 /// either, wherever its socket is.
 #[test]
-fn a_socket_somewhere_else_is_closed_to_its_own_sessions() {
+fn a_socket_somewhere_else_is_closed_to_its_own_threads() {
     if !available() {
         koda_sandbox::skip_test("no working sandbox here");
         return;
@@ -534,7 +534,7 @@ fn sessions_of_screen_and_tmux_are_closed() {
 /// What the link points to stays open to the commands after it. Nor does a
 /// name that macOS's profile can't hold stop them.
 #[test]
-fn a_session_koda_cant_close_stops_no_command() {
+fn a_thread_koda_cant_close_stops_no_command() {
     if !available() {
         koda_sandbox::skip_test("no working sandbox here");
         return;

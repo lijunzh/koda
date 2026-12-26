@@ -44,7 +44,7 @@ koda --provider openai --base-url https://gateway.example.com/v1
 ```
 
 A model alias doesn't name it for an address: `--model claude-opus` needs `--provider anthropic` there.
-A saved session doesn't either: to take one to another gateway, `koda fork <id>` with both flags.
+A saved thread doesn't either: to take one to another gateway, `koda fork <id>` with both flags.
 
 In the TUI, `/provider llama-cpp` asks for the address and remembers it; clear it to go back to the
 usual one. For a provider that takes a key, set another address by hand, as here. To go

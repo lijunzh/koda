@@ -1,6 +1,6 @@
-// The session's context use, as Claude Code's desktop app shows it: a small
+// The thread's context use, as Claude Code's desktop app shows it: a small
 // meter under the prompt box, beside the model, that opens what fills the
-// window, where it compacts by itself, and Compact session.
+// window, where it compacts by itself, and Compact thread.
 import { useEffect, useRef, useState } from 'react';
 import type { ContextBreakdown } from '../protocol/types.gen';
 import { call } from './bridge';
@@ -12,23 +12,23 @@ import { runningTurn, type TranscriptState } from './transcript';
 import { windowOpen } from './useDialog';
 
 interface Props {
-  sessionId: string;
+  threadId: string;
   folder: string | null;
   controls: ControlsState;
   transcript: TranscriptState | null;
-  /** Compact the session; returns why it can't now, or null. */
+  /** Compact the thread; returns why it can't now, or null. */
   onCompact(): Promise<string | null>;
   /** Whether what it opens is open: `/context` opens it too. */
   open: boolean;
   onOpen(open: boolean): void;
 }
 
-export function ContextMeter({ sessionId, folder, controls, transcript, onCompact, open, onOpen }: Props) {
+export function ContextMeter({ threadId, folder, controls, transcript, onCompact, open, onOpen }: Props) {
   const [error, setError] = useState<string | null>(null);
   // What fills the window, read again after each model call (its count
   // comes with the token usage), a change of model and a compaction.
   const [context, setContext] = useState<ContextBreakdown | null>(null);
-  // Where sessions compact (config.toml's `model_auto_compact_token_limit`):
+  // Where threads compact (config.toml's `model_auto_compact_token_limit`):
   // undefined until read, null for Koda's own. A change reads the context again.
   const [limit, setLimit] = useState<number | null | undefined>(undefined);
   const [limitSet, setLimitSet] = useState(0);
@@ -42,14 +42,14 @@ export function ContextMeter({ sessionId, folder, controls, transcript, onCompac
     }, (e: Error) => setError(e.message));
   useEffect(() => {
     let live = true;
-    call('session/context/read', { sessionId }).then(
+    call('thread/context/read', { threadId }).then(
       (answer) => live && setContext(answer.context),
       () => {},
     );
     return () => {
       live = false;
     };
-  }, [sessionId, controls.tokens, controls.settings, limitSet]);
+  }, [threadId, controls.tokens, controls.settings, limitSet]);
 
   // Opened, it takes the keys, so that Esc closes it and isn't the prompt
   // box's, which would stop a running turn; closed by a key, it gives them back.
@@ -118,7 +118,7 @@ export function ContextMeter({ sessionId, folder, controls, transcript, onCompac
             <p className="meta">Known after the first reply.</p>
           )}
           {/* Claude's: what is left before the automatic compaction, beside
-              Compact session, and when the session last compacted. */}
+              Compact thread, and when the thread last compacted. */}
           <CompactRow
             until={untilAutoCompact(context, controls.tokens, controls.window)}
             compactedAt={transcript ? lastCompactedAt(transcript.turns) : null}
@@ -131,7 +131,7 @@ export function ContextMeter({ sessionId, folder, controls, transcript, onCompac
   );
 }
 
-/** "370K until auto-compact" and Compact session; then "Compacted 4 hours ago". */
+/** "370K until auto-compact" and Compact thread; then "Compacted 4 hours ago". */
 function CompactRow({ until, compactedAt, onCompact }: { until: number | null; compactedAt: number | null; onCompact: () => void }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -149,7 +149,7 @@ function CompactRow({ until, compactedAt, onCompact }: { until: number | null; c
           <span />
         )}
         <button title="Summarize the conversation so far, to free context" onClick={onCompact}>
-          Compact session
+          Compact thread
         </button>
       </p>
       {compactedAt !== null && (

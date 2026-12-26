@@ -5,4 +5,4 @@
 {{#include ../../README.md:intro}}
 
 [Install Koda](./installation.md), then follow the
-[Quickstart](./quickstart.md) through a first session.
+[Quickstart](./quickstart.md) through a first thread.

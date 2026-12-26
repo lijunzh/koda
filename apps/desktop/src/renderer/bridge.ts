@@ -1,6 +1,6 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
-import type { GitDiffToRemoteResponse, Methods, ServerRequests, Session, SessionForkResponse } from '../protocol/types.gen';
+import type { GitDiffToRemoteResponse, Methods, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { PullRequestAnswer } from '../main/pull-requests';
 import type { ServerStatus } from '../main/server';
@@ -20,34 +20,34 @@ export interface RpcMessage {
 interface KodaBridge {
   platform: string;
   onFullScreen(listener: (full: boolean) => void): () => void;
-  /** Which sessions a notification may be about: those listed, and not those on screen. */
-  setAttention(sent: { sessions: Array<{ id: string; title: string }>; viewing: string[] }): Promise<void>;
-  /** A notification about session `id` was clicked. */
-  onOpenSession(listener: (id: string) => void): () => void;
+  /** Which threads a notification may be about: those listed, and not those on screen. */
+  setAttention(sent: { threads: Array<{ id: string; title: string }>; viewing: string[] }): Promise<void>;
+  /** A notification about thread `id` was clicked. */
+  onOpenThread(listener: (id: string) => void): () => void;
   status(): Promise<ServerStatus>;
   onStatus(listener: (status: ServerStatus) => void): () => void;
   request(method: string, params: unknown): Promise<unknown>;
   respond(id: number | string, result: unknown): Promise<void>;
   onMessages(listener: (batch: RpcMessage[]) => void): () => void;
   pickFolder(): Promise<string | null>;
-  workingTreeDiff(target: { sessionId: string }): Promise<GitDiffToRemoteResponse>;
+  workingTreeDiff(target: { threadId: string }): Promise<GitDiffToRemoteResponse>;
   /** A pull request on github.com, by its address, as `gh` reads it. */
   pullRequest(url: string): Promise<PullRequestAnswer>;
   pickFiles(): Promise<Attachment[]>;
   droppedFiles(files: File[]): Promise<Attachment[]>;
   pastedImage(image: { type: string; bytes: Uint8Array }): Promise<Attachment>;
   thumbnail(path: string): Promise<string | null>;
-  searchFiles(search: { sessionId?: string; folder?: string; query: string; box?: string }): Promise<FoundFile[]>;
-  startSession(options: { folder: string; provider?: string; model?: string; worktree?: boolean }): Promise<Session>;
-  /** Whether a folder a session may start in is in a git repository. */
+  searchFiles(search: { threadId?: string; folder?: string; query: string; box?: string }): Promise<FoundFile[]>;
+  startThread(options: { folder: string; provider?: string; model?: string; worktree?: boolean }): Promise<Thread>;
+  /** Whether a folder a thread may start in is in a git repository. */
   isRepository(folder: string): Promise<boolean>;
-  /** Archive a session, asking first when its worktree has uncommitted changes; whether it was archived. */
-  archiveSession(id: string): Promise<boolean>;
-  deleteSession(id: string): Promise<boolean>;
-  startSideChat(target: { sessionId: string }): Promise<SessionForkResponse>;
-  closeSideChat(target: { sessionId: string }): Promise<void>;
-  /** Open a session's Browser page; one it has already comes back as it was left. */
-  browserOpen(id: string, owner: { sessionId: string; folder: string | null }): Promise<(BrowserState & { viewport: Viewport }) | null>;
+  /** Archive a thread, asking first when its worktree has uncommitted changes; whether it was archived. */
+  archiveThread(id: string): Promise<boolean>;
+  deleteThread(id: string): Promise<boolean>;
+  startSideChat(target: { threadId: string }): Promise<ThreadForkResponse>;
+  closeSideChat(target: { threadId: string }): Promise<void>;
+  /** Open a thread's Browser page; one it has already comes back as it was left. */
+  browserOpen(id: string, owner: { threadId: string; folder: string | null }): Promise<(BrowserState & { viewport: Viewport }) | null>;
   browserKeepCookies(): Promise<KeepCookies>;
   setBrowserKeepCookies(keep: KeepCookies): Promise<void>;
   onBrowserKeepCookies(listener: (keep: KeepCookies) => void): () => void;
@@ -63,32 +63,32 @@ interface KodaBridge {
   browserImported(id: string): Promise<Array<{ site: string; at: string }>>;
   browserRemoveImported(id: string, site: string): Promise<Array<{ site: string; at: string }>>;
   onBrowserState(listener: (state: BrowserState) => void): () => void;
-  filesList(target: { sessionId: string; dir: string }): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>;
+  filesList(target: { threadId: string; dir: string }): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>;
   fileRead(target: {
-    sessionId: string;
+    threadId: string;
     path: string;
   }): Promise<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null }>;
   /** Save a file; with `base`, only while the file on disk still has it: false, nothing written, if not. */
-  fileWrite(target: { sessionId: string; path: string; text: string; base?: string }): Promise<boolean>;
-  /** The instruction file Koda reads in the session's folder, or the user's own; `text` null when there is none. */
-  instructions(target: { sessionId: string; scope: 'folder' | 'personal' }): Promise<{
+  fileWrite(target: { threadId: string; path: string; text: string; base?: string }): Promise<boolean>;
+  /** The instruction file Koda reads in the thread's folder, or the user's own; `text` null when there is none. */
+  instructions(target: { threadId: string; scope: 'folder' | 'personal' }): Promise<{
     file: string;
     text: string | null;
     readOnly: 'binary' | 'tooLarge' | null;
   }>;
   /** Save it while it still says `base` (null: isn't there); false, nothing written, if not. */
   saveInstructions(target: {
-    sessionId: string;
+    threadId: string;
     scope: 'folder' | 'personal';
     file: string;
     text: string;
     base: string | null;
   }): Promise<boolean>;
-  /** Watch a folder ('' is the session's) or a file in the session's folder; `fs/changed` comes with the id. */
-  filesWatch(target: { sessionId: string; path: string }): Promise<string>;
+  /** Watch a folder ('' is the thread's) or a file in the thread's folder; `fs/changed` comes with the id. */
+  filesWatch(target: { threadId: string; path: string }): Promise<string>;
   filesUnwatch(watchId: string): Promise<void>;
   terminalStart(target: {
-    sessionId: string;
+    threadId: string;
     unsandboxed?: boolean;
     size?: { rows: number; cols: number };
   }): Promise<{ processId: string; folder: string; sandboxed: boolean } | null>;
@@ -107,7 +107,7 @@ interface KodaBridge {
   saveDefaultModel(choice: { provider: string; model: string; effort?: string | null }): Promise<string | null>;
   saveDefaultEffort(effort: string | null): Promise<string | null>;
   history(): Promise<string[]>;
-  appendHistory(entry: { sessionId: string; text: string }): Promise<void>;
+  appendHistory(entry: { threadId: string; text: string }): Promise<void>;
   autoCompactLimit(): Promise<number | null>;
   setAutoCompactLimit(tokens: number | null): Promise<number | null>;
   networkHosts(): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
@@ -123,14 +123,14 @@ interface KodaBridge {
   /** Forget a stored key once the user confirms it in a system dialog; whether it was removed. */
   removeApiKey(target: string): Promise<boolean>;
   /** Start a code review of what `/review`'s words name: the changes, a branch, a commit, or instructions. */
-  startReview(sessionId: string, arg: string): Promise<void>;
-  revealFolder(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
-  openTerminal(target: { sessionId: string; folder: 'project' | 'vault' }): Promise<void>;
+  startReview(threadId: string, arg: string): Promise<void>;
+  revealFolder(target: { threadId: string; folder: 'project' | 'vault' }): Promise<void>;
+  openTerminal(target: { threadId: string; folder: 'project' | 'vault' }): Promise<void>;
   replaceServer(turns: 'wait' | 'stop'): Promise<void>;
   retry(): Promise<void>;
   relaunch(): Promise<void>;
   update(): Promise<string | null>;
-  /** What the server said that belongs to no session, since it connected (`serverNotes.ts`). */
+  /** What the server said that belongs to no thread, since it connected (`serverNotes.ts`). */
   serverNotes(): Promise<RpcMessage[]>;
   onUpdate(listener: (version: string) => void): () => void;
 }

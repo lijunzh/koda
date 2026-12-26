@@ -1,4 +1,4 @@
-// The pull requests of a session: found in what `gh pr create` printed, read
+// The pull requests of a thread: found in what `gh pr create` printed, read
 // with `gh`, and said in the Changes card.
 import { describe, expect, it } from 'vitest';
 import { type PullRequest, type PullRequestDeps, readPullRequest } from '../src/main/pull-requests';

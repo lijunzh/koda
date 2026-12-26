@@ -1,5 +1,5 @@
 //! Feedback: `feedback/save`, Codex's, which writes a report and, with the
-//! user's consent, the session's logs and history to a ZIP on the host.
+//! user's consent, the thread's logs and history to a ZIP on the host.
 //! Codex can also upload one (`feedback/upload`); Koda has nowhere to send
 //! it, so a person attaches the ZIP to an issue.
 
@@ -17,10 +17,10 @@ pub struct FeedbackSaveParams {
     /// What happened, in the user's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The session it's about, if any.
+    /// The thread it's about, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// Whether the ZIP holds the logs and session history, which can quote
+    pub thread_id: Option<String>,
+    /// Whether the ZIP holds the logs and thread history, which can quote
     /// prompts, commands and tool output. Without it, only the report.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_logs: bool,
@@ -35,7 +35,7 @@ pub struct FeedbackSaveParams {
 pub struct FeedbackSaveResponse {
     /// Where the ZIP was written.
     pub saved_path: String,
-    /// The session it's about, if any.
+    /// The thread it's about, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    pub thread_id: Option<String>,
 }

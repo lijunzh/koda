@@ -47,7 +47,7 @@ pub fn default_filter() -> Targets {
         .with_target("runtime", LevelFilter::INFO)
         .with_target("rmcp", LevelFilter::INFO)
         // Whole request bodies are logged at TRACE; they'd crowd out
-        // everything else a session keeps. A file at RUST_LOG=trace still
+        // everything else a thread keeps. A file at RUST_LOG=trace still
         // has them, as Codex keeps its request bodies out of the database.
         .with_target("koda_providers", LevelFilter::DEBUG)
         .with_target("koda_sandbox::bwrap_proxy", LevelFilter::DEBUG)
@@ -160,11 +160,11 @@ async fn write(store: &LogStore, batch: &mut Vec<LogEntry>, failed: &AtomicBool)
     }
 }
 
-/// A span's name, fields and session, kept on the span for its events.
+/// A span's name, fields and thread, kept on the span for its events.
 struct SpanLog {
     name: &'static str,
     fields: String,
-    session_id: Option<String>,
+    thread_id: Option<String>,
 }
 
 impl<S> Layer<S> for LogDbLayer
@@ -172,26 +172,26 @@ where
     S: Subscriber + for<'a> LookupSpan<'a>,
 {
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
-        let mut session = SessionField::default();
-        attrs.record(&mut session);
+        let mut thread = ThreadField::default();
+        attrs.record(&mut thread);
         if let Some(span) = ctx.span(id) {
             span.extensions_mut().insert(SpanLog {
                 name: span.metadata().name(),
                 fields: format_fields(attrs),
-                session_id: session.0,
+                thread_id: thread.0,
             });
         }
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
-        let mut session = SessionField::default();
-        values.record(&mut session);
+        let mut thread = ThreadField::default();
+        values.record(&mut thread);
         let Some(span) = ctx.span(id) else { return };
         let mut extensions = span.extensions_mut();
         match extensions.get_mut::<SpanLog>() {
             Some(log) => {
-                if session.0.is_some() {
-                    log.session_id = session.0;
+                if thread.0.is_some() {
+                    log.thread_id = thread.0;
                 }
                 let mut fields =
                     FormattedFields::<DefaultFields>::new(std::mem::take(&mut log.fields));
@@ -201,7 +201,7 @@ where
             None => extensions.insert(SpanLog {
                 name: span.metadata().name(),
                 fields: format_fields(values),
-                session_id: session.0,
+                thread_id: thread.0,
             }),
         }
     }
@@ -217,7 +217,7 @@ where
         }
         // Lines of libraries that use the `log` crate, as Codex leaves them
         // out: the HTML parser alone writes a thousand for one page, all a
-        // session keeps. No filter can say so: it is asked with the library's
+        // thread keeps. No filter can say so: it is asked with the library's
         // own target, and only the event has this one.
         if target == "log" {
             return;
@@ -227,19 +227,19 @@ where
             return;
         }
 
-        let mut session = SessionField::default();
-        event.record(&mut session);
+        let mut thread = ThreadField::default();
+        event.record(&mut thread);
         let mut body = String::new();
-        let mut span_session = None;
+        let mut span_thread = None;
         if let Some(scope) = ctx.event_scope(event) {
             for span in scope.from_root() {
                 let extensions = span.extensions();
                 match extensions.get::<SpanLog>() {
                     Some(log) => {
-                        // The innermost span that names a session wins: a
-                        // sub-agent's lines are its own session's.
-                        if log.session_id.is_some() {
-                            span_session.clone_from(&log.session_id);
+                        // The innermost span that names a thread wins: a
+                        // sub-agent's lines are its own thread's.
+                        if log.thread_id.is_some() {
+                            span_thread.clone_from(&log.thread_id);
                         }
                         body.push_str(log.name);
                         if !log.fields.is_empty() {
@@ -268,7 +268,7 @@ where
             module_path: metadata.module_path().map(str::to_string),
             file: metadata.file().map(str::to_string),
             line: metadata.line().map(i64::from),
-            session_id: session.0.or(span_session),
+            thread_id: thread.0.or(span_thread),
             process_uuid: Some(process_uuid().to_string()),
         };
         // Full: the line is dropped rather than slowing the caller, as in
@@ -277,19 +277,19 @@ where
     }
 }
 
-/// Reads a `session_id` field.
+/// Reads a `thread_id` field.
 #[derive(Default)]
-struct SessionField(Option<String>);
+struct ThreadField(Option<String>);
 
-impl SessionField {
+impl ThreadField {
     fn take(&mut self, field: &Field, value: String) {
-        if field.name() == "session_id" && self.0.is_none() && !value.is_empty() {
+        if field.name() == "thread_id" && self.0.is_none() && !value.is_empty() {
             self.0 = Some(value);
         }
     }
 }
 
-impl Visit for SessionField {
+impl Visit for ThreadField {
     fn record_str(&mut self, field: &Field, value: &str) {
         self.take(field, value.to_string());
     }
@@ -311,24 +311,24 @@ mod tests {
     use crate::log_db::LogQuery;
     use tracing_subscriber::prelude::*;
 
-    /// Lines carry the session of the innermost span that names one, the
-    /// spans around them, and their fields; lines outside a session have
+    /// Lines carry the thread of the innermost span that names one, the
+    /// spans around them, and their fields; lines outside a thread have
     /// none. sqlx's own events aren't stored.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn events_are_stored_with_their_session() {
+    async fn events_are_stored_with_their_thread() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(LogStore::open_in(dir.path()).await.unwrap());
         let layer = LogDbLayer::start(store.clone());
         let subscriber = tracing_subscriber::registry().with(layer.clone());
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("starting");
-            let session = tracing::info_span!("session", session_id = "s1");
-            let _in_session = session.enter();
+            let thread = tracing::info_span!("thread", thread_id = "s1");
+            let _in_thread = thread.enter();
             let turn = tracing::info_span!("turn", turn_id = "t1");
             let _in_turn = turn.enter();
             tracing::info!(purpose = "turn", "model call");
-            let sub = tracing::info_span!("sub_agent", session_id = tracing::field::Empty);
-            sub.record("session_id", "s2");
+            let sub = tracing::info_span!("sub_agent", thread_id = tracing::field::Empty);
+            sub.record("thread_id", "s2");
             let _in_sub = sub.enter();
             tracing::warn!("from the sub-agent");
             tracing::debug!(target: "sqlx::query", "not stored");
@@ -338,7 +338,7 @@ mod tests {
         let rows = store.query(&LogQuery::default()).await.unwrap();
         let seen: Vec<_> = rows
             .iter()
-            .map(|r| (r.session_id.as_deref(), r.body.as_deref().unwrap()))
+            .map(|r| (r.thread_id.as_deref(), r.body.as_deref().unwrap()))
             .collect();
         assert_eq!(
             seen,
@@ -346,11 +346,11 @@ mod tests {
                 (None, "starting"),
                 (
                     Some("s1"),
-                    "session{session_id=\"s1\"}:turn{turn_id=\"t1\"}: model call purpose=\"turn\""
+                    "thread{thread_id=\"s1\"}:turn{turn_id=\"t1\"}: model call purpose=\"turn\""
                 ),
                 (
                     Some("s2"),
-                    "session{session_id=\"s1\"}:turn{turn_id=\"t1\"}:sub_agent{session_id=\"s2\"}: from the sub-agent"
+                    "thread{thread_id=\"s1\"}:turn{turn_id=\"t1\"}:sub_agent{thread_id=\"s2\"}: from the sub-agent"
                 ),
             ]
         );
@@ -358,13 +358,13 @@ mod tests {
         assert!(
             rows[1]
                 .render()
-                .contains(" INFO koda_state::log_db::layer::tests: session{")
+                .contains(" INFO koda_state::log_db::layer::tests: thread{")
         );
     }
 
     /// A library that logs through the `log` crate, as the HTML parser does
     /// at `TRACE` for every token, stores nothing: one page of its lines
-    /// pushed a session's own out.
+    /// pushed a thread's own out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lines_from_the_log_crate_are_left_out() {
         let dir = tempfile::tempdir().unwrap();

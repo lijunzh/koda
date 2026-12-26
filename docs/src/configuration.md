@@ -28,9 +28,9 @@ from `/key`.
 
 ## How the file is read
 
-- **An edit applies to the next session.** `/mcp reconnect` takes changes to MCP servers into an
+- **An edit applies to the next thread.** `/mcp reconnect` takes changes to MCP servers into an
   open one. Five settings wait for Koda's server to start again (`koda serve --stop`): `agent`,
-  `log_dir`, `approval_wait_timeout_secs`, `session_unload_delay_secs` and `shutdown_grace_secs`.
+  `log_dir`, `approval_wait_timeout_secs`, `thread_unload_delay_secs` and `shutdown_grace_secs`.
 - **A file that isn't valid stops Koda,** and it says where the mistake is.
 - **A key Koda doesn't know** is named in a warning and ignored. In `-c` it stops the run.
 - **Koda keeps your comments** when it writes the file, and makes it readable only by you. If you
@@ -45,13 +45,13 @@ Everything of yours is in `~/.config/koda/`:
 | `config.toml` | Your settings |
 | `AGENTS.md` | Your [instructions](./memory.md) for every project |
 | `agents/`, `skills/` | Your [agents](./agents.md) and [skills](./skills.md). Koda writes its own skills to `skills/.system/` |
-| `db/koda.db` | Sessions and saved API keys |
+| `db/koda.db` | Threads and saved API keys |
 | `db/logs_1.db` | [The log](./troubleshooting.md#the-log) |
 | `history.jsonl` | What you typed, in the TUI and the app. The TUI keeps the newest 500 entries |
 | `mcp_oauth/` | [Sign-ins](./mcp.md#signing-in-with-oauth) to MCP servers |
 | `serve/` | The [background server](./background-server.md)'s socket and log |
 | `feedback/` | Reports that [`/feedback`](./commands.md#feedback) saved |
-| `worktrees/` | [Worktrees](./sessions.md#a-session-in-its-own-worktree) Koda made |
+| `worktrees/` | [Worktrees](./threads.md#a-thread-in-its-own-worktree) Koda made |
 
 A project can have its own `AGENTS.md`, `.koda/agents/` and `.koda/skills/`.
 

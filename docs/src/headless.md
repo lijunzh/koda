@@ -16,7 +16,7 @@ koda exec -o last.txt "summarize the diff"        # the last reply alone, in a f
 With a prompt on the command line, what is piped in goes after it, in a `<stdin>` block.
 Files it mentions with `@` aren't attached, but a `$name` in it loads the
 [skill](./skills.md) of that name, as in a prompt, unless the run joins a turn already
-going on for the session's goal. Koda reads to the end before it starts, so a program
+going on for the thread's goal. Koda reads to the end before it starts, so a program
 that runs `koda exec` with an open pipe has to close it. In a loop such as `while read`,
 add `< /dev/null`, or Koda reads the rest of the list.
 
@@ -95,16 +95,16 @@ for programs to read. The messages are those of the [client
 protocol](./serve.md):
 
 ```json
-{"jsonrpc":"2.0","method":"session/started","params":{"session":{"id":"a3f8bc12-…","…":"…"},"kodaVersion":"0.9.4"}}
-{"jsonrpc":"2.0","method":"turn/started","params":{"sessionId":"a3f8bc12-…","turn":{"id":"7d1e…","status":"inProgress","…":"…"}}}
-{"jsonrpc":"2.0","method":"item/completed","params":{"sessionId":"a3f8bc12-…","turnId":"7d1e…","item":{"type":"toolCall","id":"call_1","tool":"Bash","status":"completed","…":"…"}}}
-{"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"a3f8bc12-…","turn":{"id":"7d1e…","status":"completed","…":"…"}}}
-{"jsonrpc":"2.0","method":"exec/summary","params":{"sessionId":"a3f8bc12-…","success":true,"response":"…","usage":{"…":"…"}}}
+{"jsonrpc":"2.0","method":"thread/started","params":{"thread":{"id":"a3f8bc12-…","…":"…"},"kodaVersion":"0.9.4"}}
+{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"a3f8bc12-…","turn":{"id":"7d1e…","status":"inProgress","…":"…"}}}
+{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"a3f8bc12-…","turnId":"7d1e…","item":{"type":"toolCall","id":"call_1","tool":"Bash","status":"completed","…":"…"}}}
+{"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"a3f8bc12-…","turn":{"id":"7d1e…","status":"completed","…":"…"}}}
+{"jsonrpc":"2.0","method":"exec/summary","params":{"threadId":"a3f8bc12-…","success":true,"response":"…","usage":{"…":"…"}}}
 ```
 
 `exec/summary` comes last: the last reply, how the turn ended, how long the run took,
-and the session's tokens so far. A config warning or an MCP server's start can come
-before `session/started`. `--json-deltas` adds text and command output as they
+and the thread's tokens so far. A config warning or an MCP server's start can come
+before `thread/started`. `--json-deltas` adds text and command output as they
 stream. Koda's requests for approval appear too, each with its answer right
 behind it.
 
@@ -116,20 +116,20 @@ koda exec --json "fix the failing test" \
 ## Resuming and forking
 
 ```bash
-koda exec resume --last "now run the tests"       # the latest session here
+koda exec resume --last "now run the tests"       # the latest thread here
 koda exec resume a3f8bc "now run the tests"       # by the start of its ID
 koda exec fork a3f8bc "try the other approach"    # in a copy; the original stays
 koda exec fork a3f8bc                             # only copy, and print the copy's ID
 ```
 
-`--last` skips sub-agents' sessions; their ID opens them.
+`--last` skips sub-agents' threads; their ID opens them.
 
-A resumed run keeps the session's provider, model, effort and mode. `--model` and
-`--mode` change them from then on. `mode` in `config.toml` is for new sessions, so
+A resumed run keeps the thread's provider, model, effort and mode. `--model` and
+`--mode` change them from then on. `mode` in `config.toml` is for new threads, so
 a scheduled `resume` that must only look needs `--mode plan`.
 
 With `--worktree`, a fork works in [a checkout of its
-own](./sessions.md#a-session-in-its-own-worktree), so two attempts can run side by
+own](./threads.md#a-thread-in-its-own-worktree), so two attempts can run side by
 side.
 
 ## Background commands
@@ -153,9 +153,9 @@ koda exec '/goal every test in tests/ passes' -c max_goal_token_budget=500000
 ```
 
 Set a budget: a goal the model never marks complete runs until something stops
-it. Resuming a session whose goal is active goes on with the goal, after your
+it. Resuming a thread whose goal is active goes on with the goal, after your
 prompt. A goal is refused in Plan. Don't combine one with `--output-schema`: its turns
 don't get the schema.
 
 The exit code says how the last turn ended, not whether the goal was met. With
-`--json`, the last `session/goal/updated` says that.
+`--json`, the last `thread/goal/updated` says that.

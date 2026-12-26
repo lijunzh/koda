@@ -40,7 +40,7 @@ use crate::tools;
 use crate::trust::{self, ToolApproval, TrustMode};
 use crate::turn_context::{ToolExecutionContext, TurnContext};
 use koda_state::db::Role;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 
 use anyhow::Result;
 use std::ops::ControlFlow;
@@ -64,7 +64,7 @@ pub(crate) async fn record_tool_result(
 ) -> Result<()> {
     let TurnContext {
         db,
-        session_id,
+        thread_id,
         sink,
         tools,
         ..
@@ -83,13 +83,13 @@ pub(crate) async fn record_tool_result(
     // two-column insert so the model sees the summary while RecallContext can
     // search the full output.
     if let Some(full) = full_output {
-        db.insert_tool_message_with_full(session_id, result, &tc.id, full)
+        db.insert_tool_message_with_full(thread_id, result, &tc.id, full)
             .await?;
     } else {
         let stored = truncate_for_history(result, max_result_chars);
         let message_id = db
             .insert_message(
-                session_id,
+                thread_id,
                 &Role::Tool,
                 Some(&stored),
                 None,
@@ -97,7 +97,7 @@ pub(crate) async fn record_tool_result(
                 None,
             )
             .await?;
-        store_message_images(db, session_id, message_id, images).await?;
+        store_message_images(db, thread_id, message_id, images).await?;
     }
     // (#1077 Phase B) `crate::progress::track_progress` was here. It
     // scraped tool outputs to maintain a parallel "engine sees what
@@ -113,15 +113,15 @@ pub(crate) async fn record_tool_result(
 /// message sent to a running turn on it, so every later call sends them, as a
 /// prompt's images are (Read v2).
 pub(crate) async fn store_message_images(
-    db: &(impl koda_state::session_store::SessionStore + ?Sized),
-    session_id: &str,
+    db: &(impl koda_state::thread_store::ThreadStore + ?Sized),
+    thread_id: &str,
     message_id: i64,
     images: &[crate::providers::ImageData],
 ) -> Result<()> {
     if images.is_empty() {
         return Ok(());
     }
-    db.set_message_images(session_id, message_id, &serde_json::to_string(images)?)
+    db.set_message_images(thread_id, message_id, &serde_json::to_string(images)?)
         .await
 }
 
@@ -288,7 +288,7 @@ async fn invoke_agent_blocking(tc: &ToolCall, tx: &ToolExecutionContext<'_>) -> 
     // future as infinitely sized (E0733). `Box::pin` breaks the
     // *type* cycle by erasing the future to `Pin<Box<dyn Future>>`.
     // The heap allocation is negligible — we already pay for
-    // workspace setup, DB session, and a provider call.
+    // workspace setup, DB thread, and a provider call.
     //
     // #1022 B10: bind the sender to `_` (drops immediately) rather
     // than `_dummy_tx` (lives until end of scope). With the sender
@@ -300,7 +300,7 @@ async fn invoke_agent_blocking(tc: &ToolCall, tx: &ToolExecutionContext<'_>) -> 
     // tool result the model can act on. Sub-agents have no path to
     // the user's prompt by design.
     // The parent's policy in the turn's mode, as a Codex child takes its
-    // parent turn's sandbox: a session built for Plan and now in Auto
+    // parent turn's sandbox: a thread built for Plan and now in Auto
     // hands on Auto's, not the read-only one it was built with.
     let policy = tools.policy_in(tx.turn.mode).into_owned();
     let read_cache = tools.file_read_cache();
@@ -449,15 +449,15 @@ async fn run_registry_tool(
     } else {
         None
     };
-    // In the turn's mode: a session a person answers may be in Plan
+    // In the turn's mode: a thread a person answers may be in Plan
     // now though its tools were built for another.
     // What the person allowed beyond the mode: this call, if it asked,
-    // and the notes vault, if they allowed it for the session.
+    // and the notes vault, if they allowed it for the thread.
     let approval = crate::tools::CallApproval {
         confirmed: tx.confirmed,
         vault_granted: tools.notes_vault().is_some_and(|vault| {
             tx.turn
-                .session_allows
+                .thread_allows
                 .contains(&[trust::notes_vault_key(&vault)])
         }),
     };
@@ -671,7 +671,7 @@ pub(crate) async fn record_stopped_calls(
     for tc in tool_calls {
         ctx.db
             .insert_message(
-                ctx.session_id,
+                ctx.thread_id,
                 &Role::Tool,
                 Some(STOPPED_TOOL_RESULT),
                 None,
@@ -703,7 +703,7 @@ async fn record_unrun_call(
     });
     ctx.db
         .insert_message(
-            ctx.session_id,
+            ctx.thread_id,
             &Role::Tool,
             Some(text),
             None,
@@ -803,7 +803,7 @@ pub(crate) async fn execute_tools_sequential(
     let ctx = tx.turn;
     for (i, tc) in tool_calls.iter().enumerate() {
         // Each call is let through, and runs, in the mode it starts in: a
-        // background agent's session may have switched to a stricter one
+        // background agent's thread may have switched to a stricter one
         // while an earlier call ran or asked ([`crate::trust::FollowedMode`]).
         // A call already running when it switches finishes as it started,
         // as Claude Code's mode applies from the next action.
@@ -829,7 +829,7 @@ pub(crate) async fn execute_tools_sequential(
             }
         };
 
-        // A background agent's session may have switched to a stricter mode
+        // A background agent's thread may have switched to a stricter mode
         // while the call waited for its answer: it runs in that mode, and
         // isn't run at all if that mode refuses it, whatever the answer.
         let answered_turn;
@@ -861,7 +861,7 @@ pub(crate) async fn execute_tools_sequential(
 }
 
 /// Let a call through before it runs: AskUser answered, the call validated,
-/// and approved by the mode, the session's allows or the person. Continues
+/// and approved by the mode, the thread's allows or the person. Continues
 /// with whether the call asked.
 async fn admit_call(
     call: &Call<'_, '_>,
@@ -879,7 +879,7 @@ async fn admit_call(
     let TurnContext {
         project_root,
         tools,
-        session_allows,
+        thread_allows,
         ..
     } = **ctx;
     if let ControlFlow::Break(exit) = answer_ask_user(call, cmd_rx).await? {
@@ -904,12 +904,12 @@ async fn admit_call(
         return Ok(ControlFlow::Break(Exit::Skip));
     }
 
-    // A yes "for this session" covers the same command or file again.
+    // A yes "for this thread" covers the same command or file again.
     let effect = (approval == ToolApproval::NeedsConfirmation).then(|| {
         crate::trust::resolve_tool_effect_with_registry(&tc.function_name, parsed_args, tools)
     });
-    let session_keys = effect.and_then(|effect| {
-        trust::session_allow_keys(
+    let thread_keys = effect.and_then(|effect| {
+        trust::thread_allow_keys(
             &tc.function_name,
             parsed_args,
             effect,
@@ -921,7 +921,7 @@ async fn admit_call(
     // what lets an edit land in the notes vault.
     let asked = approval == ToolApproval::NeedsConfirmation;
     if effect.is_some_and(|effect| {
-        session_allows.covers(
+        thread_allows.covers(
             &tc.function_name,
             parsed_args,
             effect,
@@ -935,11 +935,11 @@ async fn admit_call(
     if tc.function_name == "Bash" {
         let command = parsed_args["command"].as_str().unwrap_or_default();
         if !tools::shell::wants_outside_sandbox(parsed_args) {
-            session_allows.ran_inside(command);
+            thread_allows.ran_inside(command);
         } else if approval == ToolApproval::NeedsConfirmation
             && crate::sandbox::is_available()
             && someone_can_answer(ctx)
-            && let Some(hint) = session_allows.sent_back(command)
+            && let Some(hint) = thread_allows.sent_back(command)
         {
             // Cut down to what has to leave the sandbox before the person
             // is asked about it.
@@ -1005,7 +1005,7 @@ async fn admit_call(
                 }
             }
             if let ControlFlow::Break(exit) =
-                confirm_call(call, effect, session_keys, cmd_rx).await?
+                confirm_call(call, effect, thread_keys, cmd_rx).await?
             {
                 return Ok(ControlFlow::Break(exit));
             }
@@ -1110,10 +1110,10 @@ async fn validate_call(call: &Call<'_, '_>) -> Result<ControlFlow<Exit>> {
 
 /// Keep what the person said for the second model, after `before`.
 async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) {
-    use koda_state::session_store::SessionStore;
+    use koda_state::thread_store::ThreadStore;
     let reviews = ctx.tools.reviews();
-    let session_id = reviews.session_of(ctx.session_id);
-    let boundary = ctx.db.message_boundary(&session_id).await;
+    let thread_id = reviews.thread_of(ctx.thread_id);
+    let boundary = ctx.db.message_boundary(&thread_id).await;
     let said = crate::auto_review::Said {
         typed,
         text,
@@ -1121,7 +1121,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
         before,
         at: boundary.map_or(0, |boundary| boundary.messages),
     };
-    reviews.hear(ctx.db, &session_id, said).await;
+    reviews.hear(ctx.db, &thread_id, said).await;
 }
 
 /// Let the second model know that the person said no to a command, and what
@@ -1173,8 +1173,8 @@ fn offer_held_back(call: &Call<'_, '_>, held_because: String) {
     });
 }
 
-/// Whether a person could answer an approval in this session: a sub-agent's
-/// goes to the client of the session it works for.
+/// Whether a person could answer an approval in this thread: a sub-agent's
+/// goes to the client of the thread it works for.
 fn someone_can_answer(ctx: &TurnContext<'_>) -> bool {
     match ctx.tools.asking_agent() {
         Some(_) => ctx.tools.approver().is_some_and(|asked| asked.can_ask()),
@@ -1182,7 +1182,7 @@ fn someone_can_answer(ctx: &TurnContext<'_>) -> bool {
     }
 }
 
-/// What `mode` makes of a call, before any yes from the session or the person.
+/// What `mode` makes of a call, before any yes from the thread or the person.
 fn approval_in_mode(
     call: &Call<'_, '_>,
     mode: TrustMode,
@@ -1215,10 +1215,10 @@ fn approval_in_mode(
 async fn confirm_call(
     call: &Call<'_, '_>,
     effect: tools::ToolEffect,
-    session_keys: Option<Vec<String>>,
+    thread_keys: Option<Vec<String>>,
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<ControlFlow<Exit>> {
-    let decision = match ask_decision(call, effect, session_keys.is_some(), cmd_rx).await? {
+    let decision = match ask_decision(call, effect, thread_keys.is_some(), cmd_rx).await? {
         ControlFlow::Continue(decision) => decision,
         ControlFlow::Break(exit) => return Ok(ControlFlow::Break(exit)),
     };
@@ -1227,8 +1227,8 @@ async fn confirm_call(
     match decision {
         Some(ApprovalDecision::Approve) => {}
         Some(ApprovalDecision::ApproveForSession) => {
-            if let Some(keys) = session_keys {
-                ctx.session_allows.insert(keys);
+            if let Some(keys) = thread_keys {
+                ctx.thread_allows.insert(keys);
             }
         }
         Some(ApprovalDecision::ApproveForRepository) => {
@@ -1248,9 +1248,9 @@ async fn confirm_call(
                 false
             };
             // The saved rule covers it from here on, and only it: once the
-            // person removes it, this session asks again too.
-            if !saved && let Some(keys) = session_keys {
-                ctx.session_allows.insert(keys);
+            // person removes it, this thread asks again too.
+            if !saved && let Some(keys) = thread_keys {
+                ctx.thread_allows.insert(keys);
             }
         }
         Some(ApprovalDecision::Reject) => {
@@ -1313,7 +1313,7 @@ async fn ask_decision(
         vault.as_deref(),
     );
 
-    // A sub-agent's session asks in the main session, naming the
+    // A sub-agent's thread asks in the main thread, naming the
     // agent, as Claude Code and Codex do; any other asks its
     // client.
     let decision = if let Some(agent) = tools.asking_agent() {
@@ -1321,7 +1321,7 @@ async fn ask_decision(
         let request = crate::approval_flow::AgentApproval {
             agent_name: agent.name.clone(),
             agent_id: agent.id.clone(),
-            session_id: agent.session_id.clone(),
+            thread_id: agent.thread_id.clone(),
             tool_call_id: tc.id.clone(),
             tool_name: tc.function_name.clone(),
             detail,
@@ -1361,7 +1361,7 @@ async fn ask_decision(
     Ok(ControlFlow::Continue(decision))
 }
 
-/// The stricter mode a background agent's session switched to while the
+/// The stricter mode a background agent's thread switched to while the
 /// call waited for its answer, when that mode applies; breaks when it
 /// refuses the call, which is answered as blocked.
 async fn stricter_mode_after_wait(
@@ -1503,7 +1503,7 @@ mod tests {
         tools.set_asking_agent(crate::approval_flow::AskingAgent {
             name: "reader".into(),
             id: None,
-            session_id: None,
+            thread_id: None,
             waiting: None,
         });
         for (name, told) in [
@@ -1540,13 +1540,13 @@ mod tests {
             let cache = crate::sub_agent_cache::SubAgentCache::new();
             let agents = std::sync::Arc::new(crate::child_agent::ChildAgentRegistry::new());
             let tools = tools::ToolRegistry::new(dir.path().into(), 100_000);
-            let allows = crate::trust::SessionAllows::default();
+            let allows = crate::trust::ThreadAllows::default();
             let cancel = tokio_util::sync::CancellationToken::new();
             let ctx = TurnContext::new(
                 dir.path(),
                 &config,
                 &db,
-                "session",
+                "thread",
                 &sink,
                 cancel.clone(),
                 &cache,

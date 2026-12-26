@@ -4,7 +4,7 @@
 //! recovery (overflow → compact → retry → success).
 
 use koda_core::engine::EngineEvent;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use koda_test_utils::{Env, MockProvider, MockResponse, Role};
 
 // ── Rate limit retry tests ───────────────────────────────────
@@ -33,11 +33,7 @@ async fn test_rate_limit_single_retry_recovers() {
     assert!(has_rate_warn, "expected rate limit warning in events");
 
     // Response should be persisted
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("recovered after rate limit"),
         "DB should contain recovered response: {last}"
@@ -98,11 +94,7 @@ async fn test_context_overflow_compacts_and_retries() {
     );
 
     // Response should be persisted
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(
         last.contains("recovered after compaction"),
         "DB should contain recovered response: {last}"
@@ -256,7 +248,7 @@ async fn test_ctrl_c_next_turn_excludes_partial_response() {
 // ── Compaction vs. concurrent event persistence ──────────────
 
 /// `PersistingSink` writes `Info`/`Warn` events on fire-and-forget tasks.
-/// A burst of them must not make a concurrent `compact_session` fail with
+/// A burst of them must not make a concurrent `compact_thread` fail with
 /// "database is locked": compaction reads then writes, and a deferred
 /// transaction upgraded after another connection committed gets
 /// SQLITE_BUSY immediately, bypassing `busy_timeout`.
@@ -273,9 +265,9 @@ async fn test_compaction_survives_concurrent_event_inserts() {
     let writers: Vec<_> = (0..40)
         .map(|i| {
             let db = env.db.clone();
-            let sid = env.session_id.clone();
+            let sid = env.thread_id.clone();
             tokio::spawn(async move {
-                db.insert_session_event(&sid, "info", &format!("event {i}"), None)
+                db.insert_thread_event(&sid, "info", &format!("event {i}"), None)
                     .await
             })
         })
@@ -283,7 +275,7 @@ async fn test_compaction_survives_concurrent_event_inserts() {
 
     let compacted = env
         .db
-        .compact_session(&env.session_id, "summary", 2)
+        .compact_thread(&env.thread_id, "summary", 2)
         .await
         .expect("compaction must not fail while events are being persisted");
     assert!(compacted > 0, "expected messages to be archived");
@@ -350,17 +342,13 @@ async fn test_overflow_with_stated_limit_adopts_it_and_retries() {
     let retry = provider.recorded_settings().pop().unwrap();
     assert_eq!(retry.max_context_tokens, 32_768, "the retry goes by it too");
 
-    let last = env
-        .db
-        .last_assistant_message(&env.session_id)
-        .await
-        .unwrap();
+    let last = env.db.last_assistant_message(&env.thread_id).await.unwrap();
     assert!(last.contains("recovered after compaction"), "{last}");
 }
 
 /// vLLM refuses a reply limit above its window, which says nothing about the
 /// conversation: the request goes out once more, by the window it stated. The
-/// session keeps that window once such a request is taken. Nothing is
+/// thread keeps that window once such a request is taken. Nothing is
 /// compacted unless the server then finds the prompt itself too long, and
 /// nothing is sent again where that couldn't help.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

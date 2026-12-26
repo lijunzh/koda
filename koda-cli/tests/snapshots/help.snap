@@ -1,24 +1,24 @@
 Koda, an AI coding agent for your terminal.
 
-Run `koda` to start an interactive session, or `koda exec` to run one prompt and exit.
+Run `koda` to start an interactive thread, or `koda exec` to run one prompt and exit.
 
 Usage: koda [OPTIONS] [PROMPT]
        koda [OPTIONS] <COMMAND> [ARGS]
 
 Commands:
-  exec       Run one prompt without an interactive session, then exit
-  resume     Resume a saved session (pick from a list, or --last for the most recent)
-  fork       Copy a saved session and continue in the copy (pick from a list, or --last)
-  archive    Archive a saved session by id
-  unarchive  Unarchive a saved session by id
-  mcp        Manage the MCP servers every session starts
-  serve      Run the background server that interactive sessions use
+  exec       Run one prompt without an interactive thread, then exit
+  resume     Resume a saved thread (pick from a list, or --last for the most recent)
+  fork       Copy a saved thread and continue in the copy (pick from a list, or --last)
+  archive    Archive a saved thread by id
+  unarchive  Unarchive a saved thread by id
+  mcp        Manage the MCP servers every thread starts
+  serve      Run the background server that interactive threads use
   app        Open Koda's desktop app (macOS)
   help       Print this message or the help of the given subcommand(s)
 
 Arguments:
   [PROMPT]
-          Prompt to start the interactive session with
+          Prompt to start the interactive thread with
 
 Options:
   -m, --model <MODEL>
@@ -80,7 +80,7 @@ Options:
           The worktree is a detached checkout of HEAD, outside the repository, under
           ~/.config/koda/worktrees/. It stays after Koda exits; remove it with `git worktree remove
           <path>`. With `koda fork <id>`, the copy opens in a new worktree of the repository that
-          session worked in.
+          thread worked in.
 
   -c, --config <KEY=VALUE>
           Set a config.toml value for this run.
@@ -106,14 +106,14 @@ Options:
           
           Overrides the agent file, the server's report and Koda's model table.
 
-  -s, --resume <SESSION>
-          Resume a saved session by id (as `koda resume <id>` does)
+  -s, --resume <THREAD>
+          Resume a saved thread by id (as `koda resume <id>` does)
 
       --no-daemon
           Run in this process instead of on the background server.
           
-          By default an interactive session runs on `koda serve`, which Koda starts when needed, so
-          a session goes on after its window closes.
+          By default an interactive thread runs on `koda serve`, which Koda starts when needed, so
+          a thread goes on after its window closes.
 
       --remote <ADDR>
           Connect to a background server at this address (unix://PATH).
@@ -127,9 +127,9 @@ Options:
           Print version
 
 Examples:
-  koda                               Start an interactive session
+  koda                               Start an interactive thread
   koda "fix the failing test"        Start one with a first prompt
-  koda resume --last                 Continue the most recent session
+  koda resume --last                 Continue the most recent thread
   koda exec "explain this codebase"  Run one prompt and print the reply
   git diff | koda exec "review it"   Send what is piped in with the prompt
 

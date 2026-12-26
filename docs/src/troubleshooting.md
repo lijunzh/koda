@@ -5,20 +5,20 @@ variable is set.
 
 ## The log
 
-Koda files every line it logs under the session it belongs to, in
+Koda files every line it logs under the thread it belongs to, in
 `<config>/db/logs_1.db`. `koda-logs`, installed beside `koda`, reads it, oldest
 line first:
 
 ```sh
 koda-logs --level warn --since 2h        # warnings and errors, last two hours
-koda-logs --session <id>                 # one session's lines
-koda-logs --session <id> --sessionless   # with startup and the TUI's
+koda-logs --thread <id>                 # one thread's lines
+koda-logs --thread <id> --threadless   # with startup and the TUI's
 koda-logs --search "model call" --follow # and new ones as they come
 ```
 
-It prints the newest 200 matching lines; `--backfill N` changes that. `--session`
+It prints the newest 200 matching lines; `--backfill N` changes that. `--thread`
 needs the whole ID: `/status` shows it, and `koda exec --json` prints it. Koda
-keeps a session's newest 1,000 lines (10 MiB at most), for ten days, and 64 MiB in
+keeps a thread's newest 1,000 lines (10 MiB at most), for ten days, and 64 MiB in
 all.
 
 **For a complete record, also write a file:** set `log_dir` in `config.toml`,
@@ -43,7 +43,7 @@ database has parts of it, such as what a compaction summarized, and a file at
 Five lines tell the story of a turn. They hold numbers, not your text:
 
 ```sh
-koda-logs --session <id> --backfill 1000 \
+koda-logs --thread <id> --backfill 1000 \
   | grep -E ' (context assembled|model call|compaction|history edited|turn end)'
 ```
 
@@ -106,7 +106,7 @@ The request stays in the conversation, so the next one may be declined as well:
 
 - `/rewind` to before it, and rephrase;
 - `/model` or `/provider`, to go on with another model;
-- start a new session. With `koda exec`, do this instead of resuming.
+- start a new thread. With `koda exec`, do this instead of resuming.
 
 A compaction or a goal's check can be declined too, and Koda says so. Some areas
 are billed even when nothing comes back; see Anthropic's [Refusals and
@@ -121,9 +121,9 @@ what you did, what you expected and:
 - **From the TUI:** the `.zip` that [`/feedback`](./commands.md#feedback) saves.
   Say yes to including logs, if you can.
 - **From `koda exec`:** the last line of `koda exec --json` (`exec/summary`), and
-  the session's log: `koda-logs --session <id> --sessionless --backfill 1000`.
+  the thread's log: `koda-logs --thread <id> --threadless --backfill 1000`.
 - **For a crash:** the crash line, with a backtrace if it happens again.
 
 Both the report and the log can hold your prompts and the files Koda read, so
-look through them first. **Never attach `koda.db`:** it holds every session, and
+look through them first. **Never attach `koda.db`:** it holds every thread, and
 the API keys you saved with `/key`, in plain text.

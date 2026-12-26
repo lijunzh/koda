@@ -1,6 +1,6 @@
 //! Sub-agent system: shared agent resources.
 //!
-//! - `KodaAgent` — shared, immutable per-session agent state
+//! - `KodaAgent` — shared, immutable per-thread agent state
 //!   (tools, system prompt, project root). Re-exported at this module
 //!   level for backward compatibility (`koda_core::agent::KodaAgent`).
 //!

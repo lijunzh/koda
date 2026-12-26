@@ -641,7 +641,7 @@ fn match_line_numbers(haystack: &str, needle: &str) -> Vec<usize> {
 }
 
 /// What a call without `old_str` is told. It says what to send because this is
-/// how a model recovers from guessing the shape, or from an older session's.
+/// how a model recovers from guessing the shape, or from an older thread's.
 pub(super) const MISSING_OLD_STR: &str = "Missing 'old_str' argument. Edit takes 'file_path', \
      'old_str' and 'new_str' as plain top-level strings, one change per call.";
 

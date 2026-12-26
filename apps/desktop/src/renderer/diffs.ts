@@ -69,11 +69,11 @@ export function parseDiff(diff: string): DiffFile[] {
 /** The latest diff of each turn, by turn id, from `turn/diff/updated`. */
 export type TurnDiffs = ReadonlyMap<string, string>;
 
-export function withDiffs(diffs: TurnDiffs, sessionId: string, batch: readonly RpcMessage[]): TurnDiffs {
+export function withDiffs(diffs: TurnDiffs, threadId: string, batch: readonly RpcMessage[]): TurnDiffs {
   let next: Map<string, string> | null = null;
   for (const message of batch) {
-    const p = message.params as { sessionId?: string; turnId?: string; diff?: string } | undefined;
-    if (message.method !== 'turn/diff/updated' || p?.sessionId !== sessionId || !p.turnId) continue;
+    const p = message.params as { threadId?: string; turnId?: string; diff?: string } | undefined;
+    if (message.method !== 'turn/diff/updated' || p?.threadId !== threadId || !p.turnId) continue;
     (next ??= new Map(diffs)).set(p.turnId, p.diff ?? '');
   }
   return next ?? diffs;

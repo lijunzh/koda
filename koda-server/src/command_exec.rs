@@ -5,8 +5,8 @@
 //! connection that started it, typed into with `command/exec/write`.
 //!
 //! - **In the sandbox unless asked otherwise,** as Codex's: Koda's sandbox
-//!   for the command's folder, as an Auto session's commands get it (writes
-//!   in that folder and the temporary ones; no network, since no session's
+//!   for the command's folder, as an Auto thread's commands get it (writes
+//!   in that folder and the temporary ones; no network, since no thread's
 //!   proxy serves it), without the model's two-minute limit.
 //!   `sandboxPolicy: {"type": "dangerFullAccess"}` runs it as the user.
 //! - **Codex's defaults:** ten seconds unless `timeoutMs` or
@@ -214,11 +214,11 @@ impl CommandExecs {
     }
 
     /// `[sandbox] allow_local_binding` in the config file, read as each
-    /// command starts, as each session reads it when it opens: what a
-    /// session opened now would have, the config file's, since a command
-    /// here belongs to no session. Codex's `command/exec` likewise takes
+    /// command starts, as each thread reads it when it opens: what a
+    /// thread opened now would have, the config file's, since a command
+    /// here belongs to no thread. Codex's `command/exec` likewise takes
     /// its sandbox from the server's config. No when the file can't be
-    /// read, as a session that can't read it opens without.
+    /// read, as a thread that can't read it opens without.
     fn allow_local_binding(&self) -> bool {
         let file = match &self.config_file {
             Some(file) => Some(file.clone()),
@@ -376,11 +376,11 @@ impl CommandExecs {
         policy.limits.wall_time_secs = None;
         // No network, as the Terminal tells its user and as Codex's
         // `command/exec` runs without it unless the config grants it.
-        // An Auto policy reaches the network through a session's
+        // An Auto policy reaches the network through a thread's
         // proxy; with no proxy here, the sandbox would leave it open.
         policy.net.offline = true;
         // Every local port, both ways, if the config file says so, as
-        // a session's commands get them; a mode's policy alone says no.
+        // a thread's commands get them; a mode's policy alone says no.
         policy.net.allow_local_binding = self.allow_local_binding();
         if let Some((_, device)) = pty {
             policy.fs.terminal = Some(device.clone());
@@ -774,7 +774,7 @@ mod tests {
 
     /// A sandboxed command has no network, as the Terminal says: it can't
     /// even reach a server listening on this machine. It had an Auto
-    /// session's policy without a session's proxy, which left the network
+    /// thread's policy without a thread's proxy, which left the network
     /// open.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sandboxed_command_has_no_network() {
@@ -817,10 +817,10 @@ mod tests {
     }
 
     /// `[sandbox] allow_local_binding` in the config file reaches the
-    /// Terminal's sandboxed shell, as it reaches a session's commands: a
+    /// Terminal's sandboxed shell, as it reaches a thread's commands: a
     /// command can start a server on 127.0.0.1 and connect to it. The
     /// Terminal's sandbox was built from the mode alone, which since the
-    /// setting became each session's always said no. macOS only: on Linux
+    /// setting became each thread's always said no. macOS only: on Linux
     /// each command has its own loopback, which it can always use.
     #[cfg(target_os = "macos")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -955,7 +955,7 @@ print('connected')";
     /// doesn't lead the session here (as under Linux's `sh -c` and bwrap),
     /// the command running in the foreground, and a job in the background.
     /// Only the leader's group was killed: the shell lived on for good on
-    /// Linux (the likely cause of the app's session-panes test failing now
+    /// Linux (the likely cause of the app's thread-panes test failing now
     /// and then: its Close Terminal can land while `clear` runs), and the
     /// job on every platform.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

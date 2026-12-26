@@ -18,7 +18,7 @@ afterEach(async () => {
   model = undefined;
 });
 
-async function session(replies: Reply[], setUp?: (project: string) => void) {
+async function thread(replies: Reply[], setUp?: (project: string) => void) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
@@ -28,14 +28,14 @@ async function session(replies: Reply[], setUp?: (project: string) => void) {
   setUp?.(project);
   open = await openApp(home);
   const { app, page } = open;
-  await page.getByRole('button', { name: 'New session' }).waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
     dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
   }, realpathSync(project));
-  await page.getByRole('button', { name: 'New session' }).click();
+  await page.getByRole('button', { name: 'New thread' }).click();
   const box = page.getByRole('textbox', { name: 'Prompt' });
   await box.waitFor({ timeout: 30_000 });
-  // A session opens with its first prompt.
+  // A thread opens with its first prompt.
   await box.fill('Hello');
   await box.press('Enter');
   await page.getByTestId('agent-message').first().waitFor({ timeout: 30_000 });
@@ -46,7 +46,7 @@ async function session(replies: Reply[], setUp?: (project: string) => void) {
 describe.skipIf(!koda)('Instructions and /memory', () => {
   it("opens the folder's instruction file in a window, saves it, and has the user's own a click away", async () => {
     let project = '';
-    const page = await session([{ text: 'Hi.' }], (folder) => {
+    const page = await thread([{ text: 'Hi.' }], (folder) => {
       project = folder;
       writeFileSync(path.join(folder, 'AGENTS.md'), 'Use tabs.\n');
     });
@@ -141,7 +141,7 @@ describe.skipIf(!koda)('Instructions and /memory', () => {
   });
 
   it('drafts the instructions when the folder has none, with the TUI\'s /init words', async () => {
-    const page = await session([{ text: 'Hi.' }, { text: 'Drafted.' }]);
+    const page = await thread([{ text: 'Hi.' }, { text: 'Drafted.' }]);
     const row = page.getByTestId('env-instructions');
     await expect.poll(() => row.textContent()).toBe('InstructionsAdd');
     await row.click();

@@ -13,7 +13,7 @@ use crate::scroll_buffer::ScrollBuffer;
 use crate::tui_output;
 use crate::tui_render::TuiRenderer;
 
-use crate::tui_context::TuiSession;
+use crate::tui_context::TuiThread;
 use ratatui::text::{Line, Span};
 
 pub enum SlashAction {
@@ -22,11 +22,11 @@ pub enum SlashAction {
     OpenKeyMenu,
     /// `/feedback`: open its picker.
     OpenFeedback,
-    /// `/model <name>`: the host changes the session's model.
+    /// `/model <name>`: the host changes the thread's model.
     ChangeModel(String),
-    /// Compact the session on the host, as a turn the TUI follows.
+    /// Compact the thread on the host, as a turn the TUI follows.
     Compact,
-    /// `/memory`: the instruction files the session reads.
+    /// `/memory`: the instruction files the thread reads.
     Memory,
     /// `/context`, with what follows it: the host breaks the window down.
     Context(Option<String>),
@@ -40,7 +40,7 @@ use tui_output::{BOLD, CYAN, DIM};
 pub async fn handle_slash_command(
     buffer: &mut ScrollBuffer,
     input: &str,
-    session: &mut TuiSession,
+    thread: &mut TuiThread,
     renderer: &mut TuiRenderer,
     project_root: &std::path::Path,
     pending_command: &mut Option<String>,
@@ -55,7 +55,7 @@ pub async fn handle_slash_command(
     match cmd {
         "/exit" | "/quit" => SlashAction::Quit,
 
-        // The host changes the model, within the session's provider.
+        // The host changes the model, within the thread's provider.
         "/model" => match arg {
             Some(model) => SlashAction::ChangeModel(model.to_string()),
             None => SlashAction::Continue, // opens model picker via TUI context
@@ -113,7 +113,7 @@ pub async fn handle_slash_command(
 
         "/focus" => {
             // Claude Code's focus view: a finished turn as its prompt, one
-            // line and its answer. Kept for the next session too.
+            // line and its answer. Kept for the next thread too.
             let on = match arg {
                 Some("on") => true,
                 Some("off") => false,
@@ -134,7 +134,7 @@ pub async fn handle_slash_command(
         "/agents" => {
             crate::tui_context::background::show_agents(
                 &client.request_handle(),
-                &session.id,
+                &thread.id,
                 buffer,
             )
             .await;
@@ -145,7 +145,7 @@ pub async fn handle_slash_command(
         "/stop" | "/clean" => {
             crate::tui_context::background::stop_background(
                 &client.request_handle(),
-                &session.id,
+                &thread.id,
                 buffer,
             )
             .await;
@@ -156,19 +156,19 @@ pub async fn handle_slash_command(
             match arg {
                 Some(sub) if sub.starts_with("delete ") => {
                     let id = sub.strip_prefix("delete ").unwrap().trim().to_string();
-                    handle_delete_session(buffer, session, client, &id).await;
+                    handle_delete_thread(buffer, thread, client, &id).await;
                 }
                 Some(sub) if sub.starts_with("resume ") => {
                     let id = sub.strip_prefix("resume ").unwrap().trim().to_string();
-                    handle_resume_session(buffer, session, client, &id, renderer).await;
+                    handle_resume_thread(buffer, thread, client, &id, renderer).await;
                 }
                 // Bare ID shorthand: /resume <hex-id>
                 Some(id)
                     if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') =>
                 {
-                    handle_resume_session(buffer, session, client, id, renderer).await;
+                    handle_resume_thread(buffer, thread, client, id, renderer).await;
                 }
-                _ => {} // no-op: session list is opened by the TUI context
+                _ => {} // no-op: thread list is opened by the TUI context
             }
             SlashAction::Continue
         }
@@ -270,25 +270,25 @@ fn get_git_diff() -> String {
 
 // ── Sub-handlers ────────────────────────────────────────
 
-/// The project's stored sessions, newest first, from the host.
-pub(crate) async fn list_sessions(
+/// The project's stored threads, newest first, from the host.
+pub(crate) async fn list_threads(
     client: &koda_client::InProcessClient,
     limit: u32,
-) -> Result<Vec<koda_client::protocol::session::Session>, String> {
-    list_project_sessions(client, limit, false).await
+) -> Result<Vec<koda_client::protocol::thread::Thread>, String> {
+    list_project_threads(client, limit, false).await
 }
 
-/// The project's sessions, the latest first: those in use, or with
+/// The project's threads, the latest first: those in use, or with
 /// `archived` those put away.
-pub(crate) async fn list_project_sessions(
+pub(crate) async fn list_project_threads(
     client: &koda_client::InProcessClient,
     limit: u32,
     archived: bool,
-) -> Result<Vec<koda_client::protocol::session::Session>, String> {
-    use koda_client::protocol::{methods, session::SessionListParams};
+) -> Result<Vec<koda_client::protocol::thread::Thread>, String> {
+    use koda_client::protocol::{methods, thread::ThreadListParams};
     client
-        .request::<methods::SessionList>(SessionListParams {
-            cwd: Some(koda_client::protocol::session::SessionListCwd::One(
+        .request::<methods::ThreadList>(ThreadListParams {
+            cwd: Some(koda_client::protocol::thread::ThreadListCwd::One(
                 client.project_root().display().to_string(),
             )),
             limit: Some(limit),
@@ -300,35 +300,35 @@ pub(crate) async fn list_project_sessions(
         .map_err(|e| e.to_string())
 }
 
-async fn handle_delete_session(
+async fn handle_delete_thread(
     buffer: &mut ScrollBuffer,
-    session: &TuiSession,
+    thread: &TuiThread,
     client: &koda_client::InProcessClient,
     id: &str,
 ) {
-    use koda_client::protocol::{methods, session::SessionDeleteParams};
-    let sessions = match crate::session_id::all_sessions(client)
+    use koda_client::protocol::{methods, thread::ThreadDeleteParams};
+    let threads = match crate::thread_id::all_threads(client)
         .await
         .map_err(|e| e.to_string())
     {
-        Ok(sessions) => sessions,
+        Ok(threads) => threads,
         Err(e) => return tui_output::err_msg(buffer, format!("Error: {e}")),
     };
-    let known: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
-    let full_id = match session_to_delete(id, &known, &session.id) {
+    let known: Vec<&str> = threads.iter().map(|s| s.id.as_str()).collect();
+    let full_id = match thread_to_delete(id, &known, &thread.id) {
         Ok(full_id) => full_id,
         Err(why) => return tui_output::err_msg(buffer, why),
     };
     let deleted = client
-        .request::<methods::SessionDelete>(SessionDeleteParams {
-            session_id: full_id.to_string(),
+        .request::<methods::ThreadDelete>(ThreadDeleteParams {
+            thread_id: full_id.to_string(),
         })
         .await;
     match deleted {
         Ok(_) => tui_output::ok_msg(
             buffer,
             format!(
-                "Deleted session {}",
+                "Deleted thread {}",
                 full_id.chars().take(8).collect::<String>()
             ),
         ),
@@ -336,51 +336,51 @@ async fn handle_delete_session(
     }
 }
 
-/// The session `id` or an id prefix names, or why it can't be deleted.
+/// The thread `id` or an id prefix names, or why it can't be deleted.
 ///
-/// The running session is checked after the prefix resolves, since `/resume`
+/// The running thread is checked after the prefix resolves, since `/resume`
 /// shows short ids and that's what people type.
-fn session_to_delete<'a>(id: &str, known: &[&'a str], current: &str) -> Result<&'a str, String> {
+fn thread_to_delete<'a>(id: &str, known: &[&'a str], current: &str) -> Result<&'a str, String> {
     let matches: Vec<&'a str> = known
         .iter()
         .copied()
         .filter(|s| s.starts_with(id))
         .collect();
     match matches[..] {
-        _ if id == current => Err("Cannot delete the current session.".into()),
-        [] => Err(format!("No session found matching '{id}'.")),
-        [only] if only == current => Err("Cannot delete the current session.".into()),
+        _ if id == current => Err("Cannot delete the current thread.".into()),
+        [] => Err(format!("No thread found matching '{id}'.")),
+        [only] if only == current => Err("Cannot delete the current thread.".into()),
         [only] => Ok(only),
         _ => Err(format!(
-            "Ambiguous: '{id}' matches {} sessions. Be more specific.",
+            "Ambiguous: '{id}' matches {} threads. Be more specific.",
             matches.len()
         )),
     }
 }
 
-async fn handle_resume_session(
+async fn handle_resume_thread(
     buffer: &mut ScrollBuffer,
-    session: &mut TuiSession,
+    thread: &mut TuiThread,
     client: &koda_client::InProcessClient,
     id: &str,
     renderer: &mut TuiRenderer,
 ) {
     use tui_output::GREEN;
-    if session.id.starts_with(id) {
-        tui_output::dim_msg(buffer, "Already in this session.".into());
+    if thread.id.starts_with(id) {
+        tui_output::dim_msg(buffer, "Already in this thread.".into());
     } else {
-        match crate::session_id::all_sessions(client)
+        match crate::thread_id::all_threads(client)
             .await
             .map_err(|e| e.to_string())
         {
-            Ok(sessions) => {
-                let matches: Vec<_> = sessions.iter().filter(|s| s.id.starts_with(id)).collect();
+            Ok(threads) => {
+                let matches: Vec<_> = threads.iter().filter(|s| s.id.starts_with(id)).collect();
                 match matches.len() {
-                    0 => tui_output::err_msg(buffer, format!("No session found matching '{id}'.")),
+                    0 => tui_output::err_msg(buffer, format!("No thread found matching '{id}'.")),
                     1 => {
                         let target = &matches[0];
                         // The TUI opens it on the host once the command is done.
-                        session.id = target.id.clone();
+                        thread.id = target.id.clone();
                         let short_id = target.id.chars().take(8).collect::<String>();
                         let title_part = target
                             .name
@@ -395,7 +395,7 @@ async fn handle_resume_session(
                             buffer,
                             Line::from(vec![
                                 Span::styled("  \u{2713} ", GREEN),
-                                Span::raw("Resumed session "),
+                                Span::raw("Resumed thread "),
                                 Span::styled(short_id, CYAN),
                                 Span::styled(detail, DIM),
                             ]),
@@ -408,7 +408,7 @@ async fn handle_resume_session(
                     }
                     n => tui_output::err_msg(
                         buffer,
-                        format!("Ambiguous: '{id}' matches {n} sessions. Be more specific."),
+                        format!("Ambiguous: '{id}' matches {n} threads. Be more specific."),
                     ),
                 }
             }
@@ -425,7 +425,7 @@ async fn handle_resume_session(
 /// 1. Commands — the slash commands the TUI runs
 /// 2. Input — text entry and file attachment
 /// 3. Navigation — scroll and history search
-/// 4. Session control — cancel, quit, clipboard
+/// 4. Thread control — cancel, quit, clipboard
 /// 5. Approval — keys shown when the engine requests tool approval
 fn show_help(buffer: &mut ScrollBuffer) {
     use crate::composer::slash_popup::{described, terminal_commands};
@@ -502,15 +502,15 @@ fn show_help(buffer: &mut ScrollBuffer) {
         );
     }
 
-    // ── Session control ────────────────────────────────────────
+    // ── Thread control ────────────────────────────────────────
     tui_output::blank(buffer);
-    tui_output::emit_line(buffer, Line::styled("  Session control", BOLD));
+    tui_output::emit_line(buffer, Line::styled("  Thread control", BOLD));
     tui_output::blank(buffer);
-    let session_keys: &[(&str, &str)] = &[
+    let thread_keys: &[(&str, &str)] = &[
         ("Esc / Ctrl+C", "Cancel running inference"),
         ("Ctrl+D", "Quit koda"),
     ];
-    for (key, desc) in session_keys {
+    for (key, desc) in thread_keys {
         tui_output::emit_line(
             buffer,
             Line::from(vec![
@@ -563,9 +563,9 @@ fn handle_expand(buffer: &mut ScrollBuffer, renderer: &TuiRenderer, n: usize) {
 
 // ── /copy ────────────────────────────────────────────────
 
-/// `/copy [n]`: copy the Nth-most-recent reply of the session's own to the
+/// `/copy [n]`: copy the Nth-most-recent reply of the thread's own to the
 /// clipboard (1 = most recent). The replies are the ones the TUI was sent,
-/// live or with the session's earlier turns, as Codex's `/copy` copies its
+/// live or with the thread's earlier turns, as Codex's `/copy` copies its
 /// last agent message: the clipboard is the client's.
 fn handle_copy_response(buffer: &mut ScrollBuffer, replies: &[String], n: usize) {
     let responses: Vec<&str> = replies.iter().map(String::as_str).collect();
@@ -578,7 +578,7 @@ fn handle_copy_response(buffer: &mut ScrollBuffer, replies: &[String], n: usize)
         tui_output::err_msg(
             buffer,
             format!(
-                "Only {total} response{} in this session.",
+                "Only {total} response{} in this thread.",
                 if total == 1 { "" } else { "s" }
             ),
         );
@@ -605,33 +605,33 @@ fn handle_copy_response(buffer: &mut ScrollBuffer, replies: &[String], n: usize)
 
 #[cfg(test)]
 mod tests {
-    use super::session_to_delete;
+    use super::thread_to_delete;
 
     const CURRENT: &str = "aaaa1111-running";
     const OTHER: &str = "bbbb2222-finished";
     const NEIGHBOUR: &str = "bbbb3333-finished";
 
     fn resolve(id: &str) -> Result<&'static str, String> {
-        session_to_delete(id, &[CURRENT, OTHER, NEIGHBOUR], CURRENT)
+        thread_to_delete(id, &[CURRENT, OTHER, NEIGHBOUR], CURRENT)
     }
 
     #[test]
-    fn the_running_session_is_refused_by_full_id_or_prefix() {
+    fn the_running_thread_is_refused_by_full_id_or_prefix() {
         for id in [CURRENT, "aaaa1111", "aaaa"] {
             let refused = resolve(id).unwrap_err();
-            assert!(refused.contains("current session"), "{id}: {refused}");
+            assert!(refused.contains("current thread"), "{id}: {refused}");
         }
     }
 
     #[test]
-    fn another_session_resolves_from_a_prefix() {
+    fn another_thread_resolves_from_a_prefix() {
         assert_eq!(resolve("bbbb2222"), Ok(OTHER));
         assert_eq!(resolve(OTHER), Ok(OTHER));
     }
 
     #[test]
     fn an_unknown_or_ambiguous_prefix_deletes_nothing() {
-        assert!(resolve("cccc").unwrap_err().contains("No session"));
+        assert!(resolve("cccc").unwrap_err().contains("No thread"));
         assert!(resolve("bbbb").unwrap_err().contains("Ambiguous"));
         assert!(resolve("").unwrap_err().contains("Ambiguous"));
     }

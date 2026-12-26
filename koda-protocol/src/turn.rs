@@ -21,16 +21,16 @@ pub struct Turn {
     pub duration_ms: Option<u64>,
     /// When it started, in Unix seconds, as Codex's `Turn.startedAt`. Not
     /// on the `turn/start` response, whose `turn/started` carries it, nor
-    /// on turns of sessions stored before 0.8.0.
+    /// on turns of threads stored before 0.8.0.
     #[serde(default)]
     pub started_at: Option<i64>,
     /// When it ended, in Unix seconds, as Codex's `Turn.completedAt`. Not
     /// on a turn that ended with the process running it.
     #[serde(default)]
     pub completed_at: Option<i64>,
-    /// Its items, in order. Filled only when a stored session's turns are
-    /// returned, by `session/resume`, `session/read` or
-    /// `session/turns/list`, as Codex's `Turn.items` is; empty on `turn/started` and
+    /// Its items, in order. Filled only when a stored thread's turns are
+    /// returned, by `thread/resume`, `thread/read` or
+    /// `thread/turns/list`, as Codex's `Turn.items` is; empty on `turn/started` and
     /// `turn/completed`, whose items come as notifications.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<crate::item::TurnItem>,
@@ -67,7 +67,7 @@ pub struct TurnError {
 #[serde(rename_all = "camelCase")]
 pub enum TurnErrorCode {
     /// The turn spent its token budget (`turn_token_budget`) and stopped
-    /// before its next model call. What it did so far stays in the session.
+    /// before its next model call. What it did so far stays in the thread.
     TokenBudgetSpent,
     /// The provider's safety checks declined the request as cybersecurity
     /// work (the Claude API's `refusal` with category `cyber`), as Codex's
@@ -107,8 +107,8 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnStartParams {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// What the user sent, in the order they composed it: text, images,
     /// mentioned files and picked skills, as Codex's `input`. A `$name` in
     /// a text part that names a skill counts as picking it.
@@ -116,7 +116,7 @@ pub struct TurnStartParams {
     /// The client's id for the message, echoed on its `userMessage` item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_user_message_id: Option<String>,
-    /// The trust mode from this turn on. Without one, the session keeps
+    /// The trust mode from this turn on. Without one, the thread keeps
     /// its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<crate::state::TrustMode>,
@@ -170,7 +170,7 @@ pub enum UserInput {
     /// An image file on the host's machine, read under the Read tool's
     /// rules. Codex's `localImage`.
     LocalImage {
-        /// Its path, relative to the session's folder or absolute.
+        /// Its path, relative to the thread's folder or absolute.
         path: String,
     },
     /// A skill the user picked, as `skills/list` gives it: the model is
@@ -190,7 +190,7 @@ pub enum UserInput {
     Mention {
         /// What the client shows for it, such as the file's name.
         name: String,
-        /// Its path, relative to the session's folder or absolute, or
+        /// Its path, relative to the thread's folder or absolute, or
         /// `server:uri` for an MCP resource.
         path: String,
     },
@@ -283,15 +283,15 @@ pub struct TurnStartResponse {
     pub turn: Turn,
 }
 
-/// `turn/interrupt`: stop a running turn. Named with a sub-agent's session,
+/// `turn/interrupt`: stop a running turn. Named with a sub-agent's thread,
 /// it stops that sub-agent alone. A goal stays active, but Koda starts no turn
-/// on it until the next `turn/start` turn has ended or `session/goal/set`
+/// on it until the next `turn/start` turn has ended or `thread/goal/set`
 /// says to go on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnInterruptParams {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn to stop. Refused when it isn't the one running.
     pub turn_id: String,
 }
@@ -301,12 +301,12 @@ pub struct TurnInterruptParams {
 pub struct TurnInterruptResponse {}
 
 /// `turn/steer`: say something to a running turn, which reads it at its next
-/// step. Named with a sub-agent's session, it goes to that sub-agent.
+/// step. Named with a sub-agent's thread, it goes to that sub-agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TurnSteerParams {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn the message is for. Refused when it isn't the one running.
     pub expected_turn_id: String,
     /// What the user sent, as `turn/start` takes it. The files, images and
@@ -332,8 +332,8 @@ pub struct TurnSteerResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStartedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn, in progress.
     pub turn: Turn,
 }
@@ -343,14 +343,14 @@ pub struct TurnStartedNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnCompletedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn, finished.
     pub turn: Turn,
 }
 
 /// `turn/diff/updated`: what the turn's edits have changed so far, as one
-/// unified diff (git's format, paths relative to the session's folder), as
+/// unified diff (git's format, paths relative to the thread's folder), as
 /// Codex's. Sent after each edit that changes it and again when the turn
 /// completes. Each file is compared with its content when the turn first
 /// edited it, so a file edited twice shows once; changes made by commands
@@ -358,8 +358,8 @@ pub struct TurnCompletedNotification {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnDiffUpdatedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The whole diff so far. Empty when the turn's edits have been undone,
@@ -371,8 +371,8 @@ pub struct TurnDiffUpdatedNotification {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnPlanUpdatedNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The whole plan, in order.
@@ -406,8 +406,8 @@ pub enum PlanStepStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnLoopGuardNotification {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// What Koda did about it.
@@ -431,8 +431,8 @@ pub enum LoopGuardAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LoopCapParams {
-    /// The session.
-    pub session_id: String,
+    /// The thread.
+    pub thread_id: String,
     /// The turn.
     pub turn_id: String,
     /// The cap.
@@ -489,48 +489,48 @@ pub struct HeldBackCommand {
     pub background: bool,
 }
 
-/// `session/heldBack`: the commands held back that the user can still allow,
+/// `thread/heldBack`: the commands held back that the user can still allow,
 /// whole, the newest last. Sent when the list changes, and to a client that
 /// joins. The user's next prompt empties it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionHeldBackNotification {
-    /// The session.
-    pub session_id: String,
+pub struct ThreadHeldBackNotification {
+    /// The thread.
+    pub thread_id: String,
     /// The commands.
     pub commands: Vec<HeldBackCommand>,
 }
 
-/// `session/heldBack/answer`: allow a command held back, this once, or leave
+/// `thread/heldBack/answer`: allow a command held back, this once, or leave
 /// it. Allowed, the working model is told to run it again, in the running turn
 /// or a new one; that exact command then runs without another check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SessionHeldBackAnswerParams {
-    /// The session.
-    pub session_id: String,
+pub struct ThreadHeldBackAnswerParams {
+    /// The thread.
+    pub thread_id: String,
     /// The command's item.
     pub item_id: String,
     /// Whether it may run once.
     pub allow: bool,
 }
 
-/// The answer to `session/heldBack/answer`.
+/// The answer to `thread/heldBack/answer`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionHeldBackAnswerResponse {}
+pub struct ThreadHeldBackAnswerResponse {}
 
-/// `session/promptSuggestion`: what the user may type next, as Claude
+/// `thread/promptSuggestion`: what the user may type next, as Claude
 /// Code's prompt suggestions. Sent after a user's turn ends with a reply,
-/// in a session a client of the server started (not a side chat or a
+/// in a thread a client of the server started (not a side chat or a
 /// sub-agent's), unless `prompt_suggestions = false`. It comes after
 /// `turn/completed`, from one short request on the turn's conversation;
 /// a turn that starts before it arrives drops it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SessionPromptSuggestionNotification {
-    /// The session.
-    pub session_id: String,
+pub struct ThreadPromptSuggestionNotification {
+    /// The thread.
+    pub thread_id: String,
     /// The turn it follows.
     pub turn_id: String,
     /// The suggested prompt: one line.

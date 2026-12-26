@@ -3,7 +3,7 @@
 // it back when you're done". The window is a blank page of the app's own
 // (`about:blank`, opened by this page, so it is this page's to draw in):
 // the pane stays part of this page's React tree, drawn there through a
-// portal, with the session's state and the app's bridge as before. The
+// portal, with the thread's state and the app's bridge as before. The
 // window has no bridge of its own; the main process lets this page open
 // only such windows.
 import { guardDrops } from './dropGuard';
@@ -17,7 +17,7 @@ export interface PaneWindow {
   close(): void;
 }
 
-/** The window name the main process lets the page open, for `kind` of session `id`. */
+/** The window name the main process lets the page open, for `kind` of thread `id`. */
 export const paneWindowName = (id: string, kind: string) => `koda-pane-${id}-${kind}`;
 
 /**

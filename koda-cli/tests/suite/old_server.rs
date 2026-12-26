@@ -12,7 +12,7 @@ use std::time::Duration;
 pub(super) enum OldServer {
     /// Nothing is running: it stops.
     Stops,
-    /// A turn is running in one session: asked only if idle it says so;
+    /// A turn is running in one thread: asked only if idle it says so;
     /// told to wait it drains for a moment; told to stop it stops.
     Busy,
     /// Nothing is running: it stops, and the server listening at
@@ -82,7 +82,7 @@ pub(super) fn old_server(
                                 serde_json::json!({"stopped": true, "restarts": true})
                             }
                             OldServer::Busy if flag("ifIdle") => serde_json::json!(
-                                {"stopped": false, "working": 1, "reason": "1 session(s) working"}
+                                {"stopped": false, "working": 1, "reason": "1 thread(s) working"}
                             ),
                             OldServer::Busy if flag("afterTurns") => {
                                 stop = Some(Duration::from_millis(500));

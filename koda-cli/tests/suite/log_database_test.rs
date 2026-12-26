@@ -1,4 +1,4 @@
-//! A run's log goes to the log database, filed under its session, and
+//! A run's log goes to the log database, filed under its thread, and
 //! `koda-logs` reads it back; no log file is written unless `log_dir` asks
 //! for one. Runs the `koda` binary against a local stub. No API key, no
 //! model.
@@ -25,7 +25,7 @@ fn reply() -> ResponseTemplate {
         .set_body_string(format!("data: {chunk}\n\ndata: [DONE]\n\n"))
 }
 
-/// Run `koda exec` in `home`; return its session id.
+/// Run `koda exec` in `home`; return its thread id.
 async fn run_koda(server: &FakeLlmServer, home: &Path, extra: &[&str]) -> String {
     run_koda_with(server, home, extra, &[]).await
 }
@@ -66,7 +66,7 @@ async fn run_koda_with(
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|line| line["method"] == "exec/summary")
         .expect("an exec/summary line");
-    summary["params"]["sessionId"].as_str().unwrap().to_string()
+    summary["params"]["threadId"].as_str().unwrap().to_string()
 }
 
 /// `koda-logs` with `args` against the database under `home`.
@@ -86,7 +86,7 @@ async fn koda_logs(home: &Path, args: &[&str]) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_is_logged_under_its_session_and_read_back() {
+async fn a_run_is_logged_under_its_thread_and_read_back() {
     let server = FakeLlmServer::spawn().await;
     server
         .mount_fn("POST", r".*/chat/completions$", |_| reply())
@@ -99,17 +99,17 @@ async fn a_run_is_logged_under_its_session_and_read_back() {
     assert!(!home.path().join("koda/logs").exists());
     assert!(home.path().join("koda/db/logs_1.db").exists());
 
-    let mine = koda_logs(home.path(), &["--session", &first]).await;
+    let mine = koda_logs(home.path(), &["--thread", &first]).await;
     assert!(mine.contains("model call"), "{mine}");
-    assert!(mine.contains(&format!("session_id={first}")), "{mine}");
-    assert!(!mine.contains(&second), "another session's lines: {mine}");
-    // Startup is logged outside any session.
+    assert!(mine.contains(&format!("thread_id={first}")), "{mine}");
+    assert!(!mine.contains(&second), "another thread's lines: {mine}");
+    // Startup is logged outside any thread.
     assert!(!mine.contains("Koda starting"), "{mine}");
     let all = koda_logs(home.path(), &[]).await;
     assert!(all.contains("Koda starting"), "{all}");
     assert!(all.contains(&second), "{all}");
 
-    let warnings = koda_logs(home.path(), &["--session", &first, "--level", "error"]).await;
+    let warnings = koda_logs(home.path(), &["--thread", &first, "--level", "error"]).await;
     assert!(!warnings.contains("model call"), "{warnings}");
 }
 

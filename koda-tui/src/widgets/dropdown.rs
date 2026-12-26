@@ -308,7 +308,7 @@ mod tests {
     /// real command count.
     fn overflow_items() -> Vec<SimpleItem> {
         let mut items = test_items();
-        items.push(SimpleItem::new("/sessions", "Sessions"));
+        items.push(SimpleItem::new("/threads", "Threads"));
         items
     }
 
@@ -332,17 +332,14 @@ mod tests {
     #[test]
     fn a_short_list_shows_its_hint() {
         let dd = DropdownState::new(vec![SimpleItem::new("one", "")], "Test")
-            .with_select_hint("enter default \u{00b7} s session");
+            .with_select_hint("enter default \u{00b7} s thread");
         let lines = build_dropdown_lines(&dd);
         let rows = dd.visible_count() + 1; // as tui_viewport sizes the area
         let shown: String = lines[..rows]
             .iter()
             .flat_map(|line| line.spans.iter().map(|s| s.content.to_string()))
             .collect();
-        assert!(
-            shown.contains("enter default \u{00b7} s session"),
-            "{shown}"
-        );
+        assert!(shown.contains("enter default \u{00b7} s thread"), "{shown}");
     }
 
     #[test]

@@ -12,7 +12,7 @@
 
 use crate::providers::ToolDefinition;
 use koda_state::db::Database;
-use koda_state::session_store::SessionStore;
+use koda_state::thread_store::ThreadStore;
 use serde_json::json;
 use std::ops::Range;
 
@@ -22,7 +22,7 @@ pub fn definition() -> ToolDefinition {
         name: "RecallContext".to_string(),
         description: "Recall earlier conversation context that may have scrolled \
             out of your current window. Use when you need to remember what was \
-            discussed or decided earlier in the session."
+            discussed or decided earlier in the thread."
             .to_string(),
         parameters: json!({
             "type": "object",
@@ -41,7 +41,7 @@ pub fn definition() -> ToolDefinition {
 }
 
 /// Execute RecallContext: search or fetch specific turns from history.
-pub async fn recall_context(db: &Database, session_id: &str, args: &serde_json::Value) -> String {
+pub async fn recall_context(db: &Database, thread_id: &str, args: &serde_json::Value) -> String {
     let query = args["query"].as_str();
     let turn = args["turn"].as_u64();
 
@@ -51,7 +51,7 @@ pub async fn recall_context(db: &Database, session_id: &str, args: &serde_json::
     }
 
     // Load full history (no token limit)
-    let history = match db.load_all_messages(session_id).await {
+    let history = match db.load_all_messages(thread_id).await {
         Ok(msgs) => msgs,
         Err(e) => return format!("Failed to load history: {e}"),
     };
@@ -65,7 +65,7 @@ pub async fn recall_context(db: &Database, session_id: &str, args: &serde_json::
         let idx = turn_num.saturating_sub(1) as usize;
         if idx >= history.len() {
             return format!(
-                "Turn {} does not exist. Session has {} messages.",
+                "Turn {} does not exist. Thread has {} messages.",
                 turn_num,
                 history.len()
             );
@@ -177,14 +177,14 @@ fn extract_snippet(text: &str, query: &str, max_len: usize) -> String {
 // =============================================================
 // Tool trait implementation (#1265 item 5, PR-7/N).
 //
-// `RecallContext` is read-only — it queries the session DB for
+// `RecallContext` is read-only — it queries the thread DB for
 // previously-seen full-output content.
 // =============================================================
 
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use async_trait::async_trait;
 
-/// `RecallContext` — fetch full-output snippets from session history.
+/// `RecallContext` — fetch full-output snippets from thread history.
 pub struct RecallContextTool;
 
 #[async_trait]
@@ -199,9 +199,9 @@ impl Tool for RecallContextTool {
         ToolEffect::ReadOnly
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &serde_json::Value) -> ToolResult {
-        let Some((db, sid)) = ctx.session else {
+        let Some((db, sid)) = ctx.thread else {
             return ToolResult {
-                output: "RecallContext requires an active session.".to_string(),
+                output: "RecallContext requires an active thread.".to_string(),
                 success: true,
                 full_output: None,
                 images: Vec::new(),
@@ -222,17 +222,17 @@ impl Tool for RecallContextTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koda_state::session_store::{Role, SessionStore};
+    use koda_state::thread_store::{Role, ThreadStore};
     use serde_json::json;
 
     // ── Trait invariants (#1265 PR-7) ─────────────────────────
 
-    /// Pre-#1265 the no-session path returned a successful tool
+    /// Pre-#1265 the no-thread path returned a successful tool
     /// result with a self-explanatory message (`Ok("...")`). The
     /// trait must preserve that exactly — same message, same
     /// success flag.
     #[tokio::test]
-    async fn recall_no_session_returns_graceful_message() {
+    async fn recall_no_thread_returns_graceful_message() {
         let t = RecallContextTool;
         let tmp = tempfile::tempdir().unwrap();
         let cache = crate::tools::FileReadCache::default();
@@ -254,7 +254,7 @@ mod tests {
         );
         let r = t.execute(&ctx, &json!({})).await;
         assert!(r.success);
-        assert_eq!(r.output, "RecallContext requires an active session.");
+        assert_eq!(r.output, "RecallContext requires an active thread.");
     }
 
     #[test]
@@ -416,7 +416,7 @@ mod tests {
         let db = Database::open(&dir.path().join("recall_test.db"))
             .await
             .unwrap();
-        let sid = db.create_session("koda", dir.path()).await.unwrap();
+        let sid = db.create_thread("koda", dir.path()).await.unwrap();
         (db, dir, sid)
     }
 

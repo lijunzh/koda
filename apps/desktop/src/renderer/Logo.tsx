@@ -1,5 +1,5 @@
 // Koda's logo wherever the app shows who it is: while it starts, on an empty
-// session, in Settings. It is the mark (assets/mark.svg): the icon's paw print
+// thread, in Settings. It is the mark (assets/mark.svg): the icon's paw print
 // in amber, without the tile, on the page's own background in light and dark.
 import mark from '../../assets/mark.svg';
 
