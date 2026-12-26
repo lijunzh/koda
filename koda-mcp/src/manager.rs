@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use super::client::{McpClient, McpClientStatus};
-use super::config::McpServerConfig;
+use super::config::{McpServerConfig, McpTransport};
 use super::tool_bridge::{McpToolAnnotations, parse_mcp_tool_name};
 use koda_command::ToolEffect;
 use koda_providers::ToolDefinition;
@@ -66,6 +66,9 @@ pub struct McpManager {
     /// The servers' configs, to tell what a reload changes.
     configs: HashMap<String, McpServerConfig>,
 
+    /// The thread's folder, where a stdio server without a `cwd` starts.
+    folder: Option<std::path::PathBuf>,
+
     /// Who answers the servers' requests for input.
     elicitor: crate::elicitation::ElicitorSlot,
 
@@ -97,12 +100,33 @@ impl McpManager {
             clients: HashMap::new(),
             annotations: HashMap::new(),
             configs: HashMap::new(),
+            folder: None,
             elicitor: Default::default(),
             startups: HashMap::new(),
             generation: 0,
             changed: watch::channel(0).0,
             on_status: None,
         }
+    }
+
+    /// The thread's folder: a stdio server starts there unless its config names
+    /// another, which may be relative to it. The process's own folder is that of
+    /// whichever window started the background server.
+    pub fn set_folder(&mut self, folder: std::path::PathBuf) {
+        self.folder = Some(folder);
+    }
+
+    /// `config` with the folder it starts in.
+    fn placed(&self, mut config: McpServerConfig) -> McpServerConfig {
+        if let (McpTransport::Stdio { cwd, .. }, Some(folder)) =
+            (&mut config.transport, &self.folder)
+        {
+            let place = folder.join(cwd.as_deref().unwrap_or_default());
+            // `join` with nothing leaves a slash at the end.
+            let place = if cwd.is_none() { folder.clone() } else { place };
+            *cwd = Some(place.to_string_lossy().into_owned());
+        }
+        config
     }
 
     /// Who answers the servers' requests for input, the ones already
@@ -150,6 +174,7 @@ impl McpManager {
     /// Start server `name` in the background, replacing one of that name.
     /// Until it has started it is listed as starting, with no tools.
     pub async fn start_server(this: &SharedMcpManager, name: String, config: McpServerConfig) {
+        let config = this.read().await.placed(config);
         let (generation, old) = {
             let mut manager = this.write().await;
             manager.generation += 1;
@@ -234,6 +259,7 @@ impl McpManager {
                 .collect();
             let start: Vec<(String, McpServerConfig)> = desired
                 .into_iter()
+                .map(|(name, config)| (name, manager.placed(config)))
                 .filter(|(name, config)| {
                     manager.configs.get(name) != Some(config)
                         || manager
@@ -926,6 +952,54 @@ mod tests {
             omit_tools_from: None,
             scopes: None,
         }
+    }
+
+    /// Where `cwd` puts a server of a thread in `/work/app`.
+    fn placed_at(cwd: Option<&str>) -> String {
+        let mut manager = McpManager::new();
+        manager.set_folder("/work/app".into());
+        let mut config = dummy_config();
+        if let McpTransport::Stdio { cwd: place, .. } = &mut config.transport {
+            *place = cwd.map(str::to_string);
+        }
+        match manager.placed(config).transport {
+            McpTransport::Stdio { cwd, .. } => cwd.unwrap(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_stdio_server_starts_in_the_threads_folder() {
+        assert_eq!(placed_at(None), "/work/app");
+        assert_eq!(placed_at(Some("tools")), "/work/app/tools");
+        assert_eq!(placed_at(Some("/opt/server")), "/opt/server");
+    }
+
+    /// Started, and started again by a reload that changes nothing.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_started_server_runs_in_the_threads_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let mut manager = McpManager::new();
+        manager.set_folder(folder.clone());
+        let manager = std::sync::Arc::new(tokio::sync::RwLock::new(manager));
+        let mut config = dummy_config();
+        if let McpTransport::Stdio { command, args, .. } = &mut config.transport {
+            *command = "sh".into();
+            *args = vec!["-c".into(), "pwd > where.txt".into()];
+        }
+        McpManager::start_server(&manager, "here".into(), config).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let seen = loop {
+            let seen = std::fs::read_to_string(folder.join("where.txt")).unwrap_or_default();
+            if !seen.is_empty() {
+                break seen;
+            }
+            assert!(std::time::Instant::now() < deadline, "never ran there");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert_eq!(std::path::Path::new(seen.trim()), folder);
     }
 
     /// Build a manager with one disconnected and one failed client.

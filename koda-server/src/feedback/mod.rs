@@ -214,7 +214,12 @@ fn diagnostics() -> String {
             .map(|reason| format!(" ({reason})"))
             .unwrap_or_default(),
     );
-    text.push_str(&env_filter::render(&env_filter::filter(std::env::vars())));
+    text.push_str(&env_filter::render(&env_filter::filter(
+        // `vars` panics on a value that isn't UTF-8.
+        std::env::vars_os().filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        }),
+    )));
     text
 }
 

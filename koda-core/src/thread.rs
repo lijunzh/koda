@@ -594,6 +594,9 @@ impl KodaThread {
         let Some(mgr) = self.mcp() else {
             return Ok(());
         };
+        mgr.write()
+            .await
+            .set_folder(self.agent.project_root.to_path_buf());
         if let Some(on_status) = on_status {
             mgr.write().await.set_status_fn(on_status);
         }

@@ -550,6 +550,20 @@ fn test_config_dir_with_xdg() {
     );
 }
 
+/// The database, keys included, would be made in whatever folder Koda runs in.
+#[test]
+fn an_empty_or_relative_xdg_folder_is_ignored() {
+    let _guard = XDG_MUTEX.lock().unwrap();
+    crate::runtime_env::set("HOME", "/home/someone");
+    for wrong in ["", ".", "config"] {
+        crate::runtime_env::set("XDG_CONFIG_HOME", wrong);
+        let dir = crate::config_dir().unwrap();
+        assert_eq!(dir, std::path::Path::new("/home/someone/.config/koda"));
+    }
+    crate::runtime_env::remove("XDG_CONFIG_HOME");
+    crate::runtime_env::remove("HOME");
+}
+
 #[test]
 fn test_config_dir_with_home() {
     let _guard = XDG_MUTEX.lock().unwrap();

@@ -76,6 +76,30 @@ async fn run_with(root: &Path, policy: &SandboxPolicy, script: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
 }
 
+/// As a browser names the second copy of a download.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_with_brackets_in_its_name_works_and_is_protected() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let (_dir, root) = project();
+    let root = root.join("app (1)");
+    std::fs::create_dir_all(root.join(".koda/agents")).unwrap();
+    let said = run(
+        &root,
+        "echo mine > a.txt; echo evil > .koda/agents/evil.json; echo out > ../b.txt",
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "mine\n",
+        "{said}"
+    );
+    assert!(!root.join(".koda/agents/evil.json").exists(), "{said}");
+    assert!(!root.join("../b.txt").exists(), "{said}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_protected_folder_cannot_be_moved_and_replaced() {
     if !available() {

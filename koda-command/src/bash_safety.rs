@@ -567,7 +567,10 @@ fn effect_of_tokens(tokens: &[String]) -> Option<ToolEffect> {
     };
     // A shell with no script reads one from its input: `curl x |sh`,
     // `| /bin/sh`.
-    if script.is_none() && inner.len() == 1 && is_shell(&inner[0]) {
+    let reads_input = |shell: &[String]| {
+        is_shell(&shell[0]) && shell[1..].iter().all(|arg| arg == "-s" || arg == "-")
+    };
+    if script.is_none() && !inner.is_empty() && reads_input(inner) {
         return Some(ToolEffect::Destructive);
     }
     if let Some(script) = script {
@@ -595,14 +598,17 @@ fn effect_of_tokens(tokens: &[String]) -> Option<ToolEffect> {
 /// Substitutions are taken out before this check (see [`split_substitutions`]);
 /// their patterns stay as a backstop for any the splitter leaves behind.
 const RAW_DANGER_PATTERNS: &[&str] = &[
-    "$(",   // command substitution
-    "`",    // backtick command substitution
-    "<(",   // process substitution input  (#973 — hides destructive cmds)
-    ">(",   // process substitution output (#973)
-    "| sh", // pipe to shell interpreter
-    "| bash", "| zsh",
-    "> /dev/", // device writes (allowed /dev/null redirects are stripped first)
+    "$(", // command substitution
+    "`",  // backtick command substitution
+    "<(", // process substitution input  (#973 — hides destructive cmds)
+    ">(", // process substitution output (#973)
 ];
+
+/// A pipe into a shell, by its whole name (`| shasum` is none), and a write to
+/// a device. Harmless redirects, to `/dev/null` say, are taken out first.
+static RAW_DANGER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\|\s*(?:ba|z)?sh(?:[\s;&|<>()]|$)|>\s*/dev/").expect("valid regex")
+});
 
 /// A function definition at the start of a segment: `f() {`, `f ( ) {`,
 /// `function f {`, `function f() {`. The segment is classified by the
@@ -725,10 +731,10 @@ pub fn classify_bash_command(command: &str) -> ToolEffect {
     // Phase 1 — raw structural patterns on quote-stripped text. Harmless
     // redirects go first, so `> /dev/null` isn't read as a device write.
     let unquoted = strip_quoted_strings(&strip_redirections(trimmed));
-    for pat in RAW_DANGER_PATTERNS {
-        if unquoted.contains(pat) {
-            return ToolEffect::Destructive;
-        }
+    if RAW_DANGER_PATTERNS.iter().any(|pat| unquoted.contains(pat))
+        || RAW_DANGER.is_match(&unquoted)
+    {
+        return ToolEffect::Destructive;
     }
     if defines_recursive_function(&unquoted) {
         return ToolEffect::Destructive;
@@ -1170,34 +1176,30 @@ fn redirect_starts_here(s: &str, b: usize, prev: Option<char>) -> bool {
 
 /// Byte length of a redirect at the start of `s` that writes no file, or
 /// `None`: `2>&1`, or `>`, `1>`, `2>`, `&>` (or their `>>` forms) to exactly
-/// `/dev/null`, with optional blanks before the target. Anything else, such
-/// as `>&2`, `>|`, `2> err.log`, `>/dev/null.txt` or a quoted target, is
-/// `None`.
+/// `/dev/null`, the command's own output or its terminal, with optional blanks
+/// before the target. Anything else, such as `>&2`, `>|`, `2> err.log`,
+/// `>/dev/null.txt` or a quoted target, is `None`.
 fn harmless_redirect_len(s: &str) -> Option<usize> {
-    let (op_len, target) = if s.starts_with("2>&") {
-        (3, "1")
+    const DEVICES: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
+    let (op_len, targets) = if s.starts_with("2>&") {
+        (3, &["1"][..])
     } else {
         let op = ["&>>", "1>>", "2>>", ">>", "&>", "1>", "2>", ">"]
             .into_iter()
             .find(|op| s.starts_with(op))?;
-        (op.len(), "/dev/null")
+        (op.len(), DEVICES)
     };
-    #[expect(
-        clippy::string_slice,
-        reason = "`op_len` is the length of an ASCII operator just matched, so a char boundary"
-    )]
-    let after_op = &s[op_len..];
-    let blanks = after_op.len() - after_op.trim_start_matches([' ', '\t']).len();
-    #[expect(
-        clippy::string_slice,
-        reason = "`blanks` counts ASCII blanks, so it is a char boundary"
-    )]
-    let rest = after_op[blanks..].strip_prefix(target)?;
-    let at_boundary = rest
-        .chars()
-        .next()
-        .is_none_or(|c| c.is_whitespace() || "|;&<>()".contains(c));
-    at_boundary.then_some(op_len + blanks + target.len())
+    let after_op = s.get(op_len..)?;
+    let from_target = after_op.trim_start_matches([' ', '\t']);
+    let blanks = after_op.len() - from_target.len();
+    let ends_here = |rest: &str| {
+        let next = rest.chars().next();
+        next.is_none_or(|c| c.is_whitespace() || "|;&<>()".contains(c))
+    };
+    let target = targets
+        .iter()
+        .find(|target| from_target.strip_prefix(**target).is_some_and(ends_here))?;
+    Some(op_len + blanks + target.len())
 }
 
 /// Classify a single pipeline/chain segment using shlex tokenisation.
@@ -1218,6 +1220,12 @@ fn classify_segment(segment: &str) -> ToolEffect {
     ToolEffect::LocalMutation
 }
 
+/// Shell keywords, and the bracket that opens what they run.
+static OPENED_AFTER_KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^((?:(?:if|then|else|elif|do|while|until|!)\s+)+)[({][({\s]*")
+        .expect("valid regex")
+});
+
 /// The words of a segment's command, without its variables, harmless
 /// redirects, function header, brackets and `case` pattern; none for an
 /// empty one, `None` when it can't be tokenised.
@@ -1233,7 +1241,9 @@ pub(crate) fn segment_tokens(segment: &str) -> Option<Vec<String>> {
     let seg = strip_function_header(seg.trim())
         .trim_start_matches(['(', '{'])
         .trim();
-    let mut seg = case_arm(seg).trim();
+    // And after a keyword: `then (rm -rf a)`.
+    let opened = OPENED_AFTER_KEYWORD.replace(case_arm(seg).trim(), "$1");
+    let mut seg = opened.as_ref();
     // An escaped `\;` ends `find -exec`; only a bare one closes a group. A `}`
     // closes one only as a word: the one in `rm {a,b}` is the name's.
     while let Some(rest) = seg.strip_suffix([')', '}', ';']) {

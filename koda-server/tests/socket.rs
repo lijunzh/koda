@@ -2811,6 +2811,37 @@ async fn a_background_agent_cut_off_by_an_update_goes_on_in_the_new_server() {
     koda.stop().await;
 }
 
+/// The server opens the thread of an agent an update cut off before it takes
+/// clients. Where the thread waits, for an MCP server it requires here or a
+/// model server that doesn't answer, that ends after a while and only the
+/// thread waits on: in 0.9.14 no window could connect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clients_are_served_while_an_interrupted_thread_is_still_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model_for_a_cut_off_agent(vec![text("Never read.")]).await;
+    let _gate = cut_off_by_an_update(dir.path(), &server).await;
+    std::fs::write(
+        dir.path().join("config/config.toml"),
+        "[mcp_servers.silent]\ncommand = \"sh\"\nargs = [\"-c\", \"cat >/dev/null\"]\nrequired = true\n\
+         startup_timeout_sec = 120\n",
+    )
+    .unwrap();
+
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let mut client = tokio::time::timeout(WAIT, Client::ready(&koda))
+        .await
+        .expect("no client was served");
+    let listed = client.request("thread/list", json!({})).await.unwrap();
+    let thread = listed["data"][0]["id"].as_str().unwrap().to_string();
+    let refused = client
+        .request("thread/resume", json!({"threadId": thread}))
+        .await;
+    let said = refused.expect_err("resumed beside the server's own resume");
+    assert!(said.to_string().contains("Try again in a moment"), "{said}");
+    // And it can be stopped meanwhile.
+    koda.stop().await;
+}
+
 /// An agent that ran in another mode than its thread opens in now isn't
 /// continued, as Codex's recovery won't run an interrupted turn under a
 /// changed permission profile; the model is told instead, as of a finished
@@ -3035,6 +3066,41 @@ fn refusal(error: Value) -> (i64, String) {
         error["code"].as_i64().unwrap(),
         error["message"].as_str().unwrap().to_string(),
     )
+}
+
+/// Archived here and brought back by another Koda (`koda unarchive`), a
+/// thread is heard again once it is resumed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_unarchived_outside_the_server_is_heard_again() {
+    use koda_state::thread_store::ThreadStore;
+    let server = model(vec![text("One."), text("Two.")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let prompt = json!({"threadId": thread, "input": [{"type": "text", "text": "go"}]});
+    client.request("turn/start", prompt.clone()).await.unwrap();
+    client.until_method("turn/completed").await;
+    client
+        .request("thread/archive", json!({"threadId": thread}))
+        .await
+        .unwrap();
+    let db = koda_state::db::Database::init(&dir.path().join("config"))
+        .await
+        .unwrap();
+    db.unarchive_thread(&thread).await.unwrap();
+
+    client
+        .request("thread/resume", json!({"threadId": thread}))
+        .await
+        .unwrap();
+    client.request("turn/start", prompt).await.unwrap();
+    let heard = client.until_method("turn/completed").await;
+    assert!(
+        heard.iter().any(|l| l.to_string().contains("Two.")),
+        "{heard:?}"
+    );
+    koda.stop().await;
 }
 
 /// `thread/archive`, as Codex's `thread/archive`: a thread a client has
@@ -3862,6 +3928,41 @@ async fn a_server_with_an_idle_exit_stops_once_idle() {
         .unwrap()
         .unwrap();
     assert!(!koda.socket.exists());
+}
+
+/// An agent left running in the background is work: the server isn't idle
+/// before it is done, however long its thread would stay open after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_with_an_idle_exit_waits_for_a_background_agent() {
+    const AGENT_THINKS: Duration = Duration::from_secs(6);
+    let server = model_with_agent(
+        vec![background_agent("Audit the code."), text("Started.")],
+        vec![text("Audit done.").set_delay(AGENT_THINKS)],
+    )
+    .await;
+    let mut koda = Server::start_with(
+        config(&server),
+        Options {
+            unload_delay: Some(Duration::from_secs(3600)),
+            idle_exit: Some(Duration::from_secs(2)),
+            managed: false,
+            approval_wait: None,
+        },
+    )
+    .await;
+    let mut client = Client::ready(&koda).await;
+    with_background_agent(&mut client, &server).await;
+    drop(client);
+    tokio::time::timeout(WAIT, &mut koda.served)
+        .await
+        .expect("koda serve didn't stop when idle")
+        .unwrap()
+        .unwrap();
+    let told = chat_requests(&server).await.iter().any(|body| {
+        !koda_test_utils::openai::is_sub_agent_request(body)
+            && body["messages"].to_string().contains("Audit done.")
+    });
+    assert!(told, "the server stopped under its agent");
 }
 
 /// A client that stops reading (a TUI suspended with `Ctrl+Z`) is let go

@@ -87,6 +87,10 @@ fn unload_delay(secs: Option<u64>) -> Result<Duration, ServeError> {
 
 /// How long the server waits after failing to accept a connection.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+
+/// How long a starting server keeps its clients waiting for the threads it
+/// opens by itself ([`Router::reopen_interrupted`]).
+const REOPEN_WAIT: Duration = Duration::from_secs(10);
 /// How long a request waits for a client unless `approval_wait_timeout_secs`
 /// says otherwise: a day, so an approval asked overnight is still there in
 /// the morning.
@@ -329,9 +333,16 @@ async fn serve_on(
     let handle = launched.requests.clone();
     let pump = spawn_pump(Arc::clone(&router), launched.events);
 
-    // Before any client: a client resuming one of these as it opens would
-    // otherwise race the server's own resume.
-    router.reopen_interrupted().await;
+    // Before any client, for a while: a client resuming one of these as it
+    // opens would otherwise race the server's own resume. One whose model
+    // server doesn't answer mustn't keep every client waiting, though: past
+    // that, only its own resume is refused until it has opened.
+    if tokio::time::timeout(REOPEN_WAIT, router.reopen_interrupted())
+        .await
+        .is_err()
+    {
+        tracing::warn!("koda serve: an interrupted thread is still opening; taking clients");
+    }
 
     tracing::info!("koda serve: listening at {}", socket.display());
     let own_uid = own_uid();
@@ -385,6 +396,12 @@ async fn serve_on(
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             _ = idle_check.tick(), if options.idle_exit.is_some() => {
+                // What runs in the background only the host knows. Asked each
+                // time: its last answer stands until the thread's unload delay
+                // is up, which can be a day.
+                if connections.is_empty() {
+                    router.ask_about_background().await;
+                }
                 let idle = connections.is_empty() && router.busy_reason(None).is_none();
                 if idle_limit_passed(idle, &mut idle_since, options.idle_exit) {
                     break Ended::Stopped;
@@ -741,6 +758,8 @@ struct RouterState {
     /// Threads deleted, or archived and not brought back: closed in the
     /// host, with no client to come for what their last moments still send.
     closed: HashSet<String>,
+    /// Threads the server is opening by itself ([`Router::reopen`]).
+    reopening: HashSet<String>,
     /// Sub-agents' threads, each with the thread that started it, whose
     /// clients hear its turns, as Codex subscribes a parent's connections
     /// to a new child thread.
@@ -834,6 +853,17 @@ fn working(state: &RouterState) -> u32 {
         working.extend(state.background.iter());
     }
     u32::try_from(working.len()).unwrap_or(u32::MAX)
+}
+
+/// Why a thread the server is opening by itself can't be resumed yet.
+fn reopening_error() -> ErrorObject {
+    ErrorObject {
+        code: codes::INVALID_REQUEST,
+        message: "Koda is opening this thread to go on with its background agents, and waits for \
+                  its model server or an MCP server. Try again in a moment."
+            .to_string(),
+        data: None,
+    }
 }
 
 /// The error a draining server answers a new turn with, Codex's.
@@ -1035,31 +1065,44 @@ impl Router {
         if self.handle.commands.send(asked).await.is_err() {
             return;
         }
-        for thread in threads.await.unwrap_or_default() {
-            let resumed = self
-                .handle
-                .request::<methods::ThreadResume>(koda_protocol::thread::ThreadResumeParams {
-                    thread_id: thread.clone(),
-                    ..Default::default()
-                })
-                .await;
-            match resumed {
-                Ok(_) => {
-                    tracing::info!(
-                        "koda serve: opened thread {thread} for its interrupted background agents"
-                    );
-                    {
-                        let mut state = self.lock();
-                        state.open.insert(thread.clone());
-                        *state.activity.entry(thread.clone()).or_default() += 1;
-                    }
-                    self.unload_if_idle(&thread);
-                }
-                Err(e) => tracing::warn!(
-                    "koda serve: couldn't open thread {thread} for its interrupted background \
-                     agents: {e}"
-                ),
+        let threads = threads.await.unwrap_or_default();
+        self.lock().reopening.extend(threads.iter().cloned());
+        // Each by itself, and on when the wait for them is given up.
+        let mut opening = tokio::task::JoinSet::new();
+        for thread in threads {
+            let router = Arc::clone(self);
+            // On its own, since giving up on the set would end what is in it.
+            opening.spawn(tokio::spawn(async move { router.reopen(&thread).await }));
+        }
+        while opening.join_next().await.is_some() {}
+    }
+
+    /// Open `thread` with no client.
+    async fn reopen(self: &Arc<Self>, thread: &str) {
+        let resumed = self
+            .handle
+            .request::<methods::ThreadResume>(koda_protocol::thread::ThreadResumeParams {
+                thread_id: thread.to_string(),
+                ..Default::default()
+            })
+            .await;
+        let mut state = self.lock();
+        state.reopening.remove(thread);
+        match resumed {
+            Ok(_) => {
+                tracing::info!(
+                    "koda serve: opened thread {thread} for its interrupted background agents"
+                );
+                state.open.insert(thread.to_string());
+                state.closed.remove(thread);
+                *state.activity.entry(thread.to_string()).or_default() += 1;
+                drop(state);
+                self.unload_if_idle(thread);
             }
+            Err(e) => tracing::warn!(
+                "koda serve: couldn't open thread {thread} for its interrupted background \
+                 agents: {e}"
+            ),
         }
     }
 
@@ -1077,6 +1120,9 @@ impl Router {
         {
             let mut state = self.lock();
             state.open.insert(thread.to_string());
+            // Archived here once, and brought back by another Koda: what it
+            // says is heard again.
+            state.closed.remove(thread);
             *state.activity.entry(thread.to_string()).or_default() += 1;
             let held = state.held.remove(thread).unwrap_or_default();
             if let Some(outbox) = state.connections.get(&connection).cloned() {
@@ -1784,10 +1830,15 @@ impl Connection {
                     .map(str::to_string)
             })
             .flatten();
-        if let Some(thread) = resuming
-            && let Some(token) = self.router.begin_join(self.id, &thread, request_id.clone())
-        {
-            return self.join(thread, token, request_id).await;
+        if let Some(thread) = resuming {
+            if let Some(token) = self.router.begin_join(self.id, &thread, request_id.clone()) {
+                return self.join(thread, token, request_id).await;
+            }
+            if self.router.lock().reopening.contains(&thread) {
+                self.outbox
+                    .push(error_line(Some(request_id), reopening_error()).unwrap_or_default());
+                return ControlFlow::Continue(());
+            }
         }
         self.forward(request).await
     }

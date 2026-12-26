@@ -167,7 +167,12 @@ mod tests {
         assert!(!terminal.write(b"ZQ", soon).await.unwrap());
         std::fs::write(&go, "").unwrap();
         assert!(read_until(&output, "ZQ").await.0.contains("ZQ"));
-        assert!(!terminal.is_stuck());
+        // The writer may still be on its way back from the last write.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while terminal.is_stuck() {
+            assert!(std::time::Instant::now() < deadline, "still stuck");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         child.wait().await.unwrap();
     }
 }

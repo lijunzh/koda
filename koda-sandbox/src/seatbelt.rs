@@ -251,14 +251,15 @@ pub fn is_available() -> bool {
     })
 }
 
-/// Reject paths containing characters that could break seatbelt S-expression
-/// syntax.  A crafted `project_root` with `"` or `(` could inject arbitrary
-/// seatbelt rules into the profile string, completely defeating the sandbox.
+/// Reject paths containing characters that could end the quoted string a path
+/// is in. A crafted `project_root` with a `"` could inject arbitrary seatbelt
+/// rules into the profile, completely defeating the sandbox. A bracket inside
+/// the quotes is only a character, as in a folder named `app (1)`.
 ///
 /// We reject rather than escape because legitimate filesystem paths should
 /// never contain these characters, and escaping adds subtle semantic risk.
 pub(crate) fn validate_seatbelt_path(s: &str) -> Result<()> {
-    const FORBIDDEN: &[char] = &['"', '\\', '(', ')', '\0'];
+    const FORBIDDEN: &[char] = &['"', '\\', '\0'];
     if let Some(c) = s.chars().find(|c| FORBIDDEN.contains(c)) {
         anyhow::bail!("Path contains character {c:?} unsafe for seatbelt profile: {s:?}");
     }
@@ -1105,8 +1106,9 @@ mod tests {
     }
 
     #[test]
-    fn validate_seatbelt_path_rejects_paren() {
-        assert!(validate_seatbelt_path("/tmp/(evil)").is_err());
+    fn a_bracket_in_a_path_ends_nothing() {
+        assert!(validate_seatbelt_path("/tmp/app (1)").is_ok());
+        assert!(validate_seatbelt_path("/tmp/a\\\")(allow default)").is_err());
     }
 
     #[test]
