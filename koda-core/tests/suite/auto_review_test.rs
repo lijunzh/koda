@@ -149,7 +149,8 @@ async fn an_answer_takes_back_an_unused_yes() {
     let held = thread.agent.tools.reviews().held();
     assert_eq!(held.len(), 1);
     let reviews = thread.agent.tools.reviews().clone();
-    assert!(reviews.answer(&held[0].item_id, true).is_some());
+    let yes = reviews.answer(&env.db, &env.thread_id, &held[0].item_id, true);
+    assert!(yes.await.is_some());
     run(&env, &mut thread, vec![]).await;
     assert!(!env.root.join("made.txt").exists());
 }
@@ -210,6 +211,41 @@ async fn a_sub_agent_nobody_can_answer_for_is_not_reviewed() {
     assert!(checks(&server).await.is_empty());
 }
 
+/// A sub-agent's command that is held back goes back to its caller with the
+/// reason: the person isn't offered it, as the sub-agent is gone by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agents_held_back_command_is_not_offered() {
+    struct Someone;
+    #[async_trait::async_trait]
+    impl koda_core::approval_flow::Approver for Someone {
+        async fn approve(
+            &self,
+            request: koda_core::approval_flow::AgentApproval,
+        ) -> Option<ApprovalDecision> {
+            panic!("asked: {request:?}");
+        }
+    }
+    let (env, server) = reviewed(json!({"verdict": "block", "reason": "nobody asked"})).await;
+    let mut thread = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
+    let asking = koda_core::approval_flow::AskingAgent {
+        name: "task".into(),
+        id: None,
+        thread_id: None,
+        waiting: None,
+    };
+    thread.agent.tools.set_asking_agent(asking);
+    let someone = std::sync::Arc::new(Someone);
+    thread.agent.tools.set_approver(someone);
+    let reviews = thread.agent.tools.reviews().clone();
+    reviews.start_run(&env.db, &env.thread_id, None).await;
+    run(&env, &mut thread, vec![]).await;
+    assert_eq!(checks(&server).await.len(), 1);
+    let told = &results(&env).await[0];
+    assert!(told.contains("nobody asked"), "{told}");
+    assert!(!told.contains("offers the command"), "{told}");
+    assert!(reviews.held().is_empty());
+}
+
 /// What Koda never leaves to it, and a thread with it off, ask the person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn some_commands_and_threads_never_reach_it() {
@@ -223,4 +259,92 @@ async fn some_commands_and_threads_never_reach_it() {
     let mut thread2 = thread(&env, vec![outside("touch made.txt", &[]), done()]).await;
     assert_eq!(run(&env, &mut thread2, vec![Reject]).await.len(), 1);
     assert!(checks(&server).await.is_empty() && checks(&off).await.is_empty());
+}
+
+/// In a run nobody attends nothing waits for an answer: what only the person
+/// can allow, and what the second model doesn't, is left out and offered to
+/// them, however often. Once they say something, they are asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_run_goes_on_without_the_person() {
+    let (env, server) = reviewed(json!({"verdict": "block", "reason": "nobody asked"})).await;
+    let tries: Vec<MockResponse> = (1..=4)
+        .map(|n| outside(&format!("touch made{n}.txt"), &[]))
+        // Always the person's.
+        .chain([outside("touch .koda/x", &[]), done()])
+        .chain([outside("touch .koda/x", &[]), done()])
+        .collect();
+    let mut thread = thread(&env, tries).await;
+    let reviews = thread.agent.tools.reviews().clone();
+    reviews.start_run(&env.db, &env.thread_id, None).await;
+    let prompts = run(&env, &mut thread, vec![]).await;
+    assert_eq!(prompts.len(), 0, "{prompts:?}");
+    for result in results(&env).await {
+        assert!(result.starts_with("Not run"), "{result}");
+        assert!(result.contains("Nobody is here to be asked"), "{result}");
+        assert!(!result.contains("AskUser"), "it would wait: {result}");
+    }
+    let held = reviews.held();
+    assert_eq!(held.len(), 5, "{held:?}");
+    assert_eq!(held[4].command, "touch .koda/x");
+    assert!(held[4].held_because.starts_with("Only you can allow this"));
+    // Each is checked, also after three in a row; the person's own isn't.
+    assert_eq!(checks(&server).await.len(), 4);
+
+    reviews.prompted(&env.db, &env.thread_id).await;
+    let asked = run(&env, &mut thread, vec![ApprovalDecision::Reject]).await;
+    assert_eq!(asked.len(), 1, "{asked:?}");
+}
+
+/// The offers a thread would show if it were opened again now.
+async fn offered_later(env: &Env) -> Vec<String> {
+    let reviews = koda_core::auto_review::Reviews::default();
+    reviews.restore(&env.db, &env.thread_id).await;
+    let held = reviews.held();
+    held.into_iter().map(|held| held.command).collect()
+}
+
+/// An offer ends with what the person says to a question, and once its command
+/// runs by another yes of theirs, outside the sandbox or in it, also for a
+/// thread opened again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offer_that_ended_doesnt_come_back() {
+    let inside = MockResponse::tool_call("Bash", json!({"command": "rm -rf old"}));
+    an_offer_ends(
+        outside("touch old/made.txt", &[]),
+        "touch old/made.txt",
+        |root| root.join("old/made.txt").exists(),
+    )
+    .await;
+    an_offer_ends(inside, "rm -rf old", |root| !root.join("old").exists()).await;
+}
+
+async fn an_offer_ends(call: MockResponse, command: &str, ran: fn(&std::path::Path) -> bool) {
+    let (env, _server) = reviewed(json!({"verdict": "block", "reason": "nobody asked"})).await;
+    std::fs::create_dir(env.root.join("old")).unwrap();
+    std::fs::write(env.root.join("old/kept.txt"), "kept").unwrap();
+    let question = json!({"question": "Shall I make it?"});
+    let again = || call.clone();
+    let mut thread = thread(
+        &env,
+        vec![
+            again(),
+            done(),
+            MockResponse::tool_call("AskUser", question),
+            done(),
+            again(),
+            again(),
+            again(),
+            again(),
+            done(),
+        ],
+    )
+    .await;
+    run(&env, &mut thread, vec![]).await;
+    assert_eq!(offered_later(&env).await, [command]);
+    run(&env, &mut thread, vec![]).await;
+    assert!(offered_later(&env).await.is_empty(), "they said no");
+    // Held back three times, then asked about and allowed.
+    run(&env, &mut thread, vec![ApprovalDecision::Approve]).await;
+    assert!(ran(&env.root), "{command}");
+    assert!(offered_later(&env).await.is_empty(), "it ran");
 }

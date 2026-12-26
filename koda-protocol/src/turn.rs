@@ -194,6 +194,27 @@ pub enum UserInput {
         /// `server:uri` for an MCP resource.
         path: String,
     },
+    /// The prompt of a scheduled job (`job/*`), which Koda sends by itself
+    /// when the job is due, alone in `turn/start` and never in `turn/steer`.
+    /// Nobody typed it, now or for this turn, and nobody may be there: it is
+    /// never the answer to something the model asked, and a command that would
+    /// ask is held back and offered to the user instead. Codex marks its
+    /// desktop app's runs the same way, on `turn/start.toolOutput`
+    /// (`kind: "automation"`).
+    #[serde(rename_all = "camelCase")]
+    ScheduledJob {
+        /// The job.
+        job_id: String,
+        /// What it is called.
+        name: String,
+        /// Its instructions, as the model wrote them for the user or they
+        /// did.
+        text: String,
+        /// The user's own words that asked for the job. In Auto a run may do
+        /// what they plainly say; the instructions permit nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
 }
 
 /// A span of a text part that the client drew as something else. Codex's.
@@ -256,7 +277,9 @@ impl UserInput {
     }
 }
 
-/// The text of `input`: its text parts, in order, a blank line between.
+/// The text of `input`: its text parts, in order, a blank line between. A
+/// scheduled job's instructions aren't in it: they are nobody's words
+/// ([`shown_of`]).
 pub fn text_of(input: &[UserInput]) -> String {
     input
         .iter()
@@ -266,6 +289,18 @@ pub fn text_of(input: &[UserInput]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// `input` as a list or a history shows it: its text, or what a scheduled job
+/// was told to do, under its name.
+pub fn shown_of(input: &[UserInput]) -> String {
+    let job = input.iter().find_map(|part| match part {
+        UserInput::ScheduledJob { name, text, .. } => {
+            Some(format!("Scheduled job: {name}\n{text}"))
+        }
+        _ => None,
+    });
+    job.unwrap_or_else(|| text_of(input))
 }
 
 /// A `data:` URL's media type and base64 content, if it is one.

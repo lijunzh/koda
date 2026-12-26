@@ -869,6 +869,34 @@ async fn admit_call(
     caller_spawner: Option<u32>,
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<ControlFlow<Exit, bool>> {
+    let admitted = admit(call, mode, caller_spawner, cmd_rx).await?;
+    // It runs now: an earlier offer to allow it is done with.
+    let ctx = call.ctx;
+    if admitted.is_continue()
+        && call.tc.function_name == "Bash"
+        && let Some(command) = call.args["command"].as_str()
+    {
+        let reviews = ctx.tools.reviews();
+        let outside = tools::shell::wants_outside_sandbox(&call.args);
+        if reviews
+            .runs(ctx.db, ctx.thread_id, command, ctx.project_root, outside)
+            .await
+        {
+            ctx.sink.emit(EngineEvent::HeldBack {
+                commands: reviews.held(),
+            });
+        }
+    }
+    Ok(admitted)
+}
+
+/// [`admit_call`]'s decision.
+async fn admit(
+    call: &Call<'_, '_>,
+    mode: TrustMode,
+    caller_spawner: Option<u32>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit, bool>> {
     let Call {
         tc,
         args: parsed_args,
@@ -966,7 +994,7 @@ async fn admit_call(
                 && crate::sandbox::is_available()
                 && someone_can_answer(ctx)
             {
-                use crate::auto_review::{Outcome, Request, held_back, review};
+                use crate::auto_review::{NEEDS_THE_USER, Outcome, Request, review};
                 let text = |key: &str| parsed_args[key].as_str().filter(|s| !s.trim().is_empty());
                 let request = Request {
                     command: text("command").unwrap_or_default(),
@@ -982,24 +1010,23 @@ async fn admit_call(
                 let note = |message: String| {
                     ctx.sink.emit_child(&tc.id, EngineEvent::Info { message });
                 };
-                match review(ctx.config, tools.reviews(), request, ctx.sink, &ctx.cancel).await {
+                let reviews = tools.reviews();
+                match review(ctx.config, reviews, request, ctx.sink, &ctx.cancel).await {
                     Outcome::Allow(reason) => {
                         note(format!("Approved by the second model: {reason}"));
                         return Ok(ControlFlow::Continue(true));
                     }
                     Outcome::Block(reason) => {
                         note(format!("Held back by the second model: {reason}"));
-                        // The person can still allow it, while Koda goes on. A
-                        // sub-agent goes back to its caller with it instead.
-                        if tools.asking_agent().is_none() {
-                            offer_held_back(call, reason.clone());
-                        }
-                        record_unrun_call(tc, &held_back(&reason), ToolOutcome::Declined, ctx)
-                            .await?;
-                        return Ok(ControlFlow::Break(Exit::Skip));
+                        return hold_back(call, Some(&reason)).await;
                     }
                     Outcome::Ask if ctx.cancel.is_cancelled() => {
                         return Ok(ControlFlow::Break(Exit::Stopped));
+                    }
+                    // Nobody is here to answer: the run goes on without it.
+                    Outcome::Ask if reviews.unattended() => {
+                        note(format!("Held back. {NEEDS_THE_USER}"));
+                        return hold_back(call, None).await;
                     }
                     Outcome::Ask => {}
                 }
@@ -1053,9 +1080,7 @@ async fn answer_ask_user(
                 let typed = !options.is_some_and(|options| options.iter().any(offered));
                 // What they allowed before and hasn't run was before this.
                 let reviews = ctx.tools.reviews();
-                let offered = !reviews.held().is_empty();
-                reviews.prompted();
-                if offered {
+                if reviews.prompted(ctx.db, ctx.thread_id).await {
                     ctx.sink.emit(EngineEvent::HeldBack {
                         commands: Vec::new(),
                     });
@@ -1116,6 +1141,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
     let boundary = ctx.db.message_boundary(&thread_id).await;
     let said = crate::auto_review::Said {
         typed,
+        scheduled: false,
         text,
         pasted: Vec::new(),
         before,
@@ -1147,15 +1173,31 @@ async fn refused(call: &Call<'_, '_>, feedback: Option<&str>) {
     .await;
 }
 
-/// Offer the person the call's command, which the second model held back.
-fn offer_held_back(call: &Call<'_, '_>, held_because: String) {
+/// Leave the call's command out, for the second model's `reason` or because
+/// only the person can allow it, and tell the model. They still can, while
+/// Koda goes on; a sub-agent goes back to its caller with it instead.
+async fn hold_back(call: &Call<'_, '_>, reason: Option<&str>) -> Result<ControlFlow<Exit, bool>> {
+    let Call { tc, ctx, .. } = call;
+    let reviews = ctx.tools.reviews();
+    let offered = ctx.tools.asking_agent().is_none();
+    if offered {
+        let why = reason.unwrap_or(crate::auto_review::NEEDS_THE_USER);
+        offer_held_back(call, why.to_string()).await;
+    }
+    let told = crate::auto_review::held_back(reason, reviews.unattended(), offered);
+    record_unrun_call(tc, &told, ToolOutcome::Declined, ctx).await?;
+    Ok(ControlFlow::Break(Exit::Skip))
+}
+
+/// Offer the person the call's command, which was held back.
+async fn offer_held_back(call: &Call<'_, '_>, held_because: String) {
     let ctx = call.ctx;
     let asked = tools::approval_command(&call.tc.function_name, &call.args, ctx.project_root);
     let Some(asked) = asked else {
         return;
     };
     let reviews = ctx.tools.reviews();
-    reviews.hold(koda_protocol::turn::HeldBackCommand {
+    let held = koda_protocol::turn::HeldBackCommand {
         item_id: call.tc.id.clone(),
         held_because,
         reading: asked
@@ -1167,7 +1209,8 @@ fn offer_held_back(call: &Call<'_, '_>, held_because: String) {
         cwd: asked.cwd.to_string_lossy().into_owned(),
         outside_sandbox: asked.outside_sandbox,
         background: asked.background,
-    });
+    };
+    reviews.hold(ctx.db, ctx.thread_id, held).await;
     ctx.sink.emit(EngineEvent::HeldBack {
         commands: reviews.held(),
     });

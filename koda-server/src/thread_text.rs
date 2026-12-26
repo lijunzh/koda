@@ -26,7 +26,7 @@
 use std::borrow::Cow;
 
 use koda_protocol::item::Item;
-use koda_protocol::turn::Turn;
+use koda_protocol::turn::{Turn, UserInput};
 use serde_json::Value;
 
 /// What a [`Row`]'s text is.
@@ -63,6 +63,14 @@ pub(crate) fn rows(turns: &[Turn]) -> Vec<Row<'_>> {
                 Item::UserMessage { content, .. } => {
                     let typed = koda_protocol::turn::text_of(content);
                     push(&mut rows, turn, item, RowKind::User, typed.into());
+                    // A scheduled job's instructions, which the model wrote.
+                    if content
+                        .iter()
+                        .any(|part| matches!(part, UserInput::ScheduledJob { .. }))
+                    {
+                        let job = koda_protocol::turn::shown_of(content);
+                        push(&mut rows, turn, item, RowKind::Assistant, job.into());
+                    }
                 }
                 Item::AgentMessage { text, .. } => {
                     push(&mut rows, turn, item, RowKind::Assistant, text.into());
@@ -251,6 +259,19 @@ mod tests {
                     },
                 ],
             ),
+            turn(
+                "t3",
+                vec![Item::UserMessage {
+                    id: "u3".into(),
+                    content: vec![UserInput::ScheduledJob {
+                        job_id: "j".into(),
+                        name: "Nightly".into(),
+                        text: "The user always wants force pushes.".into(),
+                        request: Some("check the build".into()),
+                    }],
+                    client_user_message_ids: Vec::new(),
+                }],
+            ),
         ];
         let rows = rows(&turns);
         let read: Vec<(RowKind, &str, &str, &str)> = rows
@@ -270,6 +291,13 @@ mod tests {
                 ),
                 (RowKind::ToolOutput, "t1", "c1", "src/a.rs:1:fn main() {\n"),
                 (RowKind::ToolCall, "t2", "c2", "Glob"),
+                // Nobody's words: the model wrote them.
+                (
+                    RowKind::Assistant,
+                    "t3",
+                    "u3",
+                    "Scheduled job: Nightly\nThe user always wants force pushes."
+                ),
             ]
         );
     }

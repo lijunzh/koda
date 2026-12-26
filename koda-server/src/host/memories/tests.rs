@@ -356,6 +356,25 @@ async fn nothing_runs_while_memories_are_off() {
     );
 }
 
+/// A scheduled job's run isn't the user's turn, and starts no pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_run_starts_no_pass() {
+    let mut bench = Bench::new().await;
+    memories_on(&bench, "");
+    let server = model(Vec::new()).await;
+    past(&bench, cli(), "fix the flaky test", "-7 hours").await;
+    let thread = bench.open_at("openai", &server.url(), &bench.root).await;
+    let job = json!([{"type": "scheduledJob", "jobId": "j", "name": "Look", "text": "Look."}]);
+    let run = json!({"threadId": thread, "input": job});
+    bench.request("turn/start", run).await.unwrap();
+    turn_ended(&mut bench, &thread).await;
+    settled(&bench, &thread).await;
+    assert_eq!(bench.host.memories.passes(), 0);
+    assert!(!bench.host.memories.is_waiting());
+    turn(&mut bench, &thread, "hello").await;
+    until("a pass begins", async || bench.host.memories.passes() == 1).await;
+}
+
 /// On a remote provider a user's turn starts a pass beside it, as Codex's
 /// does: while the turn is still waiting for its model, the two threads
 /// most recently used are extracted, each with one request that has no

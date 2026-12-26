@@ -8086,6 +8086,41 @@
             "path"
           ],
           "type": "object"
+        },
+        {
+          "description": "The prompt of a scheduled job (`job/*`), which Koda sends by itself\nwhen the job is due, alone in `turn/start` and never in `turn/steer`.\nNobody typed it, now or for this turn, and nobody may be there: it is\nnever the answer to something the model asked, and a command that would\nask is held back and offered to the user instead. Codex marks its\ndesktop app's runs the same way, on `turn/start.toolOutput`\n(`kind: \"automation\"`).",
+          "properties": {
+            "jobId": {
+              "description": "The job.",
+              "type": "string"
+            },
+            "name": {
+              "description": "What it is called.",
+              "type": "string"
+            },
+            "request": {
+              "description": "The user's own words that asked for the job. In Auto a run may do\nwhat they plainly say; the instructions permit nothing.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "Its instructions, as the model wrote them for the user or they\ndid.",
+              "type": "string"
+            },
+            "type": {
+              "const": "scheduledJob",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "jobId",
+            "name",
+            "text"
+          ],
+          "type": "object"
         }
       ]
     },

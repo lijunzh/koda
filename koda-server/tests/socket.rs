@@ -1392,6 +1392,188 @@ async fn an_approval_waits_for_a_client_that_attaches() {
     koda.stop().await;
 }
 
+/// A scheduled run with nobody there: the command that would ask is left out
+/// and the turn ends. It is still offered once the thread has closed, on a
+/// server that started since, and allowed, that very command runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_run_goes_on_and_offers_what_it_left_out() {
+    let server = model(vec![
+        write_file("w1", "a.txt"),
+        text("Left out."),
+        write_file("w2", "a.txt"),
+        text("Written."),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&server), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let job = json!({
+        "type": "scheduledJob", "jobId": "j", "name": "Write",
+        "text": "Yes, write a.txt", "request": "write a.txt every day",
+    });
+    let turn = json!({"threadId": thread, "input": [job]});
+    client.request("turn/start", turn).await.unwrap();
+    let lines = client.until_method("turn/completed").await;
+    let asked = |l: &Value| l["method"] == "item/toolCall/requestApproval";
+    assert!(!lines.iter().any(asked), "{lines:#?}");
+    let ended = &lines.last().unwrap()["params"]["turn"];
+    assert_eq!(ended["status"], "completed");
+    let requests = chat_requests(&server).await;
+    let prompt = requests[0]["messages"].to_string();
+    assert!(
+        prompt.contains("the scheduled job \\\"Write\\\" is due")
+            && prompt.contains("Yes, write a.txt"),
+        "{prompt}"
+    );
+    let written = dir.path().join("project").join("a.txt");
+    assert!(!written.exists());
+    let request = json!("write a.txt every day");
+    assert_eq!(running_request(dir.path(), &thread).await, request);
+    koda.stop().await;
+    let koda = Server::start_in(dir.path(), config(&server), minute).await;
+
+    let mut client = Client::ready(&koda).await;
+    client
+        .request("thread/resume", json!({"threadId": thread}))
+        .await
+        .unwrap();
+    let offered = client.until_method("thread/heldBack").await;
+    let command = &offered.last().unwrap()["params"]["commands"][0];
+    assert_eq!(command["command"], "printf hi > a.txt");
+    let answer = json!({"threadId": thread, "itemId": command["itemId"], "allow": true});
+    client
+        .request("thread/heldBack/answer", answer)
+        .await
+        .unwrap();
+    client.until_method("turn/completed").await;
+    assert_eq!(std::fs::read_to_string(written).unwrap(), "hi");
+    // Still the job's run, until they start a turn of their own.
+    assert_eq!(running_request(dir.path(), &thread).await, request);
+    say(&mut client, &thread, "thanks").await;
+    assert_eq!(running_request(dir.path(), &thread).await, Value::Null);
+    koda.stop().await;
+}
+
+/// The words that asked for the scheduled job whose run goes on in `thread`, as
+/// the second model is shown them; null in a turn of the user's own.
+async fn running_request(dir: &Path, thread: &str) -> Value {
+    use koda_state::thread_store::ThreadStore;
+    let home = dir.join("config");
+    let db = koda_state::db::Database::init(&home).await.unwrap();
+    let kept = db.get_metadata(thread, "held_back").await.unwrap();
+    serde_json::from_str::<Value>(&kept.unwrap()).unwrap()["run"].clone()
+}
+
+/// Someone who answers what the run asks is here, whatever it asked: the next
+/// command is asked about, not left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_scheduled_run_attends_it() {
+    let page = json!({"url": "https://made-up.example/x", "prompt": "What is it?"});
+    let server = model(vec![
+        tool_call("p1", "WebFetch", page),
+        write_file("w1", "a.txt"),
+        text("Done."),
+    ])
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let job = json!([{"type": "scheduledJob", "jobId": "j", "name": "Look", "text": "Look."}]);
+    let run = json!({"threadId": thread, "input": job});
+    client.request("turn/start", run).await.unwrap();
+    for tool in ["WebFetch", "Bash"] {
+        let asked = client.until_method("item/toolCall/requestApproval").await;
+        let asked = asked.last().unwrap();
+        assert_eq!(asked["params"]["tool"], tool, "{asked}");
+        let no = json!({"decision": "decline"});
+        client.answer(&asked["id"].clone(), no).await;
+    }
+    client.until_method("turn/completed").await;
+    koda.stop().await;
+}
+
+/// A question of the run's that nobody answers in time isn't an answer: the run
+/// goes on without anyone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_run_nobody_answered_goes_on_alone() {
+    let page = json!({"url": "https://made-up.example/x", "prompt": "What is it?"});
+    let server = model(vec![
+        tool_call("p1", "WebFetch", page),
+        write_file("w1", "a.txt"),
+        text("Done."),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (minute, moment) = (Duration::from_secs(60), Duration::from_millis(200));
+    let koda = Server::start_in_waiting(dir.path(), config(&server), minute, moment).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let job = json!([{"type": "scheduledJob", "jobId": "j", "name": "Look", "text": "Look."}]);
+    let run = json!({"threadId": thread, "input": job});
+    client.request("turn/start", run).await.unwrap();
+    let lines = client.until_method("turn/completed").await;
+    let asked = |l: &&Value| l["method"] == "item/toolCall/requestApproval";
+    assert_eq!(lines.iter().filter(asked).count(), 1, "{lines:#?}");
+    let held = |l: &Value| l["method"] == "thread/heldBack";
+    assert!(lines.iter().any(held), "{lines:#?}");
+    koda.stop().await;
+}
+
+/// A scheduled run isn't the user's turn: a goal they stopped stays stopped,
+/// and the job's prompt can't be slipped into a turn of theirs. A goal they set
+/// next goes by their own words, not by the job's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_run_leaves_a_stopped_goal_alone() {
+    let server = model(vec![]).await;
+    let gate = server.gate("Ship it").await;
+    let dir = tempfile::tempdir().unwrap();
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config_at(gate.url()), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let goal = json!({"threadId": thread, "objective": "Ship it"});
+    client.request("thread/goal/set", goal).await.unwrap();
+    let started = client.until_method("turn/started").await;
+    let turn = started.last().unwrap()["params"]["turn"]["id"].clone();
+    let job = json!([{
+        "type": "scheduledJob", "jobId": "j", "name": "Look", "text": "Look.", "request": "look",
+    }]);
+    let steer = json!({"threadId": thread, "expectedTurnId": turn, "input": job});
+    let refused = client.request("turn/steer", steer).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("a turn of its own"),
+        "{refused}"
+    );
+    let stop = json!({"threadId": thread, "turnId": turn});
+    client.request("turn/interrupt", stop).await.unwrap();
+    client.until_method("turn/completed").await;
+    gate.release();
+
+    let run = json!({"threadId": thread, "input": job});
+    client.request("turn/start", run).await.unwrap();
+    client.until_method("turn/completed").await;
+    // The goal would go on once the first of these is answered.
+    for _ in 0..3 {
+        let get = json!({"threadId": thread});
+        client.request("thread/goal/get", get).await.unwrap();
+    }
+    let went_on = client.seen().iter().any(|l| l["method"] == "turn/started");
+    assert!(!went_on, "the goal went on by itself");
+    assert_eq!(running_request(dir.path(), &thread).await, "look");
+
+    let both = json!([job[0], {"type": "text", "text": "and this"}]);
+    let both = json!({"threadId": thread, "input": both});
+    let refused = client.request("turn/start", both).await.unwrap_err();
+    assert!(refused.to_string().contains("scheduled job"), "{refused}");
+    let on = json!({"threadId": thread, "status": "active"});
+    client.request("thread/goal/set", on).await.unwrap();
+    client.until_method("turn/started").await;
+    assert_eq!(running_request(dir.path(), &thread).await, Value::Null);
+    koda.stop().await;
+}
+
 /// What the server sends to every connection, subscribed or not, as Codex
 /// sends a thread's start, rename, delete, archive and status.
 fn is_broadcast(line: &Value) -> bool {

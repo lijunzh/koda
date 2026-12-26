@@ -3,7 +3,7 @@ use koda_core::engine::TurnEndReason;
 use koda_core::tools::{OUTSIDE_SANDBOX_TAG, ToolEffect};
 use koda_protocol::item::Item;
 
-fn sink(
+pub(super) fn sink(
     answers: Option<mpsc::Sender<EngineCommand>>,
 ) -> (HostSink, mpsc::UnboundedReceiver<Outgoing>) {
     let (events, rx) = mpsc::unbounded_channel();

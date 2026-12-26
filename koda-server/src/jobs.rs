@@ -93,22 +93,20 @@ fn changed(
     let status = match params.status {
         Some(wire::JobStatus::Active) => JobStatus::Active,
         Some(wire::JobStatus::Paused) => JobStatus::Paused,
-        Some(wire::JobStatus::Finished) => {
+        Some(wire::JobStatus::Finished) if job.status != JobStatus::Finished => {
             return Err("a job finishes by itself; pause it, or remove it".into());
         }
         // A finished job has something to run again.
-        None if job.status == JobStatus::Finished
-            && new_schedule
-                .as_ref()
-                .is_some_and(|new| *new != job.job.schedule) =>
+        None | Some(wire::JobStatus::Finished)
+            if job.status == JobStatus::Finished
+                && new_schedule
+                    .as_ref()
+                    .is_some_and(|new| *new != job.job.schedule) =>
         {
             JobStatus::Active
         }
-        None => job.status,
+        None | Some(wire::JobStatus::Finished) => job.status,
     };
-    if job.status == JobStatus::Finished && status == JobStatus::Paused {
-        return Err("the job has run and has nothing left to pause".into());
-    }
     let schedule = match (&new_schedule, &read) {
         (None, _) => None,
         (Some(_), Err(wrong)) => return Err(wrong.clone()),
@@ -118,6 +116,9 @@ fn changed(
     };
     // Sent back as it is, by a form that sends everything, it isn't new.
     let schedule = schedule.filter(|schedule| *schedule != job.job.schedule);
+    if job.status == JobStatus::Finished && status == JobStatus::Paused && schedule.is_none() {
+        return Err("the job has run and has nothing left to pause".into());
+    }
     // Only these move the next run: a new name must not.
     let moves = schedule.is_some() || status != job.status;
     let next_run_at = match status {
@@ -298,6 +299,25 @@ mod tests {
                 job(past(), Finished),
                 once(NOW - HOUR),
                 (None, None),
+            ),
+            (
+                "a finished job sent whole, with a new name",
+                job(past(), Finished),
+                JobUpdateParams {
+                    name: Some("Build".into()),
+                    status: Some(wire::JobStatus::Finished),
+                    ..once(NOW - HOUR)
+                },
+                (None, None),
+            ),
+            (
+                "a new time for later, paused",
+                job(past(), Finished),
+                JobUpdateParams {
+                    status: Some(wire::JobStatus::Paused),
+                    ..once(NOW + HOUR)
+                },
+                (Some(Paused), Some(None)),
             ),
             (
                 "active already",

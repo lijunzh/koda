@@ -64,8 +64,8 @@ lose work, before it runs. It decides whether the command does what you asked fo
 - **You can allow it anyway, once.** The desktop app shows it above the prompt box with
   **Allow once** and **Leave it**; in the terminal, `Ctrl+X` allows the last one shown. Koda
   doesn't wait for that. Allowed, it runs that same command again. Your next prompt puts the
-  offer away. What a sub-agent was held back from isn't offered: it goes on without, or
-  reports it.
+  offer away. In a thread you close, it stays for a day. What a sub-agent was held back
+  from isn't offered: it goes on without, or reports it.
 - **If the check fails** or takes longer than 15 seconds, the command is held back too.
 - **After 3 commands held back in a row,** or 20 in a thread, you are asked about the next
   one yourself.
