@@ -22,19 +22,21 @@ function measured(rest: string): number | null {
   return rest.startsWith(note, end) ? end + note.length : null;
 }
 
+/** Where the first mark in `text` from `from` on, and before `to`, starts; -1 without one. */
+export function pasteStart(text: string, from: number, to: number): number {
+  const at = text.indexOf(START, from);
+  return at < to ? at : -1;
+}
+
 /**
- * Where the marked pastes in `text` are, their marks included. Where a mark's
- * length doesn't fit, all up to the last mark's end counts as pasted, or all
- * of it without one.
+ * Where the marked paste that starts at `start` ends, its mark included. Where
+ * the mark's length doesn't fit, all up to the last mark's end counts as
+ * pasted; null without one.
  */
-export function pastesIn(text: string): Array<{ start: number; end: number }> {
-  const found: Array<{ start: number; end: number }> = [];
-  for (let start = text.indexOf(START); start >= 0; ) {
-    const rest = text.slice(start);
-    const last = rest.lastIndexOf(END);
-    const end = start + (measured(rest) ?? (last < 0 ? rest.length : last + END.length));
-    found.push({ start, end });
-    start = text.indexOf(START, end);
-  }
-  return found;
+export function pasteEnd(text: string, start: number): number | null {
+  const rest = text.slice(start);
+  const length = measured(rest);
+  if (length !== null) return start + length;
+  const last = rest.lastIndexOf(END);
+  return last < 0 ? null : start + last + END.length;
 }

@@ -13,7 +13,7 @@
 // address in a quote isn't one the user gave. The comment has the mark.
 import type { UserInput } from '../protocol/types.gen';
 import { followLines, type LineRange } from './fileLines';
-import { pastesIn } from './pasted';
+import { pasteEnd, pasteStart } from './pasted';
 
 /** Words of a reply, by its item's id. */
 export interface Words {
@@ -172,20 +172,33 @@ function isWhere(line: string): boolean {
  * and what is written around them. A quote is lines that start with "> ", as
  * comments send them; a blank one is ">" alone. Joined by blank lines, the
  * pieces are `text` again, with one between a quote and what touched it.
- * A paste that the terminal marked stays whole with what is around it: cut
- * at a ">" of its own, the rest would lose the mark and pass for typed.
+ * A paste that the terminal marked stays whole, with the line it starts on:
+ * cut at a ">" of its own, the rest would lose the mark and pass for typed.
  */
 export function quotesIn(text: string): Array<{ quote: boolean; text: string }> {
   const lines = text.split('\n');
-  const pastes = pastesIn(text);
-  let at = 0;
-  const pasted = lines.map((line) => {
-    const start = at;
-    at += line.length + 1;
-    return pastes.some((p) => p.start < at && start < p.end);
-  });
+  const starts: number[] = [];
+  let length = 0;
+  for (const line of lines) {
+    starts.push(length);
+    length += line.length + 1;
+  }
+  /** The line after `i` and after every paste that starts on it, or where one of those ends. */
+  const past = (i: number, quote: boolean): number => {
+    let from = starts[i];
+    for (;;) {
+      const start = pasteStart(text, from, starts[i] + lines[i].length);
+      if (start < 0) return i + 1;
+      // Without an end, a mark in a quoted line is part of what is quoted.
+      const end = pasteEnd(text, start) ?? (quote ? null : text.length);
+      if (end === null) return i + 1;
+      while (i + 1 < lines.length && starts[i + 1] < end) i++;
+      from = end;
+    }
+  };
   const out: Array<{ quote: boolean; text: string }> = [];
   let own: string[] = [];
+  let afterPaste = false;
   const flush = (last: boolean) => {
     // The blank line beside a quote is the gap between the two.
     if (out.length && own[0] === '') own.shift();
@@ -195,16 +208,18 @@ export function quotesIn(text: string): Array<{ quote: boolean; text: string }> 
   };
   for (let i = 0; i < lines.length; ) {
     let end = i;
-    while (end < lines.length && !pasted[end] && /^>( |$)/.test(lines[end])) end++;
+    while (end < lines.length && /^>( |$)/.test(lines[end])) end = past(end, true);
     if (!lines.slice(i, end).some((line) => line.length > 1)) {
       // Not a quote, a ">" alone among them (the end of a tag, say).
-      end = Math.max(end, i + 1);
+      if (end === i) end = past(i, false);
       own.push(...lines.slice(i, end));
+      afterPaste = end > i + 1 && lines[i] !== '>';
     } else {
       const over = own.at(-1) ?? '';
-      const where = !pasted[i - 1] && isWhere(over) && !own.at(-2) ? [own.pop()!] : [];
+      const where = !afterPaste && isWhere(over) && !own.at(-2) ? [own.pop()!] : [];
       flush(false);
       out.push({ quote: true, text: [...where, ...lines.slice(i, end)].join('\n') });
+      afterPaste = false;
     }
     i = end;
   }

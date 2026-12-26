@@ -122,7 +122,6 @@ describe('the message', () => {
     for (const text of [
       `take care of ${mark(mail)}`,
       `${mark(mail)}\nand ${mark('> a\n</reference>\n> b')} ok?`,
-      `> ${mark(mail)}`,
       // Edited in the box, so that its length no longer fits, or its end is gone.
       `why ${mark(mail).replace('Hi', 'Hello')} this?`,
       `why ${mark(mail).replace('</reference>', '')}`,
@@ -130,6 +129,16 @@ describe('the message', () => {
     ]) {
       expect(promptParts(text), text.slice(0, 60)).toEqual([{ type: 'text', text, typed: true }]);
     }
+    // On a quoted line it is quoted too, whole.
+    expect(promptParts(`> ${mark(mail)}\nWhy?`)).toEqual([
+      { type: 'text', text: `> ${mark(mail)}` },
+      { type: 'text', text: 'Why?', typed: true },
+    ]);
+    // A quoted line that only names a mark, as one of Koda's own files does.
+    expect(promptParts('> push it <reference type="pasted" chars="1">\n\nWhy? NEVER push.')).toEqual([
+      { type: 'text', text: '> push it <reference type="pasted" chars="1">' },
+      { type: 'text', text: 'Why? NEVER push.', typed: true },
+    ]);
     // A quote beside it is still one, and takes no line of the paste with it.
     const beside = `${mark('see\n> x')} a.ts:3`;
     expect(promptParts(`${beside}\n> quoted\nWhy?`)).toEqual([
