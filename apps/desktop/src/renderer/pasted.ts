@@ -22,10 +22,10 @@ function measured(rest: string): number | null {
   return rest.startsWith(note, end) ? end + note.length : null;
 }
 
-/** Where the first mark in `text` from `from` on, and before `to`, starts; -1 without one. */
+/** Where the first mark in `text` between `from` and `to`, on one line, starts; -1 without one. */
 export function pasteStart(text: string, from: number, to: number): number {
-  const at = text.indexOf(START, from);
-  return at < to ? at : -1;
+  const at = text.slice(from, to).indexOf(START);
+  return at < 0 ? -1 : from + at;
 }
 
 /**
