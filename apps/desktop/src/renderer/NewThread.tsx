@@ -5,6 +5,7 @@
 // the main process checks that, so the page never sends a path of its own.
 // `/` and `$` list the folder's skills, and `/` the commands that work without
 // a thread; another says that it needs one, and never goes to the model.
+import { keepNewThreadText, newThreadText } from './newThreadText';
 import { Logo } from './Logo';
 import { useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -31,6 +32,8 @@ interface Props {
   threads: ThreadsState;
   /** The thread is started: open it, and send `input` as its first turn. */
   onStarted(thread: Thread, input: UserInput[]): void;
+  /** The pane the page is in, by its key: what is typed is kept by it. */
+  pane: number;
   /** Open a thread there already, by its id, for `/resume <id>`. */
   onResume(id: string, archived: boolean): void;
   /** Close the pane, when there are others. */
@@ -45,16 +48,21 @@ interface Choice {
   mode: Mode;
 }
 
-export function NewThread({ threads, onStarted, onResume, onClose }: Props) {
+export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props) {
   const folders = byFolder(threads)
     .map((group) => group.folder)
     .filter((folder): folder is string => Boolean(folder));
   // The folder worked in last leads, until the user picks one.
   const [picked, setPicked] = useState<string | null>(null);
-  const folder = picked ?? folders[0] ?? null;
+  // The one the page opened with: a thread that works in another folder
+  // meanwhile moves that folder up, and not this one from under the prompt.
+  const led = useRef<string | null>(null);
+  led.current ??= folders[0] ?? null;
+  const folder = picked ?? led.current;
   const [defaults, setDefaults] = useState<Choice | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => newThreadText(pane));
+  useEffect(() => keepNewThreadText(pane, text), [pane, text]);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   // Claude Code's Worktree toggle: off by default, offered in a git

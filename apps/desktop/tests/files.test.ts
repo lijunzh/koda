@@ -60,6 +60,14 @@ describe('files in the thread folder', () => {
     expect((await readFileIn(deps, { threadId: 's', path: 'bin.dat' })).readOnly).toBe('binary');
   });
 
+  it("doesn't open text in another encoding for editing: saved, its letters would be gone", async () => {
+    const { deps, folder } = setup();
+    writeFileSync(path.join(folder, 'latin1.txt'), Buffer.from('caf\u00e9\n', 'latin1'));
+    writeFileSync(path.join(folder, 'utf8.txt'), 'caf\u00e9 \ufffd\n');
+    expect((await readFileIn(deps, { threadId: 's', path: 'latin1.txt' })).readOnly).toBe('binary');
+    expect(await readFileIn(deps, { threadId: 's', path: 'utf8.txt' })).toEqual({ path: 'utf8.txt', text: 'caf\u00e9 \ufffd\n', readOnly: null });
+  });
+
   it('refuses a path out of the folder, by .. or by a link', async () => {
     const { deps, folder, written } = setup();
     symlinkSync(path.join(folder, '..', 'missing.txt'), path.join(folder, 'dangling.txt'));

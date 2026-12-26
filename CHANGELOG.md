@@ -17,6 +17,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **A queued `/review` or `/compact` in the terminal waits out a goal.** While a goal was active, the goal's next turn could start first; the terminal then refused the command and dropped it. It now stays at the head of the queue and runs once Koda is idle. One that can't start for another reason comes back to the input box.
+- **What you wrote in the desktop app stays when it quits,** also with **Restart now** after an update: drafts, comments and queued prompts, which come back to the prompt box. What was attached has to be attached again.
+- **A new thread starts in the folder the page shows as you type.** It changed to another project when a thread there went to work.
+- **The desktop app notifies you about a thread you have left** when it needs you or has finished. It said nothing once you had opened another thread.
+- **Saving in Files keeps a file's Windows line endings,** and no longer opens a file that isn't UTF-8 for editing: saving one destroyed its accented letters.
+- **With Auto save off, Files asks before it leaves a file with edits,** and keeps them when its tab closes. They were dropped.
+- **Comments sent from Changes come back when the turn is stopped before it read them,** as messages from the prompt box do.
 
 ## [0.9.14] - 2026-12-26
 

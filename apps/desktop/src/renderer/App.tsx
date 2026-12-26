@@ -14,6 +14,7 @@ import { ServerLine, UpdateBanner } from './ServerLine';
 import { dismissed, NO_NOTES, type ServerNotes, withServerNotes } from './serverNotes';
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewThread } from './NewThread';
+import { onlyNewThreads } from './newThreadText';
 import { EMPTY, listedPage, type ThreadsState, title, withMessages, withPage, withThread } from './threads';
 import { applyPrefs, loadPrefs, type Prefs, savePrefs } from './prefs';
 import { Settings } from './Settings';
@@ -334,10 +335,11 @@ export function App() {
   // Notifications, as Claude Code's: about a listed thread not on screen;
   // a click opens it.
   useEffect(() => {
-    const listed = [...threads.byId.values()].map((s) => ({ id: s.id, title: title(s) }));
+    const listed = [...threads.byId.values()].map((s) => ({ id: s.id, title: title(s), active: s.status?.type === 'active' }));
     const viewing = panes.flatMap((p) => (p.id ? [p.id] : []));
     void window.koda.setAttention({ threads: listed, viewing }).catch(() => {});
   }, [threads, panes]);
+  useEffect(() => onlyNewThreads(panes.flatMap((p) => (p.id ? [] : [p.key]))), [panes]);
   useEffect(() => window.koda.onOpenThread((id) => open(id)), [open]);
   // `search` is the sidebar's (`/resume` alone).
   useEffect(
@@ -519,6 +521,7 @@ export function App() {
                 />
               ) : (
                 <NewThread
+                  pane={pane.key}
                   threads={threads}
                   onStarted={(thread, input) => open(thread.id, { pane: i, firstPrompt: input })}
                   onResume={(id, archived) => open(id, { archived, pane: i })}

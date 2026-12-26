@@ -20,10 +20,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { keptByThread } from './kept';
 import { onPaneEnd } from './sidePanels';
+import { storedByThread } from './stored';
 import { call } from './bridge';
 import type { Finding } from './codeReview';
 import { type DiffFile, type DiffLine, type LineComment, parseDiff, reviewInput, type TurnDiffs, turnDiff } from './diffs';
 import { type Entry, MenuButton } from './Menu';
+import { settle, steerId } from './steers';
 import { runningTurn, type TranscriptState } from './transcript';
 import { findMatches, type Match, pieces } from './find';
 import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon, FileIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
@@ -78,13 +80,18 @@ type Shown = { kind: 'tree' } | { kind: 'turn'; id: string };
 type Draft = { key: string; at: Omit<LineComment, 'comment'>; text: string };
 
 const NO_COMMENTS: LineComment[] = [];
-const keptComments = keptByThread<LineComment[]>(NO_COMMENTS);
-const keptDraft = keptByThread<Draft | null>(null);
+const keptComments = keptByThread<LineComment[]>(NO_COMMENTS, storedByThread('koda.changes.comments', (comments) => comments));
+const keptDraft = keptByThread<Draft | null>(null, storedByThread('koda.changes.comment', (draft) => draft));
+/** Comments a running turn was given and may not have read: a stop gives them back. */
+type SentComments = { id: string; turnId: string; comments: LineComment[] };
+const NONE_SENT: SentComments[] = [];
+const sentComments = keptByThread<SentComments[]>(NONE_SENT);
 onPaneEnd('changes', {
   // Closing the tab lets its comments go; a thread that goes takes them (`kept.ts`).
   closed: (id) => {
     keptComments.drop(id);
     keptDraft.drop(id);
+    sentComments.drop(id);
   },
   forgotten: () => {},
 });
@@ -108,6 +115,17 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
   const files = turn ? turnFiles : (tree?.files ?? []);
   const [comments, setComments] = keptComments.use(threadId);
   const [draft, setDraft] = keptDraft.use(threadId);
+  const [sent, setSent] = sentComments.use(threadId);
+  // What the turn ended without comes back, as the prompt box's messages do.
+  useEffect(() => {
+    if (!sent.length) return;
+    const { waiting, dropped } = settle(sent.map((s) => ({ ...s, text: '', comments: undefined })), transcript.turns);
+    if (waiting.length === sent.length) return;
+    const of = (some: ReadonlyArray<{ id: string }>) => sent.filter((s) => some.some((one) => one.id === s.id));
+    setSent(waiting.length ? of(waiting) : NONE_SENT);
+    const back = of(dropped).flatMap((s) => s.comments);
+    if (back.length) setComments((now) => [...back, ...now]);
+  }, [sent, transcript.turns]);
   const [error, setError] = useState<string | null>(null);
   // The files folded, by path; the file list; the search and its place.
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
@@ -239,25 +257,40 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
     return () => there.removeEventListener('keydown', onKey);
   });
 
+  const sending = useRef(false);
   const send = async (all: LineComment[]) => {
-    if (!all.length) return;
+    if (!all.length || sending.current) return;
+    sending.current = true;
+    // One added while they go stays.
+    const went = () =>
+      setComments((now) => {
+        const left = now.filter((c) => !all.includes(c));
+        return left.length ? left : NO_COMMENTS;
+      });
     const input = reviewInput(all);
     const running = runningTurn(transcript);
+    // The one being typed is one of them now: kept with them if they can't go.
+    setComments(all);
+    setDraft(null);
+    setError(null);
     try {
       if (running) {
         try {
-          await call('turn/steer', { threadId, expectedTurnId: running.id, input });
-          setComments(NO_COMMENTS);
+          const id = steerId(running.id);
+          await call('turn/steer', { threadId, expectedTurnId: running.id, input, clientUserMessageId: id });
+          setSent((now) => [...now, { id, turnId: running.id, comments: all }]);
+          went();
           return;
         } catch {
           // The turn ended meanwhile: the comments start the next one.
         }
       }
       await call('turn/start', { threadId, input });
-      setComments(NO_COMMENTS);
-      setError(null);
+      went();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      sending.current = false;
     }
   };
 
@@ -281,7 +314,6 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
         const all = withDraft();
         if (!all.length) return;
         e.preventDefault();
-        setDraft(null);
         void send(all);
       }
     };

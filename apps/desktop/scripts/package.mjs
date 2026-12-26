@@ -89,6 +89,8 @@ await flipFuses(join(bundle, 'Contents/MacOS/Koda'), {
   [FuseV1Options.OnlyLoadAppFromAsar]: true,
   [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
   [FuseV1Options.EnableCookieEncryption]: true,
+  // The app is served from `app://`. A page opened from a file gets what a browser gives it, and no more.
+  [FuseV1Options.GrantFileProtocolExtraPrivileges]: false,
 });
 
 // One ad-hoc signature over the whole bundle, after everything in it changed.
