@@ -1192,7 +1192,7 @@ async fn a_message_that_cant_be_saved_isnt_sent() {
 //
 // Each test checks what a command changes, mostly what the model is sent
 // next, not only what the screen says, so the move behind one client API
-// (vault: "Koda - Client API Design") can't break one quietly.
+// can't break one quietly.
 
 /// A reply with this text and nothing else.
 fn text_reply(text: &str) -> ResponseTemplate {
