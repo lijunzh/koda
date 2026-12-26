@@ -216,6 +216,23 @@ pub struct Job {
     pub paused_because: Option<String>,
 }
 
+/// What a job's runs work with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunsWith {
+    /// The folder.
+    pub folder: String,
+    /// The mode.
+    pub mode: String,
+    /// The provider.
+    pub provider: String,
+    /// The provider's endpoint.
+    pub base_url: Option<String>,
+    /// The model.
+    pub model: String,
+    /// The reasoning effort, if any.
+    pub effort: Option<String>,
+}
+
 /// A change to a job. What is `None` stays as it is.
 #[derive(Debug, Clone, Default)]
 pub struct JobUpdate {
@@ -233,6 +250,8 @@ pub struct JobUpdate {
     pub schedule: Option<JobSchedule>,
     /// A new status.
     pub status: Option<JobStatus>,
+    /// Another folder, mode and model.
+    pub runs_with: Option<RunsWith>,
     /// When it is due next, if that changes with the rest.
     pub next_run_at: Option<Option<i64>>,
 }
@@ -599,12 +618,21 @@ impl Database {
         if let Some(next_run_at) = update.next_run_at {
             stored.job.next_run_at = next_run_at;
         }
+        if let Some(with) = update.runs_with {
+            stored.job.folder = with.folder;
+            stored.job.mode = with.mode;
+            stored.job.provider = with.provider;
+            stored.job.base_url = with.base_url;
+            stored.job.model = with.model;
+            stored.job.effort = with.effort;
+        }
         stored.updated_at = now;
         let (cron, run_at) = columns(&stored.job.schedule);
         sqlx::query(
             "UPDATE scheduled_jobs
              SET name = ?, prompt = ?, cron = ?, run_at = ?, status = ?, next_run_at = ?,
-                 updated_at = ?, paused_because = ?, description = ?, until_text = ?, request = ?
+                 updated_at = ?, paused_because = ?, description = ?, until_text = ?, request = ?,
+                 folder = ?, mode = ?, provider = ?, base_url = ?, model = ?, effort = ?
              WHERE id = ?",
         )
         .bind(&stored.job.name)
@@ -618,6 +646,12 @@ impl Database {
         .bind(&stored.job.description)
         .bind(&stored.job.until)
         .bind(&stored.job.request)
+        .bind(&stored.job.folder)
+        .bind(&stored.job.mode)
+        .bind(&stored.job.provider)
+        .bind(&stored.job.base_url)
+        .bind(&stored.job.model)
+        .bind(&stored.job.effort)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -845,6 +879,22 @@ impl Database {
         rows.into_iter().map(JobRun::try_from).collect()
     }
 
+    /// The runs a list of the jobs shows, however old: those that need the user
+    /// and aren't over since before `since`, and each job's last that had a
+    /// thread.
+    pub async fn runs_to_show(&self, since: i64) -> Result<Vec<JobRun>> {
+        let rows: Vec<RunRow> = sqlx::query_as(select_runs!(
+            "WHERE needs_user = 1 AND (ended_at IS NULL OR ended_at > ?1)
+                OR rowid IN (SELECT MAX(rowid) FROM scheduled_runs
+                             WHERE thread_id IS NOT NULL GROUP BY job_id)
+             ORDER BY due_at DESC, rowid DESC"
+        ))
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(JobRun::try_from).collect()
+    }
+
     /// Move an active job's next run from `seen` to `next`, as when the
     /// computer's time zone changed; whether it was still at `seen`.
     pub async fn move_job(&self, id: &str, seen: i64, next: i64) -> Result<bool> {
@@ -953,6 +1003,14 @@ mod tests {
                 description: Some(None),
                 until: Some(Some("it passes".into())),
                 request: Some(Some("until it passes".into())),
+                runs_with: Some(RunsWith {
+                    folder: "/other".into(),
+                    mode: "plan".into(),
+                    provider: "openai".into(),
+                    base_url: None,
+                    model: "m".into(),
+                    effort: None,
+                }),
                 ..Default::default()
             })
         };
@@ -967,6 +1025,9 @@ mod tests {
         assert_eq!(stored.job.prompt, "Look at it.");
         assert_eq!(stored.job.description, None);
         assert_eq!(stored.job.until.as_deref(), Some("it passes"));
+        assert_eq!((&*stored.job.folder, &*stored.job.mode), ("/other", "plan"));
+        assert_eq!((&*stored.job.provider, &*stored.job.model), ("openai", "m"));
+        assert_eq!(stored.job.effort, None);
         assert_eq!(stored.job.request.as_deref(), Some("until it passes"));
         assert_eq!(stored.job.next_run_at, Some(2_000), "not moved");
         let update = |_: &Job| {
@@ -1061,5 +1122,53 @@ mod tests {
         let job = db.get_job(&id).await.unwrap().unwrap();
         assert_eq!(job.job.next_run_at, Some(4_000));
         assert_eq!(db.list_runs(&id, None, 5).await.unwrap().len(), 1);
+    }
+
+    /// A run that needs the user shows however many came after it, for as long
+    /// as it can be answered, and so does the last one that has a thread.
+    #[tokio::test]
+    async fn runs_that_matter_arent_lost_behind_newer_ones() {
+        let (_dir, db) = db().await;
+        let made = job(JobSchedule::Cron("* * * * *".into()));
+        let id = db.create_job(made, 1_000).await.unwrap().id;
+        let ended = |needs_user| RunEnd {
+            status: RunStatus::Completed,
+            reason: None,
+            summary: None,
+            needs_user,
+            quiet: false,
+            tokens: 0,
+        };
+        let mut ids = Vec::new();
+        for at in [2_000, 3_000, 4_000, 5_000] {
+            let due = DueRun {
+                job_id: &id,
+                seen: at,
+                due_at: at,
+                next: Some(at + 1_000),
+            };
+            db.move_job(
+                &id,
+                db.get_job(&id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .job
+                    .next_run_at
+                    .unwrap(),
+                at,
+            )
+            .await
+            .unwrap();
+            let run = db.claim_run(due, None, at).await.unwrap().unwrap();
+            if at == 4_000 {
+                db.run_in_thread(&run.id, "t").await.unwrap();
+            }
+            db.end_run(&run.id, ended(at < 4_000), at).await.unwrap();
+            ids.push(run.id);
+        }
+        let shown = db.runs_to_show(2_500).await.unwrap();
+        let shown: Vec<_> = shown.iter().map(|run| &run.id).collect();
+        assert_eq!(shown, [&ids[2], &ids[1]]);
     }
 }

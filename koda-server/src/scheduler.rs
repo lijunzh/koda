@@ -470,16 +470,14 @@ impl Scheduler {
             Heard::Said { text, .. } => live.said = Some(text),
             Heard::Waits { waits, .. } => {
                 live.waits = waits;
-                let needs = live.waits || live.held;
-                self.needs_user(run_id, needs).await;
+                self.needs_user(run_id, waits).await;
                 // One that waits makes room for another.
                 return waits;
             }
             Heard::HeldBack { offered, .. } => {
                 let before = &live.offered_before;
+                // The run goes on without it: it needs the user once it is over.
                 live.held = offered.iter().any(|item| !before.contains(item));
-                let needs = live.waits || live.held;
-                self.needs_user(run_id, needs).await;
             }
             _ => {}
         }

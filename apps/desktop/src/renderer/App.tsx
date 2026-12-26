@@ -14,6 +14,9 @@ import { ServerLine, UpdateBanner } from './ServerLine';
 import { dismissed, NO_NOTES, type ServerNotes, withServerNotes } from './serverNotes';
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewThread } from './NewThread';
+import { JobPage } from './JobPage';
+import { OpenJob } from './jobs';
+import { ScheduledPage } from './ScheduledPage';
 import { onlyNewThreads } from './newThreadText';
 import { EMPTY, listedPage, type ThreadsState, title, withMessages, withPage, withThread } from './threads';
 import { applyPrefs, loadPrefs, type Prefs, savePrefs } from './prefs';
@@ -45,6 +48,21 @@ interface PaneState {
   archived?: boolean;
   /** Where a search result opened it: the conversation shows that item. */
   at?: Place;
+  /** The scheduled jobs, or one of them, in place of a thread. */
+  page?: Page;
+}
+
+/** A page of the app's own in a pane. */
+type Page = { kind: 'scheduled' } | { kind: 'job'; id: string };
+
+/** What a pane shows, for Back and Forward: a thread's id, or a page's name. */
+const placeOf = (pane: PaneState | undefined): string | null =>
+  pane?.page ? (pane.page.kind === 'job' ? `page:job:${pane.page.id}` : 'page:scheduled') : (pane?.id ?? null);
+
+/** The page that a place names, if it isn't a thread. */
+function pageOf(place: string): Page | null {
+  if (place === 'page:scheduled') return { kind: 'scheduled' };
+  return place.startsWith('page:job:') ? { kind: 'job', id: place.slice('page:job:'.length) } : null;
 }
 
 /** An item of a conversation to show; `n` tells one click on a search result from the next. */
@@ -115,7 +133,7 @@ export function App() {
   current.current = { panes, focused, history };
   // Whatever the focused pane shows is where the window is: opening a
   // thread, starting one and moving to another pane all count.
-  const shown = panes[focused]?.id ?? null;
+  const shown = placeOf(panes[focused]);
   useEffect(() => setHistory((h) => visit(h, shown)), [shown]);
   // The threads this window knows are archived: one opened from the
   // Archived list, or archived while the app ran. Opening one reads it.
@@ -302,6 +320,14 @@ export function App() {
     [],
   );
 
+  /** Show a page of the app's own in the focused pane, or in `pane`. */
+  const openPage = useCallback((page: Page, pane?: number) => {
+    const where = pane ?? current.current.focused;
+    setPanes((all) => all.map((p, i) => (i === where ? { key: nextKey++, id: null, page } : p)));
+    setFocused(where);
+  }, []);
+  const openJob = useCallback((id: string) => openPage({ kind: 'job', id }), [openPage]);
+
   const closePane = (index: number) => {
     setPanes((all) => all.filter((_, i) => i !== index));
     setFocused((f) => Math.max(0, f >= index ? f - 1 : f));
@@ -321,10 +347,12 @@ export function App() {
       if (next === current.current.history) return;
       setHistory(next);
       const place = here(next);
-      if (place) open(place);
+      const page = place && pageOf(place);
+      if (page) openPage(page);
+      else if (place) open(place);
       else start();
     },
-    [open, start],
+    [open, openPage, start],
   );
   const toggleSidebar = useCallback(() => setPrefs((p) => ({ ...p, sidebar: !p.sidebar })), []);
 
@@ -341,6 +369,7 @@ export function App() {
   }, [threads, panes]);
   useEffect(() => onlyNewThreads(panes.flatMap((p) => (p.id ? [] : [p.key]))), [panes]);
   useEffect(() => window.koda.onOpenThread((id) => open(id)), [open]);
+  useEffect(() => window.koda.onOpenJob(openJob), [openJob]);
   // `search` is the sidebar's (`/resume` alone).
   useEffect(
     () =>
@@ -412,6 +441,7 @@ export function App() {
   const openIds = panes.flatMap((p) => (p.id ? [p.id] : []));
   return (
     <Reconnects.Provider value={reconnects}>
+    <OpenJob.Provider value={openJob}>
     <div className={prefs.sidebar ? 'layout' : 'layout no-sidebar'}>
       <div className="window-band" />
       {/* Popped-out panes kept open whichever thread is shown (`PoppedPanes.tsx`). */}
@@ -439,6 +469,8 @@ export function App() {
           open(thread.id, { beside: how.beside, archived: how.archived, item: itemId });
         }}
         archiveTick={archiveTick}
+        page={placeOf(panes[focused])}
+        onScheduled={() => openPage({ kind: 'scheduled' })}
         onNew={start}
         onMore={more}
         onSettings={() => openSettings()}
@@ -519,6 +551,21 @@ export function App() {
                   onResume={(id, archived) => open(id, { archived, pane: i })}
                   onClose={panes.length > 1 ? () => closePane(i) : undefined}
                 />
+              ) : pane.page?.kind === 'scheduled' ? (
+                <ScheduledPage
+                  threads={threads}
+                  onOpenJob={(id) => openPage({ kind: 'job', id }, i)}
+                  onClose={panes.length > 1 ? () => closePane(i) : undefined}
+                />
+              ) : pane.page?.kind === 'job' ? (
+                <JobPage
+                  key={pane.page.id}
+                  id={pane.page.id}
+                  threads={threads}
+                  onList={() => openPage({ kind: 'scheduled' }, i)}
+                  onOpenThread={(id) => open(id, { pane: i })}
+                  onClose={panes.length > 1 ? () => closePane(i) : undefined}
+                />
               ) : (
                 <NewThread
                   pane={pane.key}
@@ -533,6 +580,7 @@ export function App() {
         </div>
       </div>
     </div>
+    </OpenJob.Provider>
     </Reconnects.Provider>
   );
 }

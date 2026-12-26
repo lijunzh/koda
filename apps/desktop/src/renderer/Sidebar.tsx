@@ -10,9 +10,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { Thread } from '../protocol/types.gen';
 import { call } from './bridge';
 import { onAppAction } from './appActions';
-import { ArchiveIcon, GearIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons';
+import { ArchiveIcon, ClockIcon, GearIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons';
+import { useJobsState, useOpenJob } from './jobs';
 import { type Entry, MenuButton, MenuList } from './Menu';
 import { answered, asking, emptyLine, failed as searchFailed, type Found, IDLE, marked, SEARCH_DELAY_MS, SEARCH_LIMIT, type SearchState, searchTerm, unshown } from './search';
+import { JobMark } from './ScheduledPage';
 import { useUnread } from './seen';
 import { byFolder, folderName, type ListedThread, listedPage, type ThreadsState, statusLabel, title } from './threads';
 
@@ -36,6 +38,10 @@ interface Props {
   onOpenFound(found: Found, how: { beside: boolean; archived: boolean }): void;
   /** Goes up when a thread is archived, unarchived or deleted. */
   archiveTick: number;
+  /** What the focused pane shows (`placeOf` in `App.tsx`). */
+  page: string | null;
+  /** Show the scheduled jobs. */
+  onScheduled(): void;
   onNew(): void;
   onMore(): void;
   onSettings(): void;
@@ -45,7 +51,7 @@ interface Props {
   hidden: boolean;
 }
 
-export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpenThread, onOpenArchived, onOpenFound, archiveTick, onNew, onMore, onSettings, connectedTo, hidden }: Props) {
+export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpenThread, onOpenArchived, onOpenFound, archiveTick, page, onScheduled, onNew, onMore, onSettings, connectedTo, hidden }: Props) {
   const [query, setQuery] = useState<string | null>(null);
   // `/resume` alone opens the search, where any thread can be found.
   useEffect(() => onAppAction((action) => action === 'search' && setQuery('')), []);
@@ -169,6 +175,15 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
   );
 
   const unread = useUnread();
+  // One row for each job whose runs are threads of their own, not one a run, as
+  // Claude Code's list has its scheduled tasks; a job that comes back to a
+  // thread shows on that thread.
+  const jobs = useJobsState();
+  const openJob = useOpenJob();
+  const ran = [...(jobs?.jobs.values() ?? [])].filter(
+    (job) => !job.threadId && jobs?.runs.get(job.id)?.some((run) => run.threadId) && (!wanted || job.name.toLowerCase().includes(wanted)),
+  );
+  const scheduled = new Set([...(jobs?.jobs.values() ?? [])].flatMap((job) => (job.threadId && job.status === 'active' ? [job.threadId] : [])));
   const entriesFor = (thread: ListedThread): Entry[] => [
     { type: 'item', id: 'open', label: 'Open', onPick: () => onOpen(thread.id, false) },
     {
@@ -225,6 +240,10 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
             onBlur={() => !query && setQuery(null)}
           />
         )}
+        <button className="side-action" aria-current={page?.startsWith('page:') ? 'page' : undefined} onClick={onScheduled}>
+          <ClockIcon />
+          Scheduled
+        </button>
         <button className="side-action" aria-pressed={archivedShown} onClick={() => setArchivedShown((shown) => !shown)}>
           <ArchiveIcon />
           Archived
@@ -310,6 +329,11 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
                       }}
                     >
                       <span className="thread-title">{title(thread)}</span>
+                      {scheduled.has(thread.id) && (
+                        <span className="has-schedule" role="img" aria-label="has a schedule" title="A scheduled job comes back to it">
+                          <ClockIcon size={14} />
+                        </span>
+                      )}
                       {label === 'working' && (
                         <span className="mark working" role="img" aria-label="working" title="Working" />
                       )}
@@ -331,6 +355,21 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
           <button className="more" onClick={onMore}>
             Show more
           </button>
+        )}
+        {ran.length > 0 && jobs && (
+          <section className="group" data-testid="scheduled-runs">
+            <h2>Scheduled runs</h2>
+            <ul>
+              {ran.map((job) => (
+                <li key={job.id} className="thread-row">
+                  <button className="thread" onClick={() => openJob(job.id)}>
+                    <span className="thread-title">{job.name}</span>
+                    <JobMark job={job} state={jobs} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         {!archivedShown && conversations}
       </div>

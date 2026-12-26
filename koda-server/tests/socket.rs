@@ -5673,9 +5673,6 @@ async fn a_run_says_when_it_needs_the_user_and_when_it_is_over() {
     let mut client = Client::ready(&koda).await;
     let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
     let job = db.create_job(new, 0).await.unwrap().id;
-    let needs = |l: &Value| l["params"]["run"]["needsUser"] == true;
-    let lines = client.until(needs).await;
-    assert_eq!(lines.last().unwrap()["params"]["run"]["status"], "running");
     let project = dir.path().join("project");
     // Its first turn ends while the command goes on.
     let deadline = Instant::now() + WAIT;
@@ -5683,7 +5680,10 @@ async fn a_run_says_when_it_needs_the_user_and_when_it_is_over() {
         assert!(Instant::now() < deadline, "the run stopped short");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(runs_of(&mut client, &job).await[0]["status"], "running");
+    let going_on = runs_of(&mut client, &job).await.remove(0);
+    assert_eq!(going_on["status"], "running");
+    // It waits for nobody yet.
+    assert_eq!(going_on["needsUser"], false);
     std::fs::write(project.join("go"), "").unwrap();
     let run = run_that_is(&mut client, "completed").await;
     assert_eq!(run["summary"], "The wait is over.");

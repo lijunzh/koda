@@ -9,6 +9,7 @@
 // dot as the list loads. A thread never opened here has none, since nobody
 // left it: it may have been read in the terminal.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { JobRunUpdatedNotification } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
 import type { ListedThread } from './threads';
 import { type TurnView, turnRows, type View } from './transcript';
@@ -35,6 +36,13 @@ export class SeenStore {
   private looking = true;
   private readonly active = new Set<string>();
   private unread: ReadonlySet<string> = new Set();
+  /**
+   * The scheduled runs going on in threads that had nothing new when they
+   * began, with their thread, and whether a turn ended there since.
+   */
+  private readonly quiet = new Map<string, { thread: string; ended: boolean }>();
+  /** The scheduled runs going on that were heard of. */
+  private readonly known = new Set<string>();
   private readonly watchers = new Set<() => void>();
 
   constructor(
@@ -66,6 +74,11 @@ export class SeenStore {
   /** The last item seen of thread `id`. */
   itemOf(id: string): string | null {
     return this.seen.get(id)?.item ?? null;
+  }
+
+  /** When thread `id` was last seen, in Unix seconds: now, for one being looked at; 0, never. */
+  seenAt(id: string): number {
+    return this.isSeen(id) ? this.now() : (this.seen.get(id)?.at ?? 0);
   }
 
   /** The conversation of `id` was seen up to `item`. */
@@ -104,6 +117,10 @@ export class SeenStore {
   hear(batch: readonly RpcMessage[]) {
     const unread = new Set(this.unread);
     for (const message of batch) {
+      if (message.method === 'job/run/updated') {
+        this.hearRun(message.params as JobRunUpdatedNotification, unread);
+        continue;
+      }
       const params = message.params as { threadId?: string; status?: { type?: string } } | undefined;
       const id = params?.threadId;
       if (!id) continue;
@@ -113,14 +130,36 @@ export class SeenStore {
         if (this.seen.delete(id)) this.save();
       }
       if (message.method !== 'thread/status/changed') continue;
+      const runs = [...this.quiet].filter(([, run]) => run.thread === id);
       if (params.status?.type === 'active') {
         this.active.add(id);
+        // Another turn may be the user's own, and its answer is news.
+        for (const [run, { ended }] of runs) if (ended) this.quiet.delete(run);
       } else if (this.active.delete(id)) {
+        for (const [, run] of runs) run.ended = true;
         if (this.isSeen(id)) this.saw([id]);
         else unread.add(id);
       }
     }
     this.setUnread(unread);
+  }
+
+  /** A run that found nothing leaves the thread it came back to as it was. */
+  private hearRun({ run }: JobRunUpdatedNotification, unread: Set<string>) {
+    if (!run.threadId) return;
+    if (run.endedAt == null) {
+      if (this.known.has(run.id)) return;
+      this.known.add(run.id);
+      if (!unread.has(run.threadId)) this.quiet.set(run.id, { thread: run.threadId, ended: false });
+      return;
+    }
+    this.known.delete(run.id);
+    if (!this.quiet.delete(run.id) || !run.quiet) return;
+    unread.delete(run.threadId);
+    // For the next list, whose times would tell of the run.
+    const seen = this.seen.get(run.threadId);
+    if (seen) this.seen.set(run.threadId, { ...seen, at: this.now() });
+    this.save();
   }
 
   /** Whether the window has the keyboard. */

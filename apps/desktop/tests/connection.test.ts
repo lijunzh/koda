@@ -125,8 +125,12 @@ describe('Connection', () => {
     Date.now = () => realNow() + now;
     try {
       await conn.open();
+      const states: string[] = [];
+      conn.on('status', (status) => states.push(status.state));
       first.stop();
       await until(() => conn.status.state === 'unreachable');
+      // Said once, not of each try.
+      expect(states.filter((state) => state !== 'reconnecting')).toEqual(['unreachable']);
       expect(conn.status).toEqual({ state: 'unreachable', error: 'nothing answers' });
     } finally {
       Date.now = realNow;

@@ -35,8 +35,8 @@ export const SearchIcon = () => (
   </Icon>
 );
 /** A clock: scheduled jobs. */
-export const ClockIcon = () => (
-  <Icon>
+export const ClockIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}>
     <circle cx="8" cy="8" r="5.7" />
     <path d="M8 4.8V8l2.2 1.5" />
   </Icon>

@@ -1,6 +1,6 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
-import type { GitDiffToRemoteResponse, Methods, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
+import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { PullRequestAnswer } from '../main/pull-requests';
 import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
@@ -18,6 +18,19 @@ export interface RpcMessage {
   params?: unknown;
 }
 
+/** A scheduled job as its form sends it. */
+export interface JobForm {
+  /** The job to change, sent with only what changes; without one, a new one. */
+  id?: string;
+  name?: string;
+  prompt?: string;
+  schedule?: JobSchedule;
+  /** Empty for none. */
+  until?: string;
+  /** Not for a job that comes back to a thread. An effort goes with its model. */
+  runsWith?: Partial<JobRunsWith>;
+}
+
 interface KodaBridge {
   platform: string;
   onFullScreen(listener: (full: boolean) => void): () => void;
@@ -25,6 +38,13 @@ interface KodaBridge {
   setAttention(sent: { threads: Array<{ id: string; title: string; active: boolean }>; viewing: string[] }): Promise<void>;
   /** A notification about thread `id` was clicked. */
   onOpenThread(listener: (id: string) => void): () => void;
+  /** Make a scheduled job, or change the one of `id`. */
+  saveJob(job: JobForm): Promise<Job>;
+  deleteJob(id: string): Promise<boolean>;
+  /** A notification about job `id` was clicked. */
+  onOpenJob(listener: (id: string) => void): () => void;
+  canStartAtLogin(): Promise<boolean>;
+  startAtLogin(): Promise<void>;
   status(): Promise<ServerStatus>;
   onStatus(listener: (status: ServerStatus) => void): () => void;
   request(method: string, params: unknown): Promise<unknown>;

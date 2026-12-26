@@ -4418,3 +4418,321 @@ button.link {
   margin-left: auto;
   font-size: 13px;
 }
+
+/* The scheduled jobs: their list, a job's page, and its form */
+.side-action[aria-current='page'] {
+  background: var(--selected);
+}
+.has-schedule {
+  display: inline-flex;
+  color: var(--muted);
+}
+.page-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: var(--bar);
+  box-sizing: border-box;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+.page-header > h1:not(.crumbs) {
+  flex: 1;
+}
+.page-header .spacer {
+  flex: 1;
+}
+.crumbs {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.thread-view h1.crumbs {
+  font-size: inherit;
+  font-weight: 400;
+}
+.crumbs > :not(:last-child) {
+  color: var(--muted);
+  text-decoration: none;
+}
+.crumbs > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.link.inline {
+  display: inline;
+  padding: 0;
+  text-decoration: underline;
+}
+.page-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 24px 32px;
+}
+.page-column {
+  max-width: 900px;
+  margin: 0 auto;
+}
+.page-column h2:not(.job-name) {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 26px 4px 4px;
+}
+.page-column ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.job-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.job-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 0;
+  background: none;
+  text-align: left;
+}
+.job-row-main:hover:not(:disabled) {
+  background: none;
+}
+.job-row-main:hover strong {
+  text-decoration: underline;
+}
+.job-row-main strong {
+  font-weight: 600;
+}
+.job-row-main .meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.job-row.off strong {
+  color: var(--muted);
+}
+.jobs-note {
+  margin: 24px 4px 0;
+}
+.jobs-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 420px;
+  margin: 18vh auto 0;
+  color: var(--muted);
+  text-align: center;
+}
+.login-offer {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--sidebar, var(--raised));
+}
+.login-offer > div {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.job-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 22px 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+.job-head > div {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.job-name {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 3px;
+}
+.job-columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 44px;
+  padding-top: 8px;
+}
+.job-runs {
+  flex: 1 1 460px;
+  min-width: 0;
+}
+.page-column .job-runs > h2 {
+  margin: 12px 4px 2px;
+}
+.job-facts {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.job-facts > section {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.job-facts > section:last-child {
+  border-bottom: none;
+}
+.page-column .job-facts h2 {
+  margin: 0 0 3px;
+}
+.job-facts .meta {
+  margin-top: 2px;
+}
+.job-prompt {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.job-run {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.job-run > div {
+  flex: 1;
+  min-width: 0;
+}
+.job-run .meta {
+  display: block;
+}
+.run-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.run-title.waiting {
+  color: var(--problem);
+}
+.run-title.failed {
+  color: var(--danger);
+}
+.run-title.quiet {
+  color: var(--muted);
+}
+.job-thread {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.job-thread > div {
+  flex: 1;
+  min-width: 0;
+}
+.job-thread .meta {
+  display: block;
+}
+.job-thread > button {
+  white-space: nowrap;
+}
+.scheduled-prompt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.scheduled-prompt .icon {
+  vertical-align: -2px;
+}
+.scheduled-prompt .job-prompt {
+  margin-top: 4px;
+  max-height: 9em;
+  overflow-y: auto;
+}
+.job-dialog {
+  width: min(560px, calc(100vw - 80px));
+  max-height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.job-dialog > header,
+.job-dialog > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.job-dialog > header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+}
+.job-dialog > header h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.job-dialog > footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+}
+.job-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  padding: 16px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.field > label,
+.field-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.field textarea {
+  resize: vertical;
+}
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.field-row select {
+  font: inherit;
+  color: inherit;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 8px;
+}
+.field-row input[type='number'] {
+  width: 60px;
+}
+.field-row .mono {
+  flex: 1;
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.day {
+  padding: 4px 9px;
+}
+.day[aria-pressed='true'] {
+  background: var(--text);
+  color: var(--bg);
+}

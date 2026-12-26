@@ -29,6 +29,19 @@ contextBridge.exposeInMainWorld('koda', {
     ipcRenderer.on('koda:status', handler);
     return () => ipcRenderer.removeListener('koda:status', handler);
   },
+  /** Make a scheduled job, or change the one of `id`; resolves with it. Auto may ask first. */
+  saveJob: (job: object) => ipcRenderer.invoke('koda:saveJob', job),
+  /** Remove a scheduled job, asking first; whether it was removed. */
+  deleteJob: (id: string) => ipcRenderer.invoke('koda:deleteJob', id),
+  /** Called when a notification about a scheduled job is clicked. Returns a function that stops it. */
+  onOpenJob: (listener: (id: string) => void) => {
+    const handler = (_event: IpcRendererEvent, id: unknown) => typeof id === 'string' && listener(id);
+    ipcRenderer.on('koda:openJob', handler);
+    return () => ipcRenderer.removeListener('koda:openJob', handler);
+  },
+  /** Whether Koda's server can be made to start at login, which it doesn't yet. */
+  canStartAtLogin: () => ipcRenderer.invoke('koda:canStartAtLogin'),
+  startAtLogin: () => ipcRenderer.invoke('koda:startAtLogin'),
   /** Send a request; resolves with its result or rejects with why it failed or was refused. */
   request: (method: string, params: unknown) => ipcRenderer.invoke('koda:request', method, params),
   /** Answer a request the server sent, such as an approval. */

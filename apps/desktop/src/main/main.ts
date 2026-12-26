@@ -66,6 +66,9 @@ import {
 } from './threads';
 import { removeApiKey, setApiKey } from './keys';
 import { attention, NO_ATTENTION, notification, OffScreen } from './attention';
+import { JobNotices, serverNotice } from './job-notices';
+import { deleteJob, type JobActionDeps, saveJob } from './jobs';
+import { canStartAtLogin, type LoginStartDeps, startAtLogin } from './login-start';
 import { mcpSignIn } from './mcp';
 import { startReview } from './review';
 import { findKoda, type RunningTurns } from './server';
@@ -113,6 +116,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let win: BrowserWindow | null = null;
+/** The app is on its way out: its window closes for good. */
+let quitting = false;
 let connection: Connection | null = null;
 
 /** What to tell the user about `message` when the window isn't in front, if anything. */
@@ -291,26 +296,53 @@ async function main() {
       offScreen.viewing(watched);
     }),
   );
+  /** Show a notification; clicked, it brings the window to the front and opens what it is about. */
+  const notify = (shown: { title: string; body: string }, channel?: string, id?: unknown) => {
+    if (TEST) (globalThis as { kodaTestNotices?: object[] }).kodaTestNotices = [...((globalThis as { kodaTestNotices?: object[] }).kodaTestNotices ?? []), shown];
+    // The tests' window never has the keyboard: each turn they end would notify whoever is at the computer.
+    if (TEST || !Notification.isSupported()) return;
+    const note = new Notification(shown);
+    note.on('click', () => {
+      if (!win) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      if (channel) win.webContents.send(channel, id);
+    });
+    note.show();
+  };
+  // A scheduled job's run opens its thread; one that never got one, the job's page.
+  const jobNotices = new JobNotices();
+  const tellOfRun = async ({ run, body }: NonNullable<ReturnType<JobNotices['notice']>>) => {
+    const { job } = (await conn.request('job/read', { jobId: run.jobId }).catch(() => ({}))) as { job?: { name: string } };
+    // Removed meanwhile.
+    if (!job) return;
+    if (run.threadId) notify({ title: job.name, body }, 'koda:openThread', run.threadId);
+    else notify({ title: job.name, body }, 'koda:openJob', run.jobId);
+  };
   conn.on('messages', (batch: Array<{ method?: string; id?: unknown; params?: Record<string, unknown> }>) => {
     const away = batch.map((message) => offScreen.notice(message));
-    if (!prefs.notifications || !win || !Notification.isSupported()) return;
+    const runs = batch.map((message) => ({ told: jobNotices.notice(message), its: jobNotices.runsIn(message.params?.threadId) }));
+    if (!prefs.notifications || !win) return;
     const focused = win.isFocused();
     for (const [i, message] of batch.entries()) {
       const thread = message.params?.threadId;
+      const { told, its } = runs[i];
+      if (told && !(focused && watched.viewing.has(told.run.threadId ?? ''))) void tellOfRun(told);
+      if (its) continue;
       const viewed = typeof thread === 'string' && watched.viewing.has(thread);
       const shown = notification(watched, thread, viewed ? notice(message) : away[i], focused);
       if (!shown) continue;
-      const note = new Notification(shown);
-      note.on('click', () => {
-        if (!win) return;
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-        win.webContents.send('koda:openThread', thread);
-      });
-      // The tests' window never has the keyboard: each turn they end would notify whoever is at the computer.
-      if (!TEST) note.show();
+      notify(shown, 'koda:openThread', thread);
     }
+  });
+  // With the window closed its banner about the server is, too, and so would be
+  // the jobs' notifications from here on.
+  conn.on('status', (status) => {
+    if (status.state === 'connected') jobNotices.forget();
+    if (!prefs.notifications || !win || win.isVisible()) return;
+    const notice = serverNotice(status);
+    if (notice) notify(notice);
   });
   // The user's answers about the server, from the window's banners.
   ipcMain.handle(
@@ -387,6 +419,49 @@ async function main() {
   ipcMain.handle('koda:archiveThread', guarded((id: unknown) => archiveThread(threadDeps, id)));
   ipcMain.handle('koda:deleteThread', guarded((id: unknown) => deleteThread(threadDeps, id)));
   ipcMain.handle('koda:setMode', guarded((id: unknown, mode: unknown) => setMode(threadDeps, id, mode)));
+  // Scheduled jobs, made and changed with the same dialogs (`jobs.ts`).
+  const jobDeps: JobActionDeps = {
+    request: threadDeps.request,
+    confirmAutoJob: async ({ name, folder, prompt }) => {
+      if (!win) return false;
+      const answer = await dialog.showMessageBox(win, {
+        type: 'question',
+        message: `Let the scheduled job "${name}" work in Auto?`,
+        detail: `By itself, in ${folder}, it edits files and runs commands in its sandbox without asking.\n\nIt is told: ${prompt}`,
+        buttons: ['Auto', 'Cancel'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      return answer.response === 0;
+    },
+    confirmDeleteJob: async (name) => {
+      if (!win) return false;
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning',
+        message: `Delete the scheduled job "${name}"?`,
+        detail: 'It doesn’t run again. The threads of its runs are archived, where you can still read them.',
+        buttons: ['Delete', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return answer.response === 0;
+    },
+  };
+  ipcMain.handle('koda:saveJob', guarded((sent: unknown) => saveJob(jobDeps, pickedFolders, sent)));
+  ipcMain.handle('koda:deleteJob', guarded((id: unknown) => deleteJob(jobDeps, id)));
+  // Koda's server from login on, offered under the jobs (`login-start.ts`).
+  // The tests' never touch this computer's services.
+  const loginDeps: LoginStartDeps = { platform: process.platform, env, koda: TEST ? null : findKoda(process.env, env.PATH, bundled) };
+  let testLogin = TEST && process.env.KODA_TEST_LOGIN === '1';
+  ipcMain.handle('koda:canStartAtLogin', guarded(() => testLogin || canStartAtLogin(loginDeps)));
+  ipcMain.handle(
+    'koda:startAtLogin',
+    // Nothing of the page's goes into it, and `koda serve --uninstall` undoes it.
+    guarded(async () => {
+      if (!testLogin) await startAtLogin(loginDeps);
+      testLogin = false;
+    }),
+  );
   // The notes vault Settings shows: read and changed here, in config.toml,
   // to a folder the user picks in the system's dialog.
   const vaultDeps: NotesVaultDeps = {
@@ -743,8 +818,21 @@ async function main() {
   win.on('leave-full-screen', () => win?.webContents.send('koda:fullScreen', false));
   if (opening.maximized) win.maximize();
   // Its size and place when maximized are kept too, for when it is restored.
-  win.on('close', () => {
-    if (win && !win.isFullScreen()) saveState(stateFile, { bounds: win.getNormalBounds(), maximized: win.isMaximized() });
+  win.on('close', (event) => {
+    if (!win) return;
+    if (!win.isFullScreen()) saveState(stateFile, { bounds: win.getNormalBounds(), maximized: win.isMaximized() });
+    // On a Mac the app goes on without its window, as Claude Code's does, so
+    // that scheduled jobs can still notify; the Dock brings it back as it
+    // was. Cmd+Q quits.
+    if (quitting || process.platform !== 'darwin') return;
+    event.preventDefault();
+    // Panes in windows of their own go back into it.
+    for (const other of BrowserWindow.getAllWindows()) if (other !== win) other.close();
+    // Hidden in full screen, a window leaves its black space behind.
+    if (win.isFullScreen()) {
+      win.once('leave-full-screen', () => win?.hide());
+      win.setFullScreen(false);
+    } else win.hide();
   });
   win.on('closed', () => {
     win = null;
@@ -763,6 +851,11 @@ async function main() {
   await conn.open();
 }
 
+app.on('before-quit', () => (quitting = true));
+// The Dock's icon, with the window closed.
+app.on('activate', () => {
+  if (win && !win.isVisible()) TEST ? win.showInactive() : win.show();
+});
 app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => connection?.close());
 main().catch((error) => {

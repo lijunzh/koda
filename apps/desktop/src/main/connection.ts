@@ -43,6 +43,8 @@ export class Connection extends EventEmitter {
   private client?: KodaClient;
   private notes: RpcMessage[] = [];
   private current: ServerStatus = { state: 'starting' };
+  /** Trying to get back: one failed try doesn't mean that the server is out of reach. */
+  private retrying = false;
   /** Set by `serve/updating` for a newer Koda: this app can't go on with it. */
   private updatedTo?: string;
   private closing = false;
@@ -62,6 +64,7 @@ export class Connection extends EventEmitter {
   }
 
   private set(status: ServerStatus) {
+    if (this.retrying && status.state === 'unreachable') return;
     this.current = status;
     this.emit('status', status);
   }
@@ -194,6 +197,18 @@ export class Connection extends EventEmitter {
   /** Try to get back on Codex's schedule, starting a server when none answers. */
   private async reconnect(why: string): Promise<void> {
     this.set({ state: 'reconnecting', error: why });
+    this.retrying = true;
+    try {
+      const last = await this.retry(why);
+      this.retrying = false;
+      if (last !== null) this.set({ state: 'unreachable', error: last });
+    } finally {
+      this.retrying = false;
+    }
+  }
+
+  /** Keep trying until there is an answer; why there was none, once the time is up. */
+  private async retry(why: string): Promise<string | null> {
     const budget = this.deps.reconnectBudgetMs ?? RECONNECT_BUDGET_MS;
     const deadline = Date.now() + budget;
     let last = why;
@@ -201,10 +216,10 @@ export class Connection extends EventEmitter {
       const wait = FIRST_WAITS[attempt] ?? LATER_WAIT;
       if (Date.now() + wait > deadline) break;
       await this.sleep(wait);
-      if (this.closing) return;
+      if (this.closing) return null;
       if (!this.deps.koda) {
         this.set({ state: 'noKoda' });
-        return;
+        return null;
       }
       const answer = await this.start({ koda: this.deps.koda, env: this.deps.env, socket: this.deps.socket });
       // An older server still running turns can't be replaced without asking:
@@ -214,12 +229,12 @@ export class Connection extends EventEmitter {
         this.set({ state: 'reconnecting', error: last });
         continue;
       }
-      if (await this.settle(answer)) return;
-      if (this.current.state === 'updated') return;
+      if (await this.settle(answer)) return null;
+      if (this.current.state === 'updated') return null;
       last = answer.message ?? last;
       this.set({ state: 'reconnecting', error: last });
     }
-    this.set({ state: 'unreachable', error: last });
+    return last;
   }
 
   /** Send a request to the server. */

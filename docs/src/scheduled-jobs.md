@@ -56,3 +56,21 @@ A run works in its mode, as you do in a thread, but **nobody has to be there**:
   quiet.
 
 Every run uses tokens. A job every minute is 1,440 runs a day.
+
+## In the desktop app
+
+**Scheduled**, in the sidebar, lists the jobs, with one that needs you or has something
+new marked. **New job** makes one without asking Koda. A job's page has:
+
+- **Its runs:** what each found, and **Open** for its thread. A job that comes back to a
+  thread has that thread instead.
+- **What it was told,** and what you said when you asked for it.
+- **Run now, Edit and Active.** Turned off, a job runs only with **Run now**.
+
+The runs' threads aren't in the sidebar's list of threads: **Scheduled runs**, below them,
+has one row for each job. Removing a job archives its runs' threads.
+
+The app notifies you when a run needs you, has something to tell or fails. It has to be
+running for that, but [its window can be closed](./desktop-app.md#your-first-thread);
+after an update it asks to be restarted. Its offer to **start at login** makes the
+background server start then, so jobs run after a restart.

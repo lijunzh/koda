@@ -6,7 +6,7 @@ import { useState } from 'react';
 import type { Job, JobChange } from '../protocol/types.gen';
 import { call } from './bridge';
 import { ClockIcon } from './Icons';
-import { type Jobs, nextRunText, sameJob, scheduleText, useJobs, useModelName } from './jobs';
+import { type Jobs, nextRunText, sameJob, scheduleText, useJobs, useModelName, useOpenJob } from './jobs';
 import { folderName } from './threads';
 
 /** What the card says and offers, given the job as it is now (`jobs` null: not known). */
@@ -54,6 +54,7 @@ function Place({ job, threadId }: { job: Job; threadId: string }) {
 
 export function JobCard({ threadId, itemId, change }: { threadId: string; itemId: string; change: JobChange }) {
   const jobs = useJobs();
+  const openJob = useOpenJob();
   const [undoing, setUndoing] = useState(false);
   const [undone, setUndone] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,6 +89,7 @@ export function JobCard({ threadId, itemId, change }: { threadId: string; itemId
         </span>
         {error && <span className="problem">{error}</span>}
       </div>
+      {jobs?.has(job.id) && <button onClick={() => openJob(job.id)}>Open</button>}
       {button && !undone && (
         <button disabled={undoing} onClick={() => void undo()}>
           {button}

@@ -75,7 +75,7 @@ export async function startThread(deps: ThreadActionDeps, picked: PickedFolders,
 }
 
 /** `folder`, refused unless the user picked it in the system's dialog, or a thread already works in it. */
-async function allowedFolder(deps: ThreadActionDeps, picked: PickedFolders, folder: unknown): Promise<string> {
+export async function allowedFolder(deps: Pick<ThreadActionDeps, 'request'>, picked: PickedFolders, folder: unknown): Promise<string> {
   if (typeof folder !== 'string' || !folder) throw new Error('refused: a folder');
   if (!picked.has(folder)) {
     const known = (await deps.request('thread/list', { cwd: folder, limit: 1 })) as { data?: unknown[] };

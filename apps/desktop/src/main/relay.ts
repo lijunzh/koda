@@ -47,6 +47,8 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   // goes by its own record of that, so nothing of the page's gets in.
   'job/list',
   'job/undo',
+  'job/runs/list',
+  'job/run',
 ]);
 
 /** Methods the page may call when its parameters pass a check. */
@@ -153,6 +155,14 @@ CHECKED['thread/search'] = (params) => {
   const extra = Object.keys(params).filter((key) => !keys.includes(key));
   if (extra.length) return `thread/search takes ${keys.join(', ')} from the page, not ${extra.join(', ')}`;
   return typeof params.searchTerm === 'string' ? null : 'thread/search needs a searchTerm';
+};
+
+// The switch on a job's page. The rest of a job is the main process's to change
+// (`main/jobs.ts`), and so is removing one, which asks first.
+CHECKED['job/update'] = (params) => {
+  const extra = Object.keys(params).filter((key) => !['jobId', 'status'].includes(key));
+  if (extra.length) return `job/update takes jobId and status from the page, not ${extra.join(', ')}`;
+  return params.status === 'active' || params.status === 'paused' ? null : 'job/update makes a job active or pauses it';
 };
 
 /** The prompt checks, which need what the page may attach. */

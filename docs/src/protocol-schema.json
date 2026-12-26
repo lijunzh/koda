@@ -3030,6 +3030,14 @@
             "$ref": "#/$defs/Job"
           },
           "type": "array"
+        },
+        "runs": {
+          "default": [],
+          "description": "The runs a list shows, however many came after them: those that need the\nuser, and each job's last that had a thread.",
+          "items": {
+            "$ref": "#/$defs/JobRun"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -3089,7 +3097,7 @@
           "type": "string"
         },
         "needsUser": {
-          "description": "It waits for the user: for an answer, with a command that was held back\nand that they can still allow, or with something it said only they can\ndo.",
+          "description": "It needs the user: while it runs, for an answer; once it is over, for a\ncommand that was left out and that they can still allow, or for what it\nsaid only they can do.",
           "type": "boolean"
         },
         "quiet": {
@@ -3261,6 +3269,42 @@
       ],
       "type": "object"
     },
+    "JobRunsWith": {
+      "additionalProperties": false,
+      "description": "The folder, mode and model of a job's runs, as `job/create` takes them.",
+      "properties": {
+        "cwd": {
+          "description": "The folder, in full.",
+          "type": "string"
+        },
+        "effort": {
+          "description": "The reasoning effort; the model's own without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/TrustMode",
+          "description": "The mode."
+        },
+        "model": {
+          "description": "The model, by its alias or its id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "The provider's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd",
+        "mode",
+        "modelProvider",
+        "model"
+      ],
+      "type": "object"
+    },
     "JobSchedule": {
       "description": "When a job runs.",
       "oneOf": [
@@ -3396,6 +3440,17 @@
             "string",
             "null"
           ]
+        },
+        "runsWith": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobRunsWith"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its runs work with, not for a job that comes back to a thread, which\nuses that thread's."
         },
         "schedule": {
           "anyOf": [
