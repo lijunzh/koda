@@ -84,12 +84,13 @@ async fn send(requests: &RequestHandle, params: SessionGoalSetParams) -> Result<
 }
 
 /// Set a new goal, clearing the one the session has first, so the new one
-/// starts with nothing used.
+/// starts with nothing used. One the host would refuse leaves that one alone.
 async fn replace(
     requests: &RequestHandle,
     session_id: &str,
     objective: &str,
 ) -> Result<(), String> {
+    koda_state::db::goals::validate_objective(objective)?;
     requests
         .request::<methods::SessionGoalClear>(SessionGoalClearParams {
             session_id: session_id.to_string(),

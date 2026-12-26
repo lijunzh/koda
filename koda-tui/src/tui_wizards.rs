@@ -3,6 +3,8 @@
 //!
 //! All output flows through the [`crate::scroll_buffer::ScrollBuffer`] render cache.
 
+use std::path::Path;
+
 use crate::scroll_buffer::ScrollBuffer;
 use crate::tui_output;
 
@@ -12,13 +14,45 @@ use tui_output::{BOLD, DIM};
 
 // ── Diff (native TUI) ───────────────────────────────
 
-/// `git` in the TUI's directory, hardened by [`koda_git`]: the repository's
-/// config can't make `/diff` run a program.
-fn git(operation: koda_git::Operation, args: &[&str]) -> std::io::Result<std::process::Output> {
-    koda_git::command(std::path::Path::new("."), operation)?
-        .args(args)
-        .args(koda_git::DIFF_ARGS)
-        .output()
+/// `git diff --stat` in `dir` with `args`, hardened by [`koda_git`]: the
+/// repository's config can't make `/diff` run a program. `Err` says why not.
+fn diff_stat(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = koda_git::command(dir, koda_git::Operation::WorkingTree)
+        .and_then(|mut git| {
+            git.args(["diff", "--stat"])
+                .args(koda_git::DIFF_ARGS)
+                .args(args)
+                .output()
+        })
+        .map_err(|e| format!("Failed to run git: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr);
+        Err(format!("Git error: {err}"))
+    }
+}
+
+/// What a line of git's metadata says, or nothing if it fails.
+fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
+    let mut git = koda_git::command(dir, koda_git::Operation::Metadata).ok()?;
+    let output = git.args(args).output().ok()?;
+    let line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !line.is_empty()).then_some(line)
+}
+
+/// The changes since the last commit, staged or not, as one list, as Claude
+/// Code's `/diff` compares with `HEAD`. Before the first commit they are
+/// compared with nothing. A change that is staged and taken back in the file
+/// would still be committed: with nothing else, what is staged is listed.
+fn uncommitted_stat(dir: &Path) -> Result<String, String> {
+    let head = git_line(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]);
+    let since = head.or_else(|| git_line(dir, &["hash-object", "-t", "tree", "/dev/null"]));
+    let stat = diff_stat(dir, &[since.as_deref().unwrap_or("HEAD"), "--"])?;
+    if stat.trim().is_empty() {
+        return diff_stat(dir, &["--cached", "--"]);
+    }
+    Ok(stat)
 }
 
 /// The untracked files as `/diff` lists them: one line each, at most
@@ -43,52 +77,20 @@ fn untracked_summary(files: &[String]) -> String {
 }
 
 pub(crate) fn handle_diff(buffer: &mut ScrollBuffer) {
-    let output = git(koda_git::Operation::WorkingTree, &["diff", "--stat"]);
-
-    let diff_stat = match output {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            tui_output::err_msg(buffer, format!("Git error: {err}"));
-            return;
-        }
-        Err(e) => {
-            tui_output::err_msg(buffer, format!("Failed to run git: {e}"));
+    let here = Path::new(".");
+    let stat = match uncommitted_stat(here) {
+        Ok(stat) => stat,
+        Err(why) => {
+            tui_output::err_msg(buffer, why);
             return;
         }
     };
-
-    let has_unstaged = !diff_stat.trim().is_empty();
-    let staged_stat = if !has_unstaged {
-        git(
-            koda_git::Operation::Metadata,
-            &["diff", "--cached", "--stat"],
-        )
-        .ok()
-        .and_then(|o| {
-            if o.status.success() {
-                let s = String::from_utf8_lossy(&o.stdout).to_string();
-                if s.trim().is_empty() { None } else { Some(s) }
-            } else {
-                None
-            }
-        })
-    } else {
-        None
-    };
-
     // New files git doesn't track yet, as Codex's `/diff` includes them.
-    let untracked = koda_git::untracked_files(std::path::Path::new("."));
-    let stat = if has_unstaged {
-        diff_stat
-    } else if let Some(s) = staged_stat {
-        s
-    } else if !untracked.is_empty() {
-        String::new()
-    } else {
+    let untracked = koda_git::untracked_files(here);
+    if stat.trim().is_empty() && untracked.is_empty() {
         tui_output::dim_msg(buffer, "No uncommitted changes.".into());
         return;
-    };
+    }
     let stat = format!("{stat}{}", untracked_summary(&untracked));
 
     tui_output::blank(buffer);
@@ -169,5 +171,62 @@ mod tests {
             "{shown}"
         );
         assert!(shown.ends_with("   … and 5 more\n"), "{shown}");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    /// Staged and unstaged changes are one list, each file once, also before
+    /// the first commit.
+    #[test]
+    fn staged_and_unstaged_changes_are_one_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+        let files = || -> Vec<String> {
+            let stat = uncommitted_stat(dir).unwrap();
+            let lines = stat.lines().filter_map(|l| l.split_once('|'));
+            lines.map(|(file, _)| file.trim().to_string()).collect()
+        };
+        git(dir, &["init", "-q"]);
+        assert!(files().is_empty());
+        write("staged.txt", "1\n");
+        write("both.txt", "1\n");
+        git(dir, &["add", "."]);
+        write("both.txt", "1\n2\n");
+        assert_eq!(files(), ["both.txt", "staged.txt"], "before a commit");
+
+        write("unstaged.txt", "1\n");
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "first"]);
+        assert!(files().is_empty());
+        write("staged.txt", "2\n");
+        write("both.txt", "3\n");
+        git(dir, &["add", "."]);
+        write("both.txt", "4\n");
+        write("unstaged.txt", "2\n");
+        assert_eq!(files(), ["both.txt", "staged.txt", "unstaged.txt"]);
+
+        // Staged, and taken back in the file alone: a commit would have it.
+        git(dir, &["commit", "-q", "-a", "-m", "second"]);
+        write("staged.txt", "3\n");
+        git(dir, &["add", "."]);
+        write("staged.txt", "2\n");
+        assert_eq!(files(), ["staged.txt"]);
+    }
+
+    #[test]
+    fn outside_a_repository_git_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let why = uncommitted_stat(dir.path()).unwrap_err();
+        assert!(why.starts_with("Git error: "), "{why}");
     }
 }

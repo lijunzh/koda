@@ -540,6 +540,46 @@ async fn a_plan_session_picked_stays_in_plan() {
     assert_eq!(mode.as_deref(), Some("plan"));
 }
 
+/// What is pasted after `/goal` is the goal, short or as a marker, though the
+/// list of commands was open. One that is too long is refused, and the goal the
+/// session has stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_pasted_goal_is_set_whole_or_leaves_the_one_there_is() {
+    use koda_state::db::goals::MAX_GOAL_OBJECTIVE_CHARS;
+    use koda_state::session_store::SessionStore;
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let (driver, id) = one_turn(tui, "bravo session words").await;
+    let db = driver.db().await;
+    // In Plan a goal starts no turn.
+    db.set_session_mode(&id, "plan").await.unwrap();
+    let resume = Some(crate::session_id::Resume::Id(id.clone()));
+    let tui = TestTui::start_again(driver, resume).await;
+    tui.run(async |driver: Driver| {
+        let objective = async || {
+            let goal = db.get_goal(&id).await.unwrap();
+            goal.map(|goal| goal.objective).unwrap_or_default()
+        };
+        let long = "keep the docs current ".repeat(60);
+        for (pasted, said) in [("Ship it", "Goal set: Ship it"), (&*long, "Goal set: <ref")] {
+            driver.type_keys("/goal ");
+            driver.paste(pasted);
+            driver.press(KeyCode::Enter);
+            driver.wait_for_screen(said).await;
+            let set = objective().await;
+            assert!(set.contains(pasted.trim()), "{set}");
+        }
+        driver.type_keys("/goal ");
+        driver.paste(&"x".repeat(MAX_GOAL_OBJECTIVE_CHARS + 1));
+        driver.wait_for_screen("[Pasted text #2").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("objective is at most").await;
+        assert!(objective().await.contains(long.trim()));
+        driver
+    })
+    .await;
+}
+
 /// A session resumed with its goal active goes on with it at once, as Codex
 /// goes on with a thread's goal at `thread/resume`: by id at start-up and
 /// from the picker, before anything else is typed.

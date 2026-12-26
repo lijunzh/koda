@@ -217,6 +217,22 @@ export function notHere(command: Command): string | null {
   return null;
 }
 
+/** Whether what follows `command` would be lost: it takes nothing. (The table's hint is missing for `/model <name>` and `/diff commit`.) */
+export function takesNothing(command: Command): boolean {
+  return !command.argumentHint && command.name !== 'model' && command.name !== 'diff';
+}
+
+/**
+ * Whether a command is for after the running turn: it starts one of its own, or
+ * puts the session away. Codex and Claude Code queue these; others, such as
+ * `/status` and `/model`, run at any time.
+ */
+export function waitsForTurn({ command, args }: { command: Command; args: string }): boolean {
+  if (command.name === 'plan') return args !== '';
+  if (command.name === 'diff') return args === 'commit';
+  return ['archive', 'compact', 'init', 'review'].includes(command.name);
+}
+
 /** The commands that work before a session has started, on the New session page. */
 const WITHOUT_SESSION: readonly string[] = ['help', 'key', 'model', 'new', 'plan', 'provider', 'resume', 'skills'];
 export const START_COMMANDS: readonly Command[] = COMMANDS.filter((c) => WITHOUT_SESSION.includes(c.name));

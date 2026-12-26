@@ -16,8 +16,10 @@ import {
   replaceWord,
   type Skill,
   START_COMMANDS,
+  takesNothing,
   skillParts,
   typedWord,
+  waitsForTurn,
 } from '../src/renderer/commands';
 
 const skill = (name: string, description = `${name} things`): Skill => ({ name, description, path: `/s/${name}/SKILL.md` });
@@ -130,6 +132,21 @@ describe('commandOf', () => {
     expect(notHere(commandOf('/feedback', COMMANDS)!.command)).toMatch(/isn't available in the app yet/);
     expect(notHere(commandOf('/resume', COMMANDS)!.command)).toBeNull();
     expect(notHere(commandOf('/compact', COMMANDS)!.command)).toBeNull();
+  });
+});
+
+describe('during a turn', () => {
+  const typed = (text: string) => commandOf(text, COMMANDS)!;
+
+  it('holds what starts a turn of its own or puts the session away', () => {
+    const waiting = ['/compact', '/review', '/review main', '/init', '/plan sort it', '/diff commit', '/archive'];
+    for (const text of waiting) expect(waitsForTurn(typed(text)), text).toBe(true);
+    for (const text of ['/status', '/model', '/plan', '/diff', '/goal pause', '/new']) expect(waitsForTurn(typed(text)), text).toBe(false);
+  });
+
+  it('knows which commands would lose what follows them', () => {
+    for (const text of ['/new', '/compact', '/archive', '/help']) expect(takesNothing(typed(text).command), text).toBe(true);
+    for (const text of ['/model', '/diff', '/plan', '/review', '/btw']) expect(takesNothing(typed(text).command), text).toBe(false);
   });
 });
 

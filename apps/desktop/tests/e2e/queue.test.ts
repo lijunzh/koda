@@ -110,6 +110,58 @@ describe.skipIf(!koda)('queueing a prompt', () => {
     expect(await queued.count()).toBe(0);
   });
 
+  it('runs a queued command after the turn, in its place, and never sends it as text', async () => {
+    const held = gate();
+    const page = await start([{ text: 'First reply.', after: held }, { text: 'No findings.' }, { text: 'Second reply.' }, { text: 'The summary.' }, { text: 'Third reply.' }]);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    for (const typed of ['/review look at the wording', 'second', '/compact', 'third']) {
+      await prompt.pressSequentially(typed);
+      await prompt.press('Meta+Enter');
+    }
+    const queued = page.getByTestId('queued');
+    await expect.poll(() => queued.locator('.queued-text').allTextContents()).toEqual(['/review look at the wording', 'second', '/compact', 'third']);
+    // One that can't run, or would lose what follows it, says so and stays.
+    for (const [typed, why] of [
+      ['/vim', '/vim only works in Koda in a terminal.'],
+      ['/compact now', '/compact takes no arguments.'],
+    ]) {
+      await prompt.fill(typed);
+      await prompt.press('Meta+Enter');
+      await page.getByText(why).waitFor({ timeout: 30_000 });
+      expect(await prompt.inputValue()).toBe(typed);
+    }
+    await prompt.fill('');
+    expect(model!.calls()).toBe(1);
+
+    held.open();
+    await page.getByTestId('agent-message').filter({ hasText: 'Third reply.' }).waitFor({ timeout: 30_000 });
+    expect(await queued.count()).toBe(0);
+    expect(await page.getByTestId('user-message').allTextContents()).toEqual(['first', 'second', 'third']);
+    const sent = model!.bodies();
+    expect(sent[1]).toContain('look at the wording');
+    expect(sent.join()).not.toMatch(/\/(review|compact)/);
+  });
+
+  it('keeps a queued command for its session’s own box when the turn ends off screen', async () => {
+    const held = gate();
+    const page = await start([{ text: 'Other reply.' }, { text: 'First reply.', after: held }, { text: 'No findings.' }], 'other work');
+    const listed = (name: RegExp) => page.getByRole('navigation').getByRole('button', { name });
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.pressSequentially('/review look at the wording');
+    await prompt.press('Meta+Enter');
+    await page.getByTestId('queued').waitFor({ timeout: 30_000 });
+    await listed(/other work/).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Other reply.' }).waitFor();
+    held.open();
+    await expect.poll(() => listed(/first/).getByRole('img', { name: /working/i }).count(), { timeout: 30_000 }).toBe(0);
+    await listed(/first/).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'First reply.' }).waitFor({ timeout: 30_000 });
+    await expect.poll(() => model!.calls(), { timeout: 30_000 }).toBe(3);
+    expect(model!.bodies()[2]).toContain('look at the wording');
+    expect(model!.bodies().join()).not.toContain('/review');
+    await expect.poll(() => page.getByTestId('queued').count(), { timeout: 30_000 }).toBe(0);
+  });
+
   it('gives queued prompts back to the box when the turn is stopped', async () => {
     const held = gate();
     const page = await start([{ text: 'Never.', after: held }]);

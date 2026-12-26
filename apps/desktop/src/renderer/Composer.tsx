@@ -20,7 +20,7 @@ import { ReturnIcon } from './Icons';
 import { CommentChips } from './CommentLayer';
 import { commentInput, placed } from './comments';
 import { fileText } from './FilesPane';
-import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
+import { type Command, commandOf, type MenuItem, notHere, skillParts, takesNothing, waitsForTurn } from './commands';
 import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
 import { windowOpen } from './useDialog';
 import { settle, steerId, takesNone } from './steers';
@@ -252,41 +252,77 @@ export function Composer({
   /** ⌘↩: hold what is typed for after the running turn. */
   const queue = () => {
     const prompt = text.trim();
+    const typed = attach.any ? null : commandOf(prompt, commands);
+    // A command that runs at any time does so now, and one that can't run says why.
+    if (typed && (!waitsForTurn(typed) || (typed.args && takesNothing(typed.command)))) return send();
     if (prompt) recallHistory.remember(prompt, sessionId);
-    void deliver(prompt, 'queue');
+    if (!typed) return void deliver(prompt, 'queue');
+    setQueued((now) => [...now, { id: queuedId(), text: prompt, input: [], command: true }]);
+    setText('');
+    setError(null);
+  };
+
+  // What was sent from the queue starts a turn, which hasn't ended yet.
+  const starting = useRef(false);
+  /** Send the next of the queue, or run it if it is a command. Its turn's end sends the one after. */
+  const sendNext = () => {
+    const [next, ...rest] = draftOf(key).queued;
+    if (!next || starting.current) return;
+    starting.current = true;
+    const typed = next.command ? commandOf(next.text, commands) : null;
+    if (typed) {
+      // Putting the session away takes the queue with it: that goes last.
+      if (typed.command.name === 'archive' && rest.some((q) => !q.command)) {
+        starting.current = false;
+        setQueued([...rest, next]);
+        return sendNext();
+      }
+      setQueued(rest);
+      const problem = onCommand?.(typed.command, typed.args) ?? null;
+      setError(problem);
+      if (problem) {
+        starting.current = false;
+        edit((d) => withBack(d, [next]));
+      }
+      return;
+    }
+    setQueued(rest);
+    const start = async () => {
+      const input = await queuedInput(next, readFile);
+      await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
+    };
+    void start().catch((e: Error) => {
+      starting.current = false;
+      setQueued((now) => [next, ...now]);
+      setError(e.message);
+    });
   };
 
   // A turn that ends sends the next queued prompt if it completed, and gives
-  // them all back to the box if it was stopped or failed, as the TUI does.
-  const endedTurn = useRef<string | null>(null);
+  // them all back to the box if it was stopped or failed, as the TUI does. By
+  // the turns that have ended: a short one can come and go in one update.
+  const over = useRef<Set<string> | null>(null);
   useEffect(() => {
-    if (running) {
-      endedTurn.current = running.id;
+    if (!ready) return;
+    const before = over.current;
+    over.current = new Set(turns.filter((t) => t.status !== 'inProgress').map((t) => t.id));
+    const last = turns.at(-1);
+    // Not over yet as the transcript has it: wait for its status.
+    if (running || last?.status === 'inProgress') return;
+    // As the session opens here: a command was left for this box, if its turn
+    // ended with the session off screen.
+    if (!before) {
+      if (queued[0]?.command && !error && last?.status === 'completed') sendNext();
       return;
     }
-    const id = endedTurn.current;
-    const turn = id ? turns.find((t) => t.id === id) : undefined;
-    // Not over yet as the transcript has it: wait for its status.
-    if (!turn || turn.status === 'inProgress') return;
-    endedTurn.current = null;
+    if (!last || before.has(last.id)) return;
+    starting.current = false;
     if (!queued.length) return;
-    if (turn.status === 'completed') {
-      const next = queued[0];
-      setQueued((now) => now.filter((q) => q.id !== next.id));
-      const start = async () => {
-        const input = await queuedInput(next, readFile);
-        await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
-      };
-      void start().catch((e: Error) => {
-        setQueued((now) => [next, ...now]);
-        setError(e.message);
-      });
-    } else {
-      edit(withQueuedBack);
-    }
+    if (last.status === 'completed') sendNext();
+    else edit(withQueuedBack);
     // Only the turn's end decides: `queued` is read as it stands then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running?.id, turns]);
+  }, [running?.id, turns, ready]);
 
   // A turn that was stopped or failed gives back the messages it never took.
   useEffect(() => {
@@ -313,7 +349,8 @@ export function Composer({
       return;
     }
     if (typed) {
-      const problem = notHere(typed.command) ?? onCommand?.(typed.command, typed.args) ?? null;
+      const extra = typed.args && takesNothing(typed.command) ? `/${typed.command.name} takes no arguments.` : null;
+      const problem = notHere(typed.command) ?? extra ?? onCommand?.(typed.command, typed.args) ?? null;
       setError(problem);
       if (!problem) setText('');
       return;
