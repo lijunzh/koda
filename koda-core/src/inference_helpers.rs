@@ -788,7 +788,7 @@ pub(crate) struct WholeReply {
     pub first_chunk: Option<std::time::Duration>,
 }
 
-/// A reply that broke off in the middle: worth another try, unlike a refusal.
+/// A reply that ended in an error, in the middle or in place of one.
 #[derive(Debug)]
 pub(crate) struct StreamBroke(String);
 
@@ -799,6 +799,13 @@ impl std::fmt::Display for StreamBroke {
 }
 
 impl std::error::Error for StreamBroke {}
+
+/// Whether `error` is a reply that broke off for no reason of the request's.
+pub(crate) fn broke_off(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<StreamBroke>()
+        .is_some_and(|broke| !crate::providers::error::stream_error_is_final(&broke.0))
+}
 
 /// Start a streamed call with `start` and read its reply to the end, for a
 /// call whose reply is read only once whole (the goal check, the output

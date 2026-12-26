@@ -967,8 +967,9 @@ async fn collect_stream(
     mode: impl Fn() -> TrustMode,
     project_root: &Path,
     watch_repetition: bool,
+    call_ids: std::collections::HashSet<String>,
 ) -> StreamResult {
-    let mut collector = StreamCollector::new(watch_repetition);
+    let mut collector = StreamCollector::new(watch_repetition, call_ids);
     let mut interrupted = false;
 
     loop {
@@ -1019,6 +1020,8 @@ async fn collect_stream(
 struct StreamCollector {
     full_text: String,
     tool_calls: Vec<ToolCall>,
+    /// The ids of the thread's calls so far, this reply's among them.
+    call_ids: std::collections::HashSet<String>,
     eager_results: Vec<EagerResult>,
     usage: TokenUsage,
     first_token: bool,
@@ -1035,10 +1038,11 @@ struct StreamCollector {
 }
 
 impl StreamCollector {
-    fn new(watch_repetition: bool) -> Self {
+    fn new(watch_repetition: bool, call_ids: std::collections::HashSet<String>) -> Self {
         Self {
             full_text: String::new(),
             tool_calls: Vec::new(),
+            call_ids,
             eager_results: Vec::new(),
             usage: TokenUsage::default(),
             first_token: true,
@@ -1135,6 +1139,16 @@ impl StreamCollector {
             .and_then(|r| r.push_reasoning(&delta));
     }
 
+    /// `call` with an id of Koda's own if it has none, or one that an earlier
+    /// call has: some OpenAI-compatible servers count from `call_0` in every
+    /// reply. History keeps one result per id, so the earlier one would be lost.
+    fn with_own_id(&mut self, mut call: ToolCall) -> ToolCall {
+        if call.id.is_empty() || !self.call_ids.insert(call.id.clone()) {
+            call.id = format!("call_{}", uuid::Uuid::new_v4().simple());
+        }
+        call
+    }
+
     /// A single tool call finished streaming (Anthropic content_block_stop).
     /// If it's offered, valid, read-only and auto-approved, execute it now while
     /// subsequent tool calls are still being streamed.
@@ -1147,6 +1161,7 @@ impl StreamCollector {
         project_root: &Path,
         tc: ToolCall,
     ) {
+        let tc = self.with_own_id(tc);
         self.end_thinking_block(sink);
         let args: serde_json::Value = serde_json::from_str(&tc.arguments).unwrap_or_default();
         // A background agent's call runs in its thread's mode as it
@@ -1233,7 +1248,10 @@ impl StreamCollector {
         self.end_thinking_block(sink);
         sink.emit(EngineEvent::SpinnerStop);
         // Append — some tool calls may already be in the list from ToolCallReady
-        self.tool_calls.extend(tcs);
+        for tc in tcs {
+            let tc = self.with_own_id(tc);
+            self.tool_calls.push(tc);
+        }
     }
 
     fn on_done(&mut self, sink: &dyn EngineSink, usage: TokenUsage) {
@@ -2481,6 +2499,7 @@ async fn read_reply(
         || env.follows.map_or(mode, crate::trust::FollowedMode::now),
         project_root,
         watch_repetition,
+        call_ids(messages),
     )
     .await;
     record_call(
@@ -2549,50 +2568,21 @@ async fn read_reply(
     // HashMap lookup — and must happen here (not in providers) so dispatch,
     // approval, loop guard, and persistence all see consistent
     // canonical names.
-    let mut tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
-    let mut eager_results = stream_result.eager_results;
-    give_own_ids(&mut tool_calls, &mut eager_results, messages);
+    let tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
     Ok(Step::Go(Reply {
         text,
         thinking,
         thinking_blocks,
         tool_calls,
         usage: stream_result.usage,
-        eager_results,
+        eager_results: stream_result.eager_results,
     }))
 }
 
-/// An id of Koda's own for each call without one, or with one that an earlier
-/// call has: some OpenAI-compatible servers count from `call_0` in every reply.
-/// History keeps one result per id, so the earlier result would be lost. What
-/// already ran while the reply streamed goes with its call.
-fn give_own_ids(
-    tool_calls: &mut [ToolCall],
-    eager_results: &mut [EagerResult],
-    messages: &[ChatMessage],
-) {
-    let mut used: std::collections::HashSet<String> = messages
-        .iter()
-        .flat_map(|message| message.tool_calls.iter().flatten())
-        .map(|call| call.id.clone())
-        .collect();
-    let mut kept = std::collections::HashSet::new();
-    for call in tool_calls {
-        if call.id.is_empty() || !used.insert(call.id.clone()) {
-            let id = format!("call_{}", uuid::Uuid::new_v4().simple());
-            // Of two calls in this reply with one id, the first kept it.
-            let ran = eager_results
-                .iter_mut()
-                .filter(|(ran, ..)| *ran == call.id)
-                .nth(usize::from(kept.contains(&call.id)));
-            if let Some((ran, ..)) = ran {
-                *ran = id.clone();
-            }
-            call.id = id;
-        } else {
-            kept.insert(call.id.clone());
-        }
-    }
+/// The ids of the calls in `messages`.
+fn call_ids(messages: &[ChatMessage]) -> std::collections::HashSet<String> {
+    let calls = messages.iter().flat_map(|m| m.tool_calls.iter().flatten());
+    calls.map(|call| call.id.clone()).collect()
 }
 
 /// The usage of a reply that isn't kept. The row is never marked complete,
@@ -3646,6 +3636,7 @@ mod tests {
             || TrustMode::Auto,
             tmp.path(),
             true,
+            Default::default(),
         )
         .await
     }
@@ -3725,7 +3716,7 @@ mod tests {
 
     /// Waiting for a running command is no loop; waiting for one that has
     /// ended, or typing the same, can be.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_a_wait_for_a_running_command_is_left_out_of_the_loop_guard() {
         let tools = crate::tools::ToolRegistry::new(std::env::temp_dir(), 100_000);
         let start = |script: &str| {
@@ -3809,6 +3800,7 @@ mod tests {
             || TrustMode::Auto,
             tmp.path(),
             true,
+            Default::default(),
         )
         .await;
 
@@ -3851,6 +3843,7 @@ mod tests {
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
+                Default::default(),
             )
             .await;
             assert_eq!(result.tool_calls.len(), 1, "{name} is recorded");
@@ -3886,6 +3879,7 @@ mod tests {
                 || TrustMode::Auto,
                 tmp.path(),
                 true,
+                Default::default(),
             )
             .await;
             assert_eq!(result.tool_calls.len(), 1, "offered {allowed}");
@@ -3979,6 +3973,7 @@ mod tests {
             || TrustMode::Auto,
             tmp.path(),
             true,
+            Default::default(),
         )
         .await;
 

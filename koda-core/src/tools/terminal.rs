@@ -10,6 +10,7 @@
 use crate::tools::bg_output::BgOutput;
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -20,6 +21,8 @@ type Typing = (Vec<u8>, oneshot::Sender<std::io::Result<()>>);
 /// One background command's terminal.
 pub struct Terminal {
     typing: mpsc::Sender<Typing>,
+    /// Texts the program hasn't read all of yet.
+    waiting: Arc<AtomicUsize>,
 }
 
 impl Terminal {
@@ -32,14 +35,23 @@ impl Terminal {
         // write then waits for as long as the program does something else. So
         // it is made on a thread of its own, one text after the other.
         let (typing, texts) = mpsc::channel::<Typing>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let left = Arc::clone(&waiting);
         std::thread::Builder::new()
             .name("koda-terminal-input".into())
             .spawn(move || {
                 for (text, done) in texts {
-                    let _ = done.send(input.write_all(&text).and_then(|()| input.flush()));
+                    let typed = input.write_all(&text).and_then(|()| input.flush());
+                    left.fetch_sub(1, Ordering::SeqCst);
+                    let _ = done.send(typed);
                 }
             })?;
-        Ok(Self { typing })
+        Ok(Self { typing, waiting })
+    }
+
+    /// Whether text typed before still waits for the program to read it.
+    pub fn is_stuck(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst) > 0
     }
 
     /// Type `text` into the terminal. False when the program hadn't read enough
@@ -47,6 +59,7 @@ impl Terminal {
     pub async fn write(&self, text: &[u8], within: Duration) -> std::io::Result<bool> {
         let closed = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
         let (done, typed) = oneshot::channel();
+        self.waiting.fetch_add(1, Ordering::SeqCst);
         self.typing
             .send((text.to_vec(), done))
             .map_err(|_| closed())?;
@@ -148,10 +161,13 @@ mod tests {
         read_until(&output, "ready").await;
         let long = vec![b'a'; 200_000];
         let soon = Duration::from_millis(200);
+        assert!(!terminal.is_stuck());
         assert!(!terminal.write(&long, soon).await.unwrap());
+        assert!(terminal.is_stuck());
         assert!(!terminal.write(b"ZQ", soon).await.unwrap());
         std::fs::write(&go, "").unwrap();
         assert!(read_until(&output, "ZQ").await.0.contains("ZQ"));
+        assert!(!terminal.is_stuck());
         child.wait().await.unwrap();
     }
 }

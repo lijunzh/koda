@@ -555,8 +555,8 @@ pub(crate) fn edit_target(
     }
 }
 
-/// Where a Write or Edit really lands when a link leads it to a place that asks
-/// every time: the approval would name the link, and not what is written.
+/// Where a Write or Edit really lands when a link leads it to a place that asks:
+/// the approval would name the link, and not what is written.
 pub(crate) fn protected_behind_a_link(
     tool_name: &str,
     args: &serde_json::Value,
@@ -572,8 +572,7 @@ pub(crate) fn protected_behind_a_link(
         Err(_) => named == lands,
     };
     let asks = edit_target(tool_name, args, project_root, notes_vault);
-    (!plain && lands.starts_with(&root) && matches!(asks, EditTarget::AsksEveryTime))
-        .then_some(lands)
+    (!plain && !matches!(asks, EditTarget::Free)).then_some(lands)
 }
 
 /// The notes vault's folder, resolved, when `path` (resolved with
@@ -2837,6 +2836,20 @@ mod tests {
             let args = serde_json::json!({ "file_path": path });
             let found = protected_behind_a_link("Write", &args, root, None);
             assert_eq!(found.is_some(), hidden, "{path}: {found:?}");
+        }
+        // Nor one in the notes vault, whose `.git` is as closed.
+        let vault = tempfile::tempdir().unwrap();
+        let notes = vault.path().canonicalize().unwrap();
+        std::fs::create_dir(notes.join(".git")).unwrap();
+        for name in [".git/config", "note.md"] {
+            std::fs::write(notes.join(name), "").unwrap();
+            let link = root.join(name.replace('/', "-"));
+            std::os::unix::fs::symlink(notes.join(name), &link).unwrap();
+            for (path, hidden) in [(link, true), (notes.join(name), false)] {
+                let args = serde_json::json!({ "file_path": path });
+                let found = protected_behind_a_link("Edit", &args, root, Some(&notes));
+                assert_eq!(found.is_some(), hidden, "{path:?}: {found:?}");
+            }
         }
     }
 

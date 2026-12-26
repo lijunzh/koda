@@ -673,7 +673,7 @@ async fn call_summary_model(
             Err(e)
                 if attempt < SUMMARY_RETRIES
                     && (crate::providers::error::ProviderError::kind_of(&e).is_retryable()
-                        || e.is::<crate::inference_helpers::StreamBroke>()) =>
+                        || crate::inference_helpers::broke_off(&e)) =>
             {
                 e
             }

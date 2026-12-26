@@ -498,7 +498,10 @@ pub(crate) fn content_is_known(
     let hash = format!("{:x}", Sha256::digest(content));
     let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     let full_key = format!("{}:None:None", resolved.display());
-    [full_key, own_write_key(resolved)].iter().any(|key| {
+    // Koda's last write may have gone by the file's own name, and this by a link.
+    let real = resolved.canonicalize().map(|real| own_write_key(&real));
+    let keys = [Some(full_key), Some(own_write_key(resolved)), real.ok()];
+    keys.iter().flatten().any(|key| {
         guard
             .get(key)
             .is_some_and(|(_, _, cached)| !cached.is_empty() && *cached == hash)
@@ -613,17 +616,48 @@ pub async fn write_file(project_root: &Path, args: &Value, fs: &dyn FileSystem) 
     write_file_in(&WriteScope::project(project_root), args, None, fs).await
 }
 
+/// Why a change through a link to a file that asks isn't made: the user would
+/// be asked about the link.
+pub(crate) fn refuse_hidden_target(args: &Value, scope: &WriteScope<'_>) -> Option<String> {
+    let lands = crate::trust::protected_behind_a_link(
+        "Write",
+        args,
+        scope.project_root,
+        scope.notes_vault,
+    )?;
+    Some(format!(
+        "'{}' leads through a link to {}, which needs the user's yes. Name that file itself.",
+        super::path_arg(args)?,
+        lands.display()
+    ))
+}
+
 /// Where a change to `resolved` is written: the file itself, or the one it
 /// links to. Writing puts a new file in the path's place, which would leave the
-/// linked file as it was and the link gone. The checks a path gets are made on
-/// where the link leads, too.
-fn through_link(resolved: &Path, scope: &WriteScope<'_>) -> Result<PathBuf> {
+/// linked file as it was and the link gone.
+///
+/// The link may have been changed since the call was checked, and the call's
+/// approval may let it write outside the sandbox. So where it leads is judged
+/// here, on the path that is then written: only a file that asks nobody.
+fn through_link(resolved: &Path, args: &Value, scope: &WriteScope<'_>) -> Result<PathBuf> {
+    if let Some(why) = refuse_hidden_target(args, scope) {
+        anyhow::bail!(why);
+    }
     let is_link = std::fs::symlink_metadata(resolved).is_ok_and(|meta| meta.is_symlink());
     let Some(target) = is_link.then(|| resolved.canonicalize().ok()).flatten() else {
         return Ok(resolved.to_path_buf());
     };
     koda_sandbox::fs::verify_mutation_safe(&target, &write_roots(scope))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let real = json!({ "file_path": target });
+    let place = crate::trust::edit_target("Write", &real, scope.project_root, scope.notes_vault);
+    if !matches!(place, crate::trust::EditTarget::Free) {
+        anyhow::bail!(
+            "{} is a link to {}. Name that file itself.",
+            resolved.display(),
+            target.display()
+        );
+    }
     Ok(target)
 }
 
@@ -676,7 +710,7 @@ pub async fn write_file_in(
     }
 
     // Delegate write (+ parent-dir creation) to the FileSystem impl.
-    fs.write(&through_link(&resolved, scope)?, content.as_bytes())
+    fs.write(&through_link(&resolved, args, scope)?, content.as_bytes())
         .await
         .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", resolved.display(), e))?;
 
@@ -901,7 +935,7 @@ pub async fn edit_file_in(
 
     let (content, changes) = apply_edit(&content, old_str, new_str, replace_all, path_str)?;
 
-    fs.write(&through_link(&resolved, scope)?, content.as_bytes())
+    fs.write(&through_link(&resolved, args, scope)?, content.as_bytes())
         .await
         .map_err(|e| anyhow::anyhow!("Failed to write {}: {}", resolved.display(), e))?;
 

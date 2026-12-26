@@ -154,15 +154,14 @@ impl Tool for WriteStdinTool {
             out.push_str(&format!("Waited for output from PID {pid}."));
         } else if output.closed() {
             out.push_str(&format!("PID {pid} has exited, so nothing was typed."));
-        } else if let Some(terminal) = terminal {
+        } else if let Some(terminal) = terminal
+            // Behind text the program isn't reading Ctrl+C would never arrive:
+            // it goes as a signal, below.
+            && !(text == INTERRUPT && terminal.is_stuck())
+        {
             let count = text.chars().count();
             match terminal.write(text.as_bytes(), wait_for(args)).await {
                 Ok(true) => out.push_str(&format!("Typed {count} characters into PID {pid}.")),
-                // Behind text the program isn't reading it would never arrive.
-                Ok(false) if text == INTERRUPT => {
-                    koda_sandbox::process_group::interrupt_group(pid);
-                    out.push_str(&format!("Interrupted PID {pid} (Ctrl+C)."));
-                }
                 Ok(false) => out.push_str(&format!(
                     "Typing {count} characters into PID {pid}: it isn't reading its input now, \
                      and gets the rest when it does. Don't type them again."
