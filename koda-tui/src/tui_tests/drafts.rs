@@ -46,9 +46,11 @@ async fn typing_a_message_answers_no_request() {
     tui.ctx.show_next_request();
     assert!(!tui.ctx.menu.is_none());
     tui.ctx.menu = crate::tui_types::MenuContent::None;
+    for c in "my words".chars() {
+        tui.ctx.handle_idle_event(press(c)).await.unwrap();
+    }
     tui.ctx.held.extend(read);
     tui.run(async |driver: Driver| {
-        driver.type_keys("my words");
         driver.wait_for_screen("[y]").await;
         // The input box's own keys, not a yes.
         driver.key(ctrl('y'));
@@ -217,35 +219,59 @@ async fn moving_around_a_message_does_not_lose_it() {
     .await;
 }
 
-/// `/side` just as the turn asks for an approval: the request isn't left behind
-/// with the turn, and the question waits in the box.
+/// `/side` as a request waits for the typing to rest: the request isn't left
+/// behind with the turn, and the question comes back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial_test::serial]
 async fn a_side_question_does_not_lose_a_request() {
-    let tui = TestTui::start(vec![
-        text("First answer."),
+    let mut tui = TestTui::start(vec![
         tool_calls(&[("call_1", "Bash", asked_write("a.txt"))]),
         text("Main done."),
     ])
     .await;
-    tui.run(async |driver: Driver| {
-        driver
-            .submit_and_finish("first prompt", "First answer.")
-            .await;
-        driver.submit("go on").await;
-        driver.model_call(2).await;
-        driver.submit("/side why").await;
-        driver.wait_for_screen("[y]").await;
-        driver.press(KeyCode::Char('y'));
-        driver.wait_for_screen("Main done.").await;
-        assert!(driver.project.path().join("a.txt").exists());
-        driver
-            .wait_for_screen_that(|s| input_box(s).contains("/sidewhy"), "keep the question")
-            .await;
-        empty_box(&driver).await;
-        driver
-    })
-    .await;
+    start_turn(&tui.ctx, "first prompt").await;
+    let read = read_until(&mut tui.ctx, is_request).await;
+    tui.ctx.held.extend(read);
+    tui.ctx.typed_at = Some(std::time::Instant::now());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let question = "why".to_string();
+    let side = crate::inference::TurnCommand::Side { question };
+    tx.send(side).await.unwrap();
+    let turn = crate::tui_context::TurnRequest::Watch {
+        turn_id: "followed".into(),
+        waiting: Vec::new(),
+    };
+    // The turn is followed until the test's time is up: `/side` doesn't leave it.
+    let wait = std::time::Duration::from_millis(500);
+    let followed = tui.ctx.run_inference_turn(turn, &tx, &mut rx);
+    assert!(tokio::time::timeout(wait, followed).await.is_err());
+    assert!(tui.ctx.side_from_turn.is_none() && tui.ctx.has_request());
+    assert_eq!(tui.ctx.textarea.text(), "/side why");
+}
+
+/// Ctrl+R in the box of an API key does nothing: the key came back in the
+/// prompt box, in clear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_key_is_no_draft() {
+    let mut tui = TestTui::start(vec![]).await;
+    let provider = tui.ctx.providers.find("openai").unwrap().clone();
+    tui.ctx.prompt_mode = crate::tui_types::PromptMode::WizardInput {
+        label: "API key for openai".into(),
+        mask: true,
+    };
+    tui.ctx.provider_wizard = Some(crate::tui_types::ProviderWizard::ApiKeyOnly { provider });
+    for key in [
+        Event::Paste("sk-made-up".into()),
+        Event::Key(ctrl('r')),
+        Event::Key(esc()),
+    ] {
+        tui.ctx.handle_idle_event(key).await.unwrap();
+    }
+    tui.ctx.close_wizard();
+    tui.ctx.show_next_request();
+    assert_eq!(tui.ctx.textarea.text(), "");
+    assert_eq!(tui.ctx.set_aside, None);
 }
 
 /// A message that begins with `/` isn't sent during a turn, and stays.

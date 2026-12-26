@@ -132,6 +132,11 @@ impl TuiContext {
         }
     }
 
+    /// Whether a request is on screen, or its reason is being typed.
+    pub(crate) fn is_asking(&self) -> bool {
+        self.shown_request().is_some() || self.pending_approval_id.is_some()
+    }
+
     /// Whether Koda waits for an answer, on screen or about to be.
     pub(crate) fn has_request(&self) -> bool {
         self.shown_request().is_some() || !self.queued_requests.is_empty()

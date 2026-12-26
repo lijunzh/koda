@@ -110,7 +110,8 @@ impl TuiContext {
         if let MenuContent::HistorySearch { draft, .. } = menu {
             self.textarea.set_text_clearing_elements("");
             self.pastes.list = draft.1;
-            self.put_in_front(&draft.0);
+            let markers = self.markers();
+            self.mark_in_box(&draft.0, markers);
         }
     }
 
@@ -129,6 +130,8 @@ impl TuiContext {
             | MenuContent::ProviderModels(..)
             | MenuContent::Key(_)
             | MenuContent::Thread(_)
+            | MenuContent::ArchiveConfirm(..)
+            | MenuContent::PlanImplement(_)
             | MenuContent::Feedback { .. } => {
                 self.menu = MenuContent::None;
                 self.fork_on_pick = false;

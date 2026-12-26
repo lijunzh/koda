@@ -35,8 +35,11 @@ impl TuiContext {
             }
             Event::Key(key) => {
                 let before = self.textarea.text().to_string();
+                let answers = self.is_asking();
                 let goes_on = self.handle_idle_key(key).await;
-                self.note_typing(&before, crate::tui_context::types(&Event::Key(key)));
+                if !answers {
+                    self.note_typing(&before, crate::tui_context::types(&Event::Key(key)));
+                }
                 return goes_on;
             }
             Event::FocusGained => crate::notifications::set_focused(true),
@@ -198,8 +201,11 @@ impl TuiContext {
                 self.allow_held_back().await;
             }
             (KeyCode::Char('r'), m) if m.contains(KeyModifiers::CONTROL) => {
-                // Ctrl+R: reverse history search (closes any open menu first)
-                self.open_history_search();
+                // Ctrl+R: reverse history search (closes any open menu first).
+                // Not in a box that is an API key's, say: it is no message.
+                if !self.box_is_taken() {
+                    self.open_history_search();
+                }
             }
             (KeyCode::Char('o'), m) if m.contains(KeyModifiers::CONTROL) => {
                 // Ctrl+O: tool output in full, or folded again, as in

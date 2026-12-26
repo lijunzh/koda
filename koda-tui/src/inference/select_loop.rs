@@ -272,15 +272,16 @@ impl TuiContext {
         cmd_tx: &mpsc::Sender<TurnCommand>,
         cmd_rx: &mut mpsc::Receiver<TurnCommand>,
     ) -> anyhow::Result<()> {
-        // The prompts listed to rewind to were the thread's before this
-        // turn: picked after it, one would take more out than it said.
-        self.close_menu_for_turn();
-        // Nor does an Esc from before it count toward Esc twice.
+        // An Esc from before the turn doesn't count toward Esc twice.
         self.rewind_armed_at = None;
         // Text typed just before a turn Koda started by itself may still be
         // held as a possible paste. The turn's keys and pastes go straight
         // into the input box, so the held text goes in first.
         self.flush_paste_burst_before_modified_input();
+        // After it, since text put in the box can open the list of commands.
+        // The prompts listed to rewind to were the thread's before this turn:
+        // picked after it, one would take more out than it said.
+        self.close_menu_for_turn();
         // The prompt, and what goes back to the input box if it can't start.
         let mut watch = None;
         // `/review` or `/compact`, as typed, and the review's target, for the
@@ -784,12 +785,18 @@ impl TuiContext {
         let ev = match self.wizard_event(ev).await {
             Some(ev) => ev,
             None => {
+                self.typed_at = Some(std::time::Instant::now());
                 self.frame_requester.schedule_frame();
                 return false;
             }
         };
         let before = self.textarea.text().to_string();
         let typed = crate::tui_context::types(&ev);
+        let is_key = matches!(
+            ev,
+            crossterm::event::Event::Key(_) | crossterm::event::Event::Paste(_)
+        );
+        let answers = self.is_asking();
         let was_chat = matches!(self.prompt_mode, crate::tui_types::PromptMode::Chat);
         let quit = super::crossterm_handler::handle_crossterm_event_inline(
             ev,
@@ -817,7 +824,7 @@ impl TuiContext {
         if was_chat && self.pending_approval_id.is_some() {
             // `f` on an approval asks for the reason in the box.
             self.set_aside_for_dialog(before);
-        } else {
+        } else if is_key && !answers {
             self.note_typing(&before, typed);
         }
         self.frame_requester.schedule_frame();
