@@ -1920,7 +1920,10 @@ impl ThreadTask {
                     tokio::select! {
                         result = &mut turn => break result,
                         command = commands.recv(), if live.keep_running => {
-                            live.on_command(command).await;
+                            let doing = live.on_command(command);
+                            if let Some(result) = beside(&mut turn, doing).await {
+                                break result;
+                            }
                         }
                     }
                 }
@@ -2840,8 +2843,8 @@ impl TurnLive<'_> {
             Some(ThreadCommand::AutoCompactLimit { limit }) => {
                 *self.auto_compact_limit = Some(limit);
             }
-            // The writer runs on a task of its own, so the turn
-            // only pauses while its queued records are stored.
+            // The writer runs on a task of its own: only its
+            // queued records are waited for.
             Some(ThreadCommand::FlushHistory { done }) => {
                 sink.flush_history().await;
                 let _ = done.send(sink.live_turn());
@@ -2853,8 +2856,8 @@ impl TurnLive<'_> {
             }
             #[cfg(test)]
             Some(ThreadCommand::Panic) => panic!("a test's panic"),
-            // The turn pauses only while its stored turns are
-            // read; the joiner then follows it from here.
+            // The turn goes on while its stored turns are read, and
+            // is laid over them; the joiner follows it from here.
             Some(ThreadCommand::Join { token, reply }) => {
                 let _ = reply.send(join(sink, db, thread_id, token).await);
                 if !self.reviews.held().is_empty() {
@@ -2908,22 +2911,23 @@ impl TurnLive<'_> {
             return;
         }
         let as_sent = params.input.clone();
-        // The engine reads what the parts name as the turn takes them, not
-        // here: the turn isn't polled while this arm runs, so waiting for
-        // something it holds could wait forever. Hence `try_send`, too.
-        let queued = self.engine_tx.try_send(EngineCommand::QueueNext {
+        // Its place first, without waiting for one: a client's other requests
+        // wait for this one. The text goes last: the turn goes on meanwhile,
+        // and once it takes the text, its id has to be known, and what the
+        // user said has to count for the commands that follow.
+        let Ok(place) = self.engine_tx.try_reserve() else {
+            let _ = reply.send(Err(internal("the turn's input is full; try again")));
+            return;
+        };
+        hear(self.reviews, self.sink, self.db, self.thread_id, &as_sent).await;
+        self.sink.queue_steer(params.client_user_message_id.clone());
+        // The engine reads what the parts name as the turn takes them.
+        place.send(EngineCommand::QueueNext {
             steer: steer_of(self.known_addresses, params.input),
         });
-        if queued.is_ok() {
-            hear(self.reviews, self.sink, self.db, self.thread_id, &as_sent).await;
-            self.sink.queue_steer(params.client_user_message_id.clone());
-        }
-        let _ = reply.send(match queued {
-            Ok(()) => to_json(TurnSteerResponse {
-                turn_id: self.turn_id.to_string(),
-            }),
-            Err(_) => Err(internal("the turn's input is full; try again")),
-        });
+        let _ = reply.send(to_json(TurnSteerResponse {
+            turn_id: self.turn_id.to_string(),
+        }));
     }
 
     /// Answer a goal request, and tell the turn of a new objective.
@@ -3122,6 +3126,27 @@ fn source_kind(stored: Option<&str>) -> koda_protocol::thread::ThreadSourceKind 
         Some(source::SUB_AGENT) => ThreadSourceKind::SubAgent,
         Some(source::SCHEDULED) => ThreadSourceKind::Scheduled,
         _ => ThreadSourceKind::Unknown,
+    }
+}
+
+/// Do `work`, a client's request during `turn`, while the turn goes on; the
+/// turn's result if it ended meanwhile.
+///
+/// Both use the store. A turn that wasn't polled with a write of its own begun
+/// would keep every other write waiting, `work`'s too, until the store gives up
+/// on them: the thread stood still for a quarter of a minute, and what was to be
+/// stored of the turn was lost.
+async fn beside<T>(
+    turn: &mut (impl Future<Output = T> + Unpin),
+    work: impl Future<Output = ()>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut ended = None;
+    loop {
+        tokio::select! {
+            () = &mut work => return ended,
+            result = &mut *turn, if ended.is_none() => ended = Some(result),
+        }
     }
 }
 
