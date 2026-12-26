@@ -595,9 +595,21 @@ async fn submit_steer(
             .strip_prefix("/goal")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
-            let arg = arg.to_string();
+            let arg = input::expand_pastes(arg, &pastes.list);
             textarea.set_text_clearing_elements("");
             stop.goal(&arg, scroll_buffer).await;
+            return;
+        }
+        // One that starts a turn of its own waits for this one's end, as in
+        // Codex and Claude Code, whose Enter queues it.
+        if waits_for_turn(&text) {
+            let hist = HistoryState {
+                history,
+                history_idx,
+                pastes,
+                input_history,
+            };
+            queue_text(textarea, cmd_tx, scroll_buffer, hist).await;
             return;
         }
         if is_slash_command_attempt(&text) {
@@ -642,38 +654,47 @@ async fn complete_or_queue(
     scroll_buffer: &mut ScrollBuffer,
     hist: HistoryState<'_>,
 ) {
+    let current = textarea.text().to_string();
+    if let Some(completed) = completer.complete(&current).await {
+        textarea.set_text_clearing_elements("");
+        textarea.insert_str(&completed);
+    } else if !current.trim().is_empty() {
+        // Nothing to complete.
+        queue_text(textarea, cmd_tx, scroll_buffer, hist).await;
+    }
+}
+
+/// Queue the text for after the turn, as Codex's Tab does. A slash command
+/// queues too, and runs once the turn is over.
+async fn queue_text(
+    textarea: &mut crate::composer::textarea::TextArea,
+    cmd_tx: &mpsc::Sender<TurnCommand>,
+    scroll_buffer: &mut ScrollBuffer,
+    hist: HistoryState<'_>,
+) {
     let HistoryState {
         history,
         history_idx,
         pastes,
         input_history,
     } = hist;
-
-    let current = textarea.text().to_string();
-    if let Some(completed) = completer.complete(&current).await {
-        textarea.set_text_clearing_elements("");
-        textarea.insert_str(&completed);
-    } else if !current.trim().is_empty() {
-        // Nothing to complete: queue the text for after the turn,
-        // as Codex's Tab does. A slash command queues too, and runs
-        // once the turn is over.
-        textarea.set_text_clearing_elements("");
-        history.0.push(current.clone());
-        history.1.push(pastes.list.clone());
-        input_history
-            .0
-            .push_with_pastes(input_history.1, &current, &pastes.list);
-        *history_idx = None;
-        scroll_buffer.push(Line::from(vec![
-            Span::raw("  "),
-            Span::styled("\u{23ed} Queued: ", Style::default().fg(Color::Green)),
-            Span::styled(
-                truncate_preview(&current, 80),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]));
-        let _ = cmd_tx.send(TurnCommand::Queue { text: current }).await;
-    }
+    let text = textarea.text().to_string();
+    textarea.set_text_clearing_elements("");
+    history.0.push(text.clone());
+    history.1.push(pastes.list.clone());
+    input_history
+        .0
+        .push_with_pastes(input_history.1, &text, &pastes.list);
+    *history_idx = None;
+    scroll_buffer.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled("\u{23ed} Queued: ", Style::default().fg(Color::Green)),
+        Span::styled(
+            truncate_preview(&text, 80),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]));
+    let _ = cmd_tx.send(TurnCommand::Queue { text }).await;
 }
 
 /// Keys with no dialog open during inference. True when Koda should quit.
@@ -808,6 +829,22 @@ fn is_slash_command_attempt(text: &str) -> bool {
     text.trim_start().starts_with('/')
 }
 
+/// Whether `text` is a command that starts a turn of its own, which Enter
+/// queues during one: the desktop app's `waitsForTurn`.
+fn waits_for_turn(text: &str) -> bool {
+    let (name, args) = text
+        .trim()
+        .split_once(char::is_whitespace)
+        .unwrap_or((text.trim(), ""));
+    match name {
+        "/compact" | "/init" => args.is_empty(),
+        "/review" => true,
+        "/plan" => !args.is_empty(),
+        "/diff" => matches!(args.trim(), "commit" | "review"),
+        _ => false,
+    }
+}
+
 /// Truncate a string to `max_chars`, replacing newlines with ↵ and
 /// appending "…" if it was shortened.
 pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
@@ -833,7 +870,25 @@ mod slash_guard_tests {
     //! tests focused there. End-to-end coverage of the rejection path
     //! belongs in a future scripted-TUI test (none exists yet).
 
-    use super::is_slash_command_attempt;
+    use super::{is_slash_command_attempt, waits_for_turn};
+
+    #[test]
+    fn a_command_with_a_turn_of_its_own_waits() {
+        let waiting = "/compact,/init, /review,/review main,/plan sort it,/diff commit";
+        for text in waiting.split(',') {
+            assert!(waits_for_turn(text), "{text}");
+        }
+        for text in [
+            "/plan",
+            "/diff",
+            "/model",
+            "/compactor",
+            "review it",
+            "/goal x",
+        ] {
+            assert!(!waits_for_turn(text), "{text}");
+        }
+    }
 
     #[test]
     fn bare_slash_command_is_detected() {

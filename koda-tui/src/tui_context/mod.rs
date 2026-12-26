@@ -1485,7 +1485,8 @@ impl TuiContext {
             .strip_prefix("/review")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
-            return Some(self.enter_review(arg).await);
+            let arg = input::expand_pastes(arg, &self.pastes.list);
+            return Some(self.enter_review(&arg).await);
         }
         if let Some(question) = ["/side", "/btw"].iter().find_map(|command| {
             input
@@ -1510,10 +1511,12 @@ impl TuiContext {
             .strip_prefix("/goal")
             .filter(|rest| rest.is_empty() || rest.starts_with(' '))
         {
+            // What was pasted, not its marker, which names nothing to the model.
+            let arg = input::expand_pastes(arg, &self.pastes.list);
             goal::command(
                 &self.client.request_handle(),
                 &self.session.id,
-                arg,
+                &arg,
                 &mut self.scroll_buffer,
             )
             .await;

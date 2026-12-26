@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/compact`, `/review`, `/init`, `/diff commit` and `/plan` with a prompt wait for a running turn's end** when you press Enter, in the desktop app and the terminal, and then run in their place among the queued messages. The app said to wait, and the terminal cleared them.
+- **A command queued with ⌘↩ in the desktop app runs after the turn.** It went to the model as text. Any other command runs at once. One that is refused comes back to the box, and the rest of the queue goes on.
+- **Text after a command that takes none stays in the desktop app's prompt box,** with a message. `/new fix the test` opened a new session without it.
+- **What you paste after a command in the terminal is kept.** `/goal ` and a paste ran `/goal` alone, and so did other commands. A long paste is the goal or the review's instructions itself, not its `[Pasted text #1]` marker.
+- **A `/goal` that is too long leaves the session's goal alone.** It deleted it.
+- **`/diff` in the terminal lists staged changes too,** apart from the others. It left them out when there were others.
+
 ## [0.9.13] - 2026-12-26
 
 ### Fixed

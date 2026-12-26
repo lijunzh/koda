@@ -18,9 +18,9 @@ import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
 import { ReturnIcon } from './Icons';
 import { CommentChips } from './CommentLayer';
-import { commentInput, placed } from './comments';
+import { type Comment, commentInput, placed } from './comments';
 import { fileText } from './FilesPane';
-import { type Command, commandOf, type MenuItem, notHere, skillParts } from './commands';
+import { type Command, commandOf, type MenuItem, notHere, skillParts, takesNothing, waitsForTurn } from './commands';
 import { type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
 import { windowOpen } from './useDialog';
 import { settle, steerId, takesNone } from './steers';
@@ -61,6 +61,11 @@ interface Props {
    * name; returns why it couldn't, or null.
    */
   onCommand?(command: Command, args: string): string | null;
+  /**
+   * Run a command queued during a turn, with the comments it was queued with;
+   * rejects with why it couldn't start one of its own.
+   */
+  onQueuedCommand?(command: Command, args: string, comments: Comment[]): Promise<void>;
   /** Text to put back in the box when it is empty, as a rewound turn's prompt; `at` tells two apart. */
   refill?: { text: string; at: number } | null;
   /** The box has text in it, however it came there. */
@@ -119,6 +124,7 @@ export function Composer({
   folder,
   commands = NO_COMMANDS,
   onCommand,
+  onQueuedCommand,
   refill,
   onText,
   suggestion,
@@ -250,43 +256,76 @@ export function Composer({
   };
 
   /** ⌘↩: hold what is typed for after the running turn. */
-  const queue = () => {
+  const queue = (): void => {
     const prompt = text.trim();
+    const typed = attach.any ? null : commandOf(prompt, commands);
+    // It stops the turn, which ⌘↩ is there not to do, and takes the queue with it.
+    if (typed?.command.name === 'archive' && !typed.args) return setError('/archive stops the turn and can\'t be queued. Press Enter to archive now.');
+    // A command that runs at any time does so now, and one that can't run says why.
+    if (typed && (!waitsForTurn(typed) || (typed.args && takesNothing(typed.command)))) return send();
     if (prompt) recallHistory.remember(prompt, sessionId);
-    void deliver(prompt, 'queue');
+    if (!typed) return void deliver(prompt, 'queue');
+    // Comments go with a prompt, which only `/plan` has.
+    const comments = typed.command.name === 'plan' ? takeComments(key) : [];
+    setQueued((now) => [...now, { id: queuedId(), text: prompt, input: [], command: true, comments }]);
+    setText('');
+    setError(null);
+  };
+
+  // What was sent from the queue starts a turn, which hasn't ended yet.
+  const starting = useRef(false);
+  /** Send the next of the queue, or run it if it is a command. Its turn's end sends the one after. */
+  const sendNext = () => {
+    const [next, ...rest] = draftOf(key).queued;
+    if (!next || starting.current) return;
+    starting.current = true;
+    const typed = next.command ? commandOf(next.text, commands) : null;
+    if (typed) {
+      setQueued(rest);
+      void onQueuedCommand?.(typed.command, typed.args, next.comments ?? []).catch((e: Error) => {
+        starting.current = false;
+        setError(e.message);
+        // Another turn came first, a goal's say: it goes after that one.
+        if (e.message.includes('already running')) return setQueued((now) => [next, ...now]);
+        // Refused: back in the box, and the rest goes on without it, as in Codex.
+        edit((d) => withBack(d, [next]));
+        sendNext();
+      });
+      return;
+    }
+    setQueued(rest);
+    const start = async () => {
+      const input = await queuedInput(next, readFile);
+      await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
+    };
+    void start().catch((e: Error) => {
+      starting.current = false;
+      setQueued((now) => [next, ...now]);
+      setError(e.message);
+    });
   };
 
   // A turn that ends sends the next queued prompt if it completed, and gives
-  // them all back to the box if it was stopped or failed, as the TUI does.
-  const endedTurn = useRef<string | null>(null);
+  // them all back to the box if it was stopped or failed, as the TUI does. By
+  // the turns that have ended: a short one can come and go in one update.
+  const over = useRef<Set<string> | null>(null);
   useEffect(() => {
-    if (running) {
-      endedTurn.current = running.id;
-      return;
-    }
-    const id = endedTurn.current;
-    const turn = id ? turns.find((t) => t.id === id) : undefined;
+    if (!ready) return;
+    const before = over.current;
+    over.current = new Set(turns.filter((t) => t.status !== 'inProgress').map((t) => t.id));
+    const last = turns.at(-1);
     // Not over yet as the transcript has it: wait for its status.
-    if (!turn || turn.status === 'inProgress') return;
-    endedTurn.current = null;
+    if (running || last?.status === 'inProgress') return;
+    // As the session opens here, what is queued was left for this box: a
+    // command, or a message whose turn ended as the session came back.
+    if (!last || before?.has(last.id)) return;
+    starting.current = false;
     if (!queued.length) return;
-    if (turn.status === 'completed') {
-      const next = queued[0];
-      setQueued((now) => now.filter((q) => q.id !== next.id));
-      const start = async () => {
-        const input = await queuedInput(next, readFile);
-        await call('turn/start', { sessionId, input: prepare ? prepare(input) : input });
-      };
-      void start().catch((e: Error) => {
-        setQueued((now) => [next, ...now]);
-        setError(e.message);
-      });
-    } else {
-      edit(withQueuedBack);
-    }
+    if (last.status === 'completed') sendNext();
+    else edit(withQueuedBack);
     // Only the turn's end decides: `queued` is read as it stands then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [running?.id, turns]);
+  }, [running?.id, turns, ready]);
 
   // A turn that was stopped or failed gives back the messages it never took.
   useEffect(() => {
@@ -296,11 +335,15 @@ export function Composer({
     edit((d) => withBack(d, dropped));
   }, [steers, turns]);
 
-  const send = () => {
+  const send = (): void => {
     const prompt = text.trim();
     if (!prompt && !attach.any && !commented) return;
-    if (prompt) recallHistory.remember(prompt, sessionId);
     const typed = attach.any ? null : commandOf(prompt, commands);
+    // One that starts a turn of its own waits for this one's end, as in Codex
+    // and Claude Code.
+    if (typed && running && waitsForTurn(typed) && !(typed.args && takesNothing(typed.command))) return queue();
+    if (prompt) recallHistory.remember(prompt, sessionId);
+    if (typed?.args && takesNothing(typed.command)) return setError(`/${typed.command.name} takes no arguments.`);
     if (typed && (typed.command.name === 'help' || typed.command.name === 'skills')) {
       // The menu itself: every command, or every skill.
       // `/skills query` opens the list already searched for it.

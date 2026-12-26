@@ -25,6 +25,8 @@ export interface Queued {
   text: string;
   /** The prompt's parts, with what was attached to it when it was queued. */
   input: UserInput[];
+  /** A command, which the session's prompt box runs; its text isn't for the model. */
+  command?: boolean;
   /** The comments that go ahead of it, on the lines they are on when it goes. */
   comments?: Comment[];
   /** What was attached to it, and the files `@` put in its text, for the box if it comes back. */
@@ -214,13 +216,16 @@ async function sendQueued(id: string, deps: QueueDeps): Promise<void> {
   try {
     // Idle says the turn ended, not how: the session's last turn does.
     const last = (await deps.turns(id)).at(-1);
-    if (!last || last.status === 'inProgress' || !draftOf(id).queued.length) return;
+    // Back on screen meanwhile: its box sends what is queued.
+    if (!last || last.status === 'inProgress' || !draftOf(id).queued.length || shown.has(id)) return;
     if (last.status !== 'completed') {
       // Stopped or failed: the queue goes back to the box, as it does on screen.
       editDraft(id, withQueuedBack);
       return;
     }
     const next = draftOf(id).queued[0];
+    // A command runs in the session's own box, once it is on screen again.
+    if (next.command) return;
     editDraft(id, (d) => ({ ...d, queued: d.queued.filter((q) => q.id !== next.id), error: null }));
     try {
       await deps.start(id, await queuedInput(next, (path) => deps.read(id, path)));

@@ -40,7 +40,8 @@ plan under it.
 - **`Tab`** queues it for after the turn. `Alt+Up` takes the last queued message back.
 - **`Esc`** stops the turn. What it hadn't read and what you queued come back to the input
   box.
-- **Commands** don't run during a turn, except `/stop`, `/side` and `/goal`.
+- **Commands** that start a turn of their own, such as `/compact` and `/review`, wait for
+  its end. `/stop`, `/side` and `/goal` run at once; others don't run during a turn.
 
 **The panel above the status bar** lists running sub-agents and background commands.
 `↓` on an empty prompt goes into it: `x` stops a row, and `Enter` opens a sub-agent's own

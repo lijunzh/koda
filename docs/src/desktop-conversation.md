@@ -19,7 +19,8 @@ you haven't seen begins. Your next prompt puts it away.
 Enter sends and Shift+Enter adds a line. While a turn runs, Enter adds your message to
 it, with its files, images, `@` mentions and skills: Koda reads it at its next step, and
 leaves out an image it can't read by then, telling the model so. ⌘↵ queues it for after
-the turn instead, and ↑ in the empty box takes it back. During a compaction or a review
+the turn instead, and ↑ in the empty box takes it back. A command that starts a turn of its
+own, such as `/compact` or `/review`, is queued on Enter, too. During a compaction or a review
 Enter queues too. Stop or Esc ends the turn. The messages it didn't get to come back to
 the box, with what was attached to them.
 

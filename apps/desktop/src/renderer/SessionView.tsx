@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { HeldBackCommand, Session } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
-import { commentInput, placed, promptParts, textIn } from './comments';
+import { type Comment, commentInput, placed, promptParts, textIn } from './comments';
 import { editDraft, takeComments } from './drafts';
 import { withDropped } from './steers';
 import { appAction } from './appActions';
@@ -421,9 +421,23 @@ export function SessionView({
     onClose: () => setWalking(null),
   };
 
+  const startInit = () => call('turn/start', { sessionId: selected.id, input: [{ type: 'text', text: INIT_PROMPT }] });
+  /** `/diff commit`, as the TUI's: the model drafts a commit message for the uncommitted changes. */
+  const startCommitMessage = () =>
+    call('turn/start', {
+      sessionId: selected.id,
+      input: [
+        {
+          type: 'text',
+          text:
+            'Write a conventional commit message for the uncommitted changes (read them with `git diff` and `git diff --cached`). ' +
+            'Use the format: type: description\n\nInclude a body with bullet points for each logical change. Don\'t commit.',
+        },
+      ],
+    });
   const draftInstructions = (): string | null => {
     if (running) return 'A turn is running: draft the instructions when it ends.';
-    void call('turn/start', { sessionId: selected.id, input: [{ type: 'text', text: INIT_PROMPT }] }).catch(failed);
+    void startInit().catch(failed);
     return null;
   };
   const unarchive = () => void call('session/unarchive', { sessionId: selected.id }).catch(failed);
@@ -500,20 +514,38 @@ export function SessionView({
     );
 
   /** Start a turn with the words that followed `/plan`, once in Plan mode, the comments that wait ahead of them. */
+  const startPlan = async (words: string, comments: Comment[]) => {
+    const id = selected.id;
+    await window.koda.setMode(id, 'plan');
+    if (!words) return;
+    const said = commentInput(await placed(comments, (file) => fileText(id, file)));
+    await call('turn/start', { sessionId: id, input: [...said, ...promptParts(words)] });
+  };
   const planWith = async (words: string) => {
     const id = selected.id;
     // Those there are as the command is sent, not one begun since.
     const comments = words ? takeComments(id) : [];
     try {
-      await window.koda.setMode(id, 'plan');
-      if (!words) return;
-      const said = commentInput(await placed(comments, (file) => fileText(id, file)));
-      await call('turn/start', { sessionId: id, input: [...said, ...promptParts(words)] });
+      await startPlan(words, comments);
     } catch (e) {
       // All back in the box, the command to try again.
       if (words) editDraft(id, (d) => ({ ...d, text: withDropped([`/plan ${words}`], d.text), comments: [...comments, ...d.comments] }));
       throw e;
     }
+  };
+  /**
+   * Run a command queued during a turn (`waitsForTurn`), with the comments it
+   * was queued with. Resolves once its own turn has started; rejects with why
+   * it couldn't.
+   */
+  const runQueued = async (command: Command, args: string, comments: Comment[]): Promise<void> => {
+    const id = selected.id;
+    if (command.name === 'compact') await call('session/compact/start', { sessionId: id });
+    else if (command.name === 'review') await window.koda.startReview(id, args);
+    else if (command.name === 'plan') await startPlan(args, comments);
+    else if (command.name === 'diff') await startCommitMessage();
+    else if (instructionFile) throw new Error(`${instructionFile} already exists; /init leaves it as it is.`);
+    else await startInit();
   };
   /**
    * A command typed at the start of the prompt, as the TUI's does it, or by
@@ -609,19 +641,7 @@ export function SessionView({
         // the uncommitted changes; alone, the Changes pane.
         if (args === 'commit') {
           if (running) return 'A turn is running: ask when it ends.';
-          shown(
-            call('turn/start', {
-              sessionId: id,
-              input: [
-                {
-                  type: 'text',
-                  text:
-                    'Write a conventional commit message for the uncommitted changes (read them with `git diff` and `git diff --cached`). ' +
-                    'Use the format: type: description\n\nInclude a body with bullet points for each logical change. Don\'t commit.',
-                },
-              ],
-            }),
-          );
+          shown(startCommitMessage());
           return null;
         }
         if (args) return 'Use /diff or /diff commit.';
@@ -842,6 +862,7 @@ export function SessionView({
               folder={folder}
               commands={COMMANDS}
               onCommand={runCommand}
+              onQueuedCommand={runQueued}
               refill={refill}
               onCommentedFile={showCommented}
               onText={closeRewind}

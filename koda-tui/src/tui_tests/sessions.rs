@@ -11,7 +11,7 @@ use koda_test_utils::openai::{text, tool_calls};
 use serde_json::json;
 
 use super::{asked_write, ctrl, esc, go, picker_lines, wait_for_go};
-use crate::test_tui::{BUSY_PROMPT, Driver, TestTui};
+use crate::test_tui::{BUSY_PROMPT, Driver, TestTui, input_box};
 
 /// `/new` starts a session with none of the last one's history.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -538,6 +538,68 @@ async fn a_plan_session_picked_stays_in_plan() {
     .await;
     let mode = db.get_session_mode(&bravo).await.unwrap();
     assert_eq!(mode.as_deref(), Some("plan"));
+}
+
+/// What is pasted after `/goal` is the goal, short or as a marker, though the
+/// list of commands was open. One that is too long is refused, and the goal the
+/// session has stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_pasted_goal_is_set_whole_or_leaves_the_one_there_is() {
+    use koda_state::db::goals::MAX_GOAL_OBJECTIVE_CHARS;
+    use koda_state::session_store::SessionStore;
+    let wait = tool_calls(&[("call_1", "Bash", wait_for_go())]);
+    let replies = vec![text("All done."), wait, text("All done.")];
+    let tui = TestTui::start(replies).await;
+    let (driver, id) = one_turn(tui, "bravo session words").await;
+    let db = driver.db().await;
+    // In Plan a goal starts no turn.
+    db.set_session_mode(&id, "plan").await.unwrap();
+    let resume = Some(crate::session_id::Resume::Id(id.clone()));
+    let tui = TestTui::start_again(driver, resume).await;
+    tui.run(async |driver: Driver| {
+        let objective = async || {
+            let goal = db.get_goal(&id).await.unwrap();
+            goal.map(|goal| goal.objective).unwrap_or_default()
+        };
+        let long = "keep the docs current ".repeat(60);
+        for (pasted, said) in [("Ship it", "Goal set: Ship it"), (&*long, "Goal set: <ref")] {
+            driver.type_keys("/goal ");
+            driver.paste(pasted);
+            driver.press(KeyCode::Enter);
+            driver.wait_for_screen(said).await;
+            let set = objective().await;
+            assert!(set.contains(pasted.trim()), "{set}");
+        }
+        let too_long = "x".repeat(MAX_GOAL_OBJECTIVE_CHARS + 1);
+        driver.type_keys("/goal ");
+        driver.paste(&too_long);
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("objective is at most").await;
+        assert!(objective().await.contains(long.trim()));
+
+        // While a turn runs, too.
+        driver.submit("wait for it").await;
+        driver.wait_for_screen(BUSY_PROMPT).await;
+        for (pasted, said) in [(&*too_long, "objective is at most"), ("Sail it", "Sail it")] {
+            driver.type_keys("/goal ");
+            driver.paste(pasted);
+            driver.press(KeyCode::Enter);
+            driver
+                .wait_for_screen_that(
+                    |screen| !input_box(screen).contains("/goal") && screen.contains(said),
+                    "take the goal",
+                )
+                .await;
+            let kept = pasted == too_long;
+            let want = if kept { long.trim() } else { "Sail it" };
+            assert!(objective().await.contains(want), "{said}");
+        }
+        go(&driver);
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
 }
 
 /// A session resumed with its goal active goes on with it at once, as Codex

@@ -14,7 +14,7 @@ import { appAction } from './appActions';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { usePromptHistory } from './HistoryRecall';
-import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS } from './commands';
+import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS, takesNothing } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { resume } from './resume';
@@ -197,7 +197,7 @@ export function NewSession({ sessions, onStarted, onResume, onClose }: Props) {
     // `/plan` with a prompt: that prompt starts the session, in Plan.
     if (command.name === 'plan' && args) return start(args, 'plan');
     // What follows a command that takes nothing stays in the box: it may be a prompt.
-    if (args && ['help', 'key', 'new', 'provider'].includes(command.name)) return setError(`/${command.name} takes no arguments.`);
+    if (args && START_COMMANDS.includes(command) && takesNothing(command)) return setError(`/${command.name} takes no arguments.`);
     if (command.name === 'skills' && !folder) return setError('Choose a folder first: /skills lists the skills there.');
     setError(null);
     if (command.name === 'help' || command.name === 'skills') {

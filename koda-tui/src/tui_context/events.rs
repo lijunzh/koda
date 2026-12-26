@@ -74,6 +74,11 @@ impl TuiContext {
         } else {
             self.pastes.insert(&mut self.textarea, text);
         }
+        // A list open on what was typed goes by all of it now: left open on
+        // `/goal`, it took the Enter and ran that without the paste.
+        if matches!(self.menu, MenuContent::Slash(_) | MenuContent::File { .. }) {
+            self.update_reactive_menu();
+        }
     }
 
     /// Paste the clipboard's image as an `[Image #N]` marker at the
