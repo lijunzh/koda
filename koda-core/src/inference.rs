@@ -1152,10 +1152,13 @@ impl StreamCollector {
         // is now, if that is stricter ([`crate::trust::FollowedMode`]).
         let mode = mode();
         let is_read_only = !tools.catalog().is_mutating_call(&tc.function_name, &args);
-        let is_auto_approved = !matches!(
-            crate::trust::check_tool(&tc.function_name, &args, mode, Some(project_root),),
-            crate::trust::ToolApproval::NeedsConfirmation | crate::trust::ToolApproval::Blocked
-        );
+        // Looked at for a read-only call alone: where an edit leads is asked of
+        // its drive, here on the turn's own thread.
+        let is_auto_approved = is_read_only
+            && !matches!(
+                crate::trust::check_tool(&tc.function_name, &args, mode, Some(project_root),),
+                crate::trust::ToolApproval::NeedsConfirmation | crate::trust::ToolApproval::Blocked
+            );
 
         // A call after one that runs alone waits for it, as it does in
         // [`run_batch`]: a file would be read too soon. Names are made

@@ -679,6 +679,9 @@ async fn apply_choice(
         let provider = config.provider_type.to_string();
         let provider = choice.provider.as_ref().unwrap_or(&provider);
         if !named && let Some(model) = crate::config_file::agents_model(loaded, config, provider) {
+            // With its provider: an alias alone would pick its own, and take
+            // the prompt there.
+            choice.provider = Some(provider.clone());
             choice.model = Some(model);
         }
     }

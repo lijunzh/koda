@@ -365,13 +365,30 @@ async fn a_saved_default_model_is_what_state_read_gives() {
     wire.finish().await;
 }
 
+/// An agent's file that names an address and another provider's alias starts no
+/// session: the alias took it, and its prompt, to its own provider.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_address_takes_no_other_providers_alias() {
+    let server = FakeLlmServer::spawn().await;
+    let mut config = config(&server);
+    config.agent_base_url = Some(config.base_url.clone());
+    config.agent_model = true;
+    config.model = "gemini-flash".into();
+    let mut wire = Wire::spawn(config, 64 * 1024);
+    let client = json!({"clientInfo": {"name": "serve-test", "version": "0"}});
+    wire.call("initialize", client).await.unwrap();
+    let refused = wire.call("session/start", json!({})).await.unwrap_err();
+    let why = refused["message"].as_str().unwrap_or_default();
+    assert!(why.contains("gemini-flash is a gemini model"), "{refused}");
+}
+
 /// An agent whose file names an address and a model starts new sessions there,
 /// on that model, and `state/read` says so, which the app's first screen shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn state_read_gives_the_agents_model_at_its_own_address() {
     let server = FakeLlmServer::spawn().await;
     let mut config = config(&server);
-    config.agent_base_url = true;
+    config.agent_base_url = Some(config.base_url.clone());
     config.agent_model = true;
     let mut wire = Wire::open(config).await;
     let save = json!({"edits": [

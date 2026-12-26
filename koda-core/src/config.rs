@@ -222,9 +222,9 @@ pub struct KodaConfig {
     pub provider_type: ProviderType,
     /// API base URL.
     pub base_url: String,
-    /// Whether the agent's file names `base_url`: then it wins over the one
-    /// the config file gives the provider.
-    pub agent_base_url: bool,
+    /// The address the agent's file names, if it does: then it wins over the
+    /// one the config file gives the provider.
+    pub agent_base_url: Option<String>,
     /// Whether the agent's file names `model`.
     pub agent_model: bool,
     /// Model identifier.
@@ -423,7 +423,7 @@ impl KodaConfig {
             }
         };
 
-        let agent_base_url = agent.base_url.is_some();
+        let agent_base_url = agent.base_url.clone();
         let agent_model = agent.model.is_some();
         // A local server's address comes from the agent, else the config
         // file's `[model_providers.<id>] base_url`, which the host applies.
@@ -722,12 +722,9 @@ impl KodaConfig {
     /// refused rather than sent as it is.
     fn named_model(agent_name: &str, model: String, provider: ProviderType) -> Result<String> {
         use crate::model_alias;
-        if model == model_alias::LOCAL_ALIAS {
-            anyhow::bail!(
-                "Agent '{agent_name}': \"local\" names no model. Give `model` an ID its server lists."
-            );
-        }
-        match model_alias::resolve(&model) {
+        // `local` stands for no model, so it goes to the server as it is.
+        let alias = Some(&model).filter(|name| *name != model_alias::LOCAL_ALIAS);
+        match alias.and_then(|name| model_alias::resolve(name)) {
             None => Ok(model),
             Some(alias) if alias.provider == provider => Ok(alias.model_id),
             Some(alias) => anyhow::bail!(
@@ -1030,7 +1027,7 @@ impl KodaConfig {
             allowed_tools: Vec::new(),
             disallowed_tools: Vec::new(),
             base_url: provider_type.default_base_url().to_string(),
-            agent_base_url: false,
+            agent_base_url: None,
             agent_model: false,
             model,
             provider_type,
@@ -1518,6 +1515,11 @@ mod tests {
                 ProviderType::LMStudio,
                 r#", "model": "qwen3-coder""#,
                 Some("qwen3-coder"),
+            ),
+            (
+                ProviderType::LMStudio,
+                r#", "provider": "llama-cpp", "model": "local""#,
+                Some("local"),
             ),
             (ProviderType::LMStudio, r#", "model": "gemini-flash""#, None),
             (

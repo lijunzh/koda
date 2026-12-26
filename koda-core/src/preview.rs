@@ -157,6 +157,13 @@ pub async fn compute_in(
         notes_vault,
         vault_approved: true,
     };
+    // Asked first, off the turn's thread: working out where a path leads asks
+    // the same drive on it, where a stop couldn't end the wait.
+    if matches!(tool_name, "Edit" | "Write") {
+        let inner = args.get("payload").unwrap_or(args);
+        let path = inner.get("path").or(inner.get("file_path"))?.as_str()?;
+        crate::tools::file_tools::exists(&project_root.join(path)).await;
+    }
     match tool_name {
         "Edit" => preview_edit(args, &scope).await,
         "Write" => preview_write(args, &scope).await,

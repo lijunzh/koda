@@ -219,11 +219,11 @@ pub(crate) async fn apply_start(
         Some(model) => resolve_model(model, ptype)?,
         // The host's, which an agent's file can name by an alias.
         None if ptype == config.provider_type => match model_alias::resolve(&config.model) {
-            Some(_) => {
+            Some(_) if config.model != model_alias::LOCAL_ALIAS => {
                 refresh_for(Some(&config.model)).await;
                 resolve_model(&config.model, ptype)?
             }
-            None => (
+            _ => (
                 config.model.clone(),
                 model_alias::following_alias(&config.model),
             ),
