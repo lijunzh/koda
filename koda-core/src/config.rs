@@ -729,8 +729,9 @@ impl KodaConfig {
             Some(alias) if alias.provider == provider => Ok(alias.model_id),
             Some(alias) => anyhow::bail!(
                 "Agent '{agent_name}': {model} is a model of {other}, and this agent runs on \
-                 {provider}. For {other}, add \"provider\": \"{other}\" to the agent's file in your \
-                 own agents folder; otherwise name a model of {provider}.",
+                 {provider}. Name a model of {provider}, or add \"provider\": \"{other}\" to the \
+                 agent's file in your own agents folder: your {other} key then goes to the \
+                 agent's address.",
                 other = alias.provider
             ),
         }

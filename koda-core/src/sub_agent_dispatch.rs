@@ -548,18 +548,21 @@ pub(crate) async fn prepare(
 }
 
 /// Ask the Models API for the newest Claude models if the agent's file names one
-/// by an alias, as a session does before it resolves its own. A stop doesn't
-/// wait for the answer.
+/// by an alias, as a session does before it resolves its own; not for an agent
+/// on another provider, which is refused. A stop doesn't wait for the answer.
 async fn learn_named_model(
     project_root: &std::path::Path,
     parent_config: &crate::config::KodaConfig,
     agent_name: &str,
     cancel: &CancellationToken,
 ) {
+    use crate::config::KodaConfig;
     let home = parent_config.koda_home.as_deref();
-    let file = crate::config::KodaConfig::load_agent_json_in(project_root, home, agent_name);
-    let model = file.ok().and_then(|agent| agent.model);
-    if model.is_some_and(|model| crate::model_alias::follows_models_api(&model)) {
+    let alias = KodaConfig::load_agent_json_in(project_root, home, agent_name)
+        .ok()
+        .and_then(|agent| agent.model)
+        .is_some_and(|model| crate::model_alias::follows_models_api(&model));
+    if alias && KodaConfig::for_sub_agent(parent_config, project_root, agent_name).is_ok() {
         let asked = crate::model_alias::ensure_live_claude_ids();
         crate::inference_helpers::finish_unless_cancelled(asked, cancel).await;
     }

@@ -607,6 +607,12 @@ pub(crate) async fn execute_tools_split_batch(
     cmd_rx: &mut CommandInbox<'_>,
 ) -> Result<()> {
     let ctx = tx.turn;
+    // One call, as an edit always is, has nothing to run beside. Whether it asks
+    // is worked out as it starts: for an edit that means looking where its path
+    // leads, on the turn's own thread, and its drive may not answer.
+    if tool_calls.len() == 1 {
+        return execute_tools_sequential(tool_calls, tx, cmd_rx).await;
+    }
     // Partition into parallelizable vs sequential
     let (parallel, sequential): (Vec<_>, Vec<_>) = tool_calls
         .iter()
