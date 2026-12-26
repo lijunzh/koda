@@ -160,8 +160,7 @@ pub async fn compute_in(
     // Asked first, off the turn's thread: working out where a path leads asks
     // the same drive on it, where a stop couldn't end the wait.
     if matches!(tool_name, "Edit" | "Write") {
-        let inner = args.get("payload").unwrap_or(args);
-        let path = inner.get("path").or(inner.get("file_path"))?.as_str()?;
+        let path = crate::tools::path_arg(args)?;
         crate::tools::file_tools::exists(&project_root.join(path)).await;
     }
     match tool_name {
@@ -253,13 +252,9 @@ fn build_unified_diff(path: &str, old_content: &str, new_content: &str) -> Unifi
 }
 
 async fn preview_edit(args: &serde_json::Value, scope: &WriteScope<'_>) -> Option<DiffPreview> {
-    let inner = args.get("payload").unwrap_or(args);
-    let path_str = inner
-        .get("path")
-        .or(inner.get("file_path"))
-        .and_then(|v| v.as_str())?;
-    let old_str = inner.get("old_str")?.as_str()?;
-    let new_str = inner.get("new_str").and_then(|v| v.as_str()).unwrap_or("");
+    let path_str = crate::tools::path_arg(args)?;
+    let old_str = args.get("old_str")?.as_str()?;
+    let new_str = args.get("new_str").and_then(|v| v.as_str()).unwrap_or("");
 
     let resolved = resolve_write_path(scope, path_str).ok()?;
     if !crate::tools::file_tools::exists(&resolved).await {
@@ -268,7 +263,7 @@ async fn preview_edit(args: &serde_json::Value, scope: &WriteScope<'_>) -> Optio
     let old_content = crate::tools::file_tools::read_before_edit(&resolved)
         .await
         .ok()?;
-    let replace_all = inner
+    let replace_all = args
         .get("replace_all")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
@@ -284,12 +279,8 @@ async fn preview_edit(args: &serde_json::Value, scope: &WriteScope<'_>) -> Optio
 }
 
 async fn preview_write(args: &serde_json::Value, scope: &WriteScope<'_>) -> Option<DiffPreview> {
-    let inner = args.get("payload").unwrap_or(args);
-    let path_str = inner
-        .get("path")
-        .or(inner.get("file_path"))
-        .and_then(|v| v.as_str())?;
-    let content = inner.get("content").and_then(|v| v.as_str())?;
+    let path_str = crate::tools::path_arg(args)?;
+    let content = args.get("content").and_then(|v| v.as_str())?;
     let resolved = resolve_write_path(scope, path_str).ok()?;
 
     if crate::tools::file_tools::exists(&resolved).await {

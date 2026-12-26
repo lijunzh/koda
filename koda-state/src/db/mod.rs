@@ -211,11 +211,25 @@ impl Database {
         }
         if found < 8 {
             Self::migrate_jobs(&mut tx).await?;
+            Self::trim_folders(&mut tx).await?;
         }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Version 8, too: a worktree thread's folder had a slash at its end, which
+    /// hid the thread from its project's lists, where folders are compared as
+    /// text.
+    async fn trim_folders(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        sqlx::query(
+            "UPDATE sessions SET project_root = rtrim(project_root, '/')
+             WHERE project_root LIKE '_%/'",
+        )
+        .execute(&mut *conn)
+        .await?;
         Ok(())
     }
 

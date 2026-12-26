@@ -2327,7 +2327,7 @@ impl Host {
                         .strip_prefix(&checkout)
                         .map(Path::to_path_buf)
                         .unwrap_or_default();
-                    let home = source.join(within);
+                    let home = koda_git::worktree::join_within(&source, &within);
                     if let Err(e) = self
                         .context
                         .db

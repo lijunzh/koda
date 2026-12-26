@@ -2,35 +2,21 @@
 //!
 //! `load_context` drops rows the model never sees, and nothing else records
 //! that. Repeated call ids hid all but the newest result from Gemini for a
-//! whole run, unseen until a log line was added (#1454). This runs the `koda`
-//! binary against a local stub that repeats an id.
+//! whole run, unseen until a log line was added (#1454). Koda now gives a call
+//! that repeats an id one of its own, so the thread here is one from before.
 
+use koda_state::db::Database;
+use koda_state::thread_store::{Role, ThreadStore};
 use koda_test_utils::log::{log_line, read_log};
 use koda_test_utils::network::{FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::sse;
 use serde_json::json;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const FINAL_TEXT: &str = "All done.";
 
 fn koda_bin() -> String {
     env!("CARGO_BIN_EXE_koda").to_string()
-}
-
-fn read_call(file_path: &str) -> ResponseTemplate {
-    sse(&[
-        json!({"choices": [{"delta": {"tool_calls": [{
-            "index": 0,
-            "id": "call_repeated",
-            "type": "function",
-            "function": {
-                "name": "Read",
-                "arguments": json!({"file_path": file_path}).to_string(),
-            },
-        }]}}]}),
-        json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
-    ])
 }
 
 fn final_text() -> ResponseTemplate {
@@ -43,22 +29,31 @@ fn final_text() -> ResponseTemplate {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dropped_tool_result_is_logged_as_a_warning() {
     let server = FakeLlmServer::spawn().await;
-    let turn = AtomicUsize::new(0);
     server
-        .mount_fn("POST", r".*/chat/completions$", move |_| {
-            match turn.fetch_add(1, Ordering::SeqCst) {
-                0 => read_call("first.txt"),
-                1 => read_call("second.txt"),
-                _ => final_text(),
-            }
-        })
+        .mount_fn("POST", r".*/chat/completions$", |_| final_text())
         .await;
 
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("first.txt"), "first file\n").unwrap();
-    std::fs::write(tmp.path().join("second.txt"), "second file\n").unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let db = Database::init(&tmp.path().join("koda")).await.unwrap();
+    let thread = db.create_thread("default", &root).await.unwrap();
+    let call = json!([{"id": "call_repeated", "function_name": "Read", "arguments": "{}"}]);
+    let insert =
+        async |role: Role, content: Option<&str>, calls: Option<&str>, id: Option<&str>| {
+            let row = db
+                .insert_message(&thread, &role, content, calls, id, None)
+                .await;
+            db.mark_message_complete(row.unwrap()).await.unwrap();
+        };
+    insert(Role::User, Some("Read the files"), None, None).await;
+    for text in ["first file", "second file"] {
+        insert(Role::Assistant, None, Some(&call.to_string()), None).await;
+        insert(Role::Tool, Some(text), None, Some("call_repeated")).await;
+    }
+    insert(Role::Assistant, Some(FINAL_TEXT), None, None).await;
+    drop(db);
     let child = tokio::process::Command::new(koda_bin())
-        .args(["exec", "Read the files"])
+        .args(["exec", "resume", &thread, "And now?"])
         .args(["--provider", "lmstudio", "--model", "stub"])
         .args(["--base-url", &server.url()])
         .args(["--max-context-tokens", "100000"])

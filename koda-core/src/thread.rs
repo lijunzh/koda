@@ -794,6 +794,9 @@ impl KodaThread {
         sink.emit(crate::engine::EngineEvent::TurnStart {
             turn_id: turn_id.clone(),
         });
+        // "Run the reviewer again, I fixed it" is a new question: what a
+        // sub-agent answered before this turn may be about files as they were.
+        self.sub_agent_cache.invalidate();
         // Read returns images and PDFs only to a model that takes them.
         let takes = config.input_modalities();
         self.agent

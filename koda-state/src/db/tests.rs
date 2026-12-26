@@ -2137,10 +2137,16 @@ async fn two_processes_can_open_an_older_file_at_once() {
     assert_eq!(schema_version(&a).await, 8);
 }
 
-/// A file from before scheduled jobs (version 7) gains their table.
+/// A file from before scheduled jobs (version 7) gains their table, and its
+/// threads' folders lose a slash at their end.
 #[tokio::test]
 async fn a_version_7_file_can_hold_jobs() {
     let (db, tmp) = setup().await;
+    let thread = db.create_thread("default", tmp.path()).await.unwrap();
+    let folder = tmp.path().to_string_lossy();
+    db.set_thread_project_root(&thread, &format!("{folder}/"))
+        .await
+        .unwrap();
     for sql in ["DROP TABLE scheduled_jobs", "PRAGMA user_version = 7"] {
         sqlx::query(sql).execute(db.pool()).await.unwrap();
     }
@@ -2148,6 +2154,9 @@ async fn a_version_7_file_can_hold_jobs() {
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
     assert_eq!(schema_version(&db).await, 8);
     assert_eq!(db.list_jobs().await.unwrap(), []);
+    // And a folder stored with a slash at its end is found again.
+    let found = db.threads_in_folder(&folder).await.unwrap();
+    assert_eq!(found[0].project_root.as_deref(), Some(&*folder));
 }
 
 /// A newer Koda's file opens as it is: this version adds nothing to it and

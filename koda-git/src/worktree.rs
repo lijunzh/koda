@@ -153,7 +153,7 @@ pub fn create(root: &Path, source_cwd: &Path) -> io::Result<ManagedWorktree> {
         roll_back(&source_root, &checkout);
         return Err(e);
     }
-    let cwd = checkout.join(&relative);
+    let cwd = join_within(&checkout, &relative);
     let inside = cwd
         .canonicalize()
         .is_ok_and(|cwd| cwd.is_dir() && cwd.starts_with(&checkout));
@@ -283,6 +283,16 @@ pub fn of_thread(root: &Path, folder: &Path, thread_id: &str) -> Option<ManagedW
     })
 }
 
+/// `folder/within`, and `folder` itself when `within` is empty: `join` would
+/// leave a slash at its end, and lists compare folders as text.
+pub fn join_within(folder: &Path, within: &Path) -> PathBuf {
+    if within.as_os_str().is_empty() {
+        folder.to_path_buf()
+    } else {
+        folder.join(within)
+    }
+}
+
 /// Whether `checkout` has work git would lose on removal: changes to
 /// tracked files, or untracked files that aren't ignored. Ignored files
 /// (build output, `.env`) don't count, as Claude Code's desktop app doesn't
@@ -290,7 +300,8 @@ pub fn of_thread(root: &Path, folder: &Path, thread_id: &str) -> Option<ManagedW
 pub fn has_changes(checkout: &Path) -> io::Result<bool> {
     let status = stdout(
         checkout,
-        Operation::Metadata,
+        // It reads the files, through the repository's own filters otherwise.
+        Operation::WorkingTree,
         ["status", "--porcelain", "--untracked-files=normal"],
     )?;
     Ok(!status.is_empty())
@@ -455,6 +466,23 @@ mod tests {
         git(&repo, &["commit", "-q", "-m", "first"]);
         let root = tmp.path().join("config/worktrees");
         (tmp, repo.canonicalize().unwrap(), root)
+    }
+
+    /// Looking for unsaved work runs no program that the repository's config
+    /// names, and a worktree of the whole repository has a folder without a
+    /// slash at its end: threads are found by its text.
+    #[test]
+    fn looking_for_changes_runs_no_filter_and_the_folder_has_no_slash() {
+        let (tmp, repo, root) = setup();
+        let marker = tmp.path().join("ran");
+        let clean = format!("touch '{}'; cat", marker.display());
+        git(&repo, &["config", "filter.x.clean", &clean]);
+        let made = create(&root, &repo).unwrap();
+        assert!(!made.cwd.as_os_str().to_string_lossy().ends_with('/'));
+        fs::write(made.root.join(".gitattributes"), "*.txt filter=x\n").unwrap();
+        fs::write(made.root.join("sub/a.txt"), "two\n").unwrap();
+        assert!(has_changes(&made.root).unwrap());
+        assert!(!marker.exists());
     }
 
     #[test]

@@ -19,7 +19,6 @@
 use super::{WriteScope, resolve_write_path};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 /// Format a duration into a compact human-readable age string.
 ///
@@ -83,7 +82,7 @@ async fn validate_tool_call_in(
 ) -> Option<String> {
     match tool_name {
         "Edit" => validate_edit(args, scope, read_cache, last_writer, last_bash).await,
-        "Write" => validate_write(args, scope, read_cache).await,
+        "Write" => validate_write(args, scope, read_cache, last_writer, last_bash).await,
         "Bash" => validate_bash(args),
         "Read" => validate_read(args),
         _ => None,
@@ -199,10 +198,7 @@ async fn validate_edit(
     last_writer: Option<&super::LastWriterCache>,
     last_bash: Option<&super::LastBashCache>,
 ) -> Option<String> {
-    let path_str = args["file_path"]
-        .as_str()
-        .or_else(|| args["path"].as_str())
-        .unwrap_or("");
+    let path_str = super::path_arg(args).unwrap_or("");
     if path_str.is_empty() {
         return Some("Missing 'file_path' argument.".into());
     }
@@ -256,30 +252,12 @@ async fn validate_edit(
     // rest of a file that changed from outside.  It never writes the full-read
     // entry, so it neither raises nor clears the check.
     if let Some(cache) = read_cache
-        && let Ok(meta) = tokio::fs::metadata(&resolved).await
+        && super::file_tools::changed_since_read(cache, &resolved).await
     {
-        let current_mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let cache_key = format!("{}:None:None", resolved.display());
-        let entry = cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&cache_key)
-            .map(|(_, mtime, hash)| (*mtime, !hash.is_empty()));
-        let stale = match entry {
-            Some((_, true)) => !super::file_tools::content_is_known(cache, &resolved, &content),
-            Some((cached_mtime, false)) => cached_mtime != current_mtime,
-            None => false,
-        };
-        if stale {
-            // Build a context hint naming the responsible tool so the model
-            // doesn't have to guess why the file changed (#804 item 7).
-            let hint = writer_hint(&resolved, last_writer, last_bash);
-            return Some(format!(
-                "File '{path_str}' has been modified on disk since you last read it{hint}. \
-                 Read it again (the whole file, not a line range) to get the current \
-                 content before editing.",
-            ));
-        }
+        // Build a context hint naming the responsible tool so the model
+        // doesn't have to guess why the file changed (#804 item 7).
+        let hint = writer_hint(&resolved, last_writer, last_bash);
+        return Some(stale_message(path_str, &hint));
     }
 
     // Omission placeholder detection: catch lazy model output like
@@ -315,15 +293,14 @@ async fn validate_edit(
 
 /// Write: catch overwrite-without-flag, and overwriting a file the model
 /// hasn't read, before approval.
-async fn validate_write(
+pub(super) async fn validate_write(
     args: &serde_json::Value,
     scope: &WriteScope<'_>,
     read_cache: Option<&super::FileReadCache>,
+    last_writer: Option<&super::LastWriterCache>,
+    last_bash: Option<&super::LastBashCache>,
 ) -> Option<String> {
-    let path_str = args["file_path"]
-        .as_str()
-        .or_else(|| args["path"].as_str())
-        .unwrap_or("");
+    let path_str = super::path_arg(args).unwrap_or("");
     if path_str.is_empty() {
         return Some("Missing 'file_path' argument.".into());
     }
@@ -346,14 +323,26 @@ async fn validate_write(
             path_str
         ));
     }
-    if exists
-        && let Some(cache) = read_cache
-        && !super::file_tools::has_seen(cache, &resolved)
-    {
-        return Some(super::file_tools::not_read_message(path_str));
+    if exists && let Some(cache) = read_cache {
+        if !super::file_tools::has_seen(cache, &resolved) {
+            return Some(super::file_tools::not_read_message(path_str));
+        }
+        if super::file_tools::changed_since_read(cache, &resolved).await {
+            let hint = writer_hint(&resolved, last_writer, last_bash);
+            return Some(stale_message(path_str, &hint));
+        }
     }
 
     None
+}
+
+/// What a change is told of a file that isn't as the model last read it.
+fn stale_message(path_str: &str, hint: &str) -> String {
+    format!(
+        "File '{path_str}' has been modified on disk since you last read it{hint}. \
+         Read it again (the whole file, not a line range) to get the current \
+         content before editing.",
+    )
 }
 
 /// Bash: command must be non-empty.
@@ -491,6 +480,7 @@ fn normalize_placeholder_line(line: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::SystemTime;
     use tempfile::TempDir;
 
     fn setup() -> TempDir {
@@ -622,7 +612,7 @@ mod tests {
         let dir = setup();
         let args = json!({"path": "brand_new.txt", "content": "hello"});
         assert!(
-            validate_write(&args, &WriteScope::project(dir.path()), None)
+            validate_write(&args, &WriteScope::project(dir.path()), None, None, None)
                 .await
                 .is_none()
         );
@@ -632,7 +622,7 @@ mod tests {
     async fn write_existing_without_overwrite() {
         let dir = setup();
         let args = json!({"path": "hello.txt", "content": "replaced"});
-        let err = validate_write(&args, &WriteScope::project(dir.path()), None)
+        let err = validate_write(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("already exists"), "{err}");
@@ -644,7 +634,7 @@ mod tests {
         let dir = setup();
         let args = json!({"path": "hello.txt", "content": "replaced", "overwrite": true});
         assert!(
-            validate_write(&args, &WriteScope::project(dir.path()), None)
+            validate_write(&args, &WriteScope::project(dir.path()), None, None, None)
                 .await
                 .is_none()
         );
@@ -654,7 +644,7 @@ mod tests {
     async fn write_missing_content() {
         let dir = setup();
         let args = json!({"path": "foo.txt"});
-        let err = validate_write(&args, &WriteScope::project(dir.path()), None)
+        let err = validate_write(&args, &WriteScope::project(dir.path()), None, None, None)
             .await
             .unwrap();
         assert!(err.contains("content"), "{err}");
@@ -681,7 +671,7 @@ mod tests {
         let dir = setup();
         let args = json!({"file_path": "brand_new.txt", "content": "hello"});
         assert!(
-            validate_write(&args, &WriteScope::project(dir.path()), None)
+            validate_write(&args, &WriteScope::project(dir.path()), None, None, None)
                 .await
                 .is_none()
         );
@@ -852,16 +842,20 @@ mod tests {
             &args,
             &WriteScope::project(dir.path()),
             Some(&cache_with(&[])),
+            None,
+            None,
         )
         .await
         .unwrap();
         assert!(err.contains("hasn't been read yet"), "{err}");
-        let read = format!("{}:None:None", file.display());
+        let read = format!("{}:Some(1):Some(5)", file.display());
         assert!(
             validate_write(
                 &args,
                 &WriteScope::project(dir.path()),
-                Some(&cache_with(&[read]))
+                Some(&cache_with(&[read])),
+                None,
+                None
             )
             .await
             .is_none()
@@ -872,7 +866,9 @@ mod tests {
             validate_write(
                 &new,
                 &WriteScope::project(dir.path()),
-                Some(&cache_with(&[]))
+                Some(&cache_with(&[])),
+                None,
+                None
             )
             .await
             .is_none()

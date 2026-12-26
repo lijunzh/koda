@@ -129,7 +129,18 @@ fn read_through_cache(path: &Path) -> Result<(String, bool)> {
 
     // Slow path: read + insert. Done outside the lock so concurrent
     // readers of OTHER paths aren't blocked on disk I/O.
-    let content = std::fs::read_to_string(path)?;
+    let bytes = std::fs::read(path)?;
+    let content = match String::from_utf8(bytes) {
+        Ok(content) => content,
+        // One stray byte mustn't cost the rest of the file, or the thread.
+        Err(e) => {
+            tracing::warn!(
+                "{} isn't UTF-8; some of its characters are lost",
+                path.display()
+            );
+            String::from_utf8_lossy(e.as_bytes()).into_owned()
+        }
+    };
     {
         let mut map = cache().lock().unwrap_or_else(|p| p.into_inner());
         map.insert(
@@ -214,7 +225,13 @@ pub fn load(project_root: &Path) -> Result<Memory> {
 /// [`load`] with an explicit config directory, `None` for none.
 pub fn load_in(project_root: &Path, config: Option<&Path>) -> Result<Memory> {
     let read = |path: &Path, what: &str| -> Result<Option<String>> {
-        let (content, was_hit) = read_through_cache(path)?;
+        let (content, was_hit) = match read_through_cache(path) {
+            Ok(read) => read,
+            Err(e) => {
+                tracing::warn!("Couldn't read {what} from {}: {e:#}", path.display());
+                return Ok(None);
+            }
+        };
         if content.trim().is_empty() {
             return Ok(None);
         }
@@ -420,6 +437,18 @@ mod tests {
             "{memory:?}"
         );
         assert_eq!(memory.instructions, "agents-rules\n");
+    }
+
+    /// A stray byte costs a character, and a file that can't be read costs
+    /// itself: the thread starts with the rest.
+    #[test]
+    fn a_file_that_is_not_utf8_or_not_readable_stops_nothing() {
+        let _guard = MEMORY_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (root, config) = project();
+        std::fs::create_dir_all(config.path().join("AGENTS.md")).unwrap();
+        std::fs::write(root.path().join("CLAUDE.md"), b"Use the caf\xe9 rules.\n").unwrap();
+        let memory = load_in(root.path(), Some(config.path())).unwrap();
+        assert_eq!(memory.instructions, "Use the caf\u{fffd} rules.\n");
     }
 
     #[test]

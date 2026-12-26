@@ -700,7 +700,11 @@ async fn preflight_shrinks_history_past_the_window_when_the_breaker_is_tripped()
     }
     assert!(is_compact_circuit_broken(&env.thread_id));
 
-    let provider = MockProvider::new(vec![MockResponse::Text("the real answer".into())]);
+    // Past the window a summary is asked for once more, before history goes.
+    let provider = MockProvider::new(vec![
+        MockResponse::Error("still failing".into()),
+        MockResponse::Text("the real answer".into()),
+    ]);
     let (result, events) = env.run_inference_result(&provider).await;
 
     assert!(
@@ -709,12 +713,8 @@ async fn preflight_shrinks_history_past_the_window_when_the_breaker_is_tripped()
         result.err()
     );
     let sent = provider.recorded_calls();
-    assert_eq!(
-        sent.len(),
-        1,
-        "no summary call while the breaker is tripped"
-    );
-    let sent_chars: usize = sent[0]
+    assert_eq!(sent.len(), 2, "one summary call, then the answer");
+    let sent_chars: usize = sent[1]
         .iter()
         .filter_map(|m| m.content.as_deref())
         .map(str::len)

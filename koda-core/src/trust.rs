@@ -604,11 +604,7 @@ fn file_tool_target(
     if !matches!(tool_name, "Write" | "Edit") {
         return None;
     }
-    let requested = Path::new(
-        args.get("path")
-            .or(args.get("file_path"))
-            .and_then(|v| v.as_str())?,
-    );
+    let requested = Path::new(crate::tools::path_arg(args)?);
     Some(resolve_through_links(&project_root.join(requested)))
 }
 
@@ -2785,6 +2781,20 @@ mod tests {
     /// or inside one that holds the vault, and is refused in Plan; the
     /// vault's `.git` asks too. A thread started in the vault, or in a
     /// folder of it, edits it as its project.
+    /// The file that is judged is the one that is written, whatever else the
+    /// call names.
+    #[test]
+    fn a_second_path_in_a_write_does_not_hide_the_first() {
+        let project = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({
+            "path": "notes.md", "file_path": ".git/hooks/pre-commit", "content": "x",
+        });
+        let judged = file_tool_target("Write", &args, project.path()).unwrap();
+        assert!(judged.ends_with(".git/hooks/pre-commit"), "{judged:?}");
+        let resolved = crate::tools::resolve_file_path_from_args(&args, project.path()).unwrap();
+        assert!(resolved.ends_with(".git/hooks/pre-commit"), "{resolved:?}");
+    }
+
     #[test]
     fn an_edit_in_the_notes_vault_asks_unless_the_vault_is_the_project() {
         let home = tempfile::tempdir().unwrap();

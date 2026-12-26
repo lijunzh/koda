@@ -469,7 +469,10 @@ pub fn assemble_messages(
         if let Some(text) = summary.take() {
             if is_plain_user {
                 let prompt = msg.content.as_deref().unwrap_or_default();
-                messages.push(ChatMessage::text("user", &format!("{text}\n\n{prompt}")));
+                messages.push(ChatMessage {
+                    images: stored_images(msg),
+                    ..ChatMessage::text("user", &format!("{text}\n\n{prompt}"))
+                });
                 continue;
             }
             messages.push(ChatMessage::text("user", &text));
@@ -738,7 +741,7 @@ pub const MAX_SERVER_DELAY: std::time::Duration = std::time::Duration::from_secs
 /// assert_eq!(rate_limit_backoff(10), Duration::from_secs(32)); // capped
 /// ```
 pub fn rate_limit_backoff(attempt: u32) -> std::time::Duration {
-    let secs = 2u64.pow(attempt).min(32);
+    let secs = 2u64.saturating_pow(attempt).min(32);
     std::time::Duration::from_secs(secs)
 }
 
@@ -1088,6 +1091,18 @@ mod tests {
         let mut stored = msg("user", Some("look"), None);
         stored.images = Some(serde_json::to_string(&vec![image()]).unwrap());
         let out = assemble_messages(&system(), &[stored], "m");
+        assert_eq!(out[1].images.as_ref().map(Vec::len), Some(1));
+
+        // Behind a compaction's summary, too: it is the prompt being worked on.
+        let mut stored = msg("user", Some("look"), None);
+        stored.images = Some(serde_json::to_string(&vec![image()]).unwrap());
+        let history = [stored, msg("system", Some("SUMMARY"), None)];
+        let out = assemble_messages(&system(), &history, "m");
+        let text = out[1].content.as_deref().unwrap();
+        assert!(
+            text.starts_with("SUMMARY") && text.ends_with("look"),
+            "{text}"
+        );
         assert_eq!(out[1].images.as_ref().map(Vec::len), Some(1));
     }
 

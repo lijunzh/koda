@@ -10,29 +10,50 @@
 use crate::tools::bg_output::BgOutput;
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+use tokio::sync::oneshot;
+
+/// Text to type, and where to say how it went.
+type Typing = (Vec<u8>, oneshot::Sender<std::io::Result<()>>);
 
 /// One background command's terminal.
 pub struct Terminal {
-    input: Mutex<std::fs::File>,
+    typing: mpsc::Sender<Typing>,
 }
 
 impl Terminal {
     /// Start draining `controller`, Koda's end of the command's terminal,
     /// into `output`.
     pub fn start(controller: OwnedFd, output: &Arc<BgOutput>) -> std::io::Result<Self> {
-        let input = std::fs::File::from(controller.try_clone()?);
+        let mut input = std::fs::File::from(controller.try_clone()?);
         output.drain(std::fs::File::from(controller))?;
-        Ok(Self {
-            input: Mutex::new(input),
-        })
+        // A terminal holds only so much that its program hasn't read, and the
+        // write then waits for as long as the program does something else. So
+        // it is made on a thread of its own, one text after the other.
+        let (typing, texts) = mpsc::channel::<Typing>();
+        std::thread::Builder::new()
+            .name("koda-terminal-input".into())
+            .spawn(move || {
+                for (text, done) in texts {
+                    let _ = done.send(input.write_all(&text).and_then(|()| input.flush()));
+                }
+            })?;
+        Ok(Self { typing })
     }
 
-    /// Type `text` into the terminal.
-    pub fn write(&self, text: &[u8]) -> std::io::Result<()> {
-        let mut input = self.input.lock().unwrap();
-        input.write_all(text)?;
-        input.flush()
+    /// Type `text` into the terminal. False when the program hadn't read enough
+    /// of it `within` the time for all of it to go: the rest goes as it reads.
+    pub async fn write(&self, text: &[u8], within: Duration) -> std::io::Result<bool> {
+        let closed = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        let (done, typed) = oneshot::channel();
+        self.typing
+            .send((text.to_vec(), done))
+            .map_err(|_| closed())?;
+        match tokio::time::timeout(within, typed).await {
+            Ok(typed) => typed.map_err(|_| closed())?.map(|()| true),
+            Err(_) => Ok(false),
+        }
     }
 }
 
@@ -40,7 +61,8 @@ impl Terminal {
 mod tests {
     use super::*;
     use crate::tools::bg_output::plain_text;
-    use std::time::Duration;
+
+    const SOON: Duration = Duration::from_secs(20);
 
     fn start(script: &str) -> (Terminal, Arc<BgOutput>, tokio::process::Child) {
         let pty = koda_sandbox::pty::open().unwrap();
@@ -85,7 +107,7 @@ mod tests {
         let (first, closed) = read_until(&output, "Name? ").await;
         assert!(first.contains("Name? "));
         assert!(!closed);
-        terminal.write(b"Ada\n").unwrap();
+        assert!(terminal.write(b"Ada\n", SOON).await.unwrap());
         let reply = output.read(Duration::from_secs(10)).await;
         assert!(reply.text().contains("Hello, Ada"));
         assert!(reply.closed, "the command exited, so the read ended early");
@@ -102,12 +124,34 @@ mod tests {
         let (terminal, output, mut child) = start("echo one; read x; echo two");
         // "one" has been read before Enter is typed, so the next read is new.
         assert!(read_until(&output, "one").await.0.contains("one"));
-        terminal.write(b"\n").unwrap();
+        assert!(terminal.write(b"\n", SOON).await.unwrap());
         let second = output.read(Duration::from_secs(10)).await.text();
         assert!(
             second.contains("two") && !second.contains("one"),
             "{second:?}"
         );
+        child.wait().await.unwrap();
+    }
+
+    /// More than the terminal holds, for a program that isn't reading: the
+    /// call comes back, and the program gets all of it once it reads, in order.
+    #[tokio::test]
+    async fn typing_does_not_wait_for_a_program_that_is_busy() {
+        let folder = tempfile::tempdir().unwrap();
+        let go = folder.path().join("go");
+        let script = format!(
+            "stty -icanon -echo; echo ready; while [ ! -e '{}' ]; do sleep 0.05; done; \
+             head -c 200002 | tail -c 2",
+            go.display()
+        );
+        let (terminal, output, mut child) = start(&script);
+        read_until(&output, "ready").await;
+        let long = vec![b'a'; 200_000];
+        let soon = Duration::from_millis(200);
+        assert!(!terminal.write(&long, soon).await.unwrap());
+        assert!(!terminal.write(b"ZQ", soon).await.unwrap());
+        std::fs::write(&go, "").unwrap();
+        assert!(read_until(&output, "ZQ").await.0.contains("ZQ"));
         child.wait().await.unwrap();
     }
 }

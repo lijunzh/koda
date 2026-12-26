@@ -636,7 +636,15 @@ impl OpenAiCompatProvider {
                                 r#type: "function".to_string(),
                                 function: ApiToolCallFunction {
                                     name: tc.function_name.clone(),
-                                    arguments: tc.arguments.clone(),
+                                    // Broken JSON, from a reply cut off
+                                    // inside the call, would have a server
+                                    // that parses it refuse every request.
+                                    arguments: match serde_json::from_str::<serde_json::Value>(
+                                        &tc.arguments,
+                                    ) {
+                                        Err(_) => "{}".to_string(),
+                                        Ok(_) => tc.arguments.clone(),
+                                    },
                                 },
                             })
                             .collect()

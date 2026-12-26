@@ -39,7 +39,7 @@ const INTERRUPT: &str = "\u{3}";
 /// terminal.
 pub struct WriteStdinTool;
 
-fn chars(args: &Value) -> &str {
+pub(crate) fn chars(args: &Value) -> &str {
     args.get("chars").and_then(Value::as_str).unwrap_or("")
 }
 
@@ -155,13 +155,15 @@ impl Tool for WriteStdinTool {
         } else if output.closed() {
             out.push_str(&format!("PID {pid} has exited, so nothing was typed."));
         } else if let Some(terminal) = terminal {
-            if let Err(e) = terminal.write(text.as_bytes()) {
-                return fail(format!("Error: couldn't type into PID {pid}: {e}"));
+            let count = text.chars().count();
+            match terminal.write(text.as_bytes(), wait_for(args)).await {
+                Ok(true) => out.push_str(&format!("Typed {count} characters into PID {pid}.")),
+                Ok(false) => out.push_str(&format!(
+                    "Typing {count} characters into PID {pid}: it isn't reading its input now, \
+                     and gets the rest when it does. Don't type them again."
+                )),
+                Err(e) => return fail(format!("Error: couldn't type into PID {pid}: {e}")),
             }
-            out.push_str(&format!(
-                "Typed {} characters into PID {pid}.",
-                text.chars().count()
-            ));
         } else if text == INTERRUPT {
             koda_sandbox::process_group::interrupt_group(pid);
             out.push_str(&format!("Interrupted PID {pid} (Ctrl+C)."));

@@ -1332,9 +1332,16 @@ fn unknown_tool_result(name: &str) -> ToolResult {
     }
 }
 
+/// The path a file tool's call names. Everything that shows, judges or runs the
+/// call takes it from here: were `path` to win in one place and `file_path` in
+/// another, the user could approve one file and have another written.
+pub(crate) fn path_arg(args: &serde_json::Value) -> Option<&str> {
+    args["file_path"].as_str().or_else(|| args["path"].as_str())
+}
+
 /// Extract and resolve a file path from tool call arguments.
 ///
-/// Looks for `"path"` or `"file_path"` in the JSON args, then resolves
+/// Takes [`path_arg`], then resolves
 /// relative paths against `project_root`. The result is cleaned
 /// (normalized) so that `./foo/../bar.txt` and `bar.txt` resolve to
 /// the same path (#474).
@@ -1345,11 +1352,7 @@ pub(crate) fn resolve_file_path_from_args(
     args: &serde_json::Value,
     project_root: &Path,
 ) -> Option<PathBuf> {
-    let path_str = args
-        .get("path")
-        .or(args.get("file_path"))
-        .and_then(|v| v.as_str())?;
-    let requested = Path::new(path_str);
+    let requested = Path::new(path_arg(args)?);
     let abs_path = if requested.is_absolute() {
         requested.to_path_buf()
     } else {

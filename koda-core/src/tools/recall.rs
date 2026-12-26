@@ -40,6 +40,12 @@ pub fn definition() -> ToolDefinition {
     }
 }
 
+/// The history as external content: it can hold text from the web or from an
+/// MCP server, and a part of it is given back without the marks around it.
+fn marked(history: &str) -> String {
+    crate::untrusted::wrap("RecallContext", history)
+}
+
 /// Execute RecallContext: search or fetch specific turns from history.
 pub async fn recall_context(db: &Database, thread_id: &str, args: &serde_json::Value) -> String {
     let query = args["query"].as_str();
@@ -88,7 +94,10 @@ pub async fn recall_context(db: &Database, thread_id: &str, args: &serde_json::V
         } else {
             content.to_string()
         };
-        return format!("## Turn {} ({})\n\n{}", turn_num, msg.role, display);
+        return marked(&format!(
+            "## Turn {} ({})\n\n{}",
+            turn_num, msg.role, display
+        ));
     }
 
     // Search by query — searches both content and full_content.
@@ -119,7 +128,7 @@ pub async fn recall_context(db: &Database, thread_id: &str, args: &serde_json::V
         if total > 10 {
             result.push_str(&format!("\n... and {} more matches\n", total - 10));
         }
-        return result;
+        return marked(&result);
     }
 
     "Provide 'query' or 'turn' parameter.".to_string()
