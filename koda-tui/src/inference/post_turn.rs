@@ -43,10 +43,11 @@ impl TuiContext {
         }
 
         // A message the turn didn't deliver goes back in the composer, with
-        // its pastes and images, so it isn't lost and doesn't go out behind the next prompt. Nothing
-        // runs until the user presses Enter: they may have stopped the turn
-        // on purpose, and a new turn can block on a single-slot local server
-        // that is still busy with the cancelled one (#825).
+        // its pastes and images, so it isn't lost and doesn't go out behind
+        // the next prompt. Nothing runs until the user presses Enter: they
+        // may have stopped the turn on purpose, and a new turn can block on
+        // a single-slot local server that is still busy with the cancelled
+        // one (#825).
         let mut returned = unsent;
         if !completed {
             returned.extend(self.queued.drain());
