@@ -158,6 +158,11 @@ impl Tool for WriteStdinTool {
             let count = text.chars().count();
             match terminal.write(text.as_bytes(), wait_for(args)).await {
                 Ok(true) => out.push_str(&format!("Typed {count} characters into PID {pid}.")),
+                // Behind text the program isn't reading it would never arrive.
+                Ok(false) if text == INTERRUPT => {
+                    koda_sandbox::process_group::interrupt_group(pid);
+                    out.push_str(&format!("Interrupted PID {pid} (Ctrl+C)."));
+                }
                 Ok(false) => out.push_str(&format!(
                     "Typing {count} characters into PID {pid}: it isn't reading its input now, \
                      and gets the rest when it does. Don't type them again."

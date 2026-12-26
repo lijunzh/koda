@@ -266,7 +266,7 @@ pub fn instruction_sources(project_root: &Path) -> Vec<PathBuf> {
 pub fn instruction_sources_in(project_root: &Path, config: Option<&Path>) -> Vec<PathBuf> {
     instruction_files_in(project_root, config)
         .into_iter()
-        .filter(|path| std::fs::read_to_string(path).is_ok_and(|text| !text.trim().is_empty()))
+        .filter(|path| read_through_cache(path).is_ok_and(|(text, _)| !text.trim().is_empty()))
         .collect()
 }
 
@@ -449,6 +449,10 @@ mod tests {
         std::fs::write(root.path().join("CLAUDE.md"), b"Use the caf\xe9 rules.\n").unwrap();
         let memory = load_in(root.path(), Some(config.path())).unwrap();
         assert_eq!(memory.instructions, "Use the caf\u{fffd} rules.\n");
+        assert_eq!(
+            instruction_sources_in(root.path(), Some(config.path())),
+            [root.path().join("CLAUDE.md")]
+        );
     }
 
     #[test]

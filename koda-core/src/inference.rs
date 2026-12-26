@@ -2550,29 +2550,47 @@ async fn read_reply(
     // approval, loop guard, and persistence all see consistent
     // canonical names.
     let mut tool_calls = crate::tool_normalize::normalize_tool_calls(stream_result.tool_calls);
-    give_own_ids(&mut tool_calls, messages);
+    let mut eager_results = stream_result.eager_results;
+    give_own_ids(&mut tool_calls, &mut eager_results, messages);
     Ok(Step::Go(Reply {
         text,
         thinking,
         thinking_blocks,
         tool_calls,
         usage: stream_result.usage,
-        eager_results: stream_result.eager_results,
+        eager_results,
     }))
 }
 
 /// An id of Koda's own for each call without one, or with one that an earlier
 /// call has: some OpenAI-compatible servers count from `call_0` in every reply.
-/// History keeps one result per id, so the earlier result would be lost.
-fn give_own_ids(tool_calls: &mut [ToolCall], messages: &[ChatMessage]) {
+/// History keeps one result per id, so the earlier result would be lost. What
+/// already ran while the reply streamed goes with its call.
+fn give_own_ids(
+    tool_calls: &mut [ToolCall],
+    eager_results: &mut [EagerResult],
+    messages: &[ChatMessage],
+) {
     let mut used: std::collections::HashSet<String> = messages
         .iter()
         .flat_map(|message| message.tool_calls.iter().flatten())
         .map(|call| call.id.clone())
         .collect();
+    let mut kept = std::collections::HashSet::new();
     for call in tool_calls {
         if call.id.is_empty() || !used.insert(call.id.clone()) {
-            call.id = format!("call_{}", uuid::Uuid::new_v4().simple());
+            let id = format!("call_{}", uuid::Uuid::new_v4().simple());
+            // Of two calls in this reply with one id, the first kept it.
+            let ran = eager_results
+                .iter_mut()
+                .filter(|(ran, ..)| *ran == call.id)
+                .nth(usize::from(kept.contains(&call.id)));
+            if let Some((ran, ..)) = ran {
+                *ran = id.clone();
+            }
+            call.id = id;
+        } else {
+            kept.insert(call.id.clone());
         }
     }
 }
@@ -3704,6 +3722,36 @@ mod tests {
     }
 
     // ── Tool calls ───────────────────────────────────────────────
+
+    /// Waiting for a running command is no loop; waiting for one that has
+    /// ended, or typing the same, can be.
+    #[tokio::test]
+    async fn only_a_wait_for_a_running_command_is_left_out_of_the_loop_guard() {
+        let tools = crate::tools::ToolRegistry::new(std::env::temp_dir(), 100_000);
+        let start = |script: &str| {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.arg("-c").arg(script);
+            koda_sandbox::process_group::isolate(&mut command);
+            command.kill_on_drop(true).spawn().unwrap()
+        };
+        let running = start("sleep 60");
+        let pid = running.id().unwrap();
+        tools
+            .bg_registry
+            .insert(pid, "sleep 60".into(), running, None);
+        let call = |args: serde_json::Value| ToolCall {
+            id: "c".into(),
+            function_name: "WriteStdin".into(),
+            arguments: args.to_string(),
+            thought_signature: None,
+        };
+        let waits = |args| waits_for_running_command(&call(args), &tools);
+        assert!(waits(serde_json::json!({ "pid": pid })));
+        assert!(!waits(serde_json::json!({ "pid": pid, "chars": "y\n" })));
+        assert!(!waits(serde_json::json!({ "pid": 1 })));
+        tools.bg_registry.kill(pid);
+        assert!(!waits(serde_json::json!({ "pid": pid })));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collect_stream_tool_calls_batch() {

@@ -207,6 +207,9 @@ async fn validate_edit(
         Ok(p) => p,
         Err(e) => return Some(format!("Invalid path: {e}")),
     };
+    if let Some(why) = refuse_hidden_target("Edit", args, scope) {
+        return Some(why);
+    }
 
     let old_str = match args["old_str"].as_str() {
         Some(s) if !s.is_empty() => s,
@@ -313,6 +316,9 @@ pub(super) async fn validate_write(
         Ok(p) => p,
         Err(e) => return Some(format!("Invalid path: {e}")),
     };
+    if let Some(why) = refuse_hidden_target("Write", args, scope) {
+        return Some(why);
+    }
 
     let overwrite = args["overwrite"].as_bool().unwrap_or(false);
     let exists = super::file_tools::exists(&resolved).await;
@@ -327,13 +333,30 @@ pub(super) async fn validate_write(
         if !super::file_tools::has_seen(cache, &resolved) {
             return Some(super::file_tools::not_read_message(path_str));
         }
-        if super::file_tools::changed_since_read(cache, &resolved).await {
+        if super::file_tools::overwrites_a_change(cache, &resolved).await {
             let hint = writer_hint(&resolved, last_writer, last_bash);
             return Some(stale_message(path_str, &hint));
         }
     }
 
     None
+}
+
+/// Why a change through a link to a protected file isn't made: the user would be
+/// asked about the link.
+fn refuse_hidden_target(
+    tool: &str,
+    args: &serde_json::Value,
+    scope: &WriteScope<'_>,
+) -> Option<String> {
+    let lands =
+        crate::trust::protected_behind_a_link(tool, args, scope.project_root, scope.notes_vault)?;
+    Some(format!(
+        "'{}' leads through a link to {}, which needs the user's yes each time. Name that \
+         file itself.",
+        super::path_arg(args)?,
+        lands.display()
+    ))
 }
 
 /// What a change is told of a file that isn't as the model last read it.

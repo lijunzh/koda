@@ -555,6 +555,27 @@ pub(crate) fn edit_target(
     }
 }
 
+/// Where a Write or Edit really lands when a link leads it to a place that asks
+/// every time: the approval would name the link, and not what is written.
+pub(crate) fn protected_behind_a_link(
+    tool_name: &str,
+    args: &serde_json::Value,
+    project_root: &Path,
+    notes_vault: Option<&Path>,
+) -> Option<std::path::PathBuf> {
+    let named = project_root.join(crate::tools::path_arg(args)?).clean();
+    let lands = file_tool_target(tool_name, args, project_root)?;
+    // The project's own folder may be reached through a link, as `/var` is.
+    let root = resolve_through_links(project_root);
+    let plain = match named.strip_prefix(project_root) {
+        Ok(within) => root.join(within) == lands,
+        Err(_) => named == lands,
+    };
+    let asks = edit_target(tool_name, args, project_root, notes_vault);
+    (!plain && lands.starts_with(&root) && matches!(asks, EditTarget::AsksEveryTime))
+        .then_some(lands)
+}
+
 /// The notes vault's folder, resolved, when `path` (resolved with
 /// [`resolve_through_links`]) is in it and the vault's rules apply there.
 /// They don't where the project is the vault or a folder in it: a thread
@@ -2793,6 +2814,30 @@ mod tests {
         assert!(judged.ends_with(".git/hooks/pre-commit"), "{judged:?}");
         let resolved = crate::tools::resolve_file_path_from_args(&args, project.path()).unwrap();
         assert!(resolved.ends_with(".git/hooks/pre-commit"), "{resolved:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_hide_a_protected_file() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/config"), "").unwrap();
+        std::fs::write(root.join("real.md"), "").unwrap();
+        std::os::unix::fs::symlink(".git/config", root.join("notes.txt")).unwrap();
+        std::os::unix::fs::symlink(".git", root.join("folder")).unwrap();
+        std::os::unix::fs::symlink("real.md", root.join("link.md")).unwrap();
+        for (path, hidden) in [
+            ("notes.txt", true),
+            ("folder/config", true),
+            (".git/config", false),
+            ("link.md", false),
+            ("new.md", false),
+        ] {
+            let args = serde_json::json!({ "file_path": path });
+            let found = protected_behind_a_link("Write", &args, root, None);
+            assert_eq!(found.is_some(), hidden, "{path}: {found:?}");
+        }
     }
 
     #[test]

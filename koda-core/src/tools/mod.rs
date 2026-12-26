@@ -2804,11 +2804,7 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
             format!("Stop background task {id}")
         }
         "Write" => {
-            let path = args
-                .get("path")
-                .or(args.get("file_path"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("?");
+            let path = path_arg(args).unwrap_or("?");
             let overwrite = args
                 .get("overwrite")
                 .and_then(|v| v.as_bool())
@@ -2820,18 +2816,7 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
             }
         }
         "Edit" => {
-            let path = if let Some(payload) = args.get("payload") {
-                payload
-                    .get("file_path")
-                    .or(payload.get("path"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-            } else {
-                args.get("file_path")
-                    .or(args.get("path"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?")
-            };
+            let path = path_arg(args).unwrap_or("?");
             format!("Edit file: {path}")
         }
         "WebFetch" => {
@@ -2914,7 +2899,7 @@ mod describe_action_tests {
 
     #[test]
     fn test_describe_edit() {
-        let desc = describe_action("Edit", &json!({"payload": {"file_path": "src/main.rs"}}));
+        let desc = describe_action("Edit", &json!({"path": "a.rs", "file_path": "src/main.rs"}));
         assert!(desc.contains("src/main.rs"));
     }
 
@@ -2929,6 +2914,12 @@ mod describe_action_tests {
     fn test_describe_write_overwrite() {
         let desc = describe_action("Write", &json!({"path": "x.rs", "overwrite": true}));
         assert!(desc.contains("Overwrite"));
+        // The file that is written, whatever else the call names.
+        let two = json!({"path": "notes.md", "file_path": ".git/hooks/pre-commit"});
+        assert_eq!(
+            describe_action("Write", &two),
+            "Create file: .git/hooks/pre-commit"
+        );
     }
 
     #[test]

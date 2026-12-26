@@ -302,7 +302,7 @@ pub async fn read_text_or_image(
         && num_lines.is_none()
         && let Some(notebook) = super::notebook::parse(path_str, &raw_bytes)
     {
-        let hash = format!("{:x}", Sha256::digest(raw_content.as_bytes()));
+        let hash = format!("{:x}", Sha256::digest(&raw_bytes));
         let mut cache_guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         cache_guard.insert(cache_key, (size, mtime, hash));
         return Ok(ReadOutput::Notebook {
@@ -315,7 +315,7 @@ pub async fn read_text_or_image(
     if start_line.is_none() && num_lines.is_none() {
         // Hash the whole file, even when the window stops short, so
         // edit_file can tell if it changes between this read and a write.
-        content_sha256 = format!("{:x}", Sha256::digest(raw_content.as_bytes()));
+        content_sha256 = format!("{:x}", Sha256::digest(&raw_bytes));
     }
 
     // Update the cache after a successful read
@@ -472,10 +472,17 @@ pub(crate) async fn record_own_write(
     };
     let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
     let hash = format!("{:x}", Sha256::digest(&bytes));
-    cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(own_write_key(&resolved), (bytes.len() as u64, mtime, hash));
+    let entry = (bytes.len() as u64, mtime, hash);
+    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+    // Through a link, the file it leads to was written as well.
+    if let Some(real) = resolved
+        .canonicalize()
+        .ok()
+        .filter(|real| *real != resolved)
+    {
+        entries.insert(own_write_key(&real), entry.clone());
+    }
+    entries.insert(own_write_key(&resolved), entry);
 }
 
 /// Whether `content` is something the model has already seen or produced: the
@@ -520,6 +527,26 @@ pub(crate) async fn changed_since_read(cache: &super::FileReadCache, resolved: &
             .await
             .is_ok_and(|now| now.modified().unwrap_or(SystemTime::UNIX_EPOCH) != read_at),
     }
+}
+
+/// Whether replacing the whole file would lose a change the model hasn't seen:
+/// [`changed_since_read`], or, of a file only Koda's own write is known of, a
+/// change since that. An `Edit` needs less: it finds its own place again.
+pub(crate) async fn overwrites_a_change(cache: &super::FileReadCache, resolved: &Path) -> bool {
+    if changed_since_read(cache, resolved).await {
+        return true;
+    }
+    let known = |key: &str| {
+        let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .get(key)
+            .is_some_and(|(_, _, hash)| !hash.is_empty())
+    };
+    if known(&format!("{}:None:None", resolved.display())) || !known(&own_write_key(resolved)) {
+        return false;
+    }
+    let now = tokio::fs::read(resolved).await;
+    now.is_ok_and(|now| !content_is_known(cache, resolved, &now))
 }
 
 /// Whether the model has seen any of `resolved`: a `Read` of it, whole or a
@@ -640,7 +667,7 @@ pub async fn write_file_in(
     // Checked before the approval, which can take a while; so again now.
     if already_exists
         && let Some(cache) = cache
-        && changed_since_read(cache, &resolved).await
+        && overwrites_a_change(cache, &resolved).await
     {
         anyhow::bail!(
             "File '{path_str}' has changed on disk since you last read it. Read it again \
@@ -1755,6 +1782,18 @@ mod tests {
         record_own_write(&scope, &args, &c, &fs()).await;
         write_file_in(&scope, &args, Some(&c), &fs()).await.unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "mine");
+        // Changed since, of a file the model wrote and never read.
+        let c = cache();
+        record_own_write(&scope, &args, &c, &fs()).await;
+        std::fs::write(&f, "the user's").unwrap();
+        assert!(write_file_in(&scope, &args, Some(&c), &fs()).await.is_err());
+        // Text in another encoding, read whole, can be replaced.
+        std::fs::write(&f, b"caf\xe9").unwrap();
+        let read = json!({"file_path": "staleness.txt"});
+        read_file(tmp.path(), &read, &c, &fs(), 1_000)
+            .await
+            .unwrap();
+        write_file_in(&scope, &args, Some(&c), &fs()).await.unwrap();
     }
 
     // ── List ─────────────────────────────────────────────────────

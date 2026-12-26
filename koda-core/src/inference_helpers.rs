@@ -788,6 +788,18 @@ pub(crate) struct WholeReply {
     pub first_chunk: Option<std::time::Duration>,
 }
 
+/// A reply that broke off in the middle: worth another try, unlike a refusal.
+#[derive(Debug)]
+pub(crate) struct StreamBroke(String);
+
+impl std::fmt::Display for StreamBroke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StreamBroke {}
+
 /// Start a streamed call with `start` and read its reply to the end, for a
 /// call whose reply is read only once whole (the goal check, the output
 /// schema's retry). `None` when `cancel` fires first, even with chunks
@@ -826,7 +838,7 @@ pub(crate) async fn read_whole_reply(
             Some(StreamChunk::ToolCallReady(call)) => reply.tool_calls.push(call),
             Some(StreamChunk::ToolCalls(calls)) => reply.tool_calls.extend(calls),
             Some(StreamChunk::Done(usage)) => reply.usage = usage,
-            Some(StreamChunk::NetworkError(error)) => anyhow::bail!("{error}"),
+            Some(StreamChunk::NetworkError(error)) => return Err(StreamBroke(error).into()),
             Some(_) => {}
             None => return Ok(Some(reply)),
         }

@@ -1014,13 +1014,18 @@ async fn calls_that_share_an_id_keep_their_own_results() {
         MockResponse::ToolCalls(vec![read("call_0", "a.txt")]),
         MockResponse::ToolCalls(vec![read("call_0", "b.txt")]),
         MockResponse::ToolCalls(vec![read("", "c.txt"), read("", "d.txt")]),
+        // Run while the reply streams.
+        MockResponse::ToolCallsEager(vec![read("call_0", "e.txt")]),
+        MockResponse::ToolCallsEager(vec![read("call_1", "f.txt"), read("call_1", "g.txt")]),
         MockResponse::Text("done".into()),
     ]);
     env.run_inference(&provider).await;
     let calls = provider.recorded_calls();
     let last = calls.last().unwrap();
     let mut ids = std::collections::HashSet::new();
-    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+    for name in [
+        "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt",
+    ] {
         let result = last
             .iter()
             .find(|m| {
@@ -1029,7 +1034,11 @@ async fn calls_that_share_an_id_keep_their_own_results() {
                     .is_some_and(|c| c.contains(&format!("text of {name}")))
             })
             .unwrap_or_else(|| panic!("no result of {name}: {last:?}"));
-        assert!(ids.insert(result.tool_call_id.clone().unwrap()));
+        let id = result.tool_call_id.clone().unwrap();
+        let asked = last.iter().flat_map(|m| m.tool_calls.iter().flatten());
+        let call = asked.into_iter().find(|call| call.id == id).unwrap();
+        assert!(call.arguments.contains(name), "{name}: {call:?}");
+        assert!(ids.insert(id));
     }
     assert!(!format!("{last:?}").contains("aborted"));
 }
