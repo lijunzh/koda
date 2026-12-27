@@ -68,6 +68,7 @@ import { removeApiKey, setApiKey } from './keys';
 import { attention, NO_ATTENTION, notification, OffScreen } from './attention';
 import { JobNotices, serverNotice } from './job-notices';
 import { deleteJob, type JobActionDeps, saveJob } from './jobs';
+import { deleteProject, type ProjectActionDeps, saveProject } from './projects';
 import { canStartAtLogin, type LoginStartDeps, startAtLogin } from './login-start';
 import { mcpSignIn } from './mcp';
 import { startReview } from './review';
@@ -437,6 +438,24 @@ async function main() {
   };
   ipcMain.handle('koda:saveJob', guarded((sent: unknown) => saveJob(jobDeps, pickedFolders, sent)));
   ipcMain.handle('koda:deleteJob', guarded((id: unknown) => deleteJob(jobDeps, id)));
+  // And the projects (`projects.ts`).
+  const projectDeps: ProjectActionDeps = {
+    request: threadDeps.request,
+    confirmDeleteProject: async (name) => {
+      if (!win) return false;
+      const answer = await dialog.showMessageBox(win, {
+        type: 'warning',
+        message: `Delete the project "${name}"?`,
+        detail: 'Its instructions go with it. Its threads stay, listed by their folders, and so do its files.',
+        buttons: ['Delete', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return answer.response === 0;
+    },
+  };
+  ipcMain.handle('koda:saveProject', guarded((sent: unknown) => saveProject(projectDeps, pickedFolders, sent)));
+  ipcMain.handle('koda:deleteProject', guarded((id: unknown) => deleteProject(projectDeps, id)));
   // Koda's server from login on, offered under the jobs (`login-start.ts`).
   // The tests' never touch this computer's services.
   const loginDeps: LoginStartDeps = { platform: process.platform, env, koda: TEST ? null : findKoda(process.env, env.PATH, bundled) };

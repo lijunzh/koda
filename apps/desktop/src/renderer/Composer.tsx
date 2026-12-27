@@ -9,7 +9,7 @@
 // typed at the start runs in the app. What is typed, attached and queued is
 // the thread's, kept while another thread is on screen (`drafts.ts`), and
 // so are the comments on replies and files that go with the next prompt.
-import { type ReactNode, type SetStateAction, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { UserInput } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
@@ -23,7 +23,7 @@ import { CommentChips } from './CommentLayer';
 import { type Comment, commentInput, placed, unseen } from './comments';
 import { fileText } from './FilesPane';
 import { type Command, commandOf, type MenuItem, notHere, skillParts, takesNothing, waitsForTurn } from './commands';
-import { carriedOver, type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, queuedOffScreen, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
+import { fieldSetter, carriedOver, type Draft, draftOf, type Held, heldLabel, onSendComments, queuedId, queuedInput, queuedOffScreen, showDraft, takeComments, useDraft, withBack, withQueuedBack } from './drafts';
 import { windowOpen } from './useDialog';
 import { settle, steerId, takesNone } from './steers';
 import { stopTurn } from './stop';
@@ -93,15 +93,6 @@ interface TakesDictated {
 }
 /** The boxes on screen whose thread is open, by thread: one left and come back to is another by the time the last words come. */
 const boxes = new Map<string, TakesDictated>();
-
-/** A setter for one field of a draft, as `useState`'s takes a value or a change. */
-function fieldSetter<K extends keyof Draft>(edit: (change: (d: Draft) => Draft) => void, field: K) {
-  return (value: SetStateAction<Draft[K]>) =>
-    edit((d) => {
-      const next = typeof value === 'function' ? (value as (now: Draft[K]) => Draft[K])(d[field]) : value;
-      return next === d[field] ? d : { ...d, [field]: next };
-    });
-}
 
 /** The status line while Koda waits on you, in the TUI's words. */
 function waitingLabel(method: string): string {

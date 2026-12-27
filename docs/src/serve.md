@@ -46,7 +46,7 @@ provider and folder in `thread/start`.
 | `thread/name/set`, `thread/archive`, `thread/unarchive`, `thread/delete`, `thread/revert` | Managing them |
 | `turn/start`, `turn/steer`, `turn/interrupt`, `review/start`, `thread/compact/start` | Running turns |
 | `thread/settings/update`, `thread/goal/set`, `thread/context/read`, `thread/backgroundTerminals/list` | An open thread's settings, goal, context and background work |
-| `project/list`, `project/read`, `project/create`, `project/update`, `project/move`, `project/delete`, `thread/metadata/update` | Projects, and which one a thread is in |
+| `project/list`, `project/read`, `project/create`, `project/update`, `project/move`, `project/delete`, `thread/metadata/update` | [Projects](./projects.md), and which one a thread is in |
 | `job/list`, `job/create`, `job/update`, `job/delete`, `job/run`, `job/runs/list` | [Scheduled jobs](./scheduled-jobs.md) and their runs |
 | `config/read`, `config/batchWrite`, `modelProvider/list`, `model/list`, `skills/list`, `agent/list`, `mcpServerStatus/list` | What Koda is set up with |
 | `fuzzyFileSearch`, `gitDiffToRemote`, `fs/readFile`, `fs/watch`, `command/exec` | What a client needs around the conversation |

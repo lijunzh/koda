@@ -19,6 +19,8 @@ const row = (id: string, updatedAt: number, active = false): ListedThread => ({
   name: id,
   preview: '',
   cwd: null,
+  projectId: null,
+  summary: null,
   updatedAt,
   status: active ? { type: 'active', activeFlags: [] } : null,
 });

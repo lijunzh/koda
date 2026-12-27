@@ -29,6 +29,7 @@
 # Managing threads
 
 - [Thread management](./threads.md)
+- [Projects](./projects.md)
 - [Scheduled jobs](./scheduled-jobs.md)
 - [The background server](./background-server.md)
 - [Context management](./context.md)

@@ -45,7 +45,8 @@ second old, or made with Auto save off, go with it.
 
 ## Threads
 
-The list on the left has every folder's threads, the most recently active first.
+The list on the left has every folder's threads, the most recently active first. Those
+in a [project](./projects.md) are on the project's page.
 A spinner marks one that is working, and *needs you* one that waits for an answer.
 A thread's **…** menu opens it in split view, renames, forks, archives or deletes
 it.
@@ -61,6 +62,8 @@ it.
   thread has a worktree of its own with work that would be lost, the app asks
   first.
 
+- **Projects** keep threads that belong together, with their own instructions
+  ([Projects](./projects.md)).
 - **Scheduled**, under Search, has the [scheduled jobs](./scheduled-jobs.md#in-the-desktop-app).
   A clock marks a thread that a job comes back to.
 
@@ -107,6 +110,8 @@ threads, in the TUI too. The rest of Koda's settings are in
 | ⌘; | Open a side chat |
 | ⌘F | Find in the conversation; in a side pane (Changes, Terminal), find there |
 | ⇧⌘Y | Show or hide the Changes pane's file list |
+| ↑ ↓ | Go through the projects, from one in the sidebar |
+| ⇧↑ ⇧↓ | Move that project up or down |
 | ⌥ click | Open a thread in split view |
 | ⌘⌃W | Take the thread out of split view |
 | ⌘↵ | Send comments; submit an answer |

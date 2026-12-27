@@ -4,18 +4,24 @@
 // menu on each (also on a right-click) to open it beside another, rename,
 // fork, archive or delete it. Option-click opens a thread in split view.
 // "Archived" shows the threads put away, to read, unarchive or delete.
+// The projects come first, each with a mark for what its threads need; their
+// threads are on the project's page (`ProjectPage.tsx`).
 // Search narrows the list by title as you type and, under those, lists the
 // threads in which the text was said (`search.ts`).
-import { useEffect, useRef, useState } from 'react';
-import type { Thread } from '../protocol/types.gen';
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { Project, Thread } from '../protocol/types.gen';
 import { call } from './bridge';
 import { onAppAction } from './appActions';
 import { ArchiveIcon, ClockIcon, GearIcon, MoreIcon, PlusIcon, SearchIcon } from './Icons';
-import { useJobsState, useOpenJob } from './jobs';
+import { useJobsState, useOpenJob, reason } from './jobs';
 import { type Entry, MenuButton, MenuList } from './Menu';
 import { answered, asking, emptyLine, failed as searchFailed, type Found, IDLE, marked, SEARCH_DELAY_MS, SEARCH_LIMIT, type SearchState, searchTerm, unshown } from './search';
+import { looksOf, ProjectIcon } from './ProjectIcon';
+import { markOf, moveBefore, threadsIn } from './projects';
+import { RenameField } from './RenameField';
 import { JobMark } from './ScheduledPage';
 import { useUnread } from './seen';
+import { threadEntries } from './threadEntries';
 import { byFolder, folderName, type ListedThread, listedPage, type ThreadsState, statusLabel, title } from './threads';
 
 /** How many archived threads the list asks for: the most recent ones. */
@@ -42,6 +48,14 @@ interface Props {
   page: string | null;
   /** Show the scheduled jobs. */
   onScheduled(): void;
+  /** The projects in the user's order; null until they were listed. */
+  projects: readonly Project[] | null;
+  onOpenProject(id: string): void;
+  onNewProject(): void;
+  /** What a project's menu offers; `rename` starts changing its name in the list. */
+  projectEntries(project: Project, rename: () => void, failed: (e: unknown) => void): Entry[];
+  /** Put project `id` before `before`, or last. */
+  onMoveProject(id: string, before: string | null): void;
   onNew(): void;
   onMore(): void;
   onSettings(): void;
@@ -51,14 +65,52 @@ interface Props {
   hidden: boolean;
 }
 
-export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpenThread, onOpenArchived, onOpenFound, archiveTick, page, onScheduled, onNew, onMore, onSettings, connectedTo, hidden }: Props) {
+interface OpenMenu {
+  /** The thread or project whose "…" opened it, and that button; neither for a right-click. */
+  owner?: string;
+  button?: HTMLElement;
+  label: string;
+  entries: Entry[];
+  x: number;
+  y: number;
+}
+
+/** The "…" of a row, which opens the row's menu under it, or closes it. */
+function RowMenu({ owner, label, open, entries, onMenu }: { owner: string; label: string; open: boolean; entries(): Entry[]; onMenu(menu: OpenMenu | null): void }) {
+  // A press closes the menu that is open; when it was this one, the click after it doesn't open it again.
+  const wasOpen = useRef(false);
+  return (
+    <span className="menu-anchor">
+      <button
+        className="row-menu"
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={label}
+        onMouseDown={() => (wasOpen.current = open)}
+        onClick={(e) => {
+          const button = e.currentTarget;
+          const { left, bottom } = button.getBoundingClientRect();
+          onMenu(wasOpen.current ? null : { owner, button, label, entries: entries(), x: left, y: bottom + 4 });
+          wasOpen.current = false;
+        }}
+      >
+        <MoreIcon />
+      </button>
+    </span>
+  );
+}
+
+export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpenThread, onOpenArchived, onOpenFound, archiveTick, page, onScheduled, projects, onOpenProject, onNewProject, projectEntries, onMoveProject, onNew, onMore, onSettings, connectedTo, hidden }: Props) {
   const [query, setQuery] = useState<string | null>(null);
   // `/resume` alone opens the search, where any thread can be found.
   useEffect(() => onAppAction((action) => action === 'search' && setQuery('')), []);
-  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  // The thread or the project whose name is being changed.
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // A right-click opens the thread's menu at the pointer.
-  const [menu, setMenu] = useState<{ thread: ListedThread; x: number; y: number } | null>(null);
+  // A thread's or a project's menu, under its "…" or at the pointer for a
+  // right-click: over the list, which would cut off what opens beside it.
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
   const menuAt = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
@@ -66,7 +118,11 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
     const outside = (e: MouseEvent) => {
       if (!menuAt.current?.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      close();
+      menu.button?.focus();
+    };
     window.addEventListener('mousedown', outside);
     window.addEventListener('keydown', onKey);
     window.addEventListener('blur', close);
@@ -75,6 +131,41 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('blur', close);
     };
+  }, [menu]);
+
+  // The project being dragged, and the one it would go before (null: last).
+  const [dragged, setDrag] = useState<{ id: string; before?: string | null } | null>(null);
+  // One removed meanwhile isn't dragged any more: its row never hears the end.
+  const drag = dragged && projects?.some((p) => p.id === dragged.id) ? dragged : null;
+  const projectList = useRef<HTMLUListElement>(null);
+  const focusProject = (id: string | undefined) =>
+    id !== undefined && projectList.current?.querySelector<HTMLElement>(`[data-project="${CSS.escape(id)}"]`)?.focus();
+  // One moved with the keys keeps them: its row, put elsewhere, lost them.
+  const keyed = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (keyed.current) focusProject(keyed.current);
+    keyed.current = null;
+  }, [projects]);
+  /** The arrows go through the projects, and with Shift take the project along, as in Claude Code's agent view. */
+  const projectKey = (e: ReactKeyboardEvent, id: string) => {
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || !projects) return;
+    e.preventDefault();
+    const step = e.key === 'ArrowUp' ? -1 : 1;
+    if (!e.shiftKey) return void focusProject(projects[projects.findIndex((p) => p.id === id) + step]?.id);
+    const before = moveBefore(projects, id, step);
+    if (before === undefined) return;
+    keyed.current = id;
+    onMoveProject(id, before);
+  };
+
+  // Near the window's bottom it moves up, to show whole.
+  useLayoutEffect(() => {
+    const list = menuAt.current?.firstElementChild as HTMLElement | null;
+    if (!menu || !list) return;
+    const over = list.getBoundingClientRect().bottom + 8 - window.innerHeight;
+    if (over > 0) list.style.top = `${Math.max(8, menu.y - over)}px`;
+    // It stands after the list: from a "…" the keys go to it, and Esc takes them back.
+    if (menu.button) list.querySelector('button')?.focus({ focusVisible: false } as FocusOptions);
   }, [menu]);
 
   // The Archived list, asked for while it shows and again when it changes.
@@ -93,7 +184,7 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
   }, [archivedShown, archiveTick]);
 
   const wanted = query?.trim().toLowerCase() ?? '';
-  const failed = (e: Error) => setError(e.message);
+  const failed = (e: unknown) => setError(reason(e));
 
   // What was said in threads, asked for once the typing rests; with the
   // Archived list showing, in the archive. Each change of the query starts
@@ -128,7 +219,9 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
     { type: 'separator' },
     { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
   ];
-  const groups = byFolder(threads)
+  // A project's threads are on its page; a search looks through them too.
+  const known = new Set(projects?.map((p) => p.id));
+  const groups = byFolder(threads, (thread) => Boolean(wanted) || !thread.projectId || !known.has(thread.projectId))
     .map((group) => ({
       ...group,
       threads: wanted ? group.threads.filter((s) => title(s).toLowerCase().includes(wanted)) : group.threads,
@@ -184,37 +277,15 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
     (job) => !job.threadId && jobs?.runs.get(job.id)?.some((run) => run.threadId) && (!wanted || job.name.toLowerCase().includes(wanted)),
   );
   const scheduled = new Set([...(jobs?.jobs.values() ?? [])].flatMap((job) => (job.threadId && job.status === 'active' ? [job.threadId] : [])));
-  const entriesFor = (thread: ListedThread): Entry[] => [
-    { type: 'item', id: 'open', label: 'Open', onPick: () => onOpen(thread.id, false) },
-    {
-      type: 'item',
-      id: 'split',
-      label: 'Open in split view',
-      disabled: !canSplit || openIds.includes(thread.id),
-      onPick: () => onOpen(thread.id, true),
-    },
-    { type: 'separator' },
-    { type: 'item', id: 'rename', label: 'Rename', onPick: () => setRenaming({ id: thread.id, name: thread.name ?? '' }) },
-    {
-      type: 'item',
-      id: 'fork',
-      label: 'Fork',
-      onPick: () =>
-        void call('thread/fork', { threadId: thread.id }).then(
-          (answer) => onOpenThread(answer.thread),
-          (e: Error) => setError(e.message),
-        ),
-    },
-    { type: 'separator' },
-    {
-      type: 'item',
-      id: 'archive',
-      label: 'Archive',
-      // Through the main process: a worktree with changes asks first.
-      onPick: () => void window.koda.archiveThread(thread.id).catch(failed),
-    },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
-  ];
+  const entriesFor = (thread: ListedThread): Entry[] =>
+    threadEntries(thread, {
+      projects,
+      canSplit: (t) => canSplit && !openIds.includes(t.id),
+      onOpen,
+      onOpenThread,
+      onRename: (t) => setRenaming(t.id),
+      onError: setError,
+    });
 
   return (
     <nav className="sidebar" aria-label="Threads" hidden={hidden}>
@@ -240,7 +311,7 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
             onBlur={() => !query && setQuery(null)}
           />
         )}
-        <button className="side-action" aria-current={page?.startsWith('page:') ? 'page' : undefined} onClick={onScheduled}>
+        <button className="side-action" aria-current={page === 'page:scheduled' || page?.startsWith('page:job:') ? 'page' : undefined} onClick={onScheduled}>
           <ClockIcon />
           Scheduled
         </button>
@@ -278,8 +349,104 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
         </div>
       )}
       <div className="groups" hidden={archivedShown}>
-        {threads.loaded && !archivedShown && empty && <p className="empty">{empty}</p>}
         {error && <p className="problem empty">{error}</p>}
+        {projects && !wanted && (
+          <section className="group" data-testid="projects">
+            <h2 className="projects-heading">
+              Projects
+              <button className="icon-button" aria-label="New project" title="New project" onClick={onNewProject}>
+                <PlusIcon />
+              </button>
+            </h2>
+            <ul
+              ref={projectList}
+              onDragOver={(e) => {
+                if (!drag || !e.dataTransfer.types.includes('application/x-koda-project')) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                // Before the first row whose middle is under the pointer.
+                const rows = [...projectList.current!.querySelectorAll<HTMLElement>('[data-project]')];
+                const next = rows.find((row) => {
+                  const { top, height } = row.getBoundingClientRect();
+                  return e.clientY < top + height / 2;
+                });
+                const before = next?.dataset.project ?? null;
+                if (before !== drag.before) setDrag({ ...drag, before });
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrag((d) => d && { id: d.id });
+              }}
+              onDrop={(e) => {
+                if (!drag) return;
+                e.preventDefault();
+                // Before itself, or before the one after it, it stays.
+                const after = projects[projects.findIndex((p) => p.id === drag.id) + 1]?.id ?? null;
+                if (drag.before !== undefined && drag.before !== drag.id && drag.before !== after) onMoveProject(drag.id, drag.before);
+                setDrag(null);
+              }}
+              className={drag?.before === null ? 'drop-last' : undefined}
+            >
+              {projects.map((project) => {
+                if (renaming === project.id) {
+                  return (
+                    <li key={project.id}>
+                      <RenameField
+                        label="Project name"
+                        name={project.name}
+                        onName={(name) => window.koda.saveProject({ id: project.id, name }).catch(failed)}
+                        onDone={() => setRenaming(null)}
+                      />
+                    </li>
+                  );
+                }
+                const mark = markOf(threadsIn(threads, project.id), unread);
+                // A thread of it opens beside its page: the project is still where the user is.
+                const here = page === `page:project:${project.id}` || (selectedId !== null && threads.byId.get(selectedId)?.projectId === project.id);
+                const entries = projectEntries(project, () => setRenaming(project.id), failed);
+                return (
+                  <li key={project.id} className={drag?.before === project.id ? 'thread-row drop-before' : 'thread-row'}>
+                    <button
+                      className={here ? 'thread project selected' : 'thread project'}
+                      aria-current={here ? 'page' : undefined}
+                      data-project={project.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-koda-project', project.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        setDrag({ id: project.id });
+                      }}
+                      onDragEnd={() => setDrag(null)}
+                      onKeyDown={(e) => projectKey(e, project.id)}
+                      onClick={() => onOpenProject(project.id)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setMenu({ label: 'Project actions', entries, x: e.clientX, y: e.clientY });
+                      }}
+                    >
+                      <ProjectIcon looks={looksOf(project)} />
+                      <span className="thread-title">{project.name}</span>
+                      {mark.needs > 0 ? (
+                        <span className="needs-count" title={mark.needs === 1 ? '1 thread needs you' : `${mark.needs} threads need you`}>
+                          {mark.needs}
+                          <span className="unseen"> {mark.needs === 1 ? 'thread needs' : 'threads need'} you</span>
+                        </span>
+                      ) : mark.working ? (
+                        <span className="mark working" role="img" aria-label="working" title="Working" />
+                      ) : (
+                        mark.unread && (
+                          <span className="mark unread" role="img" aria-label="new since you last looked" title="New since you last looked" />
+                        )
+                      )}
+                    </button>
+                    <RowMenu owner={project.id} open={menu?.owner === project.id} label="Project actions" entries={() => entries} onMenu={setMenu} />
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+        {/* With every thread in a project there is nothing to miss here. */}
+        {threads.loaded && !archivedShown && empty && (wanted || threads.byId.size === 0) && <p className="empty">{empty}</p>}
         {groups.map((group) => (
           <section key={group.folder ?? ''} className="group" data-testid="folder-group">
             <h2 title={group.folder ?? undefined}>{folderName(group.folder)}</h2>
@@ -288,25 +455,14 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
                 const label = statusLabel(thread.status);
                 const shown = openIds.includes(thread.id);
                 const classes = ['thread', thread.id === selectedId && 'selected', shown && 'shown'].filter(Boolean);
-                if (renaming?.id === thread.id) {
+                if (renaming === thread.id) {
                   return (
                     <li key={thread.id}>
-                      <input
-                        className="rename-row"
-                        aria-label="Thread name"
-                        autoFocus
-                        maxLength={100}
-                        value={renaming.name}
-                        onChange={(e) => setRenaming({ id: thread.id, name: e.target.value })}
-                        onBlur={() => setRenaming(null)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Escape') setRenaming(null);
-                          if (e.key === 'Enter' && renaming.name.trim() && !e.nativeEvent.isComposing) {
-                            void call('thread/name/set', { threadId: thread.id, name: renaming.name.trim() }).finally(() =>
-                              setRenaming(null),
-                            );
-                          }
-                        }}
+                      <RenameField
+                        label="Thread name"
+                        name={thread.name ?? ''}
+                        onName={(name) => call('thread/name/set', { threadId: thread.id, name })}
+                        onDone={() => setRenaming(null)}
                       />
                     </li>
                   );
@@ -325,7 +481,7 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
                       onClick={(e) => onOpen(thread.id, e.altKey)}
                       onContextMenu={(e) => {
                         e.preventDefault();
-                        setMenu({ thread, x: e.clientX, y: e.clientY });
+                        setMenu({ label: 'Thread actions', entries: entriesFor(thread), x: e.clientX, y: e.clientY });
                       }}
                     >
                       <span className="thread-title">{title(thread)}</span>
@@ -342,9 +498,7 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
                       )}
                       {label === 'needs you' && <span className="badge needs-you">needs you</span>}
                     </button>
-                    <MenuButton label="Thread actions" entries={entriesFor(thread)} className="row-menu" right>
-                      <MoreIcon />
-                    </MenuButton>
+                    <RowMenu owner={thread.id} open={menu?.owner === thread.id} label="Thread actions" entries={() => entriesFor(thread)} onMenu={setMenu} />
                   </li>
                 );
               })}
@@ -376,8 +530,8 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
       {menu && (
         <div ref={menuAt}>
           <MenuList
-            entries={entriesFor(menu.thread)}
-            label="Thread actions"
+            entries={menu.entries}
+            label={menu.label}
             className="menu"
             style={{ left: menu.x, top: menu.y }}
             close={() => setMenu(null)}

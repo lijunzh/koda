@@ -169,7 +169,8 @@ export function MenuButton({ label, children, entries, up, right, hotkey, classN
     if (!hotkey) return;
     const onKey = (e: KeyboardEvent) => {
       if (!e.metaKey || !e.shiftKey || e.key.toLowerCase() !== hotkey) return;
-      const pane = anchor.current?.closest('.pane');
+      if (!anchor.current?.checkVisibility()) return;
+      const pane = anchor.current.closest('.pane');
       if (pane && !pane.classList.contains('focused') && document.querySelectorAll('.pane').length > 1) return;
       e.preventDefault();
       setOpen((o) => !o);

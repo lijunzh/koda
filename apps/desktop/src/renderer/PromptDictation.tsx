@@ -23,7 +23,9 @@ const onScreen = new Set<OnScreen>();
  */
 function boxAt(target: EventTarget | null): OnScreen | undefined {
   const scopeOf = (at: EventTarget | null) => (at && 'closest' in at ? (at as Element).closest('[data-request-scope]') : null);
-  const inScope = (scope: Element | null) => (scope ? [...onScreen].find((box) => scopeOf(box.element()) === scope) : undefined);
+  const inScope = (scope: Element | null) => (scope ? [...onScreen].find((box) => scopeOf(box.element()) === scope && shows(box)) : undefined);
+  // Its text field hides while it listens; what holds it, only with the whole box.
+  const shows = (box: OnScreen) => box.element()?.parentElement?.checkVisibility() ?? false;
   return inScope(scopeOf(target)) ?? inScope(document.querySelector('.pane.focused') ?? document.querySelector('.pane'));
 }
 

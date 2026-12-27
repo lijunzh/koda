@@ -19,6 +19,13 @@ describe('relay', () => {
 
   it('lets the page list the scheduled jobs and take a change back, not make one', () => {
     expect(refusal('job/list', {})).toBeNull();
+    // What a project is made of names a folder: the main process checks it.
+    expect(refusal('project/list', {})).toBeNull();
+    expect(refusal('project/move', { projectId: 'p' })).toBeNull();
+    expect(refusal('thread/metadata/update', { threadId: 's', projectId: 'p' })).toBeNull();
+    for (const method of ['project/create', 'project/update', 'project/delete']) {
+      expect(refusal(method, { projectId: 'p' })).toMatch(/isn't open to the page/);
+    }
     expect(refusal('job/undo', { threadId: 's', itemId: 'i' })).toBeNull();
     // A job made from here could run in Auto without anyone having said so.
     expect(refusal('job/create', {})).toMatch(/isn't open to the page/);

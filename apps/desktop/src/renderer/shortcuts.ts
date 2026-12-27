@@ -21,6 +21,8 @@ export const SHORTCUTS: Array<[string, string]> = [
   ['⌘;', 'Open a side chat'],
   ['⌘F', 'Find in the conversation; in a side pane (Changes, Terminal), find there'],
   ['⇧⌘Y', "Show or hide the Changes pane's file list"],
+  ['↑  ↓', 'Go through the projects, from one in the sidebar'],
+  ['⇧↑  ⇧↓', 'Move that project up or down'],
   ['⌥ click', 'Open a thread in split view'],
   ['⌘⌃W', 'Take the thread out of split view'],
   ['⌘↵', 'Send comments; submit an answer'],

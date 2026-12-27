@@ -7,13 +7,14 @@
 // state can't live in the component: it lives here, by thread id, and goes
 // when the thread is deleted or archived. Words and comments not sent are
 // stored for the app's next start, too.
+// The box on a project's page is kept here as well, as `project:<id>`.
 //
 // A queued prompt still goes when its thread's turn ends while another
 // thread is on screen. Each thread in Claude Code's desktop app runs on
 // its own whether or not you look at it, and what you queued in it is that
 // thread's next message, not the window's; holding it until you came back
 // would leave a thread you left working idle instead.
-import { useCallback, useSyncExternalStore } from 'react';
+import { type SetStateAction, useCallback, useSyncExternalStore } from 'react';
 import type { Turn, UserInput } from '../protocol/types.gen';
 import type { Attachment, Mentioned } from './attach';
 import type { RpcMessage } from './bridge';
@@ -158,6 +159,15 @@ export function useDraft(key: string): [Draft, (change: (draft: Draft) => Draft)
   );
   const edit = useCallback((change: (draft: Draft) => Draft) => editDraft(key, change), [key]);
   return [draft, edit];
+}
+
+/** A setter for one field of a draft, as `useState`'s takes a value or a change. */
+export function fieldSetter<K extends keyof Draft>(edit: (change: (d: Draft) => Draft) => void, field: K) {
+  return (value: SetStateAction<Draft[K]>) =>
+    edit((d) => {
+      const next = typeof value === 'function' ? (value as (now: Draft[K]) => Draft[K])(d[field]) : value;
+      return next === d[field] ? d : { ...d, [field]: next };
+    });
 }
 
 /** `first`, then those of `then` whose file isn't in it. */

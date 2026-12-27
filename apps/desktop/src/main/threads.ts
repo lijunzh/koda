@@ -49,8 +49,8 @@ export async function pickFolder(deps: ThreadActionDeps, picked: PickedFolders):
  */
 export async function startThread(deps: ThreadActionDeps, picked: PickedFolders, options: unknown): Promise<unknown> {
   const o = (options ?? {}) as Record<string, unknown>;
-  const extra = Object.keys(o).filter((key) => !['folder', 'provider', 'model', 'worktree'].includes(key));
-  if (extra.length) throw new Error(`refused: a new thread takes folder, provider, model and worktree, not ${extra.join(', ')}`);
+  const extra = Object.keys(o).filter((key) => !['folder', 'provider', 'model', 'worktree', 'project'].includes(key));
+  if (extra.length) throw new Error(`refused: a new thread takes folder, provider, model, worktree and project, not ${extra.join(', ')}`);
   const { provider, model, worktree } = o;
   const folder = await allowedFolder(deps, picked, o.folder);
   const params: Record<string, unknown> = { cwd: folder };
@@ -59,6 +59,10 @@ export async function startThread(deps: ThreadActionDeps, picked: PickedFolders,
   if (worktree !== undefined && worktree !== false) {
     if (worktree !== true) throw new Error('refused: worktree is true or false');
     params.worktree = true;
+  }
+  if (o.project !== undefined) {
+    if (typeof o.project !== 'string') throw new Error('refused: a project id');
+    params.projectId = o.project;
   }
   if (provider !== undefined) {
     if (typeof provider !== 'string') throw new Error('refused: a provider id');
@@ -74,14 +78,22 @@ export async function startThread(deps: ThreadActionDeps, picked: PickedFolders,
   return started.thread;
 }
 
-/** `folder`, refused unless the user picked it in the system's dialog, or a thread already works in it. */
+/** `folder`, refused unless the user picked it in the system's dialog, a thread already works in it, or it is a project's. */
 export async function allowedFolder(deps: Pick<ThreadActionDeps, 'request'>, picked: PickedFolders, folder: unknown): Promise<string> {
   if (typeof folder !== 'string' || !folder) throw new Error('refused: a folder');
   if (!picked.has(folder)) {
     const known = (await deps.request('thread/list', { cwd: folder, limit: 1 })) as { data?: unknown[] };
-    if (!known.data?.length) throw new Error('refused: a folder the user picked, or one that has a thread');
+    if (!known.data?.length && !(await isAProjects(deps, folder))) {
+      throw new Error('refused: a folder the user picked, or one that has a thread');
+    }
   }
   return folder;
+}
+
+/** Whether `folder` is one of a project's: the user picked it here, or gave it to the project in another client. */
+async function isAProjects(deps: Pick<ThreadActionDeps, 'request'>, folder: string): Promise<boolean> {
+  const { data } = (await deps.request('project/list', {})) as { data?: Array<{ roots: Array<{ path: string }> }> };
+  return Boolean(data?.some((project) => project.roots.some((root) => root.path === folder)));
 }
 
 /** Whether a new thread in `folder` may have a worktree: the folder is in a git repository. */
