@@ -167,10 +167,16 @@ pub fn signal_named(_signal: &str) -> Option<(i32, &'static str)> {
 /// `SIGUSR1` that the command waits for, and the command's exit code would be
 /// lost with it; the bridge's end would cut the command off from the network.
 ///
+/// Nor does a signal that isn't meant to end the command (`ends` is false) go
+/// to a process that would die of it, as long as another one waits for it: the
+/// shell that started a server, whose end takes the bridge along, or the `tee`
+/// that writes its log. Only Linux says what a process waits for; on macOS,
+/// where no bridge depends on the shell, all of them get the signal.
+///
 /// Whether there was a process to send it to: there is none while bwrap is
 /// still setting the sandbox up.
 #[cfg(unix)]
-pub fn signal_command(leader: u32, signal: i32, in_terminal: bool) -> bool {
+pub fn signal_command(leader: u32, signal: i32, in_terminal: bool, ends: bool) -> bool {
     #[cfg(target_os = "linux")]
     let pids: Vec<libc::pid_t> = processes()
         .into_iter()
@@ -181,6 +187,17 @@ pub fn signal_command(leader: u32, signal: i32, in_terminal: bool) -> bool {
         })
         .map(|p| p.pid)
         .collect();
+    #[cfg(target_os = "linux")]
+    let pids = {
+        let waiting: Vec<libc::pid_t> = pids
+            .iter()
+            .copied()
+            .filter(|pid| !ends && catches(*pid, signal))
+            .collect();
+        if waiting.is_empty() { pids } else { waiting }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = ends;
     #[cfg(not(target_os = "linux"))]
     let pids: Vec<libc::pid_t> = if in_terminal {
         session_members(leader).into_iter().map(|m| m.0).collect()
@@ -198,8 +215,19 @@ pub fn signal_command(leader: u32, signal: i32, in_terminal: bool) -> bool {
 }
 
 #[cfg(not(unix))]
-pub fn signal_command(_leader: u32, _signal: i32, _in_terminal: bool) -> bool {
+pub fn signal_command(_leader: u32, _signal: i32, _in_terminal: bool, _ends: bool) -> bool {
     false
+}
+
+/// Whether `pid` has a handler for `signal`.
+#[cfg(target_os = "linux")]
+fn catches(pid: libc::pid_t, signal: i32) -> bool {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_some_and(|mask| mask & (1 << (signal - 1)) != 0)
 }
 
 /// Whether `pid` is bwrap or stage 2, not something the command started. The

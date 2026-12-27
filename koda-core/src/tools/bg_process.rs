@@ -258,6 +258,8 @@ pub struct BgRegistry {
     /// The time limit for background commands, in a thread nobody
     /// attends ([`Self::set_time_limit`]).
     time_limit: Mutex<Option<Duration>>,
+    /// How long a command that was asked to stop may take ([`STOP_WAIT`]).
+    stop_wait: Mutex<Duration>,
     /// The model's background sub-agents.
     agents: Arc<crate::tools::bg_agents::BgAgents>,
 }
@@ -268,6 +270,7 @@ impl BgRegistry {
         Self {
             inner: Mutex::new(HashMap::new()),
             time_limit: Mutex::new(None),
+            stop_wait: Mutex::new(STOP_WAIT),
             agents: Arc::default(),
         }
     }
@@ -545,39 +548,70 @@ impl BgRegistry {
         CancelOutcome::Cancelled
     }
 
-    /// Send the command `pid` leads the signal its caller's `kill` named, as
-    /// the shell would, so that a server can load its settings again or shut
-    /// down cleanly. [`Self::stopped`] says whether it ended.
+    /// Send the command `pid` leads the signal its caller's `kill` named, so
+    /// that a server can load its settings again or shut down cleanly. It goes
+    /// to all of the command, whichever of its processes was named.
+    /// [`Self::stopped`] says whether it ended.
     ///
     /// `SIGKILL` goes the way of every other stop ([`Self::kill_as_caller`]).
-    pub fn signal(&self, pid: u32, signal: i32, caller_spawner: Option<u32>) {
-        if koda_sandbox::process_group::signal_named("KILL").is_some_and(|(n, _)| n == signal) {
-            let _ = self.kill_as_caller(pid, caller_spawner);
-            return;
+    ///
+    /// Whether it was sent: a command that is only starting may have no
+    /// process yet to get it.
+    pub fn signal(&self, pid: u32, signal: i32, caller_spawner: Option<u32>) -> bool {
+        use koda_sandbox::process_group::{signal_command, signal_named};
+        let is = |name: &str| signal_named(name).is_some_and(|(n, _)| n == signal);
+        if is("KILL") {
+            return self.kill_as_caller(pid, caller_spawner) == CancelOutcome::Cancelled;
         }
         let mut guard = self.inner.lock().unwrap();
-        if let Some(entry) = guard.get_mut(&pid)
-            && entry.spawner == caller_spawner
-            && entry.status == BgProcessStatus::Running
+        let Some(entry) = guard.get_mut(&pid) else {
+            return false;
+        };
+        if entry.spawner != caller_spawner || entry.status != BgProcessStatus::Running {
+            return false;
+        }
+        let in_terminal = entry.terminal.is_some();
+        let ends = ends_a_command(signal);
+        let sent = signal_command(pid, signal, in_terminal, ends);
+        // An interactive shell ignores TERM and ends when its terminal hangs
+        // up, so it is told that too, as systemd does (`SendSIGHUP=`).
+        if in_terminal
+            && is("TERM")
+            && let Some((hup, _)) = signal_named("HUP")
         {
-            let in_terminal = entry.terminal.is_some();
-            let sent = koda_sandbox::process_group::signal_command(pid, signal, in_terminal);
-            if ends_a_command(signal) {
-                // Longer than `stopped` waits, which takes it back.
-                entry.stopping_until = Some(Instant::now() + 2 * STOP_WAIT);
-                // It hasn't begun, so it has nothing to finish either.
-                if !sent && let Err(e) = kill_command(pid, entry.child.as_mut(), in_terminal) {
+            signal_command(pid, hup, in_terminal, true);
+        }
+        if ends {
+            // Longer than `stopped` waits, which takes it back.
+            entry.stopping_until = Some(Instant::now() + 2 * self.stop_wait());
+            // It hasn't begun, so it has nothing to finish either.
+            if !sent {
+                if let Err(e) = kill_command(pid, entry.child.as_mut(), in_terminal) {
                     tracing::warn!("BgRegistry::signal: stopping PID {pid}: {e}");
                 }
+                return true;
             }
         }
+        sent
+    }
+
+    /// How long [`Self::stopped`] waits.
+    fn stop_wait(&self) -> Duration {
+        *self.stop_wait.lock().unwrap()
+    }
+
+    /// Wait this long instead of [`STOP_WAIT`], so that a test doesn't depend
+    /// on how fast the machine is.
+    #[cfg(test)]
+    pub fn set_stop_wait(&self, wait: Duration) {
+        *self.stop_wait.lock().unwrap() = wait;
     }
 
     /// Wait up to [`STOP_WAIT`] for the commands `pids` lead, which were asked
     /// to stop, to end: those that did. One that didn't runs on, and its end
     /// is reported like any other.
     pub async fn stopped(&self, pids: &[u32]) -> Vec<u32> {
-        let deadline = Instant::now() + STOP_WAIT;
+        let deadline = Instant::now() + self.stop_wait();
         loop {
             self.reap();
             let late = Instant::now() >= deadline;

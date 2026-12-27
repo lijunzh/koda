@@ -1005,8 +1005,14 @@ impl Stream {
     }
 }
 
-/// How many of `bytes` to take so that no character is cut at the end.
+/// How many of `bytes` to take so that no character is cut at the end, nor a
+/// `\r\n`.
 fn whole_characters(bytes: &[u8]) -> usize {
+    if let Some(before) = bytes.strip_suffix(b"\r")
+        && !before.is_empty()
+    {
+        return before.len();
+    }
     // The last character starts within the last four bytes.
     let from = bytes.len().saturating_sub(4);
     let start = bytes[from..]
@@ -1714,6 +1720,8 @@ pub(crate) fn own_kill_in_longer_command(
     }
     let own = bg.snapshot_for_caller(caller_spawner);
     let mut pids: Vec<u32> = Vec::new();
+    // The signal it sends, when that isn't the usual one.
+    let mut sends = None;
     // `PID=$(cat app.pid)` (or `PID=123`) earlier in the command, for `kill $PID`.
     let mut vars: Vec<(String, String)> = Vec::new();
     for segment in command.split(['\n', ';', '|', '&']) {
@@ -1741,8 +1749,13 @@ pub(crate) fn own_kill_in_longer_command(
                 segment = segment.replace(&form, value);
             }
         }
-        let (PlainKill::Check(found) | PlainKill::Send(_, found)) =
-            plain_kill(segment.split("2>").next().unwrap_or(&segment).trim())?;
+        let kill = plain_kill(segment.split("2>").next().unwrap_or(&segment).trim())?;
+        if let PlainKill::Send((_, name), _) = &kill
+            && *name != "SIGTERM"
+        {
+            sends = sends.or(name.strip_prefix("SIG"));
+        }
+        let (PlainKill::Check(found) | PlainKill::Send(_, found)) = kill;
         if !found.iter().all(|pid| owner_of(*pid, &own).is_some()) {
             return None;
         }
@@ -1758,10 +1771,16 @@ pub(crate) fn own_kill_in_longer_command(
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(" ");
+    let send = match sends {
+        Some(signal) => {
+            format!("Bash{{command: \"kill -{signal} {list}\"}} to send SIG{signal}")
+        }
+        None => format!("Bash{{command: \"kill {list}\"}} to stop"),
+    };
     Some(format!(
         "Not run: {list} {is} Koda's background {process}, and the sandbox can't signal \
          {it} from inside a longer command. Send the kill on its own and Koda does it \
-         without asking: Bash{{command: \"kill {list}\"}} to stop, or \
+         without asking: {send}, or \
          Bash{{command: \"kill -0 {list}\"}} to check. Run the rest of the command \
          separately.",
         is = if pids.len() == 1 { "is" } else { "are" },
@@ -1870,7 +1889,7 @@ async fn signal_own_background(
         .collect();
     // The signal goes to the command's whole group, as closing a Codex exec
     // session does, and once, however many of its processes are named.
-    let mut stopped = Vec::new();
+    let (mut stopped, mut unsent) = (Vec::new(), Vec::new());
     if let PlainKill::Send((signal, _), _) = kill {
         let mut groups: Vec<u32> = entries
             .iter()
@@ -1881,14 +1900,16 @@ async fn signal_own_background(
         groups.sort_unstable();
         groups.dedup();
         for group in &groups {
-            bg.signal(*group, *signal, caller_spawner);
+            if !bg.signal(*group, *signal, caller_spawner) {
+                unsent.push(*group);
+            }
         }
         if ends_a_command(*signal) {
             stopped = bg.stopped(&groups).await;
         }
     }
     let mut lines = Vec::new();
-    let mut all_running = true;
+    let (mut all_running, mut all_sent) = (true, true);
     for ((pid, entry), gone) in entries.into_iter().zip(gone) {
         let command = &entry.command;
         match (kill, gone) {
@@ -1899,6 +1920,13 @@ async fn signal_own_background(
             }
             (PlainKill::Send(..), None) if stopped.contains(&entry.pid) => {
                 lines.push(format!("Stopped background process {pid}: {command}"));
+            }
+            (PlainKill::Send((_, name), _), None) if unsent.contains(&entry.pid) => {
+                all_sent = false;
+                lines.push(format!(
+                    "{name} didn't reach background process {pid}, which may only be starting. \
+                     Try again in a moment: {command}"
+                ));
             }
             (PlainKill::Send((signal, name), _), None) => {
                 let sent = format!("Sent {name} to background process {pid}");
@@ -1919,7 +1947,7 @@ async fn signal_own_background(
     }
     // `kill -0` fails when a process is gone; stopping one that already
     // ended isn't a failure.
-    let killed = all_running || matches!(kill, PlainKill::Send(..));
+    let killed = all_sent && (all_running || matches!(kill, PlainKill::Send(..)));
     // Then the echo the shell would run, and the status it would end with.
     let echo = if killed {
         &found.on_success
@@ -3144,6 +3172,12 @@ mod tests {
             );
             assert!(text.contains(&format!("kill {pid}")), "{text}");
         }
+        // The signal it names is kept: one that reloads isn't a stop.
+        let reload = hint(format!("kill -USR1 {pid}; sleep 1")).unwrap();
+        assert!(
+            reload.contains(&format!("\"kill -USR1 {pid}\"}} to send SIGUSR1")),
+            "{reload}"
+        );
         // A plain kill is Koda's to run, not to explain.
         assert_eq!(hint(format!("kill {pid}")), None);
         // A PID that isn't Koda's, alone or beside one that is.
@@ -3698,10 +3732,12 @@ mod tests {
     async fn a_line_read_in_pieces_is_whole() {
         // Two and three bytes a character, so that some piece ends in one.
         let line = "é€".repeat(LINE_PIECE_BYTES / 2);
-        let text = format!("first\n{line}\r\nlast\n");
+        // And one that ends between the two bytes of a line end.
+        let cut = "x".repeat(LINE_PIECE_BYTES - 1);
+        let text = format!("first\n{line}\r\n{cut}\r\nlast\n");
         let printed = read_all(std::io::Cursor::new(text)).await;
-        assert_eq!(printed.total, 3);
-        assert!(printed.lines == ["first", &line, "last"]);
+        assert_eq!(printed.total, 4);
+        assert!(printed.lines == ["first", &line, &cut, "last"]);
     }
 
     #[test]
@@ -4622,6 +4658,7 @@ mod tests {
     async fn a_background_command_gets_the_signal_that_was_named() {
         use crate::tools::bg_process::BgProcessStatus;
         let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_secs(30));
         start_in_background(
             &registry,
             "trap 'echo reloaded' USR1; trap 'echo closing; exit 0' TERM; \
@@ -4684,12 +4721,65 @@ mod tests {
         assert_eq!(first_exit(&registry).await.code, Some(7), "{}", printed());
     }
 
+    /// The shell that started a server isn't ended by a signal the server
+    /// waits for: on Linux its end would take the server's network along.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_signal_for_a_server_leaves_its_shell() {
+        let registry = BgRegistry::new();
+        // The inner shell is the server; the outer one and `cat` would die.
+        proxied(
+            &registry,
+            "sh -c 'trap \"echo reloaded\" USR1; echo ready; \
+             while :; do sleep 0.1; done' | cat; echo never",
+            true,
+        )
+        .await;
+        let pid = started_group(&registry);
+        let printed = || registry.transcript(pid).unwrap_or_default();
+        until_or(
+            "it traps the signal",
+            || printed().contains("ready"),
+            printed,
+        )
+        .await;
+        for round in 1..=2 {
+            bash(&registry, &format!("kill -USR1 {pid}")).await;
+            // The second comes through `cat` only if the first left it alive.
+            let reloads = || printed().matches("reloaded").count();
+            until_or("it reloads", || reloads() == round, printed).await;
+        }
+        assert!(!printed().contains("never"), "{}", printed());
+    }
+
+    /// An interactive shell ignores TERM, and ends as its terminal closes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plain_kill_ends_an_interactive_shell() {
+        let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_secs(30));
+        let started = run_with(
+            project(),
+            &registry,
+            serde_json::json!({"command": "bash --norc -i", "tty": true}),
+        )
+        .await;
+        let pid = started_group(&registry);
+        let stop = bash(&registry, &format!("kill {pid}")).await;
+        assert!(
+            stop.summary.contains("Stopped background process"),
+            "{}\n{}",
+            stop.summary,
+            started.summary
+        );
+    }
+
     /// One that doesn't stop when it is asked to isn't said to have stopped,
     /// and `kill -9` ends it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_command_that_ignores_a_stop_runs_on() {
         use crate::tools::bg_process::BgProcessStatus;
         let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_millis(100));
         let (pid, _) = start_in_background(
             &registry,
             "trap '' TERM; echo ready; while :; do sleep 0.1; done",
@@ -4706,7 +4796,7 @@ mod tests {
         let asked = bash(&registry, &format!("kill {pid}")).await;
         assert!(asked.success, "{}", asked.summary);
         assert!(
-            asked.summary.contains("which still runs after 3s"),
+            asked.summary.contains("which still runs after"),
             "{}",
             asked.summary
         );
