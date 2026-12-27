@@ -535,6 +535,9 @@ pub(crate) async fn prepare(
     if sub_config.searches_through_shell() {
         system_prompt = crate::shell_search::adapt_prompt(&system_prompt);
     }
+    if let Some(project) = &sub_config.project {
+        system_prompt.push_str(&project.section());
+    }
     Ok(Setup::Ready(Box::new(Prepared {
         sub_config,
         max_turns,
