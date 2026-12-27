@@ -47,6 +47,8 @@ jobs:
           done
           for crate in $crates; do
             crates_io "$api?crate=$crate"
-            for workflow in $workflows; do listed "$workflow"; done
+            for workflow in $workflows; do
+              listed "$workflow" || { echo "::error::$crate lacks $workflow"; exit 1; }
+            done
             echo "$crate: $(jq -c '[.github_configs[] | [.repository_owner, .repository_name, .workflow_filename, .environment] | join("/")]' answer.json)"
           done

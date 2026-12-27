@@ -269,8 +269,10 @@ jobs:
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       # Every publishable crate not yet on crates.io, in dependency order,
       # trying again while the index lags; see the script. If this job
-      # still fails, run the "Publish crates" workflow for the tag. A crate's
-      # first version needs a token of its owner's: publish that one by hand.
+      # still fails, run the "Publish crates" workflow for the tag. That is
+      # also how a new crate's first version goes out, with `stored-token`:
+      # trusted publishing refuses a crate that isn't on crates.io yet. Then
+      # add this workflow and publish-crates.yml to the new crate's settings.
       - name: Publish to crates.io
         run: scripts/publish-crates.sh
         env:
