@@ -5,7 +5,7 @@
 // so what stands in code stays as written.
 import type { NoteNames, Vault } from '../main/files';
 import { MARKDOWN } from '../openedFiles';
-import { noteSyntax, noteTree } from './noteSyntax';
+import { NoteLines, noteSyntax, noteTree } from './noteSyntax';
 
 // --- Properties -----------------------------------------------------------
 
@@ -400,8 +400,15 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
  */
 export function remarkNote(this: unknown, { vault }: { vault?: Vault } = {}) {
   if (vault) {
-    const data = (this as { data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } }).data();
-    (data.micromarkExtensions ??= []).push(noteSyntax);
+    const self = this as { parser?: (text: string, file: unknown) => unknown; data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } };
+    let lines = new NoteLines('');
+    const { parser } = self;
+    self.parser = (text, file) => {
+      lines = new NoteLines(text);
+      return parser!(text, file);
+    };
+    const data = self.data();
+    (data.micromarkExtensions ??= []).push(noteSyntax(() => lines));
     (data.fromMarkdownExtensions ??= []).push(noteTree);
   }
   return (tree: unknown) => walk(tree as MdNode, vault === 'breaks', false);

@@ -177,9 +177,11 @@ describe("Obsidian's comments", () => {
       ['%%\nb\n%% **c** [d](https://x.y) %%e%%', '<p><strong>c</strong> <a href="https://x.y">d</a> </p>'],
       ['> %%\n> b\n> %%\n> c', '<blockquote><p>c</p></blockquote>'],
       ['%%\n```\nx %%\n\nafter', '<p>after</p>'],
-      // Without an end, all that follows.
-      ['a\n\n%% b\n\n# c', '<p>a</p>'],
-      ['> %% b\n\nc', '<blockquote></blockquote><p>c</p>'],
+      // To the end of the list item, also with its lines not indented; and none without an end below.
+      ['- %% b\n\nc\n\n%%d%%', '<ul><li></li></ul><p>c</p><p></p>'],
+      ['- a\n  %%\nb\n  %%\n\nc', '<ul><li>a</li></ul><p>c</p>'],
+      ['a\n\n%% b\n\n- c', '<p>a</p><p>%% b</p><ul><li>c</li></ul>'],
+      ['> %% b\n\nc', '<blockquote><p>%% b</p></blockquote><p>c</p>'],
     ];
     for (const [text, want] of cases) expect(html(text), text).toBe(want);
   });
@@ -201,8 +203,10 @@ describe('what keeps the marks as written', () => {
       for (const stray of ['```sql\nDO $$\n$$;\n```', '%%\n$$ todo\n%%', '- $$ Cafe', '> $$ a']) shown(`${stray}\n\nw ==m== %%c%%\n\n${text}`).toMatch(/<p>w <mark>m<\/mark> <\/p>.*%% first.*<p>Rest<\/p>/);
       shown(text).not.toContain('<mark>');
     }
-    // What isn't in one is as ever. One without an end goes on, as in Obsidian; in one line it is none.
-    expect(html('$$ a\n\n**b** %%c%%')).toBe('<p>$$ a**b** %%c%%</p>');
+    // In a list item its lines needn't be indented.
+    for (const text of ['- $$\nx\n%% first\n$$', '1. a\n   $$\n   %% first\n$$']) shown(`${text}\n2. b`).toMatch(/^<[uo]l><li>[^]*%% first[^]*<li>b<\/li><\/ol><p>Rest<\/p><h1>/);
+    // What isn't in one is as ever, and one without an end is none.
+    expect(html('- a\n$$ b\n- c\n\n$$ a\n\n**b** %%c%%')).toBe('<ul><li>a$$ b</li><li>c</li></ul><p>$$ a</p><p><strong>b</strong> </p>');
     expect(html('$$\nx\n$$\n\n**b** ==c==\n\n- l\n\n$$\ny\n$$')).toBe('<p>$$x$$</p><p><strong>b</strong> <mark>c</mark></p><ul><li>l</li></ul><p>$$y$$</p>');
     expect(html('- $$ **Cafe** ==one==\n\n> q %%c%%')).toBe('<ul><li>$$ <strong>Cafe</strong> <mark>one</mark></li></ul><blockquote><p>q </p></blockquote>');
     expect(html('$$a==b$$ and **c**')).toBe('<p>$$a==b$$ and <strong>c</strong></p>');

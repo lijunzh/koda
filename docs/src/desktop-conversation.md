@@ -189,8 +189,9 @@ written, to edit it or comment on its lines.
   app you have for it in Applications, and shows anything else in Finder.
 - **In an Obsidian vault,** highlights (`==words==`) are marked, in another colour when they begin
   with a dot of it, as `==🟢 words==`. Comments (`%%words%%`) are left out, also over several
-  lines. A line ends on the page where it ends in the file, unless the vault has **Strict line
-  breaks** on. The vault has to be the thread's folder or in it.
+  lines; one without an end shows as written. A line ends on the page where it ends in the file,
+  unless the vault has **Strict line breaks** on. The vault has to be the thread's folder or in
+  it.
 - **In other files** these signs show as they are, and the lines of a paragraph are joined, as
   Markdown has it.
 - **`<br>`** is a line break in any of them.
