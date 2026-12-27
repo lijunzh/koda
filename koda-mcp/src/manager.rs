@@ -479,6 +479,11 @@ impl McpManager {
         !self.clients.is_empty()
     }
 
+    /// The names of all the thread's servers, connected or not.
+    pub fn server_names(&self) -> Vec<String> {
+        self.clients.keys().cloned().collect()
+    }
+
     /// The connected servers' names, sorted.
     pub fn connected_servers(&self) -> Vec<String> {
         let mut names: Vec<String> = self

@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **A command that the second model held back can still be allowed after the thread was closed,** for a day. The offer was lost a minute after the thread's last window closed.
 - **An offer to allow a held-back command ends once that command runs** or you answer a question of Koda's. It could stay, and a yes to it ran the command a second time.
+- **A background agent's report isn't lost when the model writes to it just then.** The main agent gets both the report and the answer to its message.
+- **A sub-agent that ends without a word says so.** It returned an earlier remark, or its answer to an earlier message, as its report.
+- **A worktree agent that fails, or that you stop while the main agent waits for it, says which branch has its work,** so the main agent doesn't start over.
+- **Compaction says how many messages its summary was written without,** when the oldest didn't fit in the request for it.
+- **An agent whose tools come from an MCP server that is down is told apart from one whose file is wrong.** The model was told to fix the file.
 - **Opening a thread just as its turn starts no longer freezes it for a quarter of a minute.** What the turn had said until then could also be missing when the thread was opened again.
 - **A command that prints one very long line no longer fills Koda's memory.** It grew by about 30 MB a second, with `base64` of a large file on macOS for example.
 - **`kill` on a background command sends the signal it names.** Any of them ended the command at once; now `kill -USR1` lets a server load its settings again, and a plain `kill` lets a database shut down cleanly. A command that still runs three seconds after it was asked to stop is said to.

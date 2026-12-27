@@ -47,6 +47,7 @@ pub fn compaction_done(item: &Item) -> Option<(Tone, String)> {
         status,
         messages_removed,
         summary_tokens,
+        messages_uncovered,
         reason,
         ..
     } = item
@@ -58,10 +59,19 @@ pub fn compaction_done(item: &Item) -> Option<(Tone, String)> {
     Some(match status {
         CompactionStatus::InProgress => return None,
         CompactionStatus::Completed => match summary_tokens {
-            Some(tokens) => (
-                Tone::Info,
-                format!("\u{2705} Compacted {removed} messages (~{tokens} token summary)"),
-            ),
+            Some(tokens) => {
+                let done = format!("Compacted {removed} messages (~{tokens} token summary)");
+                match messages_uncovered {
+                    Some(oldest) => (
+                        Tone::Warn,
+                        format!(
+                            "\u{26a0}\u{fe0f} {done}. The oldest {oldest} didn't fit: the \
+                             summary was written without them."
+                        ),
+                    ),
+                    None => (Tone::Info, format!("\u{2705} {done}")),
+                }
+            }
             None => (
                 Tone::Warn,
                 format!("\u{26a0}\u{fe0f} Dropped {removed} older messages without a summary"),
@@ -161,6 +171,7 @@ mod tests {
             context_percent: Some(91),
             messages_removed: Some(12),
             summary_tokens: tokens,
+            messages_uncovered: None,
             reason: Some("Conversation is too short".into()),
         }
     }
@@ -179,6 +190,19 @@ mod tests {
                 Tone::Info,
                 "\u{2705} Compacted 12 messages (~800 token summary)".into()
             ))
+        );
+        let mut partly = compaction(CompactionStatus::Completed, Some(800));
+        if let Item::ContextCompaction {
+            messages_uncovered, ..
+        } = &mut partly
+        {
+            *messages_uncovered = Some(5);
+        }
+        let (tone, said) = compaction_done(&partly).unwrap();
+        assert_eq!(tone, Tone::Warn);
+        assert!(
+            said.contains("Compacted 12 messages") && said.contains("The oldest 5 didn't fit"),
+            "{said}"
         );
         assert_eq!(
             compaction_done(&compaction(CompactionStatus::Skipped, None))

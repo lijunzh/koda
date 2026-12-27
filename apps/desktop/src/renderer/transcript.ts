@@ -848,6 +848,7 @@ function compactionText(item: Extract<ItemView, { type: 'contextCompaction' }>):
   if (item.status === 'skipped') return `Not compacting: ${reason}`;
   if (item.status === 'inProgress') return 'Compacting the conversation…';
   if (item.summaryTokens == null) return `Dropped ${item.messagesRemoved ?? 0} older messages without a summary`;
+  if (item.messagesUncovered) return `Context compacted. The oldest ${item.messagesUncovered} messages didn’t fit: the summary was written without them`;
   return 'Context compacted';
 }
 

@@ -262,6 +262,41 @@ async fn without_the_request_the_older_history_goes_as_text() {
     );
 }
 
+/// The oldest messages that don't fit in the request for the summary are
+/// counted, so that the user hears what it doesn't cover.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_the_summary_does_not_cover_are_counted() {
+    let env = Env::builder().max_context_tokens(100_000).build().await;
+    for i in 0..10 {
+        let question = format!("question {i} {}", "x".repeat(4_000));
+        env.insert_message(&Role::User, &question).await;
+        env.insert_message(&Role::Assistant, &format!("answer {i}"))
+            .await;
+    }
+    let provider = Recording::default();
+    let compacted = compact::compact_thread_with_provider(
+        &env.db,
+        &env.thread_id,
+        9_000,
+        &env.config.model_settings,
+        &provider,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let sent = provider.sent.lock().unwrap();
+    let text = sent[0].messages[0].content.as_deref().unwrap();
+    let covered = (0..10)
+        .flat_map(|i| [format!("question {i} "), format!("answer {i}")])
+        .take(compacted.deleted)
+        .filter(|message| text.contains(message.as_str()))
+        .count();
+    assert!(compacted.uncovered > 0, "nothing was left out");
+    assert_eq!(compacted.uncovered, compacted.deleted - covered);
+}
+
 /// A request that leaves too little of the window for the reply falls back
 /// to the text, which fits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

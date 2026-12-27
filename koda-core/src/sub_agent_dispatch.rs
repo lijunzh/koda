@@ -308,8 +308,8 @@ pub(crate) fn execute_sub_agent<'a>(
         let result = match run.await {
             // Stopped on its own, not with the caller's turn: say so, as
             // Codex reports the child's turn interrupted.
-            Ok(output) if output == CANCELLED_BY_PARENT && !caller.is_cancelled() => {
-                Ok(STOPPED.to_string())
+            Ok(output) if stopped_with_turn(&output) && !caller.is_cancelled() => {
+                Ok(output.replacen(CANCELLED_BY_PARENT, STOPPED, 1))
             }
             result => result,
         };
@@ -345,13 +345,16 @@ pub(crate) fn execute_sub_agent<'a>(
     }
 }
 
-/// What a sub-agent returns when it was stopped with the turn that called it.
+/// What a sub-agent returns when it was stopped with the turn that called it,
+/// followed by where its work is, if it left some in a worktree.
 const CANCELLED_BY_PARENT: &str = "[cancelled by parent]";
 
 /// Whether `output` is of a sub-agent that was stopped with the turn that
 /// called it.
 pub(crate) fn stopped_with_turn(output: &str) -> bool {
-    output == CANCELLED_BY_PARENT
+    output
+        .strip_prefix(CANCELLED_BY_PARENT)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with("\n\n"))
 }
 
 /// What it returns when it alone was stopped: at one of its approvals, or
@@ -1015,10 +1018,34 @@ async fn refuse_without_tools(
     mcp: Option<&std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 ) -> Result<()> {
     let withheld = withheld_tools();
-    let Some(wrong) = crate::tools::catalog::names_no_tool(mcp, sub_config, &withheld).await else {
+    let Some(mut wrong) = crate::tools::catalog::names_no_tool(mcp, sub_config, &withheld).await
+    else {
         return Ok(());
     };
-    let groups: Vec<String> = [
+    // Tools of a server that isn't running: nothing is wrong with the file.
+    let mut down: Vec<String> = Vec::new();
+    if let Some(mcp) = mcp {
+        let mcp = mcp.read().await;
+        wrong.absent.retain(|entry| {
+            let why = crate::tools::catalog::server_named_by(entry, &mcp.server_names())
+                .filter(|server| !mcp.is_connected(server))
+                .map(|server| mcp.why_not_connected(&server));
+            let is_down = why.is_some();
+            down.extend(why.filter(|why| !down.contains(why)));
+            !is_down
+        });
+    }
+    let nothing_else =
+        wrong.unrecognized.is_empty() && wrong.withheld.is_empty() && wrong.absent.is_empty();
+    if nothing_else {
+        anyhow::bail!(
+            "Agent '{agent_name}' wasn't started: it would have no tools, since they come from \
+             an MCP server that isn't running. {} That is no reason to change its file. Go on \
+             without it, or tell the user, who can start the server again with /mcp reconnect.",
+            down.join(" ")
+        );
+    }
+    let mut groups: Vec<String> = [
         ("unrecognized", wrong.unrecognized),
         ("not available to sub-agents", wrong.withheld),
         ("matched no tools in this thread", wrong.absent),
@@ -1027,6 +1054,10 @@ async fn refuse_without_tools(
     .filter(|(_, entries)| !entries.is_empty())
     .map(|(what, entries)| format!("{what} [{}]", entries.join(", ")))
     .collect();
+    groups.extend(
+        down.into_iter()
+            .map(|why| why.trim_end_matches('.').to_string()),
+    );
     anyhow::bail!(
         "Agent '{agent_name}' wasn't started: it would have no tools. Its allowed_tools \
          resolved to nothing: {}. Fix allowed_tools in the agent's file, or use another agent.",
@@ -1471,28 +1502,35 @@ fn run_sub_agent<'a>(
                 sink,
             )
             .await;
-            let outcome = outcome?;
-            if cancel.is_cancelled() || matches!(outcome, crate::inference::TurnOutcome::Abandoned)
-            {
-                return Ok(CANCELLED_BY_PARENT.to_string());
+            // The caller hears where the work is however the run ended: it
+            // would start over.
+            use crate::inference::TurnOutcome;
+            match outcome {
+                Err(e) if hint.is_none() => Err(e),
+                Err(e) => Err(anyhow::anyhow!(with_workspace_hint(format!("{e:#}"), hint))),
+                Ok(outcome)
+                    if cancel.is_cancelled() || matches!(outcome, TurnOutcome::Abandoned) =>
+                {
+                    Ok(with_workspace_hint(CANCELLED_BY_PARENT.to_string(), hint))
+                }
+                Ok(
+                    TurnOutcome::Aborted(message)
+                    | TurnOutcome::BudgetSpent(message)
+                    | TurnOutcome::Declined { message, .. },
+                ) => Err(anyhow::anyhow!(with_workspace_hint(message, hint))),
+                Ok(outcome) => {
+                    let stopped = match outcome {
+                        TurnOutcome::Finished { stopped } => stopped,
+                        _ => None,
+                    };
+                    let history = db.load_context(&sub_thread).await?;
+                    let limit = sub_config.max_iterations;
+                    let answer = final_answer(&history, prompt, agent_name, limit, stopped);
+                    let result = with_workspace_hint(answer, hint);
+                    sub_agent_cache.put(agent_name, prompt, &result);
+                    Ok(result)
+                }
             }
-            if let crate::inference::TurnOutcome::Aborted(message)
-            | crate::inference::TurnOutcome::BudgetSpent(message)
-            | crate::inference::TurnOutcome::Declined { message, .. } = outcome
-            {
-                anyhow::bail!("{message}");
-            }
-            let stopped = match outcome {
-                crate::inference::TurnOutcome::Finished { stopped } => stopped,
-                _ => None,
-            };
-            let history = db.load_context(&sub_thread).await?;
-            let result = with_workspace_hint(
-                final_answer(&history, agent_name, sub_config.max_iterations, stopped),
-                hint,
-            );
-            sub_agent_cache.put(agent_name, prompt, &result);
-            Ok(result)
         }
     }
 }
@@ -1751,30 +1789,50 @@ fn workspace_provision_failure_marker(agent_name: &str, reason: &str) -> String 
     )
 }
 
-/// What a sub-agent run on the main loop returns: its last answer, marked
-/// partial when the loop stopped at its step limit, as Claude Code returns a
+/// What a sub-agent run on `prompt` on the main loop returns: its last answer,
+/// marked partial when the loop stopped at its step limit, as Claude Code returns a
 /// sub-agent cut off at its `maxTurns`. Stopped by anything else before it
 /// answered (the loop guard), it has no answer: the text it last wrote went
 /// with a tool call, a note on the way, and Codex returns only a reply that
-/// ended the turn (`last_agent_message`), nothing for one that didn't.
+/// ended the turn (`last_agent_message`), nothing for one that didn't. The same
+/// holds for a run that ended by itself without a word. An agent that was
+/// continued has the answers of its earlier runs in its history, which aren't
+/// this one's.
 /// `stopped` is what the loop reports; it isn't worked out from the history,
 /// which compaction shortens.
 fn final_answer(
     history: &[koda_state::db::Message],
+    prompt: &str,
     agent_name: &str,
     limit: u32,
     stopped: Option<&str>,
 ) -> String {
-    let assistant = || history.iter().rev().filter(|m| m.role == Role::Assistant);
-    let text = assistant().find_map(|m| {
+    // Compaction may have taken the prompt away, and all before it.
+    let from = history
+        .iter()
+        .rposition(|m| m.role == Role::User && m.content.as_deref() == Some(prompt))
+        .unwrap_or(0);
+    let assistant = || {
+        history[from..]
+            .iter()
+            .rev()
+            .filter(|m| m.role == Role::Assistant)
+    };
+    let text_of = |m: &koda_state::db::Message| {
         m.content
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
             .map(str::to_string)
-    });
+    };
     // Its last reply called no tool: the model was done.
-    let answered = assistant().next().is_some_and(|m| m.tool_calls.is_none());
+    let last = assistant().next().filter(|m| m.tool_calls.is_none());
+    let answered = last.is_some();
+    let text = match stopped {
+        // Cut off: what it wrote on the way is all there is.
+        Some("iteration_cap") => assistant().find_map(text_of),
+        _ => last.and_then(text_of),
+    };
     let partial = format!(
         "[partial: sub-agent '{agent_name}' stopped at its limit of {limit} steps before it \
          finished]"
@@ -2527,18 +2585,21 @@ mod answer_tests {
             called(Some("looking")),
             said("  done: 3 files  "),
         ];
-        assert_eq!(final_answer(&history, "explore", 30, None), "done: 3 files");
+        assert_eq!(
+            final_answer(&history, "go", "explore", 30, None),
+            "done: 3 files"
+        );
     }
 
     #[test]
     fn a_run_cut_at_its_step_limit_returns_what_it_wrote_marked_partial() {
         let history = [user("go"), called(Some("found two so far"))];
-        let answer = final_answer(&history, "explore", 30, Some("iteration_cap"));
+        let answer = final_answer(&history, "go", "explore", 30, Some("iteration_cap"));
         assert!(answer.starts_with("found two so far\n\n[partial: sub-agent 'explore'"));
         assert!(answer.contains("limit of 30 steps"), "{answer}");
 
         let silent = [user("go"), called(None)];
-        let answer = final_answer(&silent, "explore", 30, Some("iteration_cap"));
+        let answer = final_answer(&silent, "go", "explore", 30, Some("iteration_cap"));
         assert!(
             answer.starts_with("[partial: sub-agent 'explore'"),
             "{answer}"
@@ -2554,7 +2615,7 @@ mod answer_tests {
             ("max_tokens", "its reply limit"),
             ("budget", "stopped by budget"),
         ] {
-            let answer = final_answer(&history, "explore", 30, Some(reason));
+            let answer = final_answer(&history, "go", "explore", 30, Some(reason));
             assert!(
                 answer.starts_with("[sub-agent 'explore' was stopped by"),
                 "{answer}"
@@ -2568,7 +2629,7 @@ mod answer_tests {
     fn a_stop_after_the_answer_keeps_the_answer() {
         let history = [user("go"), said("done")];
         assert_eq!(
-            final_answer(&history, "explore", 30, Some("loop_guard")),
+            final_answer(&history, "go", "explore", 30, Some("loop_guard")),
             "done"
         );
     }
@@ -2576,11 +2637,46 @@ mod answer_tests {
     #[test]
     fn a_run_that_wrote_nothing_says_so() {
         let history = [user("go"), called(None)];
-        let answer = final_answer(&history, "explore", 30, None);
+        let answer = final_answer(&history, "go", "explore", 30, None);
         assert!(
             answer.contains("finished without producing any text"),
             "{answer}"
         );
+    }
+
+    /// Nor does a remark on the way, or the answer of an earlier run, pass for
+    /// this one's.
+    #[test]
+    fn a_run_that_ends_without_a_word_says_so() {
+        for history in [
+            vec![user("go"), called(Some("Let me look at the file first."))],
+            vec![
+                user("go"),
+                called(Some("looking")),
+                message(Role::Assistant, None, None),
+            ],
+            vec![user("before"), said("the earlier answer"), user("go")],
+            vec![
+                user("go"),
+                said("the answer to the same words"),
+                user("go"),
+                called(Some("looking")),
+            ],
+        ] {
+            let answer = final_answer(&history, "go", "explore", 30, None);
+            assert!(
+                answer.contains("finished without producing any text"),
+                "{answer}"
+            );
+        }
+        let history = [
+            user("before"),
+            said("the earlier answer"),
+            user("go"),
+            called(None),
+        ];
+        let answer = final_answer(&history, "go", "explore", 30, Some("iteration_cap"));
+        assert!(answer.starts_with("[partial: "), "{answer}");
     }
 
     #[test]

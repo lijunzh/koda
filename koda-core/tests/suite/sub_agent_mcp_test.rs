@@ -137,6 +137,69 @@ async fn a_sub_agent_is_offered_the_threads_mcp_tools() {
     );
 }
 
+/// An agent whose only tools are those of a server that isn't running isn't
+/// started, and the model hears of the server, not that the file is wrong: it
+/// would go and change that.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_whose_mcp_server_is_down_hears_of_the_server() {
+    let _lock = ENV_MUTEX.lock().await;
+    for (allowed, fix_the_file) in [
+        (vec!["mcp__docs"], false),
+        (vec!["docs__lookup", "docs__*"], false),
+        (vec!["mcp__docs", "Grpe"], true),
+        (vec!["mcp__other"], true),
+    ] {
+        let env = Env::builder().trust(TrustMode::Auto).build().await;
+        let agents_dir = env.root.join(".koda/agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        let agent = serde_json::json!({
+            "name": "looker",
+            "system_prompt": "You look things up.",
+            "allowed_tools": allowed,
+            "trust": "auto",
+            "model": "stub"
+        });
+        std::fs::write(agents_dir.join("looker.json"), agent.to_string()).unwrap();
+        let mut down = stdio_server();
+        if let McpTransport::Stdio { command, .. } = &mut down.transport {
+            *command = "/nonexistent/docs-server".into();
+        }
+        let manager = Arc::new(RwLock::new(McpManager::new()));
+        McpManager::start_all(&manager, HashMap::from([("docs".into(), down)])).await;
+        McpManager::wait_for_startup(&manager, None).await;
+        env.tools.set_mcp_manager(manager);
+        env.insert_user_message("delegate").await;
+        let provider = MockProvider::new(vec![
+            MockResponse::tool_call(
+                "InvokeAgent",
+                serde_json::json!({ "agent_name": "looker", "prompt": "look it up" }),
+            ),
+            MockResponse::Text("Done.".into()),
+        ]);
+
+        let events = env.run_inference(&provider).await;
+        let told = events
+            .iter()
+            .find_map(|e| match e {
+                koda_core::engine::EngineEvent::ToolCallResult { name, output, .. }
+                    if name == "InvokeAgent" =>
+                {
+                    Some(output.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(told.contains("Agent 'looker' wasn't started"), "{told}");
+        assert_eq!(told.contains("Fix allowed_tools"), fix_the_file, "{told}");
+        assert_eq!(
+            told.contains("MCP server 'docs' isn't connected"),
+            allowed[0] != "mcp__other",
+            "{told}"
+        );
+    }
+}
+
 /// What a turn and a sub-agent both build their MCP part of a request from:
 /// for a Claude model that searches, the tools are found on demand and the
 /// system prompt says whose; for any other, they are listed up front. The

@@ -179,6 +179,9 @@ pub enum Item {
         messages_removed: Option<u64>,
         /// Estimated size of the summary, when there is one.
         summary_tokens: Option<u64>,
+        /// Of `messagesRemoved`, the oldest that didn't fit in the request for
+        /// the summary, which was written without them; none when they all did.
+        messages_uncovered: Option<u64>,
         /// Why it was skipped or failed.
         reason: Option<String>,
     },
