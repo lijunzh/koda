@@ -131,6 +131,8 @@ server_notifications! {
     ThreadNameUpdated => "thread/name/updated" (crate::thread::ThreadNameUpdatedNotification),
     /// A thread was put in a project, or taken out of one. Codex's.
     ThreadProjectUpdated => "thread/project/updated" (crate::project::ThreadProjectUpdatedNotification),
+    /// A thread's line for a list changed.
+    ThreadSummaryUpdated => "thread/summary/updated" (crate::thread::ThreadSummaryUpdatedNotification),
     /// Turns were taken out of a thread's history.
     ThreadReverted => "thread/reverted" (crate::thread::ThreadRevertedNotification),
     /// What a thread is doing changed.

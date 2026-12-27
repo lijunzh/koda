@@ -853,6 +853,7 @@ const TOLD_TO_EVERYONE: &[&str] = &[
     "thread/started",
     "thread/name/updated",
     "thread/project/updated",
+    "thread/summary/updated",
     "thread/deleted",
     "thread/archived",
     "thread/unarchived",

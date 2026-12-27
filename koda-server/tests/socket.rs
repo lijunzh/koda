@@ -480,6 +480,7 @@ async fn each_client_hears_its_own_threads() {
                     | "thread/name/updated"
                     | "thread/deleted"
                     | "thread/status/changed"
+                    | "thread/summary/updated"
             )
         )
     };
@@ -3695,6 +3696,118 @@ async fn a_project_instructs_its_sub_agents_and_reviewer() {
         let prompt = request["messages"][0]["content"].to_string();
         assert!(prompt.contains("Metric units."), "{prompt}");
     }
+    koda.stop().await;
+}
+
+/// An open question is the thread's line as long as the server that can take
+/// the answer runs: it isn't stored, so one that dies leaves none behind. Said
+/// to a client that joins, and gone from the answer that opens it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_question_is_a_threads_line_only_while_it_can_be_answered() {
+    use koda_state::thread_store::ThreadStore;
+    let server = model(vec![
+        text("Hello."),
+        tool_call("q1", "AskUser", json!({"question": "Which branch?"})),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let input = |text: &str| json!([{"type": "text", "text": text}]);
+    run_turn(&mut client, &thread, input("hi")).await;
+    let start = json!({"threadId": thread, "input": input("push it")});
+    client.request("turn/start", start).await.unwrap();
+    let asked = json!({"text": "Which branch?", "needsUser": true});
+    let is_asked =
+        |l: &Value| l["method"] == "thread/summary/updated" && l["params"]["summary"] == asked;
+    client.until(is_asked).await;
+
+    let this = json!({"threadId": thread});
+    let listed = client.request("thread/list", json!({})).await.unwrap();
+    assert_eq!(listed["data"][0]["summary"], asked);
+    let read = client.request("thread/read", this.clone()).await.unwrap();
+    assert_eq!(read["thread"]["summary"], asked);
+    let mut joins = Client::ready(&koda).await;
+    let joined = joins.request("thread/resume", this.clone()).await.unwrap();
+    assert_eq!(joined["thread"]["summary"], asked);
+    let home = dir.path().join("config");
+    let db = koda_state::db::Database::init(&home).await.unwrap();
+    let stored = async || db.get_thread(&thread).await.unwrap().unwrap().summary;
+    assert_eq!(stored().await, None);
+
+    // Closed with the question open, its turn was stopped.
+    for method in ["thread/archive", "thread/unarchive"] {
+        client.request(method, this.clone()).await.unwrap();
+    }
+    assert_eq!(stored().await.unwrap().text, "Stopped.");
+    // A line that isn't its turns' is put right in the answer that opens it.
+    db.set_thread_summary(&thread, None).await.unwrap();
+    let opened = client.request("thread/resume", this).await.unwrap();
+    let stopped = json!({"text": "Stopped.", "needsUser": false});
+    assert_eq!(opened["thread"]["summary"], stopped);
+    koda.stop().await;
+}
+
+/// A thread's line for a list: every client hears it, `thread/list` has it once
+/// the turn is over, and a rewind brings back the turn's before. A question that
+/// ends a turn needs the user as an open one does, until the thread is told
+/// more, also when it was closed meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_says_in_a_line_what_it_needs() {
+    let asks = json!({
+        "recap": "The plan has six steps.",
+        "ask": "Start with the maps?",
+        "answers": ["Yes"],
+    });
+    let server = model(vec![
+        text("Hello."),
+        tool_call("call_1", "WrapUp", asks),
+        text("Here is the plan."),
+        text(""),
+    ])
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let mut watcher = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let line = async |client: &mut Client| {
+        let listed = client.request("thread/list", json!({})).await.unwrap();
+        listed["data"][0]["summary"].clone()
+    };
+    assert_eq!(line(&mut client).await, Value::Null);
+
+    let input = |text: &str| json!([{"type": "text", "text": text}]);
+    run_turn(&mut client, &thread, input("hi")).await;
+    let hello = json!({"text": "Hello.", "needsUser": false});
+    assert_eq!(line(&mut client).await, hello);
+    let (turn, _) = run_turn(&mut client, &thread, input("plan it")).await;
+    let asked = json!({"text": "Start with the maps?", "needsUser": true});
+    assert_eq!(line(&mut client).await, asked);
+    let is = |line: &Value| {
+        let line = json!({"threadId": thread, "summary": line});
+        move |l: &Value| l["method"] == "thread/summary/updated" && l["params"] == line
+    };
+    watcher.until(is(&asked)).await;
+
+    // Closed and opened again, it still asks, until a turn starts.
+    for method in ["thread/archive", "thread/unarchive", "thread/resume"] {
+        let params = json!({"threadId": thread});
+        client.request(method, params).await.unwrap();
+    }
+    assert_eq!(line(&mut client).await, asked);
+    // Answered, it asks no more, even when the model says nothing.
+    let (answered, _) = run_turn(&mut client, &thread, input("yes")).await;
+    watcher.until(is(&Value::Null)).await;
+    assert_eq!(line(&mut client).await, Value::Null);
+    let params = json!({"threadId": thread, "beforeTurnId": answered});
+    client.request("thread/revert", params).await.unwrap();
+    assert_eq!(line(&mut client).await, asked);
+
+    let params = json!({"threadId": thread, "beforeTurnId": turn});
+    client.request("thread/revert", params).await.unwrap();
+    watcher.until(is(&hello)).await;
+    assert_eq!(line(&mut client).await, hello);
     koda.stop().await;
 }
 

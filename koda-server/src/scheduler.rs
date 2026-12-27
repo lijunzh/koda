@@ -44,6 +44,7 @@ use crate::jobs::schedule::{Schedule, moment};
 use crate::jobs::{SCHEDULER, no_job, on_wire, run_on_wire};
 use crate::socket::Router;
 use crate::thread::{TURN_RUNNING, internal, invalid};
+use crate::thread_summary::beginning;
 
 /// How often the clock is looked at.
 const TICK: Duration = Duration::from_secs(15);
@@ -58,8 +59,6 @@ const TO_BEGIN: i64 = 5 * 60;
 /// How long background work may keep a run going whose turn is over, in seconds.
 /// A server that was started for good would keep the job from running again.
 const IN_BACKGROUND: i64 = 60 * 60;
-/// The most of a run's closing message that is kept, in characters.
-const SUMMARY: usize = 300;
 /// How often a job's run looks whether its thread has come to rest.
 const REST: Duration = Duration::from_millis(500);
 /// Where the store keeps the time zone the next runs were worked out in.
@@ -992,20 +991,6 @@ impl Scheduler {
             Err(e) => tracing::warn!("couldn't read job run {run_id}: {e:#}"),
         }
     }
-}
-
-/// The beginning of `text`, for a list: its first paragraph, on one line.
-fn beginning(text: &str) -> Option<String> {
-    let first = text.trim().split("\n\n").next()?.trim();
-    let line = first.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.is_empty() {
-        return None;
-    }
-    if line.chars().count() <= SUMMARY {
-        return Some(line);
-    }
-    let cut: String = line.chars().take(SUMMARY - 1).collect();
-    Some(format!("{}\u{2026}", cut.trim_end()))
 }
 
 /// What starting a run takes.

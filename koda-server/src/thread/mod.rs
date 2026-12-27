@@ -92,7 +92,17 @@ pub(crate) type OpenRequests = Arc<Mutex<HashMap<RequestId, String>>>;
 
 /// What each open thread is doing, by id. Shared by the host, which says
 /// it of a listed thread, and every thread's sink, which keeps its own.
-pub(crate) type Statuses = Arc<Mutex<HashMap<String, koda_protocol::thread::ThreadStatus>>>;
+pub(crate) type Statuses = Arc<Mutex<HashMap<String, Doing>>>;
+
+/// What an open thread is doing.
+#[derive(Debug, Clone)]
+pub(crate) struct Doing {
+    pub(crate) status: koda_protocol::thread::ThreadStatus,
+    /// Its line for a list, or that it has none, once that isn't the one it was
+    /// stored with. While a turn runs or a question is open it is only here: a
+    /// server that dies would leave a question nobody can answer.
+    pub(crate) line: Option<Option<koda_protocol::thread::ThreadSummary>>,
+}
 
 /// What a thread's task is asked to do.
 pub(crate) enum ThreadCommand {
@@ -509,11 +519,15 @@ async fn probe_window(
 }
 
 /// Open, and doing nothing yet.
-fn mark_idle(statuses: &Mutex<HashMap<String, koda_protocol::thread::ThreadStatus>>, id: &str) {
+fn mark_idle(statuses: &Statuses, id: &str) {
+    let idle = Doing {
+        status: koda_protocol::thread::ThreadStatus::Idle,
+        line: None,
+    };
     statuses
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert(id.to_string(), koda_protocol::thread::ThreadStatus::Idle);
+        .insert(id.to_string(), idle);
 }
 
 /// The thread's sink and the channel the engine's commands go through.
@@ -521,7 +535,7 @@ fn new_sink(
     id: &str,
     events: mpsc::UnboundedSender<Outgoing>,
     open_requests: OpenRequests,
-    statuses: Arc<Mutex<HashMap<String, koda_protocol::thread::ThreadStatus>>>,
+    statuses: Statuses,
     history: crate::history::HistoryWriter,
     policy: ApprovalPolicy,
     projector: EventProjector,
@@ -1004,6 +1018,7 @@ fn fresh_sink_state(projector: EventProjector) -> SinkState {
         going_on: false,
         used_before: None,
         used: None,
+        summary: Default::default(),
         children: HashMap::new(),
     }
 }
@@ -1601,6 +1616,13 @@ impl ThreadTask {
         // The latest turn went with the rewind: a later read or join
         // mustn't bring it back.
         self.sink.forget_latest_turn();
+        match crate::history::turns(&self.thread.db, id, false).await {
+            Ok(turns) => {
+                self.sink.recall(&turns, None);
+            }
+            Err(e) => tracing::warn!("couldn't read thread {id}'s turns for its line: {e}"),
+        }
+        self.sink.flush_history().await;
         Ok(())
     }
 
@@ -3187,6 +3209,13 @@ pub(crate) fn describe(stored: &koda_state::thread_store::ThreadInfo) -> Thread 
         git_info: None,
         instruction_sources: None,
         status: None,
+        summary: stored
+            .summary
+            .as_ref()
+            .map(|line| koda_protocol::thread::ThreadSummary {
+                text: line.text.clone(),
+                needs_user: line.needs_user,
+            }),
         settings: None,
         source: Some(source_kind(stored.source.as_deref())),
         originator: stored.originator.clone(),

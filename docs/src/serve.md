@@ -123,8 +123,9 @@ unix://PATH` names. Only its owner can connect. `nc -U
 ~/.config/koda/serve/koda.sock` is enough to try it.
 
 - **Who hears what:** a thread's messages go to the clients that started,
-  forked or resumed it. Starting, naming, archiving and deleting a thread, and
-  `thread/status/changed`, go to every client, so a list stays right.
+  forked or resumed it. Starting, naming, archiving and deleting a thread,
+  `thread/status/changed` and `thread/summary/updated` go to every client, so a
+  list stays right.
 - **Coming back:** `thread/resume` on an open thread joins it. The answer has
   the running turn as it stands; the token counts, the plan, the diff and any
   waiting request follow, then everything new, once. After a restart, such

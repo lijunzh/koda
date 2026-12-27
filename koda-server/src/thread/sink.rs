@@ -57,6 +57,8 @@ pub(super) struct SinkState {
     pub(super) turn_running: bool,
     /// What the thread was last said to be doing.
     pub(super) status: koda_protocol::thread::ThreadStatus,
+    /// The thread in one line, for a list.
+    pub(super) summary: crate::thread_summary::Summary,
     /// Sub-agents' runs going on, by the key their events come under (the
     /// `InvokeAgent` call's id, or `agent-<id>` for a background agent):
     /// each a turn of the sub-agent's own thread.
@@ -226,6 +228,8 @@ impl HostSink {
             }
             out
         };
+        let mut out = out;
+        out.extend(self.summed_up(&mut self.lock().summary, &out));
         if let Some(history) = &self.history {
             history.record(&out);
             // A turn stored without its end reads as interrupted too, so
@@ -339,6 +343,8 @@ impl HostSink {
                     }
                 }
             }
+            let line = self.summed_up(&mut state.summary, &out);
+            out.extend(line);
             out
         };
         if let Some(history) = &self.history {
@@ -659,14 +665,68 @@ impl HostSink {
     /// Store what `out` adds to the thread's turns, and put it on the
     /// client's queue. Called with the lock held, so messages keep their
     /// order.
-    pub(super) fn send(&self, state: &mut SinkState, out: Vec<Outgoing>) {
+    pub(super) fn send(&self, state: &mut SinkState, mut out: Vec<Outgoing>) {
         if state.cut {
             return;
         }
+        let line = self.summed_up(&mut state.summary, &out);
+        out.extend(line);
         if let Some(history) = &self.history {
             history.record(&out);
         }
         self.publish(state, out);
+    }
+
+    /// Keep the thread's line as `out` changes it. The notice of that, if it does.
+    fn summed_up(
+        &self,
+        summary: &mut crate::thread_summary::Summary,
+        out: &[Outgoing],
+    ) -> Option<Outgoing> {
+        let line = summary.observe(&self.thread_id, out);
+        self.keep_line(summary, line.is_some());
+        line.map(|line| self.line_notice(line))
+    }
+
+    /// Store the line if it stays, and show it in lists if it `changed`.
+    fn keep_line(&self, summary: &mut crate::thread_summary::Summary, changed: bool) {
+        if let Some(history) = &self.history
+            && let Some(line) = summary.take_unstored()
+        {
+            history.keep_line(line);
+        }
+        if changed {
+            let mut open = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(doing) = open.get_mut(&self.thread_id) {
+                doing.line = Some(summary.line());
+            }
+        }
+    }
+
+    /// The thread has these turns and none is running: its line is theirs, and
+    /// returned. Tell of it if that isn't what was `told`, the line the thread
+    /// was stored with; without that, the line so far.
+    pub(crate) fn recall(
+        &self,
+        turns: &[koda_protocol::turn::Turn],
+        told: Option<Option<koda_protocol::thread::ThreadSummary>>,
+    ) -> Option<koda_protocol::thread::ThreadSummary> {
+        let mut state = self.lock();
+        if let Some(line) = state.summary.recall(turns, told) {
+            self.keep_line(&mut state.summary, true);
+            let notice = vec![self.line_notice(line)];
+            self.send(&mut state, notice);
+        }
+        state.summary.line()
+    }
+
+    fn line_notice(&self, summary: Option<koda_protocol::thread::ThreadSummary>) -> Outgoing {
+        Outgoing::Notification(ServerNotification::ThreadSummaryUpdated(
+            koda_protocol::thread::ThreadSummaryUpdatedNotification {
+                thread_id: self.thread_id.clone(),
+                summary,
+            },
+        ))
     }
 
     /// Take note of what `out` says the thread's turn, settings, plan and
@@ -729,6 +789,7 @@ impl HostSink {
             live.over(&mut thread.turns);
         }
         thread.status = Some(state.status.clone());
+        thread.summary = state.summary.line();
         thread.settings = state.settings.clone().map(Box::new);
         // What the joiner wasn't there to hear: the token counts on the
         // latest turn, then the plan and that turn's diff as last sent.
@@ -839,7 +900,13 @@ impl HostSink {
         self.statuses
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(self.thread_id.clone(), status.clone());
+            .insert(
+                self.thread_id.clone(),
+                Doing {
+                    status: status.clone(),
+                    line: Some(state.summary.line()),
+                },
+            );
         let _ = self.events.send(Outgoing::Notification(
             ServerNotification::ThreadStatusChanged(
                 koda_protocol::thread::ThreadStatusChangedNotification {

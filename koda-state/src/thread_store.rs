@@ -451,6 +451,15 @@ pub struct ThreadUsage {
     pub api_calls: i64,
 }
 
+/// A thread in one line, for a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadLine {
+    /// What it asks, does or did.
+    pub text: String,
+    /// Whether it waits for the user.
+    pub needs_user: bool,
+}
+
 /// Summary info for a stored thread.
 #[derive(Debug, Clone)]
 pub struct ThreadInfo {
@@ -494,6 +503,8 @@ pub struct ThreadInfo {
     pub archived_unix: Option<i64>,
     /// The project it is in ([`crate::db::projects`]).
     pub project_id: Option<String>,
+    /// The thread in one line. A fork starts without its source's.
+    pub summary: Option<ThreadLine>,
     /// Its place in the order threads were made, which orders the
     /// threads of one second in a list.
     pub sequence: i64,

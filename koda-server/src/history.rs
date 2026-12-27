@@ -51,6 +51,8 @@ pub(crate) struct HistoryWriter {
 
 enum Write {
     Records(Vec<TurnRecord>),
+    /// The thread's line for a list.
+    Summary(Option<koda_state::thread_store::ThreadLine>),
     /// Answered once everything before it is stored.
     Flush(oneshot::Sender<()>),
 }
@@ -66,6 +68,11 @@ impl HistoryWriter {
                     Write::Records(records) => {
                         if let Err(e) = db.append_turn_records(&thread_id, &records).await {
                             tracing::warn!(thread_id, "couldn't store the thread's turns: {e:#}");
+                        }
+                    }
+                    Write::Summary(line) => {
+                        if let Err(e) = db.set_thread_summary(&thread_id, line).await {
+                            tracing::warn!(thread_id, "couldn't store the thread's line: {e:#}");
                         }
                     }
                     Write::Flush(done) => {
@@ -85,6 +92,15 @@ impl HistoryWriter {
     /// whose turns its parent's sink sends.
     pub(crate) fn for_thread(&self, thread_id: &str) -> Self {
         Self::spawn(self.db.clone(), thread_id.to_string())
+    }
+
+    /// Store the thread's line for a list.
+    pub(crate) fn keep_line(&self, line: Option<koda_protocol::thread::ThreadSummary>) {
+        let line = line.map(|line| koda_state::thread_store::ThreadLine {
+            text: line.text,
+            needs_user: line.needs_user,
+        });
+        let _ = self.writes.send(Write::Summary(line));
     }
 
     /// Store what `out` adds to the thread's turns.

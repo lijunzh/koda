@@ -1068,10 +1068,13 @@ impl View {
             return;
         }
         // For a client that lists threads; a run has the one, and its
-        // turn's start and end say the same.
+        // turn says the same.
         if matches!(
             message,
-            ServerEvent::Notification(ServerNotification::ThreadStatusChanged(_))
+            ServerEvent::Notification(
+                ServerNotification::ThreadStatusChanged(_)
+                    | ServerNotification::ThreadSummaryUpdated(_)
+            )
         ) {
             return;
         }
