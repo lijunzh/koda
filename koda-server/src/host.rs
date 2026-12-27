@@ -2748,7 +2748,7 @@ impl Host {
                 .map(|(key, value)| koda_config::Override::from_json(key, value))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| invalid(format!("config: {e}")))?;
-            context.config_file = context.config_file.with_more_overrides(overrides);
+            context.config_file = context.config_file.with_client_overrides(overrides);
         }
         Ok(context)
     }

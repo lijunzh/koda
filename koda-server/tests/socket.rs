@@ -4489,6 +4489,31 @@ async fn every_connection_is_warned_about_the_config_file() {
     assert_eq!(warnings(&second.seen()), Vec::<Value>::new(), "not before");
     second.request("state/read", json!({})).await.unwrap();
     assert_eq!(warnings(&second.seen()), [warning]);
+
+    // Put right since, it isn't told of again.
+    std::fs::write(&file, "model_context_window = 100000\n").unwrap();
+    let mut third = Client::ready(&koda).await;
+    third.request("state/read", json!({})).await.unwrap();
+    assert_eq!(warnings(&third.seen()), Vec::<Value>::new());
+    koda.stop().await;
+}
+
+/// A mistake in the `config` a client starts a thread with is the client's, and
+/// is told as its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_threads_config_with_a_mistake_is_an_invalid_request() {
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let given = json!({"config": {"model_providers.lmstudio.base_url": "http://x"}});
+    let refused = client.request("thread/start", given).await.unwrap_err();
+    assert_eq!(refused["code"], -32600, "{refused}");
+    let message = refused["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("config model_providers.lmstudio: "),
+        "{message}"
+    );
     koda.stop().await;
 }
 

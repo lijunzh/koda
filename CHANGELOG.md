@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.
 - **Gemini: a limit per minute is waited out,** for as long as Google says. It ended the turn, as only a limit per day should.
 - **DeepSeek's default model is `deepseek-flash`,** since `deepseek-chat` was to be discontinued, and its current models have their window of 1M tokens on DeepSeek's own API.
+- **`/model` and `/provider` say when the choice couldn't be saved** for new threads.
+- **Koda says when `model` in `config.toml` is ignored** for want of a `model_provider`, and when `model_provider` there isn't one it knows. A wrong `-c model_provider` is refused also beside `--base-url`.
+- **`[model_providers.llama.cpp]` gets one warning that names `llama-cpp`,** instead of two confusing ones.
+- **For programs that speak to `koda serve`:** a mistake in `thread/start`'s `config` is an invalid request (-32600) that names `config`, not `-c`, and `config/batchWrite` can remove a provider's table with a wrong name.
 - **Koda inside another macOS sandbox asks before each command,** as on a machine without a sandbox. It took its own for working, and every command failed.
 
 ## [0.10.1] - 2026-12-26
