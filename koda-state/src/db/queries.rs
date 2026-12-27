@@ -452,6 +452,7 @@ macro_rules! thread_info_select {
         s.project_root, s.provider, s.base_url, s.model,
         s.source, s.originator, s.forked_from_id, s.parent_session_id, s.ephemeral,
         CAST(strftime('%s', s.archived_at) AS INTEGER) as archived_unix,
+        s.project_id,
         s.rowid as sequence
      FROM sessions s"
     };
@@ -505,6 +506,10 @@ impl Database {
         if let Some(parent) = &query.parent_thread_id {
             sql.push(" AND s.parent_session_id = ");
             sql.push_bind(parent.clone());
+        }
+        if let Some(project) = &query.project_id {
+            sql.push(" AND s.project_id IS ");
+            sql.push_bind(project.clone());
         }
         if let Some(providers) = &query.providers {
             sql.push(" AND s.provider IN (");
@@ -687,8 +692,9 @@ impl ThreadStore for Database {
         sqlx::query(
             "INSERT INTO sessions \
                (id, agent_name, project_root, last_accessed_at, \
-                source, originator, koda_version, parent_session_id, ephemeral) \
-             VALUES (?, ?, ?, datetime('now'), ?, ?, ?, ?, ?)",
+                source, originator, koda_version, parent_session_id, ephemeral, project_id) \
+             VALUES (?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, \
+                (SELECT id FROM projects WHERE id = ?))",
         )
         .bind(&id)
         .bind(agent_name)
@@ -698,6 +704,7 @@ impl ThreadStore for Database {
         .bind(env!("CARGO_PKG_VERSION"))
         .bind(origin.parent_thread_id.as_deref())
         .bind(origin.ephemeral)
+        .bind(origin.project_id.as_deref())
         .execute_write(&self.pool)
         .await?;
         tracing::info!("Created thread: {id} (project: {root})");
@@ -717,9 +724,9 @@ impl ThreadStore for Database {
         let copied = sqlx::query(
             "INSERT INTO sessions \
                (id, agent_name, project_root, last_accessed_at, title, mode, provider, base_url, model, \
-                preview, forked_from_id, source, originator, koda_version, ephemeral) \
+                preview, forked_from_id, source, originator, koda_version, ephemeral, project_id) \
              SELECT ?, agent_name, ?, datetime('now'), ?, mode, provider, base_url, model, \
-                preview, id, ?, ?, ?, ? \
+                preview, id, ?, ?, ?, ?, project_id \
              FROM sessions WHERE id = ?",
         )
         .bind(&id)

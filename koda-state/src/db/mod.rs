@@ -32,6 +32,7 @@
 mod context_cache;
 pub mod goals;
 pub mod jobs;
+pub mod projects;
 pub mod queries;
 use crate::busy_retry::WriteQueryExt as _;
 use crate::sqlite;
@@ -92,9 +93,9 @@ fn folder_of(path: &Path) -> &Path {
 /// Codex's migrator ignores migrations it doesn't know. So a column that
 /// is no longer used is emptied and left in the file, not dropped
 /// (version 6).
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 11";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 12";
 
 impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
@@ -221,6 +222,9 @@ impl Database {
         }
         if found < 11 {
             Self::leave_job_mode(&mut tx).await?;
+        }
+        if found < 12 {
+            Self::migrate_projects(&mut tx).await?;
         }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
@@ -692,6 +696,7 @@ pub(crate) struct ThreadInfoRow {
     pub parent_thread_id: Option<String>,
     pub ephemeral: bool,
     pub archived_unix: Option<i64>,
+    pub project_id: Option<String>,
     pub sequence: i64,
 }
 
@@ -716,6 +721,7 @@ impl From<ThreadInfoRow> for ThreadInfo {
             parent_thread_id: r.parent_thread_id,
             ephemeral: r.ephemeral,
             archived_unix: r.archived_unix,
+            project_id: r.project_id,
             sequence: r.sequence,
         }
     }

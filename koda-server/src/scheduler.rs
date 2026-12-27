@@ -35,6 +35,7 @@ use koda_protocol::turn::{TurnStartParams, UserInput};
 use koda_protocol::{ServerNotification, methods};
 use koda_state::db::Database;
 use koda_state::db::jobs::{DueRun, Job, JobRun, JobStatus, JobUpdate, RunEnd, RunStatus};
+use koda_state::thread_store::ThreadStore as _;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -1019,7 +1020,13 @@ impl Starting {
     /// Open `run`'s thread and send it the job's prompt: its turn, `None` when
     /// the job was removed meanwhile, or why not, in words for the user.
     async fn start(&self, job: &Job, run: &JobRun) -> Result<Option<String>, String> {
-        let mut opening = tokio::spawn(open(Arc::clone(&self.router), job.clone(), run.id.clone()));
+        let project_id = self.project_of(job).await?;
+        let mut opening = tokio::spawn(open(
+            Arc::clone(&self.router),
+            job.clone(),
+            project_id,
+            run.id.clone(),
+        ));
         let limit = Duration::from_secs(TO_BEGIN.unsigned_abs());
         let Ok(opened) = tokio::time::timeout(limit, &mut opening).await else {
             let (router, new) = (Arc::clone(&self.router), job.job.thread_id.is_none());
@@ -1040,6 +1047,18 @@ impl Starting {
             self.router.stop_listening(&thread_id, &run.id);
         }
         begun
+    }
+
+    /// The project a new thread of `job`'s belongs to: that of the thread the
+    /// job was made in.
+    async fn project_of(&self, job: &Job) -> Result<Option<String>, String> {
+        let Some(made_in) = &job.job.created_by else {
+            return Ok(None);
+        };
+        let thread = self.db.get_thread(made_in).await;
+        let thread =
+            thread.map_err(|e| format!("couldn't read the thread it was made in: {e:#}"))?;
+        Ok(thread.and_then(|thread| thread.project_id))
     }
 
     /// [`Self::start`] in its thread, once that is open.
@@ -1121,9 +1140,14 @@ impl Starting {
 
 /// Open the thread that a run of `job` works in, and have the scheduler hear it
 /// from the start, which keeps it open.
-async fn open(router: Arc<Router>, job: Job, run_id: String) -> Result<String, String> {
+async fn open(
+    router: Arc<Router>,
+    job: Job,
+    project_id: Option<String>,
+    run_id: String,
+) -> Result<String, String> {
     let Some(thread_id) = &job.job.thread_id else {
-        return new_thread(&router, &job, &run_id).await;
+        return new_thread(&router, &job, project_id, &run_id).await;
     };
     if !router.is_open(thread_id) {
         let params = ThreadResumeParams {
@@ -1146,13 +1170,19 @@ async fn open(router: Arc<Router>, job: Job, run_id: String) -> Result<String, S
 
 /// A new thread for `job`, with what the job was made with, and in Auto whatever
 /// mode threads start in: with nobody there, a plan would be all there is.
-async fn new_thread(router: &Arc<Router>, job: &Job, run_id: &str) -> Result<String, String> {
+async fn new_thread(
+    router: &Arc<Router>,
+    job: &Job,
+    project_id: Option<String>,
+    run_id: &str,
+) -> Result<String, String> {
     let made = &job.job;
     let mut config = std::collections::BTreeMap::from([("mode".into(), json!("auto"))]);
     if let Some(effort) = &made.effort {
         config.insert("model_reasoning_effort".into(), json!(effort));
     }
     let params = ThreadStartParams {
+        project_id,
         model_provider: Some(made.provider.clone()),
         base_url: made.base_url.clone(),
         model: Some(made.model.clone()),

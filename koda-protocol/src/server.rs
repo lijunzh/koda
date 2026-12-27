@@ -129,6 +129,8 @@ server_notifications! {
     ThreadUnarchived => "thread/unarchived" (crate::thread::ThreadUnarchivedNotification),
     /// A thread was named.
     ThreadNameUpdated => "thread/name/updated" (crate::thread::ThreadNameUpdatedNotification),
+    /// A thread was put in a project, or taken out of one. Codex's.
+    ThreadProjectUpdated => "thread/project/updated" (crate::project::ThreadProjectUpdatedNotification),
     /// Turns were taken out of a thread's history.
     ThreadReverted => "thread/reverted" (crate::thread::ThreadRevertedNotification),
     /// What a thread is doing changed.
@@ -158,6 +160,8 @@ server_notifications! {
     JobRunUpdated => "job/run/updated" (crate::job::JobRunUpdatedNotification),
     /// A scheduled job was removed.
     JobDeleted => "job/deleted" (crate::job::JobDeletedNotification),
+    /// A project was made, changed or removed. Codex's.
+    ProjectChanged => "project/changed" (crate::project::ProjectChangedNotification),
     /// What changed under an `fs/watch`. Codex's `fs/changed`.
     FsChanged => "fs/changed" (crate::fs::FsChangedNotification),
     /// A thread's MCP server started, failed or was stopped while starting.

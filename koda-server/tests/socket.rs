@@ -16,6 +16,8 @@ use koda_server::socket::{Ended, Options, ServeError, serve_with_config};
 use koda_server::stdio::ServeArgs;
 use koda_state::db::Database;
 use koda_state::db::jobs::{JobSchedule, JobStatus, NewJob};
+use koda_state::db::projects::NewProject;
+use koda_state::thread_store::{ThreadOrigin, ThreadStore as _};
 use koda_test_utils::StuckWrites;
 use koda_test_utils::network::{ClaudeReply, FakeLlmServer, ResponseTemplate};
 use koda_test_utils::openai::{chat_requests, model, text, tool_call, usage};
@@ -3241,6 +3243,155 @@ async fn every_client_hears_a_rename_and_a_delete() {
     koda.stop().await;
 }
 
+/// Threads start in a project, are listed by it, move between projects and
+/// outlive one, and every client hears of each change. A fork is in its
+/// source's project.
+#[tokio::test(flavor = "multi_thread")]
+async fn threads_belong_to_projects() {
+    let server = model(vec![]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let mut watcher = Client::ready(&koda).await;
+    let folder = koda._dir.as_ref().unwrap().path().join("project");
+    let folder = folder.canonicalize().unwrap();
+
+    let new = json!({
+        "name": "  Weather\napp ",
+        "roots": [{"path": folder}],
+        "metadata": {"icon": "cloud"},
+    });
+    let made = client.request("project/create", new).await.unwrap()["project"].clone();
+    assert_eq!(made["name"], "Weather app");
+    assert_eq!(made["roots"], json!([{"path": folder}]));
+    let project = made["id"].as_str().unwrap();
+    let told = watcher.until_method("project/changed").await;
+    assert_eq!(
+        told.last().unwrap()["params"],
+        json!({"projectId": project, "changeType": "created"})
+    );
+
+    let params = json!({"projectId": project});
+    let started = client.request("thread/start", params.clone()).await;
+    let started = started.unwrap()["thread"].clone();
+    assert_eq!(started["projectId"], project);
+    let inside = started["id"].as_str().unwrap().to_string();
+    let outside = client.start_thread().await;
+    assert_eq!(listed_ids(&mut client, params.clone()).await, [&*inside]);
+    let in_none = json!({"projectId": null});
+    assert_eq!(listed_ids(&mut client, in_none.clone()).await, [&*outside]);
+    assert_eq!(listed_ids(&mut client, json!({})).await.len(), 2);
+    let forked = client
+        .request("thread/fork", json!({"threadId": inside}))
+        .await;
+    assert_eq!(forked.unwrap()["thread"]["projectId"], project);
+
+    // Moved in, and out again with an empty id.
+    for (to, now) in [(project, json!(project)), ("", Value::Null)] {
+        let moved = client
+            .request(
+                "thread/metadata/update",
+                json!({"threadId": outside, "projectId": to}),
+            )
+            .await;
+        assert_eq!(moved.unwrap()["thread"]["projectId"], now);
+        let told = watcher.until_method("thread/project/updated").await;
+        assert_eq!(
+            told.last().unwrap()["params"],
+            json!({"threadId": outside, "projectId": now})
+        );
+    }
+
+    for (method, params, why) in [
+        ("thread/start", json!({"projectId": "none"}), "no project"),
+        ("project/read", json!({"projectId": "none"}), "no project"),
+        ("project/delete", json!({"projectId": "none"}), "no project"),
+        (
+            "project/move",
+            json!({"projectId": project, "beforeProjectId": "none"}),
+            "no project",
+        ),
+        (
+            "thread/metadata/update",
+            json!({"threadId": inside, "projectId": "none"}),
+            "no project",
+        ),
+        (
+            "project/create",
+            json!({"name": " ", "roots": []}),
+            "can't be empty",
+        ),
+        (
+            "project/update",
+            json!({"projectId": project, "roots": [{"path": "work"}]}),
+            "absolute path",
+        ),
+        (
+            "project/update",
+            json!({"projectId": project, "roots": [{"path": folder}, {"path": folder}]}),
+            "twice",
+        ),
+        (
+            "project/update",
+            json!({"projectId": project, "instructions": "x".repeat(32_769)}),
+            "at most 32768",
+        ),
+    ] {
+        let (_, message) = refusal(client.request(method, params).await.unwrap_err());
+        assert!(message.contains(why), "{method}: {message}");
+    }
+
+    let change = json!({"projectId": project, "instructions": " Metric units. "});
+    let changed = client.request("project/update", change).await.unwrap();
+    assert_eq!(changed["project"]["instructions"], "Metric units.");
+    assert_eq!(changed["project"]["metadata"], json!({"icon": "cloud"}));
+    let listed = client.request("project/list", json!({})).await.unwrap();
+    assert_eq!(listed["data"][0]["id"], project);
+    assert_eq!(listed["data"][0]["instructions"], "Metric units.");
+
+    client.request("project/delete", params).await.unwrap();
+    let told = watcher
+        .until(|l| l["method"] == "thread/project/updated" && l["params"]["threadId"] == *inside)
+        .await;
+    let last = told.last().unwrap();
+    assert_eq!(last["params"]["projectId"], Value::Null, "{last}");
+    assert_eq!(listed_ids(&mut client, in_none).await.len(), 3);
+    koda.stop().await;
+}
+
+/// Changes to projects, and a thread's moves between them, are made in the
+/// order they were asked for, by a client that doesn't wait for the answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn projects_change_in_the_order_asked() {
+    let server = model(Vec::new()).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let mut ids = Vec::new();
+    for name in ["One", "Two"] {
+        let made = client.request("project/create", json!({"name": name, "roots": []}));
+        ids.push(made.await.unwrap()["project"]["id"].clone());
+    }
+    let thread = client.start_thread().await;
+    for round in 0..30 {
+        let mut asked = Vec::new();
+        for (text, project) in [("first", &ids[0]), ("last", &ids[1])] {
+            let text = format!("{text} {round}");
+            let change = json!({"projectId": ids[0], "instructions": text});
+            asked.push(client.send_request("project/update", change).await);
+            let to = json!({"threadId": thread, "projectId": project});
+            asked.push(client.send_request("thread/metadata/update", to).await);
+        }
+        for id in asked {
+            client.response(id).await.unwrap();
+        }
+        let listed = client.request("project/list", json!({})).await.unwrap();
+        let last = format!("last {round}");
+        assert_eq!(listed["data"][0]["instructions"], last);
+        let read = client.request("thread/read", json!({"threadId": thread}));
+        assert_eq!(read.await.unwrap()["thread"]["projectId"], ids[1]);
+    }
+    koda.stop().await;
+}
+
 /// The ids `thread/list` gives for `params`.
 async fn listed_ids(client: &mut Client, params: Value) -> Vec<String> {
     let listed = client.request("thread/list", params).await.unwrap();
@@ -4868,7 +5019,16 @@ async fn a_due_job_runs_in_a_thread_of_its_own() {
         ..config(&model)
     };
     let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    // Made in a thread of a project, which its runs' threads are in too.
+    let project = db.create_project(NewProject::default(), 0).await.unwrap();
+    let made_in = ThreadOrigin {
+        project_id: Some(project.id.clone()),
+        ephemeral: true,
+        ..Default::default()
+    };
+    let made_in = db.create_thread_from("default", dir.path(), &made_in).await;
     let new = NewJob {
+        created_by: Some(made_in.unwrap()),
         ..job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00")
     };
     let job = db.create_job(new, 0).await.unwrap().id;
@@ -4894,6 +5054,7 @@ async fn a_due_job_runs_in_a_thread_of_its_own() {
     let read = read.unwrap()["thread"].clone();
     assert_eq!(read["source"], "scheduled");
     assert_eq!(read["name"], "Check the build");
+    assert_eq!(read["projectId"], project.id);
     // Nobody is there to go on from a plan.
     assert_eq!(read["mode"], "auto");
     assert_eq!(

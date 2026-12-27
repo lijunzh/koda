@@ -4850,6 +4850,323 @@
         }
       ]
     },
+    "Project": {
+      "description": "A project. Codex's `Project`.",
+      "properties": {
+        "createdAt": {
+          "description": "When it was made, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "description": "Its id.",
+          "type": "string"
+        },
+        "instructions": {
+          "description": "What its threads are told, on top of the instruction files of the\nfolder each works in. Koda's own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "What clients keep with it, such as its icon and color. Koda reads\nnone of it.",
+          "type": "object"
+        },
+        "name": {
+          "description": "What it is called.",
+          "type": "string"
+        },
+        "recencyAt": {
+          "description": "When one of its threads that aren't archived was last written, in Unix\nseconds; absent when it has none.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "roots": {
+          "description": "Its folders, the main one first: the one a client starts its threads\nin.",
+          "items": {
+            "$ref": "#/$defs/ProjectRoot"
+          },
+          "type": "array"
+        },
+        "updatedAt": {
+          "description": "When it last changed, in Unix seconds. A thread's turn isn't a change.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "roots",
+        "metadata",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ProjectChangeType": {
+      "description": "What happened to a project. Codex's `ProjectChangeType`.",
+      "oneOf": [
+        {
+          "const": "created",
+          "description": "It was made.",
+          "type": "string"
+        },
+        {
+          "const": "updated",
+          "description": "It, or its place in the order, changed.",
+          "type": "string"
+        },
+        {
+          "const": "deleted",
+          "description": "It was removed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectChangedNotification": {
+      "description": "`project/changed`: a project was made, changed or removed, for every\nclient. Codex's.",
+      "properties": {
+        "changeType": {
+          "$ref": "#/$defs/ProjectChangeType",
+          "description": "What happened."
+        },
+        "projectId": {
+          "description": "The project.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId",
+        "changeType"
+      ],
+      "type": "object"
+    },
+    "ProjectCreateParams": {
+      "additionalProperties": false,
+      "description": "`project/create`: make a project, last in the order. `project/changed`\nfollows. Without Codex's `idempotencyKey`: a client that asks twice makes\ntwo.",
+      "properties": {
+        "instructions": {
+          "description": "What its threads are told: up to 32,768 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "What the client keeps with it.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "What it is called: up to 100 characters.",
+          "type": "string"
+        },
+        "roots": {
+          "description": "Its folders, the main one first: absolute paths to folders that exist.",
+          "items": {
+            "$ref": "#/$defs/ProjectRoot"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "roots"
+      ],
+      "type": "object"
+    },
+    "ProjectCreateResponse": {
+      "description": "The answer to `project/create`.",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project",
+          "description": "The project."
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    },
+    "ProjectDeleteParams": {
+      "additionalProperties": false,
+      "description": "`project/delete`: remove a project. Its threads stay, in none.\n`project/changed` follows, and `thread/project/updated` for each of them.",
+      "properties": {
+        "projectId": {
+          "description": "The project.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "ProjectDeleteResponse": {
+      "description": "The answer to `project/delete`.",
+      "type": "object"
+    },
+    "ProjectListParams": {
+      "additionalProperties": false,
+      "description": "`project/list`: every project, in the user's order. Codex's, without its\npages and its other orders.",
+      "type": "object"
+    },
+    "ProjectListResponse": {
+      "description": "The answer to `project/list`.",
+      "properties": {
+        "data": {
+          "description": "The projects.",
+          "items": {
+            "$ref": "#/$defs/Project"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    },
+    "ProjectMoveParams": {
+      "additionalProperties": false,
+      "description": "`project/move`: change its place in the order. `project/changed` follows.",
+      "properties": {
+        "beforeProjectId": {
+          "description": "The project it goes before; without one, it goes last.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "description": "The project.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "ProjectMoveResponse": {
+      "description": "The answer to `project/move`.",
+      "type": "object"
+    },
+    "ProjectReadParams": {
+      "additionalProperties": false,
+      "description": "`project/read`: one project.",
+      "properties": {
+        "projectId": {
+          "description": "The project.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "ProjectReadResponse": {
+      "description": "The answer to `project/read`.",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project",
+          "description": "The project."
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    },
+    "ProjectRoot": {
+      "additionalProperties": false,
+      "description": "A folder of a project. Codex's `ProjectRoot`.",
+      "properties": {
+        "path": {
+          "description": "Its absolute path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "ProjectUpdateParams": {
+      "additionalProperties": false,
+      "description": "`project/update`: change what is given. `project/changed` follows if\nanything did change.",
+      "properties": {
+        "instructions": {
+          "description": "Other instructions; empty for none. A thread that is open keeps the\nones it opened with.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "metadata": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "What the client keeps with it, in place of all it kept.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Another name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "description": "The project.",
+          "type": "string"
+        },
+        "roots": {
+          "description": "Other folders, in place of all it has. Its threads stay in theirs.",
+          "items": {
+            "$ref": "#/$defs/ProjectRoot"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "projectId"
+      ],
+      "type": "object"
+    },
+    "ProjectUpdateResponse": {
+      "description": "The answer to `project/update`.",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project",
+          "description": "The project as it is now."
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    },
     "Request": {
       "additionalProperties": false,
       "description": "A call that expects a [`Response`] or an [`ErrorResponse`] with the same id.",
@@ -5676,6 +5993,13 @@
           "description": "The first user message; empty before there is one.",
           "type": "string"
         },
+        "projectId": {
+          "description": "The project it is in, as Codex's `projectId`; absent when it is in\nnone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "settings": {
           "anyOf": [
             {
@@ -6270,6 +6594,13 @@
             "null"
           ]
         },
+        "projectId": {
+          "description": "Only the threads of this project, or, given as `null`, those in none.\nCodex's `projectId`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "searchTerm": {
           "description": "Only threads whose name or preview contains this text, as Codex's\n`thread/list` takes `searchTerm`. ASCII letters match in either\ncase, other letters only as written (Codex's match case exactly).\nSpaces around it are dropped; empty is as without one. What was\nsaid in a thread is searched with `thread/search`.",
           "type": [
@@ -6335,6 +6666,40 @@
       ],
       "type": "object"
     },
+    "ThreadMetadataUpdateParams": {
+      "additionalProperties": false,
+      "description": "`thread/metadata/update`: change what is kept with a stored thread, open or\nnot. Codex's, of which Koda has the project.",
+      "properties": {
+        "projectId": {
+          "description": "The project to put it in; empty takes it out of the one it is in, and\nwithout one it stays. An open thread gets its project's instructions\nwhen it is next opened.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
+    "ThreadMetadataUpdateResponse": {
+      "description": "The answer to `thread/metadata/update`.",
+      "properties": {
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The thread, as `thread/list` gives it."
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "type": "object"
+    },
     "ThreadNameSetParams": {
       "additionalProperties": false,
       "description": "`thread/name/set`: name a stored thread, as Codex's `thread/name/set`\ndoes. The name replaces the title Koda takes from the first prompt, and\na later prompt doesn't replace it. `thread/name/updated` follows.",
@@ -6373,6 +6738,27 @@
       "required": [
         "threadId",
         "threadName"
+      ],
+      "type": "object"
+    },
+    "ThreadProjectUpdatedNotification": {
+      "description": "`thread/project/updated`: a thread was put in a project, or taken out of\none, for every client. Codex's.",
+      "properties": {
+        "projectId": {
+          "default": null,
+          "description": "The project it is in now; `null` for none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
       ],
       "type": "object"
     },
@@ -6923,6 +7309,13 @@
         },
         "modelProvider": {
           "description": "The provider, by id (`anthropic`, `lm-studio`, …, as\n`modelProvider/list` gives them). A new thread without one uses the\nhost's; a resumed one keeps the provider it was started with, as\nCodex's `thread/resume` does. A thread's provider never changes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "description": "The project it starts in, as Codex's `projectId`. It doesn't choose the\nfolder: a client gives the project's as `cwd`. Ignored when resuming.",
           "type": [
             "string",
             "null"
@@ -9043,6 +9436,54 @@
         "$ref": "#/$defs/ModelProviderListResponse"
       }
     },
+    "project/create": {
+      "params": {
+        "$ref": "#/$defs/ProjectCreateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProjectCreateResponse"
+      }
+    },
+    "project/delete": {
+      "params": {
+        "$ref": "#/$defs/ProjectDeleteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProjectDeleteResponse"
+      }
+    },
+    "project/list": {
+      "params": {
+        "$ref": "#/$defs/ProjectListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProjectListResponse"
+      }
+    },
+    "project/move": {
+      "params": {
+        "$ref": "#/$defs/ProjectMoveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProjectMoveResponse"
+      }
+    },
+    "project/read": {
+      "params": {
+        "$ref": "#/$defs/ProjectReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProjectReadResponse"
+      }
+    },
+    "project/update": {
+      "params": {
+        "$ref": "#/$defs/ProjectUpdateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProjectUpdateResponse"
+      }
+    },
     "review/start": {
       "params": {
         "$ref": "#/$defs/ReviewStartParams"
@@ -9185,6 +9626,14 @@
       },
       "result": {
         "$ref": "#/$defs/ThreadListResponse"
+      }
+    },
+    "thread/metadata/update": {
+      "params": {
+        "$ref": "#/$defs/ThreadMetadataUpdateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ThreadMetadataUpdateResponse"
       }
     },
     "thread/name/set": {
@@ -9397,6 +9846,11 @@
         "$ref": "#/$defs/McpServerStatusUpdatedNotification"
       }
     },
+    "project/changed": {
+      "params": {
+        "$ref": "#/$defs/ProjectChangedNotification"
+      }
+    },
     "serve/updating": {
       "params": {
         "$ref": "#/$defs/ServeUpdatingNotification"
@@ -9460,6 +9914,11 @@
     "thread/name/updated": {
       "params": {
         "$ref": "#/$defs/ThreadNameUpdatedNotification"
+      }
+    },
+    "thread/project/updated": {
+      "params": {
+        "$ref": "#/$defs/ThreadProjectUpdatedNotification"
       }
     },
     "thread/promptSuggestion": {

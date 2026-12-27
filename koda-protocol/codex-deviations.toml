@@ -123,6 +123,10 @@
 "Thread.instructionSources" = "On the thread; Codex sends instructionSources beside the thread in thread/start and thread/resume answers"
 "Thread.settings" = "What the thread's turns run with, for a client that joins it; Codex sends ThreadSettings only in thread/settings/updated"
 "ThreadSettings.contextWindow" = "The window the thread runs with"
+# Projects: Codex's, with instructions of their own.
+"Project.instructions" = "What a project's threads are told: several projects can share a folder, so its AGENTS.md, which Codex uses, can't tell them apart; Claude's projects have such a field"
+"ProjectCreateParams.instructions" = "Project.instructions"
+"ProjectUpdateParams.instructions" = "Project.instructions; empty for none"
 # Search: Codex's thread/search answers with the thread and a snippet, from
 # user and assistant messages, across every folder.
 #

@@ -3110,6 +3110,7 @@ pub(crate) fn describe(stored: &koda_state::thread_store::ThreadInfo) -> Thread 
         originator: stored.originator.clone(),
         forked_from_id: stored.forked_from_id.clone(),
         parent_thread_id: stored.parent_thread_id.clone(),
+        project_id: stored.project_id.clone(),
         agent_role: (stored.source.as_deref() == Some(koda_state::thread_store::source::SUB_AGENT))
             .then(|| stored.agent_name.clone()),
         ephemeral: stored.ephemeral,

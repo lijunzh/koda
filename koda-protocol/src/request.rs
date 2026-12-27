@@ -181,6 +181,12 @@ client_requests! {
         params: crate::thread::ThreadNameSetParams,
         response: crate::thread::ThreadNameSetResponse,
     },
+    /// Put a stored thread in a project, or take it out of one, as Codex's
+    /// `thread/metadata/update` does; `thread/project/updated` follows.
+    ThreadMetadataUpdate => "thread/metadata/update" {
+        params: crate::thread::ThreadMetadataUpdateParams,
+        response: crate::thread::ThreadMetadataUpdateResponse,
+    },
     /// Set or change an open thread's goal; `thread/goal/updated`
     /// follows.
     ThreadGoalSet => "thread/goal/set" {
@@ -388,6 +394,36 @@ client_requests! {
     CommandExecTerminate => "command/exec/terminate" {
         params: crate::command_exec::CommandExecTerminateParams,
         response: crate::command_exec::CommandExecEmptyResponse,
+    },
+    /// The projects, in the user's order. Codex's, as the five after it.
+    ProjectList => "project/list" {
+        params: crate::project::ProjectListParams,
+        response: crate::project::ProjectListResponse,
+    },
+    /// One project.
+    ProjectRead => "project/read" {
+        params: crate::project::ProjectReadParams,
+        response: crate::project::ProjectReadResponse,
+    },
+    /// Make a project.
+    ProjectCreate => "project/create" {
+        params: crate::project::ProjectCreateParams,
+        response: crate::project::ProjectCreateResponse,
+    },
+    /// Rename a project, or change its folders, instructions or metadata.
+    ProjectUpdate => "project/update" {
+        params: crate::project::ProjectUpdateParams,
+        response: crate::project::ProjectUpdateResponse,
+    },
+    /// Change a project's place in the order.
+    ProjectMove => "project/move" {
+        params: crate::project::ProjectMoveParams,
+        response: crate::project::ProjectMoveResponse,
+    },
+    /// Remove a project. Its threads stay.
+    ProjectDelete => "project/delete" {
+        params: crate::project::ProjectDeleteParams,
+        response: crate::project::ProjectDeleteResponse,
     },
     /// Every scheduled job. Koda's own, as the seven after it.
     JobList => "job/list" {
