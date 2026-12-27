@@ -48,7 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Gemini can call a tool that takes no arguments.** When it left the arguments out, the call was dropped, and the text beside it too. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **In Auto, linked `.koda/agents` and `.koda/skills` folders are protected like ordinary ones:** `Write` and `Edit` don't change a file there without your yes, and on macOS commands can't change one.
 - **In Auto, a linked `~/.config/koda` or `config.toml` is protected like an ordinary one,** also in a thread on the folder it leads to: commands can't change the file there, and `Write` and `Edit` ask. On Linux, no command or file edit runs where such a link is right in the folder you opened, and Koda says what to do.
-- **A linked `config.toml` stays a link when Koda saves a setting,** and the file it leads to is written. A plain file took its place.
+- **A linked `config.toml` stays a link when Koda saves a setting,** and the file it leads to is written. A plain file took its place. If that file is in a read-only folder, the setting isn't saved.
 - **An MCP tool with a dot in its name, or a long one, no longer makes every turn fail.** The model gets a name it can use.
 - **An MCP server that crashes shows as failed,** and `/mcp reconnect` starts it again. It stayed "connected".
 - **Images, text files and links that an MCP tool returns reach the model,** and so does an answer that is only structured data. It got "non-text content" instead.
