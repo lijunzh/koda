@@ -1,5 +1,7 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
+import type { FolderAccess } from '../protocol/types.gen';
+import type { PrivateFolder, ProjectFolders } from '../main/private-folders';
 import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { NoteNames, Picture } from '../main/files';
@@ -165,6 +167,12 @@ interface KodaBridge {
   setAutoCompactLimit(tokens: number | null): Promise<number | null>;
   networkHosts(): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
   removeNetworkHost(host: string): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
+  privateFolders(): Promise<PrivateFolder[]>;
+  addPrivateFolder(): Promise<PrivateFolder[]>;
+  setPrivateFolder(change: { path: string; access: FolderAccess | null }): Promise<PrivateFolder[]>;
+  projectFolders(projectId: string): Promise<ProjectFolders>;
+  addProjectFolder(projectId: string): Promise<ProjectFolders>;
+  setProjectFolder(change: { projectId: string; path: string; access: FolderAccess }): Promise<ProjectFolders>;
   autoReview(): Promise<boolean>;
   setAutoReview(on: boolean): Promise<boolean>;
   allowedCommands(): Promise<Array<{ repository: string; command: string }>>;

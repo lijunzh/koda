@@ -3,6 +3,9 @@
 By default the model can read any file you can. A private folder is closed to it: no thread
 reads or changes what is in one, unless its [project](./projects.md) opens it.
 
+In the desktop app, **Settings > Private folders** has the list: add a folder, choose **Ask me**
+or **Never**, or take it off again. It is in `config.toml`, where you can write it too:
+
 ```toml
 # ~/.config/koda/config.toml
 [folder_access]
@@ -13,8 +16,8 @@ reads or changes what is in one, unless its [project](./projects.md) opens it.
 
 | Value | What it means |
 |---|---|
-| `"ask"` | Closed. A project can open it for its own threads, and [a thread can ask you](#opening-one-thing-to-one-thread) for something in it |
-| `"deny"` | Closed for good, with all that is in it. No project opens it, and no thread asks |
+| `"ask"` (**Ask me**) | Closed. A project can open it for its own threads, and [a thread can ask you](#opening-one-thing-to-one-thread) for something in it |
+| `"deny"` (**Never**) | Closed for good, with all that is in it. No project opens it, and no thread asks |
 | `"open"` | Open, for one inside a closed folder |
 
 A path is a folder or a file, from `/` or `~/`, without patterns. The nearest one above a file
@@ -24,8 +27,8 @@ holds from the next thing a thread does. Only your own config file counts, and n
 model's can change it while something is closed.
 
 **A project's own list** goes over yours: it can open what you marked `"ask"`, and close more.
-Programs that speak to [`koda serve`](./serve.md) set it, as `folderAccess` in `project/create`
-and `project/update`. The desktop app has no switch for it yet.
+It is on the project's page in the desktop app, under **Settings**. Programs that speak to
+[`koda serve`](./serve.md) set it as `folderAccess` in `project/create` and `project/update`.
 
 ## What is closed
 

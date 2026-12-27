@@ -21,6 +21,7 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron';
 import { execFile } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -54,6 +55,15 @@ import { readAutoCompactLimit, setAutoCompactLimit } from './auto-compact';
 import { readAutoReview, setAutoReview } from './auto-review';
 import { readAllowedCommands, removeAllowedCommand } from './allowed-commands';
 import { readNetworkHosts, removeNetworkHost } from './network-hosts';
+import {
+  addPrivateFolder,
+  addProjectFolder,
+  type PrivateFolderDeps,
+  readPrivateFolders,
+  readProjectFolders,
+  setPrivateFolder,
+  setProjectFolder,
+} from './private-folders';
 import {
   archiveThread,
   deleteThread,
@@ -516,6 +526,41 @@ async function main() {
   // The hosts allowed or refused for good, which Settings lists and removes.
   ipcMain.handle('koda:networkHosts', guarded(() => readNetworkHosts(vaultDeps)));
   ipcMain.handle('koda:removeNetworkHost', guarded((sent: unknown) => removeNetworkHost(vaultDeps, sent)));
+  // The folders closed to threads, which Settings and a project's page change.
+  const privateDeps: PrivateFolderDeps = {
+    request: (method, params) => conn.request(method, params),
+    home: app.getPath('home'),
+    pick: async () => {
+      const picked = win
+        ? await dialog.showOpenDialog(win, {
+            title: 'A private folder or file',
+            buttonLabel: 'Keep private',
+            properties: ['openDirectory', 'openFile', 'showHiddenFiles'],
+          })
+        : { canceled: true, filePaths: [] };
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    confirmOpen: async (folder) => {
+      if (!win) return false;
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        message: `Stop keeping “${folder}” private?`,
+        detail: 'Every thread can then read it.',
+        buttons: ['Open to every thread', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return response === 0;
+    },
+    isFile: (file) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false,
+    inRepository: (folder) => existsSync(path.join(folder, '.git')),
+  };
+  ipcMain.handle('koda:privateFolders', guarded(() => readPrivateFolders(privateDeps)));
+  ipcMain.handle('koda:addPrivateFolder', guarded(() => addPrivateFolder(privateDeps)));
+  ipcMain.handle('koda:setPrivateFolder', guarded((sent: unknown) => setPrivateFolder(privateDeps, sent)));
+  ipcMain.handle('koda:projectFolders', guarded((id: unknown) => readProjectFolders(privateDeps, id)));
+  ipcMain.handle('koda:addProjectFolder', guarded((id: unknown) => addProjectFolder(privateDeps, id)));
+  ipcMain.handle('koda:setProjectFolder', guarded((sent: unknown) => setProjectFolder(privateDeps, sent)));
   const confirmAutoReview = async () => {
     if (!win) return false;
     const answer = await dialog.showMessageBox(win, {
