@@ -222,6 +222,9 @@ pub(crate) struct TextArea {
     text: String,
     cursor_pos: usize,
     wrap_cache: RefCell<Option<WrapCache>>,
+    /// Where the box was scrolled to when it was last drawn, so that it moves
+    /// only when the cursor leaves it.
+    pub(crate) view: std::cell::Cell<TextAreaState>,
     preferred_col: Option<usize>,
     elements: Vec<TextElement>,
     next_element_id: u64,
@@ -245,6 +248,13 @@ struct WrapCache {
 pub(crate) struct TextAreaState {
     /// Index into wrapped lines of the first visible line.
     scroll: u16,
+}
+
+impl TextAreaState {
+    /// The first line that shows, once drawn.
+    pub(crate) fn scroll(self) -> u16 {
+        self.scroll
+    }
 }
 
 /// Vim editing on or off, and in Normal mode or not: what a thread's input
@@ -319,6 +329,7 @@ impl TextArea {
             text: String::new(),
             cursor_pos: 0,
             wrap_cache: RefCell::new(None),
+            view: Default::default(),
             preferred_col: None,
             elements: Vec::new(),
             next_element_id: 1,

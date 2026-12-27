@@ -53,6 +53,11 @@ impl TuiContext {
         if !completed {
             returned.extend(self.queued.drain());
         }
+        // Meant for a side conversation that Ctrl+C has just ended, not for the
+        // main thread, whose box comes next. `↑` still has it.
+        if self.leave_side_requested && !self.in_agent_view() {
+            returned.clear();
+        }
         if !returned.is_empty() {
             self.give_back(returned);
             self.scroll_buffer.push(Line::from(vec![

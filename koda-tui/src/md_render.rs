@@ -434,17 +434,19 @@ fn parse_heading(line: &str) -> Option<(usize, &str)> {
 /// what is ahead of it announces a block: it ends in a colon or is a task's box.
 /// Any other line that ends so writes about fences.
 fn fence_at_the_end(text: &str) -> Option<(&str, &str)> {
-    let (before, fence) = text.trim_end().rsplit_once(' ')?;
-    let lang = fence.trim_start_matches('`');
+    let text = text.trim_end();
+    let lang = text.rsplit('`').next()?;
+    let before = text.strip_suffix(lang)?.trim_end_matches('`');
+    let fence = text.strip_prefix(before)?;
     let is_one = fence.len() - lang.len() >= 3
         && lang
             .chars()
             .all(|c| c.is_alphanumeric() || "+-#_".contains(c));
-    let announced = before.ends_with([':', '：']) || ["[ ]", "[x]", "[X]"].contains(&before.trim());
+    // The colon may be in bold with the text: `**Run:** `.
+    let words = before.trim_end().trim_end_matches('*').trim_end();
+    let announced = words.ends_with([':', '：']) || ["[ ]", "[x]", "[X]"].contains(&before.trim());
     let aside = before.trim_start().starts_with(['>', '#']) || before.contains("```");
-    (is_one && announced && !aside)
-        .then(|| text.split_at(before.len() + 1).0)
-        .map(|before| (before, fence))
+    (is_one && announced && !aside).then_some((before, fence))
 }
 
 /// The mark of the list item `line` is, as it is shown, and the item's text.
@@ -696,6 +698,9 @@ mod tests {
             ("- [ ] ```sh", "  • [ ] ```sh"),
             ("- Run: ```sh", "  • Run: ```sh"),
             ("- 运行： ```", "  • 运行： ```"),
+            ("- 运行：```sh", "  • 运行：```sh"),
+            ("- **Run:** ```sh", "  • Run: ```sh"),
+            ("1. **安装：** ```bash", "  1. 安装： ```bash"),
         ] {
             assert_eq!(
                 shown(&format!("{opener}\n  # x\n  ```\n# Heading")),

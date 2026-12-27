@@ -66,7 +66,9 @@ pub(crate) fn draw_viewport(
     // was deleted in PR 2 of #1178.)
     let prompt_width_estimate = 4u16; // rough estimate for prompt chars
     let avail_input_width = area.width.saturating_sub(prompt_width_estimate);
-    let input_height = textarea.desired_height(avail_input_width).max(1);
+    let input_height = textarea
+        .desired_height(avail_input_width)
+        .clamp(1, most_input_rows(area.height));
 
     // A question with choices takes the input box's place, as in Claude Code:
     // its last row is where another answer is typed.
@@ -145,15 +147,13 @@ pub(crate) fn draw_viewport(
     // — symmetry > signature here. If we want branding back we'd add
     // it as a banner-line element, not a viewport-chrome element.
     let separator_style = Style::default().fg(Color::Rgb(124, 111, 100));
-    let top_separator = Line::from(Span::styled(
-        "\u{2500}".repeat(top_sep_row.width as usize),
-        separator_style,
-    ));
-    frame.render_widget(top_separator, top_sep_row);
 
     // ── Input textarea ──────────────────────────────────
-    match question {
-        Some(question) => question.draw(frame, menu_area),
+    let (above, below) = match question {
+        Some(question) => {
+            question.draw(frame, menu_area);
+            (0, 0)
+        }
         None => render_input(
             frame,
             textarea,
@@ -162,7 +162,9 @@ pub(crate) fn draw_viewport(
             side.as_deref(),
             input_rows,
         ),
-    }
+    };
+    let top_separator = Line::styled(rule('\u{2191}', above, top_sep_row.width), separator_style);
+    frame.render_widget(top_separator, top_sep_row);
 
     // ── Bottom separator (#1194/#1195) ────────────────────────────
     // Plain horizontal rule mirroring the top separator, drawn ALWAYS
@@ -176,10 +178,7 @@ pub(crate) fn draw_viewport(
     // live below this separator moved to the welcome banner. The full
     // keybinding cheat-sheet still lives in the `?`-toggled
     // `MenuContent::ShortcutsOverlay` (`widgets::shortcuts_overlay`).
-    let bot_separator = Line::from(Span::styled(
-        "\u{2500}".repeat(bot_sep_row.width as usize),
-        separator_style,
-    ));
+    let bot_separator = Line::styled(rule('\u{2193}', below, bot_sep_row.width), separator_style);
     frame.render_widget(bot_separator, bot_sep_row);
 
     // ── Bg-activity overlay (#1210, hidden when no live work) ───────────
@@ -215,6 +214,24 @@ pub(crate) fn draw_viewport(
     render_menu(frame, menu, menu_area);
 
     history_area
+}
+
+/// The most rows the input box takes of a screen `height` rows high: with the
+/// rules and the status bar it stays in the lower half, as in Claude Code's
+/// fullscreen view (15 rows of 40). A longer message scrolls.
+fn most_input_rows(height: u16) -> u16 {
+    (height / 2).saturating_sub(5).max(3)
+}
+
+/// The rule above or below the input box, which says how many lines of the
+/// message are out of sight there, as Claude Code's does.
+fn rule(arrow: char, hidden: usize, width: u16) -> String {
+    let start = match hidden {
+        0 => String::new(),
+        _ => format!("\u{2500}\u{2500}\u{2500} {arrow} {hidden} more "),
+    };
+    let rest = usize::from(width).saturating_sub(start.chars().count());
+    start + &"\u{2500}".repeat(rest)
 }
 
 /// The height of the active menu, in rows (0 when there is none).
@@ -264,7 +281,8 @@ fn menu_height(menu: &MenuContent, area: ratatui::layout::Rect) -> u16 {
 
 /// The prompt and the input textarea in the input rows: the prompt's glyph or
 /// the wizard's label, then the text, or the hint when it is empty, and the
-/// cursor at the caret.
+/// cursor at the caret. How many of the text's lines are out of sight above and
+/// below.
 fn render_input(
     frame: &mut ratatui::Frame,
     textarea: &TextArea,
@@ -272,7 +290,7 @@ fn render_input(
     (state, mode): (TuiState, TrustMode),
     side: Option<&str>,
     input_rows: ratatui::layout::Rect,
-) {
+) -> (usize, usize) {
     let area = frame.area();
     let (prompt_text, color) = match prompt_mode {
         PromptMode::WizardInput { label, .. } => (format!("{label}: "), Color::Cyan),
@@ -333,8 +351,9 @@ fn render_input(
     // `render_ref_masked` so glyphs display as `*`. The buffer underneath
     // is unchanged — read-back via `textarea.text()` still yields the
     // cleartext secret for the wizard handler to persist.
-    let cursor_state = if let PromptMode::WizardInput { mask: true, .. } = prompt_mode {
-        let mut state = crate::composer::textarea::TextAreaState::default();
+    // The box scrolls so that the cursor shows.
+    let mut state = textarea.view.get();
+    if let PromptMode::WizardInput { mask: true, .. } = prompt_mode {
         textarea.render_ref_masked(
             text_area,
             frame.buffer_mut(),
@@ -342,22 +361,26 @@ fn render_input(
             '*',
             Style::default(),
         );
-        state
     } else {
-        // Stateless render path uses the default (scroll = 0); pass the
-        // same state to `cursor_pos_with_state` so screen coords match.
-        frame.render_widget(textarea, text_area);
-        crate::composer::textarea::TextAreaState::default()
-    };
+        frame.render_stateful_widget(textarea, text_area, &mut state);
+    }
+
+    textarea.view.set(state);
 
     // Park the hardware cursor at the input caret (#1220). ratatui hides
     // the cursor by default; calling `set_cursor_position` shows it at
     // (x, y). Mirrors codex's pattern in `tui/src/app.rs`. Cursor *style*
     // (vim block vs. bar) is intentionally out of scope for this PR —
     // it needs crossterm `SetCursorStyle` plumbing we don't yet have.
-    if let Some((x, y)) = textarea.cursor_pos_with_state(text_area, cursor_state) {
+    if let Some((x, y)) = textarea.cursor_pos_with_state(text_area, state) {
         frame.set_cursor_position((x, y));
     }
+    let above = usize::from(state.scroll());
+    let lines = usize::from(textarea.desired_height(text_area.width));
+    (
+        above,
+        lines.saturating_sub(above + usize::from(text_area.height)),
+    )
 }
 
 /// The status bar: model, trust mode, context left, and the segments that

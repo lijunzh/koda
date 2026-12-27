@@ -4,6 +4,7 @@
 //! (`thread/revert`) and puts its prompt back in the input box.
 
 use super::dropdown::DropdownItem;
+use crate::input::ImageData;
 use koda_client::protocol::item::{CompactionStatus, Item};
 use koda_client::protocol::slash_commands::INIT_PROMPT;
 use koda_client::protocol::turn::{Turn, UserInput, text_of};
@@ -18,6 +19,8 @@ pub struct RewindItem {
     pub turn_id: String,
     /// The prompt as you sent it, for the input box.
     pub prompt: String,
+    /// The images it was sent with.
+    pub images: Vec<ImageData>,
     /// Its first line, as listed.
     label: String,
     /// How many later turns go with it.
@@ -45,6 +48,23 @@ pub fn typed(content: &[UserInput]) -> String {
         sent if sent.trim() == INIT_PROMPT.trim() => "/init".to_string(),
         sent => sent,
     }
+}
+
+/// The images among `content`, in their order.
+pub fn images_of(content: &[UserInput]) -> Vec<ImageData> {
+    content
+        .iter()
+        .filter_map(|part| {
+            let UserInput::Image { url } = part else {
+                return None;
+            };
+            let (media_type, base64) = url.strip_prefix("data:")?.split_once(";base64,")?;
+            Some(ImageData {
+                media_type: media_type.to_string(),
+                base64: base64.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// The prompts to list, from the thread's turns newest first: each turn
@@ -91,6 +111,7 @@ pub fn items(newest_first: &[Turn]) -> Vec<RewindItem> {
                 turn_id: turn.id.clone(),
                 label,
                 prompt,
+                images: images_of(content),
                 after,
             })
         })

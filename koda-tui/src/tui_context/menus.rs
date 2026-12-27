@@ -96,6 +96,7 @@ impl TuiContext {
     pub(crate) fn open_history_search(&mut self) {
         self.menu = MenuContent::HistorySearch {
             draft: (self.textarea.text().to_string(), self.pastes.list.clone()),
+            images: self.pasted_images.clone(),
             query: String::new(),
             matches: Vec::new(),
             selected: 0,
@@ -107,9 +108,10 @@ impl TuiContext {
     /// Leave the search with what was being written back in the input box.
     fn close_history_search(&mut self) {
         let menu = std::mem::replace(&mut self.menu, MenuContent::None);
-        if let MenuContent::HistorySearch { draft, .. } = menu {
+        if let MenuContent::HistorySearch { draft, images, .. } = menu {
             self.textarea.set_text_clearing_elements("");
             self.pastes.list = draft.1;
+            self.pasted_images = images;
             let markers = self.markers();
             self.mark_in_box(&draft.0, markers);
         }
@@ -157,7 +159,7 @@ impl TuiContext {
         // The match with the pastes behind its markers.
         match text.and_then(|t| self.history.iter().rposition(|h| *h == t)) {
             Some(idx) => self.recall(idx),
-            None => self.pastes.restore(&mut self.textarea, "", Vec::new()),
+            None => self.empty_box(),
         }
     }
 
@@ -908,7 +910,8 @@ impl TuiContext {
                 let picked = dd.selected_item().cloned();
                 self.menu = MenuContent::None;
                 if let Some(picked) = picked {
-                    self.rewind_to(&picked.turn_id, picked.after + 1, Some(picked.prompt))
+                    let prompt = Some((picked.prompt, picked.images));
+                    self.rewind_to(&picked.turn_id, picked.after + 1, prompt)
                         .await;
                     self.refilled_at = Some(std::time::Instant::now());
                 }

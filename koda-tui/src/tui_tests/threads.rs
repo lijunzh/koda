@@ -2094,3 +2094,81 @@ async fn side_waits_for_a_first_message_and_keeps_the_users_instructions() {
     })
     .await;
 }
+
+/// The context meter shows how full a thread was left as soon as it opens, by
+/// `/resume` or at the start, and starts over with a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn the_meter_shows_how_full_a_resumed_thread_is() {
+    use koda_test_utils::openai::{model, sse_message};
+    // Half of what is left of the window after Codex's 12,000 for the prompt.
+    let half = sse_message(&json!({"content": "All done."}), 56_000, 0);
+    let tui = TestTui::start_with(
+        model(vec![half, text("All done.")]).await,
+        tempfile::tempdir().unwrap(),
+        "model_context_window = 100000\n",
+    )
+    .await;
+    let (driver, id) = one_turn(tui, "bravo thread words").await;
+    let tui = TestTui::start_again(driver, None).await;
+    let driver = tui
+        .run(async |driver: Driver| {
+            driver.wait_for_screen("100% context left").await;
+            driver.submit(&format!("/resume {id}")).await;
+            driver.wait_for_screen("50% context left").await;
+            driver.submit("/new").await;
+            driver.wait_for_screen("100% context left").await;
+            driver
+        })
+        .await;
+    let resume = crate::thread_id::Resume::Id(id);
+    let tui = TestTui::start_again(driver, Some(resume)).await;
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("50% context left").await;
+        // A side conversation is a copy, and the way back is to the thread as
+        // it was.
+        driver.submit("/side what was it").await;
+        driver.wait_for_screen("Ask a side question").await;
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main thread").await;
+        driver.wait_for_screen("50% context left").await;
+        driver
+    })
+    .await;
+}
+
+/// Ctrl+C on the empty prompt of a side conversation goes back while its turn
+/// still runs. The turn ends with it, and what was queued there goes nowhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn ctrl_c_leaves_a_side_conversation_that_still_answers() {
+    let tui = TestTui::start(vec![
+        text("All done."),
+        tool_calls(&[("call_1", "Bash", super::wait_for_go())]),
+        text("Main again."),
+    ])
+    .await;
+    tui.run(async |driver: Driver| {
+        driver.submit_and_finish("pick a colour", "All done.").await;
+        driver.submit("/side which colour was it").await;
+        driver.model_call(2).await;
+        driver.wait_for_screen("while [ ! -e go ]").await;
+        driver.type_keys("queued on the side");
+        driver.press(KeyCode::Tab);
+        driver.wait_for_screen("Queued: queued on the side").await;
+
+        driver.key(ctrl('c'));
+        driver.wait_for_screen("Back in the main thread").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        let screen = driver.screen();
+        assert!(!screen.contains(crate::test_tui::INTERRUPTED), "{screen}");
+        assert!(!input_box(&screen).contains("queued"), "{screen}");
+
+        driver.submit_and_finish("carry on", "Main again.").await;
+        let sent = driver.model_call(3).await;
+        assert!(sent.contains("carry on"), "{sent}");
+        assert!(!sent.contains("on the side"), "the side leaked: {sent}");
+        driver
+    })
+    .await;
+}
