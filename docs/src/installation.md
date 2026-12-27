@@ -18,7 +18,9 @@ cargo install koda-cli --locked
 
 **A release binary:** each [GitHub release](https://github.com/lijunzh/koda/releases) has
 archives for Apple Silicon Macs (`aarch64-apple-darwin`) and Linux on x86_64 and ARM64.
-Unpack one and put `koda` and `koda-logs` on your `PATH`.
+Unpack one and put `koda` and `koda-logs` on your `PATH`. On Linux these, and Homebrew's,
+need glibc 2.39 or newer, as in Ubuntu 24.04, Debian 13, Fedora 40 and RHEL 10
+(`ldd --version` says yours). On an older system, install with Cargo.
 
 **The desktop app** comes with the Homebrew install on an Apple Silicon Mac. `koda app`
 puts it in `~/Applications` and opens it ([The desktop app](./desktop-app.md)).

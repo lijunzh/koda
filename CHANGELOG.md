@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Gemini: a limit per minute is waited out,** for as long as Google says. It ended the turn, as only a limit per day should.
 - **DeepSeek's default model is `deepseek-flash`,** since `deepseek-chat` was to be discontinued, and its current models have their window of 1M tokens on DeepSeek's own API.
 - **Koda inside another macOS sandbox asks before each command,** as on a machine without a sandbox. It took its own for working, and every command failed.
+- **The release archives have every license that `NOTICE` names.** Those of zlib, bzip2, zstd, SLJIT and Codex were missing.
+- **The manual says which Linux systems the released binaries run on:** those with glibc 2.39 or newer, such as Ubuntu 24.04. A release now stops if a binary needs a newer one.
 
 ## [0.10.1] - 2026-12-26
 
