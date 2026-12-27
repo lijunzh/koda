@@ -240,6 +240,72 @@ async fn a_write_in_git_lands_only_once_approved() {
     );
 }
 
+/// Koda's `config.toml` behind a link, in a thread on the folder it leads to: a
+/// write lands once it is approved, there or not yet, and what is written
+/// beside it is on the disk or refused, never lost.
+#[test]
+fn a_linked_config_is_written_only_once_approved() {
+    if !sandboxed() {
+        return;
+    }
+    // Koda's folder is looked up in `HOME`, which is a process's own.
+    for (link, target, there) in [
+        ("koda/config.toml", "../../dotfiles/koda/config.toml", true),
+        ("koda/config.toml", "../../dotfiles/koda/config.toml", false),
+        ("koda", "../dotfiles/koda", true),
+    ] {
+        let home = outside();
+        let link = home.path().join(".config").join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+        std::fs::create_dir(home.path().join("dotfiles")).unwrap();
+        if there {
+            let koda = home.path().join("dotfiles/koda");
+            std::fs::create_dir(&koda).unwrap();
+            std::fs::write(koda.join("config.toml"), "# mine\n").unwrap();
+        }
+        let case = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "suite::write_sandbox_test::linked_config_case"])
+            .args(["--ignored", "--nocapture"])
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        assert!(case.status.success(), "{target}, {there}: {case:?}");
+    }
+}
+
+/// Not a test of its own: the writes, in a process with this `HOME`.
+#[tokio::test]
+#[ignore = "run by the test above"]
+async fn linked_config_case() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let root = home.canonicalize().unwrap().join("dotfiles");
+    let registry = ToolRegistry::new(root.clone(), 100_000);
+    let write = async |path: &str, confirmed: bool| {
+        let approval = CallApproval {
+            confirmed,
+            vault_granted: false,
+        };
+        let args = json!({"file_path": path, "content": "new\n", "overwrite": true}).to_string();
+        registry
+            .execute_in("Write", &args, None, None, TrustMode::Auto, approval)
+            .await
+    };
+    let on_disk = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_default();
+
+    let notes = write("notes.md", false).await;
+    assert!(notes.success, "{}", notes.output);
+    let refused = write("koda/config.toml", false).await;
+    assert!(!refused.success, "{}", refused.output);
+    assert_ne!(on_disk("koda/config.toml"), "new\n");
+    let beside = write("koda/other.txt", false).await;
+    assert_eq!(on_disk("koda/other.txt") == "new\n", beside.success);
+    let approved = write("koda/config.toml", true).await;
+    assert!(approved.success, "{}", approved.output);
+    assert_eq!(on_disk("koda/config.toml"), "new\n");
+}
+
 /// The notes vault, outside the sandbox's writable roots: an approved Write
 /// there lands (in a sandbox widened with the note's folder), and the next
 /// call, not approved, doesn't.

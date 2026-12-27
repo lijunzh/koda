@@ -235,7 +235,11 @@ fn apply_filesystem(
     writable.extend(tmpdir(home));
     let allowed = policy.fs.allow_write.iter();
     writable.extend(allowed.map(|root| root.as_path().to_path_buf()));
-    let (credentials, koda_folders) = closed_in_home(home, &writable);
+    let (credentials, mut koda_folders) = closed_in_home(home, &writable);
+    let linked = linked_config_binds(home, project_root, policy)?;
+    koda_folders.extend(linked.read_only);
+    koda_folders.sort();
+    koda_folders.dedup();
     let mut held = std::collections::BTreeSet::from_iter(server_folder_pins(&writable, home));
     held.extend(folders_above(
         credentials.iter().chain(&koda_folders),
@@ -249,6 +253,13 @@ fn apply_filesystem(
     }
     for path in credentials.into_iter().chain(koda_folders) {
         cmd.arg("--ro-bind").arg(&path).arg(&path);
+    }
+    for (option, path) in linked.placeholders {
+        match option {
+            Placeholder::File => cmd.args(["--ro-bind", "/dev/null"]).arg(&path),
+            // Read-only, or what a command puts there would be lost.
+            Placeholder::Folder => cmd.arg("--tmpfs").arg(&path).arg("--remount-ro").arg(&path),
+        };
     }
     // A thread in one of Koda's worktrees keeps its own checkout.
     if koda_closed && in_koda_worktree(home, project_root) {
@@ -288,6 +299,98 @@ fn closed_in_home(home: &str, writable: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBu
         paths.into_iter().filter(|path| path.exists()).collect()
     };
     (there(credentials), there(koda_folders))
+}
+
+/// What keeps a command from changing where a linked `config.toml` of Koda's
+/// leads ([`crate::protected_folders::linked_configs`]).
+#[derive(Debug, Default)]
+struct LinkedConfigBinds {
+    /// Files and folders that stay read-only.
+    read_only: Vec<PathBuf>,
+    /// What isn't there: a command that made it would write Koda's settings.
+    placeholders: Vec<(Placeholder, PathBuf)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Placeholder {
+    File,
+    Folder,
+}
+
+/// [`LinkedConfigBinds`] for what the thread's folders hold. bwrap mounts
+/// nothing over a link, so the folder that one is in stays read-only. Where that
+/// is a folder the thread works in, nothing keeps the link in place, and no
+/// command runs.
+fn linked_config_binds(
+    home: &str,
+    project_root: &Path,
+    policy: &SandboxPolicy,
+) -> Result<LinkedConfigBinds> {
+    let allowed = policy.fs.allow_write.iter().map(|root| root.as_path());
+    // What the policy closes again, as Plan does the project, needs nothing.
+    let denied = |root: &Path| {
+        let denies = policy.fs.deny_write_within_allow.iter();
+        denies
+            .map(|p| p.as_path())
+            .any(|deny| root.starts_with(deny))
+    };
+    let roots: Vec<PathBuf> = std::iter::once(project_root)
+        .chain(allowed)
+        .filter(|root| !denied(root))
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
+    let mut binds = LinkedConfigBinds::default();
+    for linked in crate::protected_folders::linked_configs(home) {
+        let worktrees = |folder: &Path| folder.join(crate::defaults::KODA_WORKTREES_SUBDIR);
+        // In Koda's own folder the thread works on it as its project.
+        let project = |folder: &Path| {
+            roots
+                .iter()
+                .any(|r| r.starts_with(folder) && !r.starts_with(worktrees(folder)))
+        };
+        let held = |path: &Path| roots.iter().any(|root| path.starts_with(root));
+        let folder = linked.folder.iter().filter(|f| f.is_dir());
+        binds.read_only.extend(
+            folder
+                .filter(|folder| held(folder) && !project(folder))
+                .cloned(),
+        );
+        let missing = linked.closed.iter().find(|path| {
+            path.symlink_metadata().is_err() && path.parent().is_some_and(Path::is_dir)
+        });
+        for path in linked.closed.iter().filter(|path| held(path)) {
+            match path.symlink_metadata() {
+                Ok(meta) if meta.is_symlink() => {
+                    let within = path.parent().unwrap_or(path);
+                    anyhow::ensure!(
+                        !roots.iter().any(|root| root.starts_with(within)),
+                        "Koda's config.toml is reached through the link {}, right in a folder that \
+                         commands and file edits may write, and on Linux nothing keeps them from \
+                         changing it. Start the thread in another folder, or put what the link \
+                         leads to in its place.",
+                        path.display()
+                    );
+                    binds.read_only.push(within.to_path_buf());
+                }
+                Ok(_) => binds.read_only.push(path.clone()),
+                Err(_) if Some(path) == missing => {
+                    let kind = match Some(path) == linked.closed.last() {
+                        true => Placeholder::File,
+                        false => Placeholder::Folder,
+                    };
+                    binds.placeholders.push((kind, path.clone()));
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    // Nothing can be made in a read-only folder, a placeholder included.
+    let LinkedConfigBinds {
+        read_only,
+        placeholders,
+    } = &mut binds;
+    placeholders.retain(|(_, path)| !read_only.iter().any(|folder| path.starts_with(folder)));
+    Ok(binds)
 }
 
 /// The folders between one of `writable` and each of `paths`.

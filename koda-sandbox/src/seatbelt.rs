@@ -142,13 +142,28 @@ fn build_command_inner(
     };
     loopback_ports.sort_unstable();
     loopback_ports.dedup();
+    let configs = crate::protected_folders::linked_configs(&home);
+    let mut protected = protected_folders(&canonical, policy);
+    let mut passed = passed_folders(&canonical, policy);
+    for linked in &configs {
+        protected.extend(linked.closed.iter().cloned());
+        passed.extend(linked.passed.iter().cloned());
+        // Koda's folder stays where it is.
+        passed.extend(
+            linked
+                .folder
+                .iter()
+                .filter_map(|f| f.parent())
+                .map(Path::to_path_buf),
+        );
+    }
     let key = crate::seatbelt_cache::ProfileKey {
         canonical_root: canonical.clone(),
         home: home.clone(),
         config_folders: crate::defaults::config_folders(&home),
         tmpdir,
-        protected: protected_folders(&canonical, policy),
-        passed: passed_folders(&canonical, policy),
+        protected,
+        passed,
         proxy,
         loopback_ports,
         policy: policy.clone(),
@@ -221,6 +236,7 @@ fn build_command_inner(
         Path::new(&home),
     ));
     profile.push_str(&home_rules(policy, &canonical, &home));
+    profile.push_str(&linked_folder_rules(&configs, &canonical));
     profile.push_str(&secret_deny_rules(&home));
     // Outside the cache: a socket may be protected at any time.
     profile.push_str(&server_socket_rules(&home)?);
@@ -743,6 +759,28 @@ fn home_rules(policy: &SandboxPolicy, project_root: &Path, home: &str) -> String
                 "(deny file-write-unlink (literal \"{folder}\"))\n"
             ));
         }
+    }
+    rules
+}
+
+/// Close Koda's folder where a link leads to it, unless the thread works in it:
+/// there it is the project. The links and `config.toml` are closed with the
+/// protected folders in any case.
+fn linked_folder_rules(configs: &[crate::protected_folders::LinkedConfig], root: &Path) -> String {
+    let mut rules = String::new();
+    for folder in configs.iter().filter_map(|linked| linked.folder.as_ref()) {
+        let worktrees = folder.join(crate::defaults::KODA_WORKTREES_SUBDIR);
+        if root.starts_with(folder) && !root.starts_with(&worktrees) {
+            continue;
+        }
+        let (koda, worktrees) = (
+            quoted(&folder.to_string_lossy()),
+            quoted(&worktrees.to_string_lossy()),
+        );
+        rules.push_str(&format!(
+            "(deny file-write* (require-all (subpath \"{koda}\") \
+             (require-not (subpath \"{worktrees}\"))))\n"
+        ));
     }
     rules
 }

@@ -87,6 +87,10 @@ pub fn is_koda_config(path: &Path) -> bool {
         crate::defaults::config_folders(&home)
             .iter()
             .any(|config| in_koda_folder(path, config))
+            // `config.toml` alone may be a link to somewhere else.
+            || crate::protected_folders::linked_configs(&home)
+                .iter()
+                .any(|linked| linked.closed.iter().any(|closed| path.starts_with(closed)))
     })
 }
 
