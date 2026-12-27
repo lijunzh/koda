@@ -449,11 +449,14 @@ impl SandboxRuntime for UnsandboxedRuntime {
         DependencyReport {
             backend: "none",
             available: false,
-            reason: Some(
-                "No kernel sandbox backend available on this platform. \
-                 Commands run unsandboxed."
+            reason: Some(match cfg!(target_os = "macos") {
+                true => "Koda itself runs in a macOS sandbox, which allows no other within it. \
+                         Commands run in that one alone."
                     .into(),
-            ),
+                false => "No kernel sandbox backend available on this platform. \
+                          Commands run unsandboxed."
+                    .into(),
+            }),
         }
     }
 }
@@ -462,8 +465,9 @@ impl SandboxRuntime for UnsandboxedRuntime {
 
 /// Returns the platform-appropriate runtime.
 ///
-/// On macOS: always returns `SeatbeltRuntime` (sandbox-exec ships with
-/// the OS).
+/// On macOS: returns `SeatbeltRuntime` (sandbox-exec ships with the OS), or
+/// [`UnsandboxedRuntime`] where Koda itself runs in a sandbox, which allows no
+/// other.
 ///
 /// On Linux: returns `BwrapRuntime` when `bwrap` is functional, otherwise
 /// [`UnsandboxedRuntime`] with a tracing warning. The sandbox is best-effort
@@ -475,7 +479,11 @@ impl SandboxRuntime for UnsandboxedRuntime {
 pub fn current_runtime() -> Box<dyn SandboxRuntime> {
     #[cfg(target_os = "macos")]
     {
-        Box::new(SeatbeltRuntime)
+        if seatbelt::is_available() {
+            Box::new(SeatbeltRuntime)
+        } else {
+            Box::new(UnsandboxedRuntime)
+        }
     }
     #[cfg(target_os = "linux")]
     {

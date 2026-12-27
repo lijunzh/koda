@@ -285,6 +285,9 @@ struct GenerateResponse {
     /// Set instead of `candidates` when the prompt itself was blocked.
     #[serde(default)]
     prompt_feedback: Option<PromptFeedback>,
+    /// A failure in the middle of a stream, whose status was 200.
+    #[serde(default)]
+    error: Option<serde_json::Value>,
 }
 
 impl GenerateResponse {
@@ -421,6 +424,23 @@ pub(crate) struct GeminiChunkParser {
     usage: TokenUsage,
     /// A signature on a text or thought part, for the call that follows it.
     pending_signature: Option<String>,
+    /// Whether the API has said why it stopped, as it does in the last event.
+    finished: bool,
+}
+
+/// The words for a failure reported inside the stream, details included: they
+/// say which limit was met, and when to try again.
+fn stream_error_message(error: &serde_json::Value) -> String {
+    let text = |name: &str| error[name].as_str().unwrap_or("unknown");
+    let details = match &error["details"] {
+        serde_json::Value::Null => String::new(),
+        details => format!(" {details}"),
+    };
+    format!(
+        "Gemini stream error: {}: {}{details}",
+        text("status"),
+        text("message")
+    )
 }
 
 impl GeminiChunkParser {
@@ -429,6 +449,7 @@ impl GeminiChunkParser {
             tool_calls: Vec::new(),
             usage: TokenUsage::default(),
             pending_signature: None,
+            finished: false,
         }
     }
 }
@@ -438,6 +459,10 @@ impl ChunkParser for GeminiChunkParser {
         let Ok(event) = serde_json::from_str::<GenerateResponse>(data) else {
             return vec![];
         };
+
+        if let Some(error) = &event.error {
+            return vec![StreamChunk::NetworkError(stream_error_message(error))];
+        }
 
         let mut chunks = Vec::new();
 
@@ -452,6 +477,7 @@ impl ChunkParser for GeminiChunkParser {
 
         if let Some(reason) = event.stop_reason() {
             self.usage.stop_reason = reason;
+            self.finished = true;
         }
 
         if let Some(candidates) = &event.candidates {
@@ -491,6 +517,11 @@ impl ChunkParser for GeminiChunkParser {
     }
 
     fn finish(&mut self) -> Vec<StreamChunk> {
+        if !self.finished {
+            return vec![StreamChunk::NetworkError(
+                "Gemini stream ended before a finishReason".to_string(),
+            )];
+        }
         let mut chunks = Vec::new();
         let signature_chars: usize = self
             .tool_calls
@@ -1250,6 +1281,7 @@ mod tests {
         let p = make_provider();
         let resp = GenerateResponse {
             prompt_feedback: None,
+            error: None,
             candidates: Some(vec![Candidate {
                 finish_reason: None,
                 finish_message: None,
@@ -1281,6 +1313,7 @@ mod tests {
         let p = make_provider();
         let resp = GenerateResponse {
             prompt_feedback: None,
+            error: None,
             candidates: Some(vec![Candidate {
                 finish_reason: None,
                 finish_message: None,
@@ -1309,6 +1342,7 @@ mod tests {
         let p = make_provider();
         let resp = GenerateResponse {
             prompt_feedback: None,
+            error: None,
             candidates: Some(vec![Candidate {
                 finish_reason: None,
                 finish_message: None,

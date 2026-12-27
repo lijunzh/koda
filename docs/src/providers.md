@@ -7,7 +7,7 @@
 | Google Gemini | `gemini` | `GEMINI_API_KEY` | `gemini-flash-latest` |
 | Groq | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
 | Grok / xAI | `grok` | `XAI_API_KEY` | `grok-4.7` |
-| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` |
+| DeepSeek | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
 | Mistral | `mistral` | `MISTRAL_API_KEY` | `mistral-large-latest` |
 | MiniMax | `minimax` | `MINIMAX_API_KEY` | `minimax-text-01` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY` | `anthropic/claude-sonnet-5.5` |

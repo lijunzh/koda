@@ -873,7 +873,7 @@ fn prompt(
 ) -> String {
     let mut out = conversation(words, run);
     let found: Vec<String> = reading
-        .lines(request.outside, "")
+        .lines(crate::sandbox::place(request.outside), "")
         .into_iter()
         .map(|line| line.text)
         .collect();

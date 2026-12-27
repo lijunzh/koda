@@ -63,6 +63,26 @@ pub fn dependency_report() -> DependencyReport {
     current_runtime().check_dependencies()
 }
 
+/// Where a command would run, for the words of a prompt: `outside` is whether it
+/// asks to leave the sandbox.
+pub(crate) fn place(outside: bool) -> koda_command::reading::Place {
+    use koda_command::reading::Place;
+    match (is_available(), outside) {
+        (false, _) => Place::NoSandbox,
+        (true, true) => Place::Outside,
+        (true, false) => Place::Inside,
+    }
+}
+
+/// What the person can do where there is no sandbox, for the model to pass on.
+pub fn remedy() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "start Koda outside the sandbox it runs in"
+    } else {
+        "install the sandbox"
+    }
+}
+
 /// Platform-specific install hint for an unavailable sandbox backend.
 ///
 /// Returns a multi-line string describing how to install/enable the
@@ -100,6 +120,13 @@ pub fn setup_hint(backend: &str) -> String {
            the `sandbox-exec` binary is missing from /usr/bin \u{2014} file an issue.\n\
            Until then Koda asks before every command and edit.\n"
             .to_string(),
+        // `none` on macOS: Koda runs inside another sandbox.
+        _ if cfg!(target_os = "macos") => {
+            "  Koda itself runs in a macOS sandbox, and macOS allows no other within it.\n\
+           Start Koda outside it, after `koda serve --stop` if one is running. Until\n\
+           then Koda asks before every command and edit.\n"
+                .to_string()
+        }
         // `none` backend = unknown platform (Windows pre-sandbox-port,
         // exotic Unixes). No install path: Koda asks before every command and edit.
         _ => format!(

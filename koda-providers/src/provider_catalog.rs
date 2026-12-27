@@ -135,7 +135,7 @@ impl ProviderType {
             Self::DeepSeek => ProviderMeta {
                 name: "deepseek",
                 url: "https://api.deepseek.com/v1",
-                model: "deepseek-chat",
+                model: "deepseek-flash",
                 env_key: "DEEPSEEK_API_KEY",
                 api_key: true,
             },

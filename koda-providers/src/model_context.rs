@@ -105,6 +105,11 @@ pub fn context_window_for_model(model: &str) -> usize {
     }
 
     // ── DeepSeek ──────────────────────────────────────────
+    // The names of DeepSeek's own API (its price list, 2026-12). Elsewhere the
+    // models have longer names, and often a smaller window.
+    if ["deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash"].contains(&m.as_str()) {
+        return 1_000_000;
+    }
     if m.contains("deepseek") {
         return 128_000;
     }
@@ -229,6 +234,12 @@ mod tests {
     fn test_deepseek() {
         assert_eq!(context_window_for_model("deepseek-chat"), 128_000);
         assert_eq!(context_window_for_model("deepseek-coder"), 128_000);
+        assert_eq!(context_window_for_model("deepseek-flash"), 1_000_000);
+        assert_eq!(context_window_for_model("deepseek-v4-pro"), 1_000_000);
+        assert_eq!(
+            context_window_for_model("deepseek/deepseek-v4-pro"),
+            128_000
+        );
     }
 
     #[test]

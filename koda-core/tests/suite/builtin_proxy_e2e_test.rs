@@ -384,21 +384,27 @@ async fn linux_kernel_blocks_direct_tcp_to_non_proxy_port() {
     // A port where something listens, so an unsandboxed probe would
     // connect: "blocked" then means the sandbox refused it. A port with
     // nothing on it reads "blocked" with no sandbox at all.
-    let target_port = listening_port();
-
-    // bash's /dev/tcp/host/port performs a connect(2) at libc level
-    // with no proxy honoring — same probe used in the macOS test.
-    // We invoke bash explicitly because Ubuntu's /bin/sh is dash,
-    // which doesn't implement the /dev/tcp magic.
-    let cmd = format!(
-        r#"{{"command":"bash -c 'if exec 3<>/dev/tcp/127.0.0.1/{target_port} 2>/dev/null; then echo connected; exec 3<&-; else echo blocked; fi'"}}"#,
-    );
-    let result = thread.agent.tools.execute("Bash", &cmd, None, None).await;
-    let combined = format!(
-        "{}\n{}",
-        result.output,
-        result.full_output.as_deref().unwrap_or("")
-    );
+    let (target_port, combined) = loop {
+        let target_port = listening_port();
+        // bash's /dev/tcp/host/port performs a connect(2) at libc level
+        // with no proxy honoring — same probe used in the macOS test.
+        // We invoke bash explicitly because Ubuntu's /bin/sh is dash,
+        // which doesn't implement the /dev/tcp magic.
+        let cmd = format!(
+            r#"{{"command":"bash -c 'echo proxy at $HTTPS_PROXY; if exec 3<>/dev/tcp/127.0.0.1/{target_port} 2>/dev/null; then echo connected; exec 3<&-; else echo blocked; fi'"}}"#,
+        );
+        let result = thread.agent.tools.execute("Bash", &cmd, None, None).await;
+        let combined = format!(
+            "{}\n{}",
+            result.output,
+            result.full_output.as_deref().unwrap_or("")
+        );
+        // In its own namespace the command's way to the proxy is on a port the
+        // kernel picks, once in some thousands of runs this one.
+        if !combined.contains(&format!("proxy at http://127.0.0.1:{target_port}\n")) {
+            break (target_port, combined);
+        }
+    };
     assert!(
         combined.contains("blocked"),
         "kernel-enforced sandbox must refuse direct TCP to non-proxy port \

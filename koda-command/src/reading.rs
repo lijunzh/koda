@@ -144,6 +144,17 @@ fn without_marks(command: &str) -> String {
     command.replace(|c| ('\u{1b}'..='\u{1f}').contains(&c), "?")
 }
 
+/// Where a command would run, as a prompt says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In Koda's sandbox.
+    Inside,
+    /// Out of it, as the command asks.
+    Outside,
+    /// Koda has none here.
+    NoSandbox,
+}
+
 impl Reading {
     /// Whether the command was found to do `finding`.
     pub fn has(&self, finding: Finding) -> bool {
@@ -220,10 +231,10 @@ pub enum Tone {
 }
 
 impl Reading {
-    /// The lines an approval prompt shows, dangers first. `outside` is
-    /// whether the command leaves the sandbox, `said` the model's own words
+    /// The lines an approval prompt shows, dangers first. `place` is
+    /// where the command would run, `said` the model's own words
     /// for it: a delete or `sudo` they don't mention is pointed out.
-    pub fn lines(&self, outside: bool, said: &str) -> Vec<Line> {
+    pub fn lines(&self, place: Place, said: &str) -> Vec<Line> {
         let said = said.to_lowercase();
         let unsaid = |words: &[&str]| {
             if said.is_empty() || words.iter().any(|word| said.contains(word)) {
@@ -269,10 +280,10 @@ impl Reading {
                 listed(&self.unseen)
             )));
         }
-        let place = if outside {
-            "outside the sandbox"
-        } else {
-            "inside the sandbox"
+        let place = match place {
+            Place::Outside => "outside the sandbox",
+            Place::Inside => "inside the sandbox",
+            Place::NoSandbox => "without a sandbox",
         };
         let runs = match (self.programs.as_slice(), self.readers.len()) {
             ([], 0) => None,

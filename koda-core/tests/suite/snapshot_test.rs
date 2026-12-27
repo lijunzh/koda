@@ -153,7 +153,7 @@ fn provider_metadata_all() {
             ProviderType::DeepSeek,
             "deepseek",
             "https://api.deepseek.com/v1",
-            "deepseek-chat",
+            "deepseek-flash",
             "DEEPSEEK_API_KEY",
             true,
         ),

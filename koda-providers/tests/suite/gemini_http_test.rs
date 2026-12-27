@@ -326,3 +326,43 @@ async fn chat_stream_sends_alt_sse_query_param() {
         "streaming request must carry the key in x-goog-api-key"
     );
 }
+
+/// A reply that was cut off is a failed stream, which Koda tries again, and not
+/// the whole answer: one whose connection closed before a `finishReason`, and one
+/// with an error in it. A prompt that was blocked is answered.
+#[tokio::test]
+async fn a_stream_that_was_cut_off_has_failed() {
+    let half = r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"hel"}]}}]}"#;
+    let error =
+        r#"{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}"#;
+    let blocked = r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#;
+    for (events, failure) in [
+        (&[half][..], Some("ended before a finishReason")),
+        (
+            &[half, error],
+            Some("UNAVAILABLE: The model is overloaded."),
+        ),
+        (&[blocked], None),
+    ] {
+        let server = FakeLlmServer::spawn().await;
+        server
+            .mount_sse("POST", r".*:streamGenerateContent$", events)
+            .await;
+        let provider = GeminiProvider::new("k".into(), Some(&server.url()));
+        let mut collector = provider
+            .chat_stream(&[user_msg("hi")], &[], &settings())
+            .await
+            .unwrap();
+        let mut last = None;
+        while let Some(chunk) = collector.rx.recv().await {
+            last = Some(chunk);
+        }
+        match (failure, last) {
+            (Some(why), Some(StreamChunk::NetworkError(said))) => {
+                assert!(said.contains(why), "{said}");
+            }
+            (None, Some(StreamChunk::Done(usage))) => assert_eq!(usage.stop_reason, "safety"),
+            (_, last) => panic!("{events:?} ended with {last:?}"),
+        }
+    }
+}
