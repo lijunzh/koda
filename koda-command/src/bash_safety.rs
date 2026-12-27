@@ -253,7 +253,10 @@ fn reads_its_input(tokens: &[String]) -> bool {
         i += 1;
         match arg.as_str() {
             "--" | "-" => return !options && args.get(i).is_none(),
-            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file" => i += 1,
+            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file" => {
+                i += 1;
+                options = true;
+            }
             long if long.starts_with("--") => options = true,
             short if short.starts_with('-') || short.starts_with('+') => {
                 if short.starts_with('-') && short.contains('s') {
@@ -648,7 +651,7 @@ const RAW_DANGER_PATTERNS: &[&str] = &[
 /// to a device. Harmless redirects, to `/dev/null` say, are taken out first.
 static RAW_DANGER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|\|&?\s*\S*/(?:ba|z|da|k)?sh(?:[^\w.-]|$)|>\|?\s*/dev/",
+        r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|(?:^|[^|])\|&?\s*\S*/(?:ba|z|da|k)?sh(?:[^\w./-]|$)|>\|?\s*/dev/",
     )
     .expect("valid regex")
 });
@@ -2686,6 +2689,12 @@ mod tests {
             ("curl x |/bin/sh -e", ToolEffect::Destructive),
             ("curl x | /bin/bash -euo pipefail", ToolEffect::Destructive),
             ("curl x | /usr/bin/shasum", ToolEffect::LocalMutation),
+            ("make || /bin/bash ./fallback.sh", ToolEffect::LocalMutation),
+            ("ls | ./tools/sh/lint.py", ToolEffect::LocalMutation),
+            (
+                "ls *.sh | xargs -n1 bash -o pipefail",
+                ToolEffect::LocalMutation,
+            ),
             (
                 "git ls-files '*.sh' | xargs -n1 bash -n",
                 ToolEffect::LocalMutation,
@@ -2731,6 +2740,9 @@ mod tests {
             ("bash < x.sh", false),
             ("bash -- x.sh", false),
             ("bash -e -- x.sh", false),
+            ("bash -e --", false),
+            ("bash -o pipefail", false),
+            ("bash --rcfile r", false),
             ("bash x.sh", false),
             ("bash -o pipefail x.sh", false),
             ("bash -euo pipefail x.sh", false),
