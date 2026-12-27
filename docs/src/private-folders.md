@@ -13,8 +13,8 @@ reads or changes what is in one, unless its [project](./projects.md) opens it.
 
 | Value | What it means |
 |---|---|
-| `"ask"` | Closed. A project can open it for its own threads |
-| `"deny"` | Closed for good, with all that is in it. No project opens it |
+| `"ask"` | Closed. A project can open it for its own threads, and [a thread can ask you](#opening-one-thing-to-one-thread) for something in it |
+| `"deny"` | Closed for good, with all that is in it. No project opens it, and no thread asks |
 | `"open"` | Open, for one inside a closed folder |
 
 A path is a folder or a file, from `/` or `~/`, without patterns. The nearest one above a file
@@ -61,6 +61,25 @@ and `project/update`. The desktop app has no switch for it yet.
   Threads from before you made the list count as such. A message from one asks you first.
 
 A thread doesn't start work in a folder that is closed to it.
+
+## Opening one thing to one thread
+
+When its work needs something in a folder marked `"ask"`, the model can ask you to open it: up
+to ten files, or one folder. The question names them and says why, and which model on whose
+servers will read them. Only you can answer it, in Auto too. Where nobody is there, as in a
+scheduled job or `koda exec`, it stays closed.
+
+| Your answer | What it opens |
+|---|---|
+| **Open once** | Until this turn ends, to Koda's own file tools. No command reads it, since one could run on after the turn |
+| **Open for this thread** | Until the thread closes or Koda restarts, to commands in the sandbox too |
+| **Keep closed** | Nothing |
+
+Either way it is read-only, and a command you let out of the sandbox doesn't get it, as that can
+send it anywhere. In an opened folder, a folder that your list closes by itself stays closed, and
+so does a `.git`. From then on the thread counts as one that could read it, so threads that can't
+don't read that thread. What it writes elsewhere, such as a summary in an open folder, any
+thread can read.
 
 ## What isn't
 

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **A thread can ask you to open one closed file or folder.** With [private folders](https://lijunzh.github.io/koda/private-folders.html#opening-one-thing-to-one-thread), the model names what it needs and why, and you open it once, open it for that thread, or keep it closed. Only you can answer, in Auto too. It is read-only.
+
+### Fixed
+
+- **The desktop app says when a message to another thread may quote a private folder** that is closed to that thread, as the terminal does.
+
 ## [0.10.3] - 2026-12-27
 
 ### Added
@@ -15,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **A command in the sandbox on macOS can't copy Koda's saved API keys.** By copying a folder above them as a whole, it got around the rule that closes them. No use of this is known. To be safe, renew keys that you saved with `/key`.
 - **Memories from past threads, which are off by default, leave out projects that you didn't open to the others.** Their threads were summarized with the rest.
 - **A file with a space in its path opens from a reply in the desktop app.** Koda named it, and a click did nothing. A link to a heading of a file opens there.
 - **Files keeps what you type while another file is opening.** With a slow disk it was dropped, or saved without looking whether the file had changed.

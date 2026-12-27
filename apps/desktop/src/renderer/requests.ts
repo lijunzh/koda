@@ -6,6 +6,7 @@
 import type {
   LoopCapParams,
   McpServerElicitationRequestParams,
+  FolderAccessRequest,
   ThreadMessageRequest,
   ToolCallApprovalParams,
   ToolCallApprovalResponse,
@@ -129,6 +130,39 @@ export function messageQuestion(message: ThreadMessageRequest, model: string): {
   const where = `${thread}, on ${model} (${runs}), in ${message.mode === 'plan' ? 'Plan' : 'Auto'}`;
   const reader = message.toOtherProject && project ? project : 'That thread';
   return { question, where, stays: `The rest of this conversation. ${reader} ${message.canReadSender ? 'can open it' : 'can’t open it'}.` };
+}
+
+/**
+ * What a closed file or folder asks (`folderAccess`): the question, what reads it
+ * (`model`, as the model menu calls it), and the answers, each with how long it
+ * lasts.
+ */
+export function folderQuestion(request: FolderAccessRequest, model: string): { question: string; goes: string; answers: FolderAnswer[] } {
+  const count = request.paths.length;
+  const what = count > 1 ? `${count} closed files` : request.paths[0]?.kind === 'folder' ? 'a closed folder' : 'a closed file';
+  const them = count > 1 ? 'them' : 'it';
+  const company = COMPANIES[request.modelProvider] ?? request.modelProvider;
+  return {
+    question: `Let this thread read ${what}?`,
+    goes: `Goes to ${model}, ${request.localModel ? 'a local model' : `on ${company}’s servers`}`,
+    answers: [
+      { label: `Open ${them} once`, lasts: 'until this answer is done', decision: 'accept' },
+      { label: `Open ${them} for this thread`, lasts: 'until you close it', decision: 'acceptForSession' },
+      { label: `Keep ${them} closed`, lasts: null, decision: 'decline' },
+    ],
+  };
+}
+
+export interface FolderAnswer {
+  label: string;
+  /** How long it stays open. */
+  lasts: string | null;
+  decision: 'accept' | 'acceptForSession' | 'decline';
+}
+
+/** Whether only the user answers `request`, with nothing that covers the next one: a message to another thread, or something private. */
+export function answeredByUserOnly(request: Pending | undefined): boolean {
+  return request?.method === 'item/toolCall/requestApproval' && (request.params.threadMessage != null || request.params.folderAccess != null);
 }
 
 /** An answer to an approval: what it is, and what it does. Names stand in backticks. */

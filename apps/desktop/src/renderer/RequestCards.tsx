@@ -2,13 +2,14 @@
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
 import { createContext, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react';
-import type { CommandReading, FileUpdateChange, HeldBackCommand, ThreadMessageRequest } from '../protocol/types.gen';
+import type { CommandReading, FileUpdateChange, FolderAccessRequest, HeldBackCommand, ThreadMessageRequest } from '../protocol/types.gen';
 import { homeShort } from './BackgroundTasks';
+import { FileIcon, FolderIcon } from './Icons';
 import { call } from './bridge';
 import { useModelName } from './jobs';
 import { DiffText } from './Markdown';
 import { FileLinks } from './ThreadMessage';
-import { approvalQuestion, elicitationEscape, formContent, formFields, messageQuestion, type Pending, recommendation } from './requests';
+import { approvalQuestion, elicitationEscape, folderQuestion, formContent, formFields, messageQuestion, type Pending, recommendation } from './requests';
 import { pauseActiveGoal } from './stop';
 import { useSandbox } from './sandboxed';
 
@@ -42,6 +43,7 @@ function RequestCard({
   const card = (() => {
     switch (request.method) {
       case 'item/toolCall/requestApproval':
+        if (request.params.folderAccess) return <FolderApproval request={request.params.folderAccess} send={send} />;
         if (request.params.threadMessage) return <MessageApproval message={request.params.threadMessage} send={send} />;
         return <Approval params={request.params} send={send} viewAgent={viewAgent} />;
       case 'item/tool/requestUserInput':
@@ -114,6 +116,20 @@ function cardOwnsKey(e: KeyboardEvent, card: HTMLElement): boolean {
     if (!card.contains(target) && isTextField(target) && !target.closest('[data-prompt-box]')) return false;
   }
   return Array.from(doc.querySelectorAll(COVERING)).every((open) => open.contains(card));
+}
+
+/** Answer by letter: `pick` one of the first `count` answers, unless a text field has the key. */
+function useAnswerLetters(count: number, pick: (at: number) => void) {
+  const pressed = useRef(-1);
+  useCardKey(
+    (e) => {
+      const typing = e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element));
+      const at = typing ? -1 : e.key.length === 1 ? e.key.toUpperCase().charCodeAt(0) - 65 : -1;
+      pressed.current = at < count ? at : -1;
+      return pressed.current >= 0;
+    },
+    () => pick(pressed.current),
+  );
 }
 
 /**
@@ -396,15 +412,7 @@ function MessageApproval({ message, send }: { message: ThreadMessageRequest; sen
     (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
     () => (changing ? sendChanged() : pick(marked)),
   );
-  const pressed = useRef(-1);
-  useCardKey(
-    (e) => {
-      const typing = changing || e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element));
-      pressed.current = typing ? -1 : MESSAGE_ANSWERS.findIndex((_, i) => letter(i) === e.key.toUpperCase());
-      return pressed.current >= 0;
-    },
-    () => pick(pressed.current),
-  );
+  useAnswerLetters(changing ? 0 : MESSAGE_ANSWERS.length, pick);
   return (
     <div className="approval" data-testid="message-approval">
       <div className="approval-head">
@@ -456,6 +464,9 @@ function MessageApproval({ message, send }: { message: ThreadMessageRequest; sen
         <dt>Stays here</dt>
         <dd>{stays}</dd>
       </dl>
+      {message.fromOpenFolders && (
+        <p className="approval-private">This thread could read private folders that are closed to that one. Check that nothing from them is in it.</p>
+      )}
       {changing ? (
         <div className="actions passed-actions">
           <button className="primary" disabled={!text.trim()} onClick={sendChanged}>
@@ -482,6 +493,63 @@ function MessageApproval({ message, send }: { message: ThreadMessageRequest; sen
         </div>
       )}
       <div className="meta approval-esc">{changing ? '⌘↵ sends · Esc goes back' : 'Only you can answer this, in Auto too · ⌘↵ sends · Esc doesn’t'}</div>
+    </div>
+  );
+}
+
+/**
+ * Whether this thread may read what is closed to it. Only the user answers, in
+ * every mode, and nothing covers the next one.
+ */
+function FolderApproval({ request, send }: { request: FolderAccessRequest; send: Send }) {
+  const model = useModelName(request.modelProvider, request.model);
+  const { question, goes, answers } = folderQuestion(request, model);
+  const [marked, setMarked] = useState(0);
+  const pick = (at: number) => void send({ decision: answers[at].decision });
+  useEscape(() => void send({ decision: 'decline' }));
+  useCardKey(
+    (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
+    () => pick(marked),
+  );
+  useAnswerLetters(answers.length, pick);
+  return (
+    <div className="approval" data-testid="folder-approval">
+      <div className="approval-head">
+        <strong>{question}</strong>
+        <span className="meta">“{request.reason}”</span>
+      </div>
+      <ul className="private-paths">
+        {request.paths.map(({ path, kind }) => (
+          <li key={path}>
+            {kind === 'folder' ? <FolderIcon size={16} /> : <FileIcon size={16} />}
+            <span>
+              {homeShort(path)}
+              {kind !== 'file' && <span className="meta">{kind === 'folder' ? ' and all that is in it' : ' (nothing is there)'}</span>}
+            </span>
+          </li>
+        ))}
+        <li className={request.localModel ? 'meta' : 'private-goes'}>{goes}</li>
+      </ul>
+      <div className="passed-answers" role="group" aria-label={question}>
+        {answers.map(({ label, lasts }, i) => (
+          <button
+            key={label}
+            className="choice"
+            aria-current={marked === i ? 'true' : undefined}
+            onFocus={() => setMarked(i)}
+            onClick={(e) => e.detail <= 1 && pick(i)}
+          >
+            <span className="choice-letter" aria-hidden>
+              {letter(i)}
+            </span>
+            <span className="choice-text">
+              {label}
+              {lasts && <span className="meta"> {lasts}</span>}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="meta approval-esc">Only you can answer this, in Auto too · read only · Esc keeps {request.paths.length > 1 ? 'them' : 'it'} closed</div>
     </div>
   );
 }

@@ -21,7 +21,7 @@ import { NextStepBox } from './NextStep';
 import { PlanPanel } from './Plan';
 import { PlanPane } from './PlanPane';
 import { HeldBack, Requests } from './RequestCards';
-import { asksBeforeCall, type Pending } from './requests';
+import { answeredByUserOnly, asksBeforeCall, type Pending } from './requests';
 import { environmentRows } from './environment';
 import { ChevronDownIcon, CloseIcon, FolderIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel, type Walk } from './ReviewPanel';
@@ -872,7 +872,7 @@ export function ThreadView({
               ready={Boolean(thread)}
               failed={Boolean(selected.error) && !thread}
               waiting={requests[0]?.method ?? null}
-              messageWaits={requests[0]?.method === 'item/toolCall/requestApproval' && requests[0].params.threadMessage != null}
+              messageWaits={answeredByUserOnly(requests[0])}
               beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
               cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
               folder={folder}

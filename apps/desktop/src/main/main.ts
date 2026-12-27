@@ -126,6 +126,8 @@ function notice(message: { method?: string; id?: unknown; params?: Record<string
   const p = message.params ?? {};
   switch (message.method) {
     case 'item/toolCall/requestApproval':
+      // Without the paths, which can say what is private.
+      if (p.folderAccess) return 'Koda asks to read something in a private folder.';
       return `Koda needs your approval: ${String(p.detail ?? p.tool ?? '')}`.trim();
     case 'item/tool/requestUserInput':
       return `Koda asks: ${String(p.question ?? '')}`;
