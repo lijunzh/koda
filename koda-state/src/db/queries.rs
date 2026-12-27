@@ -463,7 +463,7 @@ macro_rules! thread_info_select {
         s.project_root, s.provider, s.base_url, s.model,
         s.source, s.originator, s.forked_from_id, s.parent_session_id, s.ephemeral,
         CAST(strftime('%s', s.archived_at) AS INTEGER) as archived_unix,
-        s.project_id,
+        s.project_id, s.summary, s.summary_needs_user,
         s.rowid as sequence
      FROM sessions s"
     };
@@ -685,6 +685,24 @@ pub(super) fn stored_text_patterns(term: &str) -> Option<StoredTextPatterns> {
         messages: like_contains(term),
         tool_calls: plain.then(|| like_contains(term)),
     })
+}
+
+impl Database {
+    /// Keep `line` as thread `thread_id` in one line, or none.
+    pub async fn set_thread_summary(
+        &self,
+        thread_id: &str,
+        line: Option<crate::thread_store::ThreadLine>,
+    ) -> Result<()> {
+        let needs_user = line.as_ref().is_some_and(|line| line.needs_user);
+        sqlx::query("UPDATE sessions SET summary = ?, summary_needs_user = ? WHERE id = ?")
+            .bind(line.map(|line| line.text))
+            .bind(needs_user)
+            .bind(thread_id)
+            .execute_write(&self.pool)
+            .await?;
+        Ok(())
+    }
 }
 
 // ── ThreadStore trait ──────────────────────────────────────────────────────────────

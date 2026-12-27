@@ -15,30 +15,10 @@ pub(super) fn sink(
         history: None,
         answers,
         notices: mpsc::channel(8).0,
-        state: Mutex::new(SinkState {
-            projector: EventProjector::with_request_ids("s1", Arc::default()),
-            prompt: None,
-            steers: VecDeque::new(),
-            kinds: HashMap::new(),
-            pending_end: None,
-            learned_window: None,
-            goal_turn: crate::goal::TurnActivity::default(),
-            goal_budget: None,
-            elicitations: HashMap::new(),
-            agent_approvals: HashMap::new(),
-            live_turn: None,
-            settings: None,
-            last_plan: None,
-            last_diff: None,
-            last_background: None,
-            turn_running: false,
-            status: koda_protocol::thread::ThreadStatus::Idle,
-            cut: false,
-            going_on: false,
-            used_before: None,
-            used: None,
-            children: HashMap::new(),
-        }),
+        state: Mutex::new(fresh_sink_state(EventProjector::with_request_ids(
+            "s1",
+            Arc::default(),
+        ))),
     };
     (sink, rx)
 }
@@ -57,14 +37,17 @@ fn approval(id: &str, effect: ToolEffect, detail: &str) -> EngineEvent {
     }
 }
 
-/// What the sink sent, without `thread/status/changed`, which the
-/// socket tests follow.
+/// What the sink sent, without `thread/status/changed` and
+/// `thread/summary/updated`, which the socket tests follow.
 fn drain(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<Outgoing> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter(|message| {
             !matches!(
                 message,
-                Outgoing::Notification(ServerNotification::ThreadStatusChanged(_))
+                Outgoing::Notification(
+                    ServerNotification::ThreadStatusChanged(_)
+                        | ServerNotification::ThreadSummaryUpdated(_)
+                )
             )
         })
         .collect()

@@ -93,9 +93,9 @@ fn folder_of(path: &Path) -> &Path {
 /// Codex's migrator ignores migrations it doesn't know. So a column that
 /// is no longer used is emptied and left in the file, not dropped
 /// (version 6).
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 12";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 13";
 
 impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
@@ -226,10 +226,33 @@ impl Database {
         if found < 12 {
             Self::migrate_projects(&mut tx).await?;
         }
+        if found < 13 {
+            Self::thread_summaries(&mut tx).await?;
+        }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Version 13: a thread in one line, for a list. Threads from before it have
+    /// none until they are next opened.
+    async fn thread_summaries(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        // Checked, like version 3's: a file whose version was lost may have
+        // them already.
+        let present: Option<(String,)> =
+            sqlx::query_as("SELECT name FROM pragma_table_info('sessions') WHERE name = 'summary'")
+                .fetch_optional(&mut *conn)
+                .await?;
+        if present.is_none() {
+            for add in [
+                "ALTER TABLE sessions ADD COLUMN summary TEXT",
+                "ALTER TABLE sessions ADD COLUMN summary_needs_user INTEGER NOT NULL DEFAULT 0",
+            ] {
+                sqlx::query(add).execute(&mut *conn).await?;
+            }
+        }
         Ok(())
     }
 
@@ -697,6 +720,8 @@ pub(crate) struct ThreadInfoRow {
     pub ephemeral: bool,
     pub archived_unix: Option<i64>,
     pub project_id: Option<String>,
+    pub summary: Option<String>,
+    pub summary_needs_user: bool,
     pub sequence: i64,
 }
 
@@ -722,6 +747,10 @@ impl From<ThreadInfoRow> for ThreadInfo {
             ephemeral: r.ephemeral,
             archived_unix: r.archived_unix,
             project_id: r.project_id,
+            summary: r.summary.map(|text| crate::thread_store::ThreadLine {
+                text,
+                needs_user: r.summary_needs_user,
+            }),
             sequence: r.sequence,
         }
     }

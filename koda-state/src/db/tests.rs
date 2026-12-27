@@ -2057,6 +2057,8 @@ async fn as_koda_0_7_12_left_it(db: &Database) {
         "ALTER TABLE sessions DROP COLUMN preview",
         "DROP INDEX idx_sessions_project",
         "ALTER TABLE sessions DROP COLUMN project_id",
+        "ALTER TABLE sessions DROP COLUMN summary",
+        "ALTER TABLE sessions DROP COLUMN summary_needs_user",
         "DROP TABLE project_roots",
         "DROP TABLE projects",
         "PRAGMA user_version = 0",
@@ -2104,7 +2106,7 @@ async fn an_older_file_is_brought_to_the_current_version() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 12);
+    assert_eq!(schema_version(&db).await, 13);
     let parent = db.get_thread("parent").await.unwrap().unwrap();
     assert_eq!(parent.preview.as_deref(), Some("fix the test"));
     assert_eq!(parent.source, None, "who started it was never recorded");
@@ -2122,12 +2124,13 @@ async fn an_older_file_is_brought_to_the_current_version() {
     assert_eq!(empty.updated_unix, empty.created_unix);
     assert_eq!(empty.archived_unix, None);
     assert_eq!(empty.project_id, None);
+    assert_eq!(empty.summary, None);
     assert_eq!(db.list_projects().await.unwrap(), []);
 
     // Opening it again changes nothing.
     drop(db);
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 12);
+    assert_eq!(schema_version(&db).await, 13);
 }
 
 /// Two Kodas opening an older file at once take turns: both open, and the
@@ -2140,7 +2143,7 @@ async fn two_processes_can_open_an_older_file_at_once() {
     let path = tmp.path().join("test.db");
     let (a, b) = tokio::join!(Database::open(&path), Database::open(&path));
     let (a, _b) = (a.unwrap(), b.unwrap());
-    assert_eq!(schema_version(&a).await, 12);
+    assert_eq!(schema_version(&a).await, 13);
 }
 
 /// A file from before scheduled jobs (version 7) gains their tables, and one
@@ -2164,7 +2167,7 @@ async fn an_older_file_can_hold_jobs() {
     }
     drop(db);
     let db = Database::open(&path).await.unwrap();
-    assert_eq!(schema_version(&db).await, 12);
+    assert_eq!(schema_version(&db).await, 13);
     assert_eq!(db.list_jobs().await.unwrap(), []);
     // And a folder stored with a slash at its end is found again.
     let found = db.threads_in_folder(&folder).await.unwrap();
@@ -2266,7 +2269,7 @@ async fn a_version_2_file_gains_the_archive_column() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 12);
+    assert_eq!(schema_version(&db).await, 13);
     let listed = db.list_threads(10, tmp.path()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].archived_unix, None);
@@ -2315,7 +2318,7 @@ async fn a_version_6_files_confidential_columns_are_dropped() {
     drop(db);
 
     let db = Database::open(&tmp.path().join("test.db")).await.unwrap();
-    assert_eq!(schema_version(&db).await, 12);
+    assert_eq!(schema_version(&db).await, 13);
     let (columns,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name LIKE 'confidential%'",
     )

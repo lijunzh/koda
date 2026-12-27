@@ -46,6 +46,7 @@
 # remote branch's tip, and falls back to HEAD without a remote.
 "gitDiffToRemote" = "Codex's v1 gitDiffToRemote (absent from its v2 schema), with baseRef and untrackedLeftOut added"
 "thread/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
+"thread/summary/updated" = "Thread.summary changed"
 "thread/goal/held" = "Koda's goal: held after turns without progress"
 "thread/goal/judged" = "Koda's goal: the judge's verdict on a turn"
 "thread/promptSuggestion" = "Claude Code's prompt suggestions: the next prompt the user may type, after their turn; Codex has none"
@@ -119,6 +120,7 @@
 # What Koda puts on the thread that Codex sends beside the thread, or not
 # at all.
 "Thread.contextWindow" = "The window the thread runs with, for a client's context meter"
+"Thread.summary" = "A thread in one line for a list, as the rows of Claude Code's agent view: what it asks, does or did; Codex's list shows the thread's last message, which its clients read"
 "Thread.tools" = "The tools the thread's model is given"
 "Thread.instructionSources" = "On the thread; Codex sends instructionSources beside the thread in thread/start and thread/resume answers"
 "Thread.settings" = "What the thread's turns run with, for a client that joins it; Codex sends ThreadSettings only in thread/settings/updated"

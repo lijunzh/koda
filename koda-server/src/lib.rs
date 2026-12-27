@@ -50,6 +50,7 @@ pub mod socket;
 pub mod stdio;
 mod thread;
 mod thread_search;
+mod thread_summary;
 mod thread_text;
 pub mod tool_summary;
 

@@ -2779,7 +2779,7 @@ impl Host {
         self.closed(id);
     }
 
-    /// `thread` with what it is doing now: an open thread's own account;
+    /// `thread` with what it is doing now, and its line then: an open thread's own account;
     /// a sub-agent's thread active while its run goes on in the thread
     /// that started it, as a Codex sub-agent's thread is a loaded thread
     /// with its own status; otherwise not loaded.
@@ -2802,7 +2802,10 @@ impl Host {
             })
         };
         let status = match open {
-            Some(status) => status,
+            Some(doing) => {
+                thread.summary = doing.line.unwrap_or(thread.summary);
+                doing.status
+            }
             None if running() => ThreadStatus::Active {
                 active_flags: Vec::new(),
             },
@@ -3043,6 +3046,10 @@ impl Host {
             opened.thread.turns = crate::history::turns_for_resume(&self.context.db, &id)
                 .await
                 .map_err(history_error)?;
+            // A turn cut off with the server that ran it left no line, and a
+            // thread from before lines were kept has none yet.
+            let told = opened.thread.summary.take();
+            opened.thread.summary = opened.task.sink().recall(&opened.thread.turns, Some(told));
             // Its stored token counts, on the turn they were last counted
             // on, as Codex replays a thread's when a client attaches.
             if let (Some(token_usage), Some(last)) =

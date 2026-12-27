@@ -6033,6 +6033,17 @@
           ],
           "description": "What it is doing now, as Codex's `Thread.status`;\n`thread/status/changed` follows each change."
         },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread in one line, for a list; absent before there is something\nto say of it. `thread/summary/updated` follows each change."
+        },
         "tools": {
           "description": "The tools the model is offered.",
           "items": {
@@ -7429,6 +7440,49 @@
       "required": [
         "threadId",
         "status"
+      ],
+      "type": "object"
+    },
+    "ThreadSummary": {
+      "description": "A thread in one line: the question it asks, the step of its plan it is at,\nor how its last turn ended. Koda's own, as the rows of Claude Code's agent\nview.",
+      "properties": {
+        "needsUser": {
+          "description": "Whether it waits for the user: a question, a plan to approve, or a turn\nthat failed. An approval that is open shows in the thread's `status`\nalone.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "The line, as the model wrote it, Markdown included.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "needsUser"
+      ],
+      "type": "object"
+    },
+    "ThreadSummaryUpdatedNotification": {
+      "description": "`thread/summary/updated`: a thread's line changed, for every client.",
+      "properties": {
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The line now; `null` for none."
+        },
+        "threadId": {
+          "description": "The thread.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
       ],
       "type": "object"
     },
@@ -9944,6 +9998,11 @@
     "thread/status/changed": {
       "params": {
         "$ref": "#/$defs/ThreadStatusChangedNotification"
+      }
+    },
+    "thread/summary/updated": {
+      "params": {
+        "$ref": "#/$defs/ThreadSummaryUpdatedNotification"
       }
     },
     "thread/tokenUsage/updated": {

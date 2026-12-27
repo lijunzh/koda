@@ -94,6 +94,10 @@ pub struct Thread {
     /// `thread/status/changed` follows each change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ThreadStatus>,
+    /// The thread in one line, for a list; absent before there is something
+    /// to say of it. `thread/summary/updated` follows each change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<ThreadSummary>,
     /// What an open thread's turns run with: the model and the alias it
     /// was chosen by, the provider and its endpoint, the reasoning effort
     /// and the mode, as Codex's `thread/start` answers with them.
@@ -117,6 +121,31 @@ pub struct Thread {
     /// compactions aren't listed, and turns have no usage or duration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<crate::turn::Turn>,
+}
+
+/// A thread in one line: the question it asks, the step of its plan it is at,
+/// or how its last turn ended. Koda's own, as the rows of Claude Code's agent
+/// view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    /// The line, as the model wrote it, Markdown included.
+    pub text: String,
+    /// Whether it waits for the user: a question, a plan to approve, or a turn
+    /// that failed. An approval that is open shows in the thread's `status`
+    /// alone.
+    pub needs_user: bool,
+}
+
+/// `thread/summary/updated`: a thread's line changed, for every client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummaryUpdatedNotification {
+    /// The thread.
+    pub thread_id: String,
+    /// The line now; `null` for none.
+    #[serde(default)]
+    pub summary: Option<ThreadSummary>,
 }
 
 /// A thread's repository, as Codex's `GitInfo`.

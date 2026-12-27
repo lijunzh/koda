@@ -464,7 +464,7 @@ impl Host {
         let statuses = statuses.unwrap_or_else(PoisonError::into_inner);
         statuses
             .values()
-            .any(|status| matches!(status, ThreadStatus::Active { .. }))
+            .any(|doing| matches!(doing.status, ThreadStatus::Active { .. }))
     }
 
     /// Enter `asked`'s pass as the running one, unless one is running:
