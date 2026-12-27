@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A command that the second model held back can still be allowed after the thread was closed,** for a day. The offer was lost a minute after the thread's last window closed.
 - **An offer to allow a held-back command ends once that command runs** or you answer a question of Koda's. It could stay, and a yes to it ran the command a second time.
 - **Opening a thread just as its turn starts no longer freezes it for a quarter of a minute.** What the turn had said until then could also be missing when the thread was opened again.
+- **In Auto, linked `.koda/agents` and `.koda/skills` folders are protected like ordinary ones:** `Write` and `Edit` ask there, and on macOS commands can't change them.
 
 ## [0.10.0] - 2026-12-26
 

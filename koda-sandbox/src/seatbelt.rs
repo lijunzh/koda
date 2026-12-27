@@ -191,7 +191,6 @@ fn build_command_inner(
         if let Some(tmpdir) = &k.tmpdir {
             profile.push_str(&tmpdir_allow_rules(tmpdir));
         }
-        profile.push_str(&k.protected);
         profile.push_str(&credential_deny_rules(home));
         // Gap 1 of #1072: enforce git hook + config write restrictions
         // when allow_git_config is false (the default). Emitted after
@@ -203,6 +202,8 @@ fn build_command_inner(
             profile.push_str(&git_config_deny_rules(&root));
         }
         profile.push_str(&overlay);
+        // After the policy, which opens the whole project in Auto.
+        profile.push_str(&k.protected);
         // Last of the cached rules, so no allow above reopens them.
         profile.push_str(&protected_ancestor_rules(
             &k.canonical_root,
@@ -586,6 +587,14 @@ pub fn loopback_port_rules(ports: &[u16]) -> String {
         .collect()
 }
 
+/// The protected folder `rel` of the project at `root` and, when it is a link,
+/// the folder it leads to. The link itself could be replaced.
+fn protected_subdir_paths(root: &Path, rel: &str) -> impl Iterator<Item = PathBuf> {
+    let path = root.join(rel);
+    let real = path.canonicalize().ok().filter(|real| *real != path);
+    std::iter::once(path).chain(real)
+}
+
 /// Generate seatbelt deny-write rules for protected project subdirectories.
 ///
 /// Prevents sandboxed commands from modifying agent definitions or skills
@@ -597,10 +606,7 @@ pub(crate) fn protected_subdir_deny_rules(root: &str) -> String {
         "; ── deny writes to protected project subdirs (.koda/agents, .koda/skills) ──\n",
     );
     for rel in PROTECTED_PROJECT_SUBDIRS {
-        let p = Path::new(root).join(rel);
-        // The folder a link leads to, and the link, which could be replaced.
-        let real = p.canonicalize().ok().filter(|real| *real != p);
-        for path in std::iter::once(p).chain(real) {
+        for path in protected_subdir_paths(Path::new(root), rel) {
             let path = quoted(&path.to_string_lossy());
             rules.push_str(&format!("(deny file-write* (subpath \"{path}\"))\n"));
         }
@@ -833,7 +839,7 @@ pub(crate) fn protected_ancestor_rules(
 
     let mut protected: Vec<PathBuf> = PROTECTED_PROJECT_SUBDIRS
         .iter()
-        .map(|rel| root.join(rel))
+        .flat_map(|rel| protected_subdir_paths(root, rel))
         .collect();
     if !policy.fs.allow_git_config {
         protected.extend([root.join(".git/hooks"), root.join(".git/config")]);
@@ -861,10 +867,7 @@ pub(crate) fn protected_ancestor_rules(
         "; \u{2500}\u{2500} no moving a writable root or a folder above a protected path \u{2500}\u{2500}\n",
     );
     for folder in ancestors {
-        let p = folder.to_string_lossy();
-        if validate_seatbelt_path(&p).is_err() {
-            continue;
-        }
+        let p = quoted(&folder.to_string_lossy());
         rules.push_str(&format!(
             "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal \"{p}\")))\n"
         ));

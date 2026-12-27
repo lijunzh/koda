@@ -2496,6 +2496,46 @@ print(\"connected\")'"
         assert!(wrote.status.success(), "{wrote:?}");
     }
 
+    /// The same when they are links to folders in the project: what a link
+    /// leads to stays as it is, by either name, and stays where it is. On
+    /// Linux no command runs in such a project.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_command_cannot_write_linked_agents_or_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".koda")).unwrap();
+        for kind in ["agents", "skills"] {
+            std::fs::create_dir_all(root.join("shared").join(kind)).unwrap();
+            std::fs::write(root.join("shared").join(kind).join("mine"), "mine").unwrap();
+            let link = root.join(".koda").join(kind);
+            std::os::unix::fs::symlink(Path::new("../shared").join(kind), link).unwrap();
+        }
+        let policy = policy_for_agent(crate::trust::TrustMode::Auto, &root);
+
+        for kind in ["agents", "skills"] {
+            for script in [
+                format!("echo x > .koda/{kind}/new"),
+                format!("echo x > shared/{kind}/new"),
+                format!("echo x > shared/{kind}/mine"),
+                format!("rm .koda/{kind}"),
+                format!("mv shared/{kind} moved"),
+                "mv shared moved".to_string(),
+            ] {
+                let wrote = sandboxed(script.clone(), &root, &policy).await;
+                assert!(!wrote.status.success(), "`{script}` ran: {wrote:?}");
+            }
+            let folder = root.join(".koda").join(kind);
+            assert_eq!(
+                std::fs::read_to_string(folder.join("mine")).unwrap(),
+                "mine"
+            );
+            assert!(!folder.join("new").exists());
+        }
+        let wrote = sandboxed("echo ok > shared/notes.txt".into(), &root, &policy).await;
+        assert!(wrote.status.success(), "{wrote:?}");
+    }
+
     /// With no `.koda` in the project, a command can't make one, as Codex's
     /// sandbox protects a missing `.codex` in the workspace: a `.koda` that is
     /// a link to a writable folder, or a folder renamed into place, would hold

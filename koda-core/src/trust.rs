@@ -534,7 +534,11 @@ pub(crate) fn edit_target(
     let protected = in_git_of(&root)
         || koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS
             .iter()
-            .any(|rel| resolved.starts_with(root.join(rel)));
+            .any(|rel| {
+                // The folder's own place, and where it leads if it is a link.
+                let folder = root.join(rel);
+                resolved.starts_with(resolve_through_links(&folder)) || resolved.starts_with(folder)
+            });
     if protected {
         return EditTarget::AsksEveryTime;
     }
@@ -1950,6 +1954,32 @@ mod tests {
             check_tool("Write", &args, TrustMode::Auto, Some(root)),
             ToolApproval::AutoApprove,
         );
+    }
+
+    /// Also where those folders are links, by either name of the file.
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_in_a_linked_agent_or_skill_folder_asks() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir(root.join(".koda")).unwrap();
+        for kind in ["agents", "skills"] {
+            std::fs::create_dir_all(root.join("shared").join(kind)).unwrap();
+            let link = root.join(".koda").join(kind);
+            std::os::unix::fs::symlink(Path::new("../shared").join(kind), link).unwrap();
+        }
+        for (path, expected) in [
+            (".koda/agents/x.json", ToolApproval::NeedsConfirmation),
+            ("shared/agents/x.json", ToolApproval::NeedsConfirmation),
+            ("shared/skills/x/SKILL.md", ToolApproval::NeedsConfirmation),
+            ("shared/notes.md", ToolApproval::AutoApprove),
+        ] {
+            for tool in ["Write", "Edit"] {
+                let args = serde_json::json!({ "path": path });
+                let approval = check_tool(tool, &args, TrustMode::Auto, Some(root));
+                assert_eq!(approval, expected, "{tool} {path}");
+            }
+        }
     }
 
     /// In a thread on the home folder an edit of a credential asks, as the
