@@ -65,7 +65,8 @@ case "${1:-}" in
             echo "--verify builds the dependencies: run it without CARGO_REGISTRY_TOKEN." >&2
             exit 1
         fi
-        if [ -z "$(missing)" ]; then
+        crates=$(missing)
+        if [ -z "$crates" ]; then
             echo "Every crate is on crates.io; nothing to verify."
             exit 0
         fi
