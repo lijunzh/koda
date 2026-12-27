@@ -81,9 +81,11 @@ pub struct ProfileKey {
     /// `TMPDIR` emits a different profile.
     pub tmpdir: Option<String>,
 
-    /// The rules for the project's protected folders. In the key because one
+    /// The project's protected folders, by [`crate::protected_folders`]. In the key because one
     /// may become a link, or lead somewhere else, at any time.
-    pub protected: String,
+    pub protected: Vec<std::path::PathBuf>,
+    /// The folders their links are in or lead through.
+    pub passed: Vec<std::path::PathBuf>,
 
     /// Proxy parameters, when the proxied profile is in use. `None`
     /// selects the open-network profile. Tuple order matches
@@ -197,7 +199,8 @@ mod tests {
             home: "/Users/test".into(),
             config_folders: Vec::new(),
             tmpdir: None,
-            protected: String::new(),
+            protected: Vec::new(),
+            passed: Vec::new(),
             proxy: None,
             loopback_ports: Vec::new(),
             policy: SandboxPolicy::default(),

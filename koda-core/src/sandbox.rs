@@ -384,11 +384,10 @@ pub fn policy_for_agent(trust: crate::trust::TrustMode, project_root: &Path) -> 
 /// What a command in `root` mustn't write in `.koda`: the agent definitions
 /// and skills, which decide what the next thread runs.
 ///
-/// Both backends write-protect them already, but before the policy's own
-/// rules, so the `allow_write` on the project above reopens them, as it
-/// reopened `.git/config` (SEC-001); here they come after it. A `.koda` that
-/// is a link has its target's folders denied too, since the kernel sees the
-/// target's path.
+/// The backends write-protect those of the folder a command runs in. In the
+/// policy they also hold for a sub-agent in a worktree of its own, which may
+/// write its parent's project. On macOS that takes in every link they lead
+/// through and where they end, since the kernel sees only that path.
 ///
 /// A `.koda` that isn't a folder of its own (missing, or a link) is denied
 /// whole, as Codex denies a missing `.codex` in the workspace
@@ -404,6 +403,10 @@ fn koda_folder_denies(root: &Path) -> Vec<std::path::PathBuf> {
     let own_folder = std::fs::symlink_metadata(&koda).is_ok_and(|m| m.is_dir());
     if !own_folder && !cfg!(target_os = "linux") {
         denied.push(koda.clone());
+    }
+    if cfg!(target_os = "macos") {
+        denied.extend(koda_sandbox::protected_folders::protected_paths(root));
+        return denied;
     }
     for rel in koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS {
         let logical = root.join(rel);
@@ -2460,10 +2463,9 @@ print(\"connected\")'"
     }
 
     /// In a real thread's sandbox, not just `strict_default`'s, a command
-    /// can't add or change agent definitions or skills: the policy's own
-    /// `allow_write` on the project would otherwise reopen the profile's
-    /// earlier deny, as it once reopened `.git/config` (SEC-001). The rest of
-    /// `.koda` and the project stay writable.
+    /// can't add or change agent definitions or skills, though the policy
+    /// opens the project they are in. The rest of `.koda` and the project stay
+    /// writable.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_thread_command_cannot_write_agents_or_skills() {
@@ -2494,6 +2496,165 @@ print(\"connected\")'"
         )
         .await;
         assert!(wrote.status.success(), "{wrote:?}");
+    }
+
+    /// The same when they are links to folders in the project: what a link
+    /// leads to stays as it is, by either name, and stays where it is. On
+    /// Linux no command runs in such a project.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_command_cannot_write_linked_agents_or_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join(".koda")).unwrap();
+        for kind in ["agents", "skills"] {
+            std::fs::create_dir_all(root.join("shared").join(kind)).unwrap();
+            std::fs::write(root.join("shared").join(kind).join("mine"), "mine").unwrap();
+            let link = root.join(".koda").join(kind);
+            std::os::unix::fs::symlink(Path::new("../shared").join(kind), link).unwrap();
+        }
+        let policy = policy_for_agent(crate::trust::TrustMode::Auto, &root);
+
+        for kind in ["agents", "skills"] {
+            for script in [
+                format!("echo x > .koda/{kind}/new"),
+                format!("echo x > shared/{kind}/new"),
+                format!("echo x > shared/{kind}/mine"),
+                format!("rm .koda/{kind}"),
+                format!("mv shared/{kind} moved"),
+                "mv shared moved".to_string(),
+            ] {
+                let wrote = sandboxed(script.clone(), &root, &policy).await;
+                assert!(!wrote.status.success(), "`{script}` ran: {wrote:?}");
+            }
+            let folder = root.join(".koda").join(kind);
+            assert_eq!(
+                std::fs::read_to_string(folder.join("mine")).unwrap(),
+                "mine"
+            );
+            assert!(!folder.join("new").exists());
+        }
+        let wrote = sandboxed("echo ok > shared/notes.txt".into(), &root, &policy).await;
+        assert!(wrote.status.success(), "{wrote:?}");
+
+        // Nor can a sub-agent in a checkout of its own, whatever the name.
+        let odd = root.join("sha\"red\\");
+        std::fs::create_dir(&odd).unwrap();
+        std::fs::remove_file(root.join(".koda/skills")).unwrap();
+        std::os::unix::fs::symlink(&odd, root.join(".koda/skills")).unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        let worktree = worktree.path().canonicalize().unwrap();
+        let auto = crate::trust::TrustMode::Auto;
+        let policy = compose_child_policy(&policy_for_agent(auto, &root), auto, &worktree);
+        for kind in ["agents", "skills"] {
+            let new = root.join(".koda").join(kind).join("new");
+            let script = format!("echo x > {}", new.display());
+            let wrote = sandboxed(script, &worktree, &policy).await;
+            assert!(!wrote.status.success() && !new.exists(), "{wrote:?}");
+        }
+        let wrote = sandboxed("echo ok > a.txt".into(), &worktree, &policy).await;
+        assert!(wrote.status.success(), "{wrote:?}");
+    }
+
+    /// Links that lead through another, and one whose folder is missing: a
+    /// command can't put a folder of its own there.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_command_cannot_redirect_linked_agents_or_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for folder in [".koda", "v1/agents", "v2/agents"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        link("v1", "current");
+        link("../current/agents", ".koda/agents");
+        link("../missing/skills", ".koda/skills");
+        let policy = policy_for_agent(crate::trust::TrustMode::Auto, &root);
+        for script in [
+            "rm current",
+            "ln -sfn v2 current",
+            "mv current old",
+            "mkdir -p missing/skills",
+            "ln -s v2 missing",
+            "mv v2 missing",
+        ] {
+            let wrote = sandboxed(script.into(), &root, &policy).await;
+            assert!(!wrote.status.success(), "`{script}` ran: {wrote:?}");
+        }
+        assert_eq!(root.join("current").read_link().unwrap(), Path::new("v1"));
+        assert!(!root.join("missing/skills").exists());
+        let wrote = sandboxed("echo ok > v2/agents/notes".into(), &root, &policy).await;
+        assert!(wrote.status.success(), "{wrote:?}");
+    }
+
+    /// A command can't hide a link from the next one, nor lead one elsewhere by
+    /// a folder it only passes through; a sub-agent can't either. A link made
+    /// after the thread started counts as well.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_command_cannot_hide_linked_agents_or_skills() {
+        let auto = crate::trust::TrustMode::Auto;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for folder in [".koda", "x", "shared/agents", "shared/skills"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let before = policy_for_agent(auto, &root);
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        link("../shared/agents", ".koda/agents");
+        link("../x/../shared/skills", ".koda/skills");
+
+        let worktree = tempfile::tempdir().unwrap();
+        let worktree = worktree.path().canonicalize().unwrap();
+        let policy = policy_for_agent(auto, &root);
+        let child = compose_child_policy(&policy, auto, &worktree);
+        let at = root.display();
+        for (from, policy) in [(&root, &before), (&root, &policy), (&worktree, &child)] {
+            for script in [
+                format!("chmod 000 {at}/.koda"),
+                format!("chmod +a 'everyone deny search' {at}/.koda"),
+                format!("mv {at}/x {at}/old"),
+                format!("rmdir {at}/x"),
+            ] {
+                let wrote = sandboxed(script.clone(), from, policy).await;
+                assert!(!wrote.status.success(), "`{script}` ran: {wrote:?}");
+            }
+            let wrote = sandboxed(format!("echo ok > {at}/x/a && rm {at}/x/a"), from, policy);
+            let wrote = wrote.await;
+            assert!(wrote.status.success(), "{wrote:?}");
+        }
+        // Made after the thread started, for a sub-agent as well.
+        let child = compose_child_policy(&before, auto, &worktree);
+        for kind in ["agents", "skills"] {
+            for (from, policy) in [(&root, &before), (&worktree, &child)] {
+                let script = format!("echo x > {at}/shared/{kind}/new");
+                let wrote = sandboxed(script, from, policy).await;
+                assert!(!wrote.status.success(), "{kind}: {wrote:?}");
+            }
+        }
+        // A project that is shut stays shut and as it is.
+        let shut = sandboxed(format!("chmod 000 {at}"), &worktree, &child).await;
+        assert!(shut.status.success(), "{shut:?}");
+        let script = format!("chmod 755 {at}; mv {at}/x {at}/old; ln -s shared {at}/x");
+        let wrote = sandboxed(script, &worktree, &child).await;
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&root, mode).unwrap();
+        assert!(!wrote.status.success(), "{wrote:?}");
+        assert!(root.join("x").is_dir() && !root.join("old").exists());
+    }
+
+    /// Without links, a command may still set the mode of `.koda`, as macOS's
+    /// `rsync -a` does for every folder.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_command_may_set_the_mode_of_an_ordinary_koda_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".koda/agents")).unwrap();
+        let policy = policy_for_agent(crate::trust::TrustMode::Auto, &root);
+        let set = sandboxed("chmod 700 .koda".into(), &root, &policy).await;
+        assert!(set.status.success(), "{set:?}");
     }
 
     /// With no `.koda` in the project, a command can't make one, as Codex's

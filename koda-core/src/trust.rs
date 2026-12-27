@@ -532,16 +532,18 @@ pub(crate) fn edit_target(
             .is_ok_and(|below| below.iter().any(|name| name.eq_ignore_ascii_case(".git")))
     };
     let protected = in_git_of(&root)
-        || koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS
+        || koda_sandbox::protected_folders::protected_paths(&root)
             .iter()
-            .any(|rel| resolved.starts_with(root.join(rel)));
+            .any(|folder| resolved.starts_with(folder));
     if protected {
         return EditTarget::AsksEveryTime;
     }
     if let Some(vault) = vault_holding(&resolved, &root, notes_vault) {
         // The vault's `.git` is the project `.git`'s case: hooks and config
         // programs run outside the sandbox, so it asks every time.
-        return if in_git_of(&vault) {
+        // So do agents and skills kept there behind links, as in the project.
+        let linked = koda_sandbox::protected_folders::linked_paths(&vault);
+        return if in_git_of(&vault) || linked.iter().any(|folder| resolved.starts_with(folder)) {
             EditTarget::AsksEveryTime
         } else {
             EditTarget::NotesVault(vault)
@@ -1950,6 +1952,41 @@ mod tests {
             check_tool("Write", &args, TrustMode::Auto, Some(root)),
             ToolApproval::AutoApprove,
         );
+    }
+
+    /// Also where those folders are links, there or not yet.
+    #[cfg(unix)]
+    #[test]
+    fn an_edit_in_a_linked_agent_or_skill_folder_asks() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir(root.join(".koda")).unwrap();
+        std::fs::create_dir_all(root.join("shared/agents")).unwrap();
+        for kind in ["agents", "skills"] {
+            let link = root.join(".koda").join(kind);
+            std::os::unix::fs::symlink(Path::new("../shared").join(kind), link).unwrap();
+        }
+        for (path, expected) in [
+            (".koda/agents/x.json", ToolApproval::NeedsConfirmation),
+            ("shared/agents/x.json", ToolApproval::NeedsConfirmation),
+            ("shared/skills/x/SKILL.md", ToolApproval::NeedsConfirmation),
+            ("shared/notes.md", ToolApproval::AutoApprove),
+        ] {
+            for tool in ["Write", "Edit"] {
+                let args = serde_json::json!({ "path": path });
+                let approval = check_tool(tool, &args, TrustMode::Auto, Some(root));
+                assert_eq!(approval, expected, "{tool} {path}");
+            }
+        }
+        // The same for a notes vault that holds such links, which a yes for
+        // the thread doesn't cover.
+        let elsewhere = tempfile::tempdir().unwrap();
+        for (path, every_time) in [("shared/agents/x.json", true), ("shared/notes.md", false)] {
+            let args = serde_json::json!({ "path": root.join(path) });
+            let target = edit_target("Write", &args, elsewhere.path(), Some(root));
+            let asks = matches!(target, EditTarget::AsksEveryTime);
+            assert_eq!(asks, every_time, "{path}");
+        }
     }
 
     /// In a thread on the home folder an edit of a credential asks, as the

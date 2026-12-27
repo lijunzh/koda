@@ -41,11 +41,13 @@ It doesn't protect against:
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
 | **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Koda doesn't pass on API keys or tokens | The same |
 
-Six things follow that you may notice:
+Seven things follow that you may notice:
 
 - **Git commits need a yes,** yours or [the second
   model's](./approval.md#the-second-model). `git status`, `diff` and `log` run; `add`,
   `commit` and `checkout` write to `.git`, so the model asks to run them outside.
+- **A linked `.koda/agents` or `.koda/skills` closes the folder it leads to** on macOS, also
+  when that is your project's own folder of skills. The model asks to change files there.
 - **In a repository further down, less is closed on macOS.** If you open a folder that
   holds repositories, commits in them and in their worktrees run there. What git runs
   programs from is closed, since it runs them outside the sandbox: `git config`,
