@@ -131,7 +131,8 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at, open]);
   useEffect(() => {
-    if (open !== 'keys') return;
+    // Where the arrow keys put it, if they brought it in.
+    if (open !== 'keys' || list.current?.contains(list.current.ownerDocument.activeElement)) return;
     const rows = list.current?.querySelectorAll('button');
     (rows?.[Math.max(at, 0)] ?? rows?.[0])?.focus({ preventScroll: true });
     // Once, as it opens.

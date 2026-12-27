@@ -158,7 +158,9 @@ export function readAgain(state: EditorState, text: string): TransactionSpec {
   const part = changedPart(state.doc.toString(), text);
   const changes = state.changes(part);
   const { from, to, head } = state.selection.main;
-  const apart = to < part.from || from > part.to || (from < part.from && to > part.to);
+  // Around it, too, while that doesn't select more than there was.
+  const around = from < part.from && to > part.to && part.insert.length <= part.to - part.from;
+  const apart = to <= part.from || from >= part.to || around;
   if (apart) return { changes, annotations: fromDisk.of(true) };
   const was = state.doc.lineAt(head);
   const doc = changes.apply(state.doc);

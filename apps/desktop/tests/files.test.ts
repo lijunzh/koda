@@ -167,7 +167,7 @@ describe('a file that changes on disk while it is open in the editor', () => {
       const state = open.update(readAgain(open, now)).state;
       expect(state.doc.toString()).toBe(now);
       const { main } = state.selection;
-      return `${now.slice(0, main.from)}[${now.slice(main.from, main.to)}]`.split('\n').pop();
+      return `${now.slice(0, main.from).split('\n').pop()}[${now.slice(main.from, main.to)}]`;
     };
     // "three" is selected.
     const select = (now: string) => after(now, 8, 13);
@@ -177,8 +177,12 @@ describe('a file that changes on disk while it is open in the editor', () => {
     expect(select('ONE\ntwo\nthree\nFOUR\n')).toBe('three[]');
     expect(select('one\ntwo\n3\nfour\n')).toBe('3[]');
     expect(select('')).toBe('[]');
-    // Selected around the change: it stays selected.
-    expect(after('one\n2\nthree\nfour\n', 0, 13)).toBe('[one\n2\nthree]'.split('\n').pop());
+    // Changed right above it, and right after it.
+    expect(select('one\ntwo\nnew\nthree\nfour\n')).toBe('[three]');
+    expect(select('one\ntwo\nthree more\nfour\n')).toBe('[three]');
+    // Selected around the change: it stays selected, unless more text came in.
+    expect(after('one\n2\nthree\nfour\n', 0, 13)).toBe('[one\n2\nthree]');
+    expect(after('one\ntwo\nand\nmany\nmore\nthree\nfour\n', 0, 13)).toBe('and[]');
     // A cursor keeps its line.
     expect(after('ONE\ntwo\nthree\nFOUR\n', 5)).toBe('t[]');
   });
