@@ -95,6 +95,8 @@ anyhow = { workspace = true }
 # Date/time — already a transitive dep via ratatui; declared directly so
 # callers aren't silently depending on an undeclared transitive.
 time = { workspace = true }
+# Local times, for `/schedule`.
+jiff = { workspace = true }
 
 # Base64 encoding (for image input)
 base64 = { workspace = true }

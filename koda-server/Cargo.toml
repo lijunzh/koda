@@ -40,7 +40,7 @@ anyhow = { workspace = true }
 ignore = { workspace = true }
 nucleo = "0.5"
 # When a scheduled job is due, by the computer's own time zone.
-jiff = "1.1"
+jiff = { workspace = true }
 
 # `koda serve`'s socket: the user's own id, for its folder and its peers.
 [target.'cfg(unix)'.dependencies]

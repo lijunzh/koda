@@ -711,6 +711,9 @@ export function ThreadView({
         if (args && args !== 'on' && args !== 'off') return 'Use /verbose, /verbose on or /verbose off.';
         onView(args === 'on' || (!args && view !== 'verbose') ? 'verbose' : 'normal');
         return null;
+      case 'schedule':
+        appAction('scheduled');
+        return null;
       case 'new':
         appAction('new');
         return null;

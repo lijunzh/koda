@@ -74,3 +74,18 @@ The app notifies you when a run needs you, has something to tell or fails. It ha
 running for that, but [its window can be closed](./desktop-app.md#your-first-thread);
 after an update it asks to be restarted. Its offer to **start at login** makes the
 background server start then, so jobs run after a restart.
+
+## In the terminal
+
+Ask in words, as in the app. `/schedule` lists the jobs, when each runs next and what came of
+its last run:
+
+| Command | What it does |
+|---|---|
+| `/schedule run <name>` | Run it now |
+| `/schedule pause <name>` | Stop its runs until you resume it |
+| `/schedule resume <name>` | Let it run again |
+| `/schedule remove <name>` | Remove it, for good |
+
+The beginning of a name will do where only one job begins so; to remove one, type the whole
+name. `/resume <id>`, as the list gives it, opens a run's thread.

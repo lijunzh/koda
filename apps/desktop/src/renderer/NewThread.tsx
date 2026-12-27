@@ -175,6 +175,9 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
       case 'key':
         appAction('keys');
         return null;
+      case 'schedule':
+        appAction('scheduled');
+        return null;
       case 'new':
         appAction('new');
         return null;

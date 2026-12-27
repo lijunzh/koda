@@ -2,7 +2,7 @@
 // thread and `/key` opens Settings, as Cmd+N and Cmd+, do. The window
 // listens (`App.tsx`), so a pane needs no line to it.
 
-export type AppAction = 'new' | 'settings' | 'keys' | 'search';
+export type AppAction = 'new' | 'settings' | 'keys' | 'search' | 'scheduled';
 
 const EVENT = 'koda:app-action';
 
