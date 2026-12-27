@@ -29,9 +29,11 @@ export function FindBar({ label, testId, query, count, current, box, onQuery, on
       className="find-bar"
       role="search"
       data-testid={testId}
-      // A click on its buttons leaves the keyboard in the box.
+      // A click on its buttons puts the keyboard in the box, where Esc and Enter are the bar's.
       onMouseDown={(e) => {
-        if (e.target !== box.current) e.preventDefault();
+        if (e.target === box.current) return;
+        e.preventDefault();
+        box.current?.focus();
       }}
       // Anywhere in the bar: an Esc that went on would answer an approval.
       onKeyDown={(e) => {

@@ -1,7 +1,7 @@
 // Find in the open file (Cmd+F in Files): in a Markdown file's page, and in
 // the editor. The bar and its keys are the conversation's (`FindBar`).
 import { foldedRanges, unfoldEffect } from '@codemirror/language';
-import type { StateEffect } from '@codemirror/state';
+import type { EditorSelection, StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { setFound } from './CodeEditor';
@@ -17,8 +17,8 @@ interface Surface {
   mark(starts: readonly number[], length: number, current: number): void;
   /** Bring the match into view. */
   show(start: number, length: number): void;
-  /** The keyboard goes back to it, at the match when it has a cursor. */
-  focus(start: number | null): void;
+  /** The keyboard goes back to it. */
+  focus(): void;
 }
 
 /** So many matches are marked at most, around the current one: each is a part of the page to keep. */
@@ -89,6 +89,8 @@ function pageSurface(page: HTMLElement, note: HTMLElement, bar: object, unfolded
 }
 
 function editorSurface(editor: EditorView): Surface {
+  /** The match gone to, and where the cursor was. */
+  let went: { start: number; cursor: EditorSelection } | null = null;
   return {
     text: editor.state.doc.toString(),
     first(starts) {
@@ -102,9 +104,11 @@ function editorSurface(editor: EditorView): Surface {
       foldedRanges(editor.state).between(start, start + length, (from, to) => void effects.push(unfoldEffect.of({ from, to })));
       effects.push(EditorView.scrollIntoView(start, { y: 'nearest', yMargin: TOP + 20, x: 'nearest', xMargin: 60 }));
       editor.dispatch({ effects });
+      went = { start, cursor: editor.state.selection };
     },
-    focus(start) {
-      if (start !== null && start <= editor.state.doc.length) editor.dispatch({ selection: { anchor: start } });
+    focus() {
+      // The cursor goes to the match the user went to, unless they have put it somewhere since.
+      if (went?.cursor.eq(editor.state.selection)) editor.dispatch({ selection: { anchor: went.start } });
       editor.focus();
     },
   };
@@ -126,6 +130,8 @@ interface Props {
 export function FileFind({ around, editor, path, text, asked, onClose }: Props) {
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState({ count: 0, current: -1 });
+  /** Counts the pages that came or went. */
+  const [drawn, redraw] = useState(0);
   const box = useRef<HTMLInputElement>(null);
   const surface = useRef<Surface | null>(null);
   const starts = useRef<number[]>([]);
@@ -200,9 +206,21 @@ export function FileFind({ around, editor, path, text, asked, onClose }: Props) 
       changes.disconnect();
       view.cancelAnimationFrame(frame);
       markFound(unfolded, null);
-      folds.clear();
     };
-  }, [around, editor, path, text, look]);
+  }, [around, editor, path, text, look, drawn]);
+  // A file that can't be drawn as a page has none, and the next one's comes after it was looked for.
+  useEffect(() => {
+    const el = around.current;
+    if (!el) return;
+    let page = el.querySelector('.note-page');
+    const changes = new MutationObserver(() => {
+      const now = el.querySelector('.note-page');
+      if (now !== page) redraw((n) => n + 1);
+      page = now;
+    });
+    changes.observe(el, { childList: true });
+    return () => changes.disconnect();
+  }, [around]);
 
   const step = (by: 1 | -1) => {
     const { count, current } = shown;
@@ -241,10 +259,8 @@ export function FileFind({ around, editor, path, text, asked, onClose }: Props) 
       }}
       onStep={step}
       onClose={() => {
-        const on = surface.current;
-        const start = shown.current < 0 ? null : (starts.current[shown.current] ?? null);
         onClose();
-        on?.focus(start);
+        surface.current?.focus();
       }}
     />
   );
