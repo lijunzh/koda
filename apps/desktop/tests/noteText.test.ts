@@ -195,13 +195,16 @@ describe('what keeps the marks as written', () => {
   it('is a formula, where `%%` is a comment of its own', () => {
     const shown = (text: string) => expect(html(`${text}\n\nRest\n\n# After`), text);
     // Also with a line like a list's or a quote's in it, an empty one, and in a list or a quote.
-    for (const text of ['$$\n\\begin{a}\n%% first\nx ==y== z\n$$', 'Before:\n$$\nx\n+ c\n%% first\n+ d\n$$', '$$\nx\n\n%% first\ny\n$$', '> $$\n> %% first\n> $$', '- $$\n  %% first\n  $$', '$$$\n%% first\n$$$']) {
+    for (const text of ['$$\n\\begin{a}\n%% first\nx ==y== z\n$$', 'Before:\n$$\nx\n+ c\n%% first\n+ d\n$$', '$$\nx\n\n%% first\ny\n$$', '> $$\n> %% first\n> $$', '- $$\n  %% first\n  $$', '$$$\n%% first\n$$$', '$$\na $$ b\n%% first $$']) {
       shown(text).toMatch(/%% first.*<p>Rest<\/p><h1>After<\/h1>$/);
+      // A stray `$$` before it changes nothing.
+      for (const stray of ['```sql\nDO $$\n$$;\n```', '%%\n$$ todo\n%%', '- $$ Cafe', '> $$ a']) shown(`${stray}\n\nw ==m== %%c%%\n\n${text}`).toMatch(/<p>w <mark>m<\/mark> <\/p>.*%% first.*<p>Rest<\/p>/);
       shown(text).not.toContain('<mark>');
     }
-    // What isn't in one is as ever, and one without an end is none.
+    // What isn't in one is as ever. One without an end goes on, as in Obsidian; in one line it is none.
+    expect(html('$$ a\n\n**b** %%c%%')).toBe('<p>$$ a**b** %%c%%</p>');
     expect(html('$$\nx\n$$\n\n**b** ==c==\n\n- l\n\n$$\ny\n$$')).toBe('<p>$$x$$</p><p><strong>b</strong> <mark>c</mark></p><ul><li>l</li></ul><p>$$y$$</p>');
-    expect(html('- $$ **Cafe**\n  - ==one==\n\n> q %%c%%')).toBe('<ul><li>$$ <strong>Cafe</strong><ul><li><mark>one</mark></li></ul></li></ul><blockquote><p>q </p></blockquote>');
+    expect(html('- $$ **Cafe** ==one==\n\n> q %%c%%')).toBe('<ul><li>$$ <strong>Cafe</strong> <mark>one</mark></li></ul><blockquote><p>q </p></blockquote>');
     expect(html('$$a==b$$ and **c**')).toBe('<p>$$a==b$$ and <strong>c</strong></p>');
     // Prices aren't one.
     expect(html('from $5 ==to $10== or **$20**')).toBe('<p>from $5 <mark>to $10</mark> or <strong>$20</strong></p>');

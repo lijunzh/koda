@@ -338,11 +338,11 @@ const formula: Construct = {
         effects.consume(code);
         return opens;
       }
-      return blank(code) || code === DOLLAR ? nok(code) : words(code);
+      return (signs < 2 && blank(code)) || code === DOLLAR ? nok(code) : words(code);
     };
     const words: State = (code) => {
       if (code === null || lineEnd(code) || ++size > MAX_FORMULA) return nok(code);
-      if (code === DOLLAR && !blank(before)) {
+      if (code === DOLLAR && (signs === 2 || !blank(before))) {
         ending = 0;
         return ends(code);
       }
@@ -373,45 +373,81 @@ const formula: Construct = {
   },
 };
 
-/** A line that begins with `$$`, in a list or a quote too. */
-const FORMULA = /^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*\$\$/;
-
 /**
- * The lines of `text` that are in a formula of several: from one that begins
- * with `$$` to the next with a `$$`. They are looked for ahead of the parser:
- * a line of one can look like a list's or a quote's, which ends all else.
- * Without an end it is none: a `$$` can also be how dear a place is.
+ * A formula of several lines, by Obsidian's rule: from a line that begins with
+ * `$$` and has no other `$`, to the next that ends in as many and has no
+ * other; without one, to the end of the note, the list item or the quote. A
+ * line alone in those is none: a `$$` can also be how dear a place is. The
+ * lines stay as written, whatever they look like.
  */
-export function formulaLines(text: string): ReadonlySet<number> {
-  const found = new Set<number>();
-  if (!text.includes('$$')) return found;
-  const lines = text.split(/\r\n?|\n/);
-  let begin = -1;
-  for (const [i, line] of lines.entries()) {
-    if (begin < 0) {
-      if (FORMULA.test(line) && !line.slice(line.indexOf('$$') + 2).includes('$$')) begin = i;
-    } else if (line.includes('$$')) {
-      for (let at = begin; at <= i; at++) found.add(at + 1);
-      begin = -1;
-    }
-  }
-  return found;
-}
+const formulaBlock: Construct = {
+  name: 'noteFormula',
+  concrete: true,
+  tokenize(effects, ok, nok) {
+    const { interrupt } = this;
+    let signs = 0;
+    /** The `$` of this line so far, and whether one is followed by more than spaces. */
+    let ending = 0;
+    let other = false;
+    /** Whether more than empty lines came after the first. */
+    let more = false;
+    const opens: State = (code) => {
+      if (code !== DOLLAR) return signs < 2 ? nok(code) : first(code);
+      signs++;
+      effects.consume(code);
+      return opens;
+    };
+    const first: State = (code) => {
+      if (code === null || code === DOLLAR) return nok(code);
+      if (lineEnd(code)) {
+        if (interrupt) return ok(code);
+        effects.exit('noteFormulaLine');
+        return next(code);
+      }
+      effects.consume(code);
+      return first;
+    };
+    const next: State = (code) => effects.check(nextLine, begins, more ? done : nok)(code);
+    const begins: State = (code) => {
+      effects.enter('lineEnding');
+      effects.consume(code);
+      effects.exit('lineEnding');
+      return line;
+    };
+    const line: State = (code) => {
+      ending = 0;
+      other = false;
+      if (code === null || lineEnd(code)) return next(code);
+      effects.enter('noteFormulaLine');
+      return words(code);
+    };
+    const words: State = (code) => {
+      if (code === null || lineEnd(code)) {
+        effects.exit('noteFormulaLine');
+        return ending >= signs && !other ? done(code) : next(code);
+      }
+      if (!blank(code)) more = true;
+      if (code === DOLLAR) ending++;
+      else if (ending && !blank(code)) other = true;
+      effects.consume(code);
+      return words;
+    };
+    const done: State = (code) => {
+      effects.exit('noteFormula');
+      return ok(code);
+    };
+    return (code) => {
+      effects.enter('noteFormula');
+      effects.enter('noteFormulaLine');
+      return opens(code);
+    };
+  },
+};
 
 /** For micromark: Obsidian's marks, and what keeps them as written, by where each can begin. */
-export const noteSyntax = (formulas: () => ReadonlySet<number>) => {
-  /** `construct`, but for those that would begin in a formula. */
-  const outside = (construct: Construct): Construct => ({
-    ...construct,
-    tokenize(effects, ok, nok) {
-      const start = construct.tokenize.call(this, effects, ok, nok);
-      return (code) => (formulas().has(this.now().line) ? nok(code) : start(code));
-    },
-  });
-  return {
-    flow: { [PERCENT]: outside(commentBlock) },
-    text: { [EQUALS]: outside(highlight), [PERCENT]: outside(comment), [DOLLAR]: formula, [OPEN]: link, [BANG]: link },
-  };
+export const noteSyntax = {
+  flow: { [PERCENT]: commentBlock, [DOLLAR]: formulaBlock },
+  text: { [EQUALS]: highlight, [PERCENT]: comment, [DOLLAR]: formula, [OPEN]: link, [BANG]: link },
 };
 
 interface Token {
@@ -433,7 +469,7 @@ function exits(this: Building, token: Token) {
   this.exit(token);
 }
 
-/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line in it. */
+/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line in it; a `noteFormula` holds its lines as they are. */
 export const noteTree = {
   canContainEols: ['noteMark'],
   enter: {
@@ -443,6 +479,9 @@ export const noteTree = {
     noteComment: enterComment,
     noteCommentBlock: enterComment,
     noteText: enterText,
+    noteFormula(this: Building, token: Token) {
+      this.enter({ type: 'noteFormula', children: [{ type: 'text', value: '' }] }, token);
+    },
   },
   exit: {
     noteMark: exits,
@@ -453,5 +492,10 @@ export const noteTree = {
       (this.stack.at(-1) as { value: string }).value = this.sliceSerialize(token).replaceAll('\\|', '|').replaceAll('&amp;', '&');
       this.exit(token);
     },
+    noteFormulaLine(this: Building, token: Token) {
+      const [text] = (this.stack.at(-1) as { children: Array<{ value: string }> }).children;
+      text.value += `${text.value && '\n'}${this.sliceSerialize(token)}`;
+    },
+    noteFormula: exits,
   },
 };

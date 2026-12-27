@@ -5,7 +5,7 @@
 // so what stands in code stays as written.
 import type { NoteNames, Vault } from '../main/files';
 import { MARKDOWN } from '../openedFiles';
-import { formulaLines, noteSyntax, noteTree } from './noteSyntax';
+import { noteSyntax, noteTree } from './noteSyntax';
 
 // --- Properties -----------------------------------------------------------
 
@@ -376,6 +376,7 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
       child = { type: 'paragraph', children: child.children };
     }
     if (child.type === 'html' && /^<!--[\s\S]*-->$/.test((child.value ?? '').trim())) return [];
+    if (child.type === 'noteFormula') return breaks ? [{ type: 'paragraph', children: broken(child.children![0]) }] : [{ ...child, type: 'paragraph' }];
     if (child.type === 'html') {
       const lines = lineBreaks(child.value ?? '');
       // By itself it is a block, else among words.
@@ -399,15 +400,8 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
  */
 export function remarkNote(this: unknown, { vault }: { vault?: Vault } = {}) {
   if (vault) {
-    const self = this as { parser?: (text: string, file: unknown) => unknown; data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } };
-    let formulas: ReadonlySet<number> = new Set();
-    const { parser } = self;
-    self.parser = (text, file) => {
-      formulas = formulaLines(text);
-      return parser!(text, file);
-    };
-    const data = self.data();
-    (data.micromarkExtensions ??= []).push(noteSyntax(() => formulas));
+    const data = (this as { data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } }).data();
+    (data.micromarkExtensions ??= []).push(noteSyntax);
     (data.fromMarkdownExtensions ??= []).push(noteTree);
   }
   return (tree: unknown) => walk(tree as MdNode, vault === 'breaks', false);
