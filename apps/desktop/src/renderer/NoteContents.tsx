@@ -131,7 +131,8 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at, open]);
   useEffect(() => {
-    if (open !== 'keys') return;
+    // Where the arrow keys put it, if they brought it in.
+    if (open !== 'keys' || list.current?.contains(list.current.ownerDocument.activeElement)) return;
     const rows = list.current?.querySelectorAll('button');
     (rows?.[Math.max(at, 0)] ?? rows?.[0])?.focus({ preventScroll: true });
     // Once, as it opens.
@@ -188,6 +189,8 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
         const to = { ArrowDown: on + 1, ArrowUp: on - 1, Home: 0, End: rows.length - 1 }[e.key];
         if (to === undefined) return;
         e.preventDefault();
+        // The keyboard is in it now: it stays when the pointer goes.
+        setOpen('keys');
         rows[Math.max(0, Math.min(rows.length - 1, to))]?.focus();
       }}
     >

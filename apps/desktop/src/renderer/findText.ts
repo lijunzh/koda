@@ -31,16 +31,22 @@ export function lastUpTo(sorted: readonly number[], most: number): number {
   return low - 1;
 }
 
-/** Where `at` in `was` is in `now`, the same text but for one part of it; in that part, where that begins. */
-export function movedTo(was: string, now: string, at: number): number {
-  if (was === now) return at;
+/** The one part of `was` that differs in `now`, and what is there now. */
+export function changedPart(was: string, now: string): { from: number; to: number; insert: string } {
   const least = Math.min(was.length, now.length);
   let start = 0;
   while (start < least && was.charCodeAt(start) === now.charCodeAt(start)) start++;
-  if (at < start) return at;
   let end = 0;
   while (end < least - start && was.charCodeAt(was.length - 1 - end) === now.charCodeAt(now.length - 1 - end)) end++;
-  return at >= was.length - end ? at + now.length - was.length : start;
+  return { from: start, to: was.length - end, insert: now.slice(start, now.length - end) };
+}
+
+/** Where `at` in `was` is in `now`, the same text but for one part of it; in that part, where that begins. */
+export function movedTo(was: string, now: string, at: number): number {
+  if (was === now) return at;
+  const { from, to } = changedPart(was, now);
+  if (at < from) return at;
+  return at >= to ? at + now.length - was.length : from;
 }
 
 /** What begins a line of its own: words don't go on from one into the next. */

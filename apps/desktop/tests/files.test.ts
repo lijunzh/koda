@@ -4,10 +4,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { EditorState } from '@codemirror/state';
 import { describe, expect, it } from 'vitest';
 import { fileExists, FileWatches, type FilesDeps, listFolder, MAX_PICTURE_BYTES, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, relative, writeFileIn } from '../src/main/files';
 import { appFor, openByKind, run, type Run } from '../src/main/open-file';
-import { languageFor } from '../src/renderer/CodeEditor';
+import { languageFor, readAgain } from '../src/renderer/CodeEditor';
 import { filterTree, restored, visited } from '../src/renderer/FilesPane';
 
 /** What an entry is, or leads to, as the server says. */
@@ -155,6 +156,35 @@ describe("the files a note's links can name", () => {
     const { deps } = setup();
     const there = (p: unknown) => fileExists(deps, { threadId: 's', path: p });
     expect(await Promise.all(['a.txt', 'src', 'gone.md', '../secret.txt', 'link.txt', 7].map(there))).toEqual([true, false, false, false, false, false]);
+  });
+});
+
+describe('a file that changes on disk while it is open in the editor', () => {
+  it('never leaves more selected than there was', () => {
+    const was = 'one\ntwo\nthree\nfour\n';
+    const after = (now: string, anchor: number, head = anchor) => {
+      const open = EditorState.create({ doc: was, selection: { anchor, head } });
+      const state = open.update(readAgain(open, now)).state;
+      expect(state.doc.toString()).toBe(now);
+      const { main } = state.selection;
+      return `${now.slice(0, main.from).split('\n').pop()}[${now.slice(main.from, main.to)}]`;
+    };
+    // "three" is selected.
+    const select = (now: string) => after(now, 8, 13);
+    expect(select('zero\none\ntwo\nthree\nfour\n')).toBe('[three]');
+    expect(select('one\ntwo\nthree\nfour\nfive\n')).toBe('[three]');
+    // Changed above and below it, or itself: a cursor where its end was.
+    expect(select('ONE\ntwo\nthree\nFOUR\n')).toBe('three[]');
+    expect(select('one\ntwo\n3\nfour\n')).toBe('3[]');
+    expect(select('')).toBe('[]');
+    // Changed right above it, and right after it.
+    expect(select('one\ntwo\nnew\nthree\nfour\n')).toBe('[three]');
+    expect(select('one\ntwo\nthree more\nfour\n')).toBe('[three]');
+    // Selected around the change: it stays selected, unless more text came in.
+    expect(after('one\n2\nthree\nfour\n', 0, 13)).toBe('[one\n2\nthree]');
+    expect(after('one\ntwo\nand\nmany\nmore\nthree\nfour\n', 0, 13)).toBe('and[]');
+    // A cursor keeps its line.
+    expect(after('ONE\ntwo\nthree\nFOUR\n', 5)).toBe('t[]');
   });
 });
 
