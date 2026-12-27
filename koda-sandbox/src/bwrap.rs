@@ -1694,6 +1694,7 @@ mod tests {
     #[test]
     fn closed_folders_are_covered_and_what_is_open_comes_back() {
         if !is_available() {
+            crate::skip_test(format_args!("bwrap not available; skipping"));
             return;
         }
         let dir = tempfile::tempdir().unwrap();
