@@ -17,6 +17,10 @@
 // (a save goes only while the file is what the edits were made against).
 // Opening another file saves what auto save holds first.
 //
+// A Markdown file opens as a page to read (`NoteView`), with a switch to its
+// source, as Claude's does; its links lead to the other notes, so the pane
+// goes back and forward over the files opened, as Obsidian does.
+//
 // The open file, its edits and the folders open are the thread's, kept
 // while another thread is on screen (`kept.ts`), as Claude Code's panes
 // are each thread's own: the pane drawn again shows them as they were,
@@ -29,8 +33,10 @@ import { onPaneEnd } from './sidePanels';
 import type { FoundFile } from './bridge';
 import { CodeEditor } from './CodeEditor';
 import { OpenCommented } from './CommentLayer';
-import { ChevronDownIcon, ChevronRightIcon, CollapseAllIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
+import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, CodeIcon, CollapseAllIcon, EyeIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
+import { NoteBoundary, NoteView, type Place } from './NoteView';
+import { isMarkdown } from './noteText';
 import { useReconnects } from './reconnects';
 import { storedByThread } from './stored';
 
@@ -138,16 +144,53 @@ export interface FilesView {
   saved: 'saved' | 'unsaved' | 'saving' | string;
   /** The open file changed on disk while it had edits not saved. */
   stale: boolean;
-  /** The file picked while the open one has edits that auto save is off for: the user saves or discards them first. */
-  leaving: string | null;
+  /** What was picked while the open file has edits that auto save is off for: the user saves or discards them first. */
+  leaving: Going | null;
   expanded: ReadonlySet<string>;
+  /** Markdown shows as it is written, not as a page: the switch, until it is turned back. */
+  source: boolean;
+  /** The files opened, for Back and Forward, and which of them is open. */
+  visits: readonly Visit[];
+  at: number;
 }
 
-const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, leaving: null, expanded: new Set() };
+/** One stop on the way through the files, and how far down its page was. */
+interface Visit extends Place {
+  path: string;
+}
+
+/** A file to open: at a heading, or again as the visit `to`, by Back or Forward. */
+interface Going {
+  path: string;
+  heading?: string | null;
+  to?: number;
+}
+
+const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, leaving: null, expanded: new Set(), source: false, visits: [], at: -1 };
+
+/** Back goes this many files at most. */
+const MAX_VISITS = 100;
+let nextVisit = 1;
+
+/** `view` once `going` has opened: a visit gone back to, or a new one after the open one, as a browser's. */
+export function visited(view: FilesView, { path, heading = null, to }: Going): Pick<FilesView, 'visits' | 'at'> {
+  const at = to === undefined ? -1 : view.visits.findIndex((v) => v.visit === to);
+  if (at >= 0) return { visits: view.visits, at };
+  // The open file picked again stays where it is.
+  if (view.visits[view.at]?.path === path && !heading) return { visits: view.visits, at: view.at };
+  const visits = [...view.visits.slice(0, view.at + 1), { path, heading, visit: nextVisit++, top: 0 }].slice(-MAX_VISITS);
+  return { visits, at: visits.length - 1 };
+}
 
 /** What is stored for the app's next start: a file with edits that aren't on disk, and nothing of another. */
 export function editsToStore(view: FilesView): FilesView | null {
   return view.file && !view.file.readOnly && view.saved !== 'saved' ? { ...NO_VIEW, file: view.file, base: view.base, saved: 'unsaved' } : null;
+}
+
+/** A stored view, one by an app from before it had all of these too: at its file, the one place it has been. */
+export function restored(stored: Partial<FilesView>): FilesView {
+  const view = { ...NO_VIEW, ...stored, leaving: null, expanded: NO_VIEW.expanded, visits: [], at: -1 };
+  return view.file ? { ...view, ...visited(view, { path: view.file.path }) } : view;
 }
 
 /** The edits' part of the page's storage, which the drafts need too. */
@@ -156,7 +199,7 @@ const storedEdits = storedByThread('koda.edits', editsToStore, undefined, EDITS_
 export const keptFiles = keptByThread<FilesView>(NO_VIEW, {
   save: storedEdits.save,
   // A set isn't stored as one.
-  load: () => storedEdits.load().map(([id, view]) => [id, { ...view, expanded: NO_VIEW.expanded }]),
+  load: () => storedEdits.load().map(([id, view]) => [id, restored(view)]),
 });
 /** Each thread's auto save, waiting: one per thread, so a pane drawn again doesn't save twice. */
 const saving = new Map<string, { timer: ReturnType<typeof setTimeout>; path: string; text: string }>();
@@ -206,6 +249,18 @@ export async function flushSave(threadId: string, autoSave: boolean): Promise<bo
   return saveFile(threadId, v.file.path, v.file.text);
 }
 
+/** Each thread's last file asked for, until it is open: Back pressed again goes on from there. */
+const asks = new Map<string, { ask: number; to: number | undefined }>();
+/** The ask whose file is open: one that took longer to read doesn't open over a later one. */
+const opened = new Map<string, number>();
+/** The threads that went while a file was read for them: nothing is kept for one again. */
+const gone = new Set<string>();
+/** How often what is typed during a save is saved again before the pane asks. */
+const MAX_FLUSHES = 20;
+let nextAsk = 1;
+/** What was asked for from outside that the pane has opened, by thread: drawn again, it doesn't once more. */
+const answered = new Map<string, number>();
+
 const unquoted = (e: Error) => e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, '');
 
 /**
@@ -245,11 +300,102 @@ export function saveFile(threadId: string, path: string, text: string, { over = 
   return write;
 }
 
+/**
+ * Open a file in thread `threadId`'s pane. The open file's edits are written
+ * first, also those typed while the next is read; if they can't be, or auto
+ * save is off, that file stays open with the warning, the error or the
+ * question. `discard` is the warning's Discard: the edits made so far go, the
+ * disk's text comes. `opened` also when a later ask has opened its file since.
+ */
+export async function openFile(
+  threadId: string,
+  going: Going,
+  { autoSave, discard = false }: { autoSave: boolean; discard?: boolean },
+): Promise<{ opened: boolean; error?: string }> {
+  const { path, heading, to } = going;
+  const ask = nextAsk++;
+  asks.set(threadId, { ask, to });
+  gone.delete(threadId);
+  const over = () => (opened.get(threadId) ?? 0) > ask;
+  // A heading is a place on the page, not in the source.
+  const arrive = (v: FilesView) => ({ source: heading ? false : v.source, ...visited(v, going) });
+  /** Whether the open file may go; else what is to be answered. */
+  const leave = async (): Promise<{ opened: boolean } | null> => {
+    let now: FilesView;
+    // Typed while it was written: written too, as long as someone types slower than that.
+    for (let i = 0; ; i++) {
+      if (!(await flushSave(threadId, autoSave))) return { opened: false };
+      now = keptFiles.get(threadId);
+      if (!autoSave || now.saved === 'saved' || now.stale || i === MAX_FLUSHES) break;
+    }
+    if (!now.file || now.saved === 'saved' || now.file.readOnly) return null;
+    // Its own path picked again: it is open, and this another place in it.
+    if (now.file.path === path) {
+      keptFiles.set(threadId, (v) => ({ ...v, ...arrive(v) }));
+      return { opened: true };
+    }
+    if (!now.stale) keptFiles.set(threadId, (v) => ({ ...v, leaving: going }));
+    return { opened: false };
+  };
+  try {
+    const before = keptFiles.get(threadId);
+    if (discard) cancelSave(threadId);
+    else {
+      const stays = await leave();
+      if (stays) return stays;
+    }
+    const base = keptFiles.get(threadId).base;
+    let read: OpenFile;
+    try {
+      read = await window.koda.fileRead({ threadId, path });
+    } catch (e) {
+      const error = unquoted(e as Error);
+      // Gone since: Back and Forward pass it by.
+      if (to !== undefined && /ENOENT/.test(error)) {
+        keptFiles.set(threadId, (v) => {
+          const lost = v.visits.findIndex((o) => o.visit === to);
+          return lost < 0 || lost === v.at ? v : { ...v, visits: v.visits.filter((_, i) => i !== lost), at: lost < v.at ? v.at - 1 : v.at };
+        });
+      }
+      return over() ? { opened: true } : { opened: false, error };
+    }
+    if (over()) return { opened: true };
+    if (gone.has(threadId)) return { opened: false };
+    // Typed while it was read. After Discard, only what came after it.
+    if (!discard || keptFiles.get(threadId).file?.text !== before.file?.text) {
+      const stays = await leave();
+      if (stays) return stays;
+      if (over()) return { opened: true };
+    }
+    opened.set(threadId, ask);
+    // Its text is saved or let go: a save still waiting would go over whatever is there by then.
+    cancelSave(threadId);
+    keptFiles.set(threadId, (v) => {
+      // The open file, written meanwhile: what was read is from before that.
+      if (!discard && v.file?.path === path && v.base !== base) return { ...v, ...arrive(v) };
+      return { ...v, file: inEditor(read), base: read.text, saved: 'saved', stale: false, leaving: null, ...arrive(v) };
+    });
+    return { opened: true };
+  } finally {
+    if (asks.get(threadId)?.ask === ask) asks.delete(threadId);
+  }
+}
+
+/** What Back (-1) or Forward (1) opens; pressed twice, on from where the first is going. */
+export function stepTo(threadId: string, step: number): (Going & { to: number }) | null {
+  const { visits, at } = keptFiles.get(threadId);
+  const going = asks.get(threadId)?.to;
+  const from = going === undefined ? at : visits.findIndex((v) => v.visit === going);
+  const next = visits[from + step];
+  return next ? { path: next.path, to: next.visit } : null;
+}
+
 onPaneEnd('files', {
   // Closing the tab lets the open file go. A save already waiting goes first,
   // while the file's line ends are known. Edits that aren't on disk stay, for
   // when the tab opens again: auto save is off, or the write failed.
   closed: (id) => {
+    answered.delete(id);
     const held = saving.get(id);
     const letGo = () => keptFiles.get(id).saved === 'saved' && keptFiles.drop(id);
     if (held) {
@@ -265,13 +411,19 @@ onPaneEnd('files', {
     } else letGo();
   },
   // The thread went: nothing more is written into its folder.
-  forgotten: cancelSave,
+  forgotten: (id) => {
+    cancelSave(id);
+    answered.delete(id);
+    asks.delete(id);
+    opened.delete(id);
+    gone.add(id);
+  },
 });
 
 interface Props {
   threadId: string;
   /** A file to open, by its path in the thread's folder; `at` tells two asks apart. */
-  openPath?: { path: string; at: number } | null;
+  openPath?: { path: string; heading?: string | null; at: number } | null;
   /** Whether its lines can be commented on: the thread has a prompt box to send from. */
   comments?: boolean;
 }
@@ -282,7 +434,12 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
   const [children, setChildren] = useState<ReadonlyMap<string, Item[]>>(new Map());
   // The open file, its edits and the folders open: the thread's (`kept.ts`).
   const [view, setView] = keptFiles.use(threadId);
-  const { file, saved, stale, leaving, expanded } = view;
+  const { file, saved, stale, leaving, expanded, source, visits, at } = view;
+  const visit = visits[at];
+  const page = Boolean(file && !file.readOnly && isMarkdown(file.path) && visit?.path === file.path);
+  /** The Markdown file whose source was shown last. */
+  const edited = useRef<string | null>(null);
+  if (page && source) edited.current = file!.path;
   const setExpanded = (change: (now: ReadonlySet<string>) => ReadonlySet<string>) =>
     setView((v) => ({ ...v, expanded: change(v.expanded) }));
   const [filter, setFilter] = useState('');
@@ -380,38 +537,54 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
     // file is the one to show, not what was asked for before.
     const commented = drawn.current ? null : draftOf(threadId).commenting;
     drawn.current = true;
-    if (openPath && !(commented && 'path' in commented)) void open(openPath.path);
+    if (!openPath || answered.get(threadId) === openPath.at) return;
+    answered.set(threadId, openPath.at);
+    if (!(commented && 'path' in commented)) void open(openPath.path, { heading: openPath.heading });
     // `open` reads only the thread, the path and auto save.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openPath]);
 
-  // Open `path`. What auto save holds for the file open is written first;
-  // if it can't be, that file stays open with the warning or the error.
-  // `discard` is the warning's Discard: the edits go, the disk's text comes.
-  // Returns whether it opened.
-  const open = async (path: string, { discard = false } = {}) => {
+  const open = async (path: string, { discard, ...where }: Omit<Going, 'path'> & { discard?: boolean } = {}) => {
     setError(null);
-    if (discard) cancelSave(threadId);
-    else {
-      if (!(await flushSave(threadId, prefs.autoSave))) return false;
-      const now = keptFiles.get(threadId);
-      if (now.file && now.saved !== 'saved' && !now.file.readOnly) {
-        // Its own path in the tree, picked again: it is open.
-        if (now.file.path !== path && !now.stale) setView((v) => ({ ...v, leaving: path }));
-        return now.file.path === path;
-      }
-    }
-    return window.koda.fileRead({ threadId, path }).then(
-      (opened) => {
-        setView((v) => ({ ...v, file: inEditor(opened), base: opened.text, saved: 'saved', stale: false, leaving: null }));
-        return true;
-      },
-      (e: Error) => {
-        setError(e.message.replace(/^(Error invoking remote method '[^']+': )?(Error: )?/, ''));
-        return false;
-      },
-    );
+    const { opened, error } = await openFile(threadId, { path, ...where }, { autoSave: prefs.autoSave, discard });
+    // What a pick before this one said goes with it.
+    setError(error ?? null);
+    return opened;
   };
+
+  const go = (step: number) => {
+    const next = stepTo(threadId, step);
+    if (next) void open(next.path, next);
+  };
+  const follow = useRef(open);
+  follow.current = open;
+  const openLink = useCallback((path: string, heading: string | null) => follow.current(path, { heading }), []);
+  /** Where a page was left, for coming back to it. */
+  const leftAt = useCallback(
+    (visit: number, top: number) =>
+      setView((v) => (v.visits.some((o) => o.visit === visit && o.top !== top) ? { ...v, visits: v.visits.map((o) => (o.visit === visit ? { ...o, top, heading: null } : o)) } : v)),
+    [setView],
+  );
+
+  // The link followed went with its page, or Back has nowhere left to go:
+  // the keys stay in the pane, on the page now shown.
+  const wasIn = useRef(false);
+  useEffect(() => {
+    const el = pane.current;
+    if (!el) return;
+    // Its own window's, which isn't this one once it is popped out.
+    const doc = el.ownerDocument;
+    const moved = (e: FocusEvent) => (wasIn.current = el.contains(e.target as Node));
+    doc.addEventListener('focusin', moved);
+    return () => doc.removeEventListener('focusin', moved);
+  }, []);
+  useEffect(() => {
+    const el = pane.current;
+    if (!el || !wasIn.current) return;
+    const on = el.ownerDocument.activeElement;
+    const lost = !on || on === el.ownerDocument.body || (on as HTMLButtonElement).disabled === true;
+    if (lost) (el.querySelector<HTMLElement>('.note-page') ?? el).focus({ preventScroll: true });
+  }, [visit?.visit]);
 
   // The open file changed on disk: read it again. Without edits it shows
   // what is there now; with edits they stay, and the pane warns if the disk
@@ -466,7 +639,14 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
     const el = pane.current;
     if (!el) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey) return;
+      // Obsidian's keys for back and forward.
+      if (e.altKey) {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        go(e.key === 'ArrowLeft' ? -1 : 1);
+        return;
+      }
       if (e.key.toLowerCase() === 'p') {
         e.preventDefault();
         goTo();
@@ -546,8 +726,16 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
       });
 
   return (
-    <div className="files-pane" data-testid="files-pane" ref={pane}>
-      {comments && <OpenCommented box={threadId} path={file?.path ?? null} open={(path) => open(path)} />}
+    <div className="files-pane" data-testid="files-pane" ref={pane} tabIndex={-1}>
+      {comments && (
+        <OpenCommented
+          box={threadId}
+          path={file?.path ?? null}
+          open={(path) => open(path)}
+          // Its lines are the source's.
+          onShown={(path) => setView((v) => (v.source || v.file?.path !== path || !isMarkdown(path) ? v : { ...v, source: true }))}
+        />
+      )}
       <Watch threadId={threadId} path="" onChange={() => void load('')} />
       {[...expanded].map((dir) => (
         <Watch key={dir} threadId={threadId} path={dir} onChange={() => void load(dir)} />
@@ -556,6 +744,12 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
       {/* Claude's Files toolbar: the open file at its left, Collapse all,
           the tree and "⋯" at its right. */}
       <div className="files-toolbar">
+        <button className="icon-button" aria-label="Back" title="Back (⌥⌘←)" disabled={at <= 0} onClick={() => go(-1)}>
+          <ArrowLeftIcon />
+        </button>
+        <button className="icon-button" aria-label="Forward" title="Forward (⌥⌘→)" disabled={at >= visits.length - 1} onClick={() => go(1)}>
+          <ArrowRightIcon />
+        </button>
         {file ? (
           <>
             <span className="files-path" title={file.path}>
@@ -576,10 +770,10 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
             {leaving && !stale && saved !== 'saved' && (
               <span className="meta" data-testid="file-leaving">
                 Edits not saved.{' '}
-                <button className="link" onClick={() => void save(file.path, file.text).then((done) => done && open(leaving))}>
+                <button className="link" onClick={() => void save(file.path, file.text).then((done) => done && open(leaving.path, leaving))}>
                   Save
                 </button>{' '}
-                <button className="link" onClick={() => void open(leaving, { discard: true })}>
+                <button className="link" onClick={() => void open(leaving.path, { ...leaving, discard: true })}>
                   Discard
                 </button>
               </span>
@@ -604,6 +798,18 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
           </>
         ) : (
           <span className="files-path" />
+        )}
+        {page && (
+          <span className="files-view" role="group" aria-label="View">
+            <button aria-pressed={!source} title="Preview" onClick={() => setView((v) => ({ ...v, source: false }))}>
+              <EyeIcon size={16} />
+              <span>Preview</span>
+            </button>
+            <button aria-pressed={source} title="View source" onClick={() => setView((v) => ({ ...v, source: true }))}>
+              <CodeIcon size={16} />
+              <span>Source</span>
+            </button>
+          </span>
         )}
         <button
           className="icon-button"
@@ -631,15 +837,23 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
       <div className="files-editor">
         {file ? (
           <>
-            {!file.readOnly && (
-              <CodeEditor
-                path={file.path}
-                text={file.text}
-                wrap={prefs.wrap}
-                tabSize={prefs.tabSize}
-                onChange={edit}
-                commentBox={comments ? threadId : null}
-              />
+            {page && !source && (
+              <NoteBoundary file={file.path} instead={<p className="problem">Koda can't show this file as a page. Source has its text.</p>}>
+                <NoteView threadId={threadId} path={file.path} text={file.text} place={visit} onOpen={openLink} onLeave={leftAt} />
+              </NoteBoundary>
+            )}
+            {/* Behind the page once it was opened, so that what was typed can still be undone. */}
+            {!file.readOnly && (!page || source || edited.current === file.path) && (
+              <div className="files-source" hidden={page && !source}>
+                <CodeEditor
+                  path={file.path}
+                  text={file.text}
+                  wrap={prefs.wrap}
+                  tabSize={prefs.tabSize}
+                  onChange={edit}
+                  commentBox={comments && !(page && !source) ? threadId : null}
+                />
+              </div>
             )}
           </>
         ) : (

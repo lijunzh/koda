@@ -77,7 +77,7 @@ import { type PullRequestDeps, readPullRequest } from './pull-requests';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
-import { FileWatches, listFolder, readFileIn, writeFileIn } from './files';
+import { fileExists, FileWatches, listFolder, noteNames, readFileIn, writeFileIn } from './files';
 import { BrowserViews } from './browser-views';
 import { pageMayUse } from './permissions';
 import { Dictation } from './dictation';
@@ -697,6 +697,8 @@ async function main() {
   ipcMain.handle('koda:browserRemoveImported', guarded((id: unknown, site: unknown) => browsers.removeImported(id, site)));
   // The Files pane: the thread's folder only (`files.ts`).
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
+  ipcMain.handle('koda:fileExists', guarded((sent: unknown) => fileExists(folderDeps, sent)));
+  ipcMain.handle('koda:noteNames', guarded((sent: unknown) => noteNames(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));
   ipcMain.handle('koda:fileWrite', guarded((sent: unknown) => writeFileIn(folderDeps, sent)));
   ipcMain.handle('koda:instructions', guarded((sent: unknown) => readInstructions(folderDeps, sent)));

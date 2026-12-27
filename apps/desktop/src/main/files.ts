@@ -47,10 +47,21 @@ export async function refuseDangling(full: string): Promise<void> {
 /** The absolute path of `rel` in the thread's folder, after following links; refused outside it. */
 export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'dir', mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
   const s = sent as Record<string, unknown> | null;
-  const folder = await folderFor(deps, { threadId: s?.threadId, folder: 'project' });
+  return within(deps, await threadRoot(deps, s?.threadId), s?.[field] ?? '', mustExist);
+}
+
+/** The thread's folder, links followed. */
+async function threadRoot(deps: FilesDeps, threadId: unknown): Promise<string> {
+  return (deps.realpath ?? realpath)(await folderFor(deps, { threadId, folder: 'project' }));
+}
+
+/**
+ * `sent` below `root`, a thread's folder: the one check that every file and
+ * folder the page names passes before the server is asked for it.
+ */
+async function within(deps: FilesDeps, root: string, sent: unknown, mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
   const real = deps.realpath ?? realpath;
-  const root = await real(folder);
-  const rel = relative(s?.[field] ?? '');
+  const rel = relative(sent);
   const full = path.join(root, rel);
   // A file being made: its folder must be inside.
   const resolved = await real(full).catch(async (e) => {
@@ -62,16 +73,100 @@ export async function inside(deps: FilesDeps, sent: unknown, field: 'path' | 'di
   return { folder: root, full: resolved, rel };
 }
 
-/** A folder's entries in the thread's folder: folders first, then files, each by name. */
-export async function listFolder(deps: FilesDeps, sent: unknown): Promise<FileEntry[]> {
-  const { full, rel } = await inside(deps, sent, 'dir', true);
+/** What the folder at `full`, checked by the caller, has in it. */
+async function entriesOf(deps: FilesDeps, full: string): Promise<Array<{ fileName: string; isDirectory: boolean; isFile: boolean }>> {
   const answer = (await deps.request('fs/readDirectory', { path: full })) as {
     entries: Array<{ fileName: string; isDirectory: boolean; isFile: boolean }>;
   };
-  return answer.entries
+  return answer.entries;
+}
+
+/** A folder's entries in the thread's folder: folders first, then files, each by name. */
+export async function listFolder(deps: FilesDeps, sent: unknown): Promise<FileEntry[]> {
+  const { full, rel } = await inside(deps, sent, 'dir', true);
+  return (await entriesOf(deps, full))
     .filter((e) => e.isDirectory || e.isFile)
     .map((e): FileEntry => ({ name: e.fileName, path: rel ? `${rel}/${e.fileName}` : e.fileName, kind: e.isDirectory ? 'dir' : 'file' }))
     .sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1));
+}
+
+/** Whether a path the page found in a text is a file in the thread's folder. */
+export async function fileExists(deps: FilesDeps, sent: unknown): Promise<boolean> {
+  try {
+    const { full } = await inside(deps, sent, 'path', true);
+    return ((await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean }).isFile;
+  } catch {
+    // Not there, or not inside the folder: no file to open.
+    return false;
+  }
+}
+
+/** The files a note's links can name. */
+export interface NoteNames {
+  /** The folder they are in, relative to the thread's: '' for that one. */
+  root: string;
+  /** Their paths, relative to the thread's folder. */
+  files: string[];
+  /** Whether these are all of them: past [`MAX_NOTE_FOLDERS`] the rest isn't looked at. */
+  all: boolean;
+}
+
+const MAX_NOTE_FOLDERS = 2_000;
+/** How many folders are read at once. */
+const NOTE_FOLDERS_AT_ONCE = 16;
+/** Where a repository keeps what it installs and builds: no notes, and most of its folders. */
+const NOT_NOTES = new Set(['node_modules', 'target']);
+
+/**
+ * The files that a link in the note at `path` can name, for `[[links]]`: those
+ * of the Obsidian vault the note is in, as Obsidian looks for them; without a
+ * vault, of its repository, or else of the thread's folder. Never of a folder
+ * above the thread's. Hidden folders are left out, as Obsidian leaves them.
+ */
+export async function noteNames(deps: FilesDeps, sent: unknown): Promise<NoteNames> {
+  const { threadId, path: note } = (sent ?? {}) as Record<string, unknown>;
+  const top = await threadRoot(deps, threadId);
+  const read = async (dir: string) => {
+    const { full } = await within(deps, top, dir, true);
+    return { full, entries: await entriesOf(deps, full) };
+  };
+  let root = '';
+  let vault = false;
+  let repository: string | null = null;
+  for (let dir = path.posix.dirname(relative(note)); ; dir = path.posix.dirname(dir)) {
+    const at = dir === '.' ? '' : dir;
+    const { entries } = await read(at);
+    if (entries.some((e) => e.fileName === '.obsidian' && e.isDirectory)) {
+      root = at;
+      vault = true;
+      break;
+    }
+    // A worktree's `.git` is a file.
+    if (repository === null && entries.some((e) => e.fileName === '.git')) repository = at;
+    if (at === '') break;
+  }
+  if (!vault) root = repository ?? '';
+
+  const files: string[] = [];
+  const seen = new Set<string>();
+  let waiting = [root];
+  while (waiting.length && seen.size < MAX_NOTE_FOLDERS) {
+    const now = waiting.slice(0, NOTE_FOLDERS_AT_ONCE);
+    waiting = waiting.slice(NOTE_FOLDERS_AT_ONCE);
+    // A folder that can't be read, or a link that leads out, has nothing to name.
+    const found = await Promise.all(now.map((dir) => read(dir).then((r) => ({ dir, ...r }), () => null)));
+    for (const folder of found) {
+      // Once, when a link leads back to it.
+      if (!folder || seen.has(folder.full)) continue;
+      seen.add(folder.full);
+      for (const e of folder.entries) {
+        const file = folder.dir ? `${folder.dir}/${e.fileName}` : e.fileName;
+        if (e.isFile) files.push(file);
+        else if (e.isDirectory && !e.fileName.startsWith('.') && (vault || !NOT_NOTES.has(e.fileName))) waiting.push(file);
+      }
+    }
+  }
+  return { root, files, all: waiting.length === 0 };
 }
 
 /** A file in the thread's folder, as text when it is. */

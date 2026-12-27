@@ -54,7 +54,71 @@ describe.skipIf(!koda)('the files pane', () => {
     await expect.poll(() => editorText(editor), { timeout: 15_000 }).toBe('export const x = 1;\n');
     // A link to a file of the folder opens it too.
     await reply.getByRole('button', { name: 'the notes' }).click();
-    await expect.poll(() => editorText(editor)).toBe('first line\n');
+    await expect.poll(() => pane.getByTestId('note-page').innerText(), { timeout: 15_000 }).toContain('first line');
+  });
+
+  it('reads notes: rendered, their links followed, back and forward, and the source', async () => {
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(path.join(project, 'Home', '.obsidian'), { recursive: true });
+    mkdirSync(path.join(project, 'Home', 'Lists'), { recursive: true });
+    writeFileSync(
+      path.join(project, 'Home', 'Garden Plan (Spring).md'),
+      '---\nstatus: active\n---\n\nSee [[Seed List#Tomatoes|the seeds]] and [[Autumn Plan]].\n\n> [!warning]- Frost\n> Cover the beds.\n',
+    );
+    writeFileSync(path.join(project, 'Home', 'Lists', 'Seed List.md'), `${'A line.\n\n'.repeat(80)}## Tomatoes\n\nStart indoors.\n\n${'A line.\n\n'.repeat(80)}`);
+    model = await scriptedModel([{ text: 'It is in `Home/Garden Plan (Spring).md`; `cat Home/plan.md` shows nothing.' }]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New thread' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Where?');
+    await prompt.press('Enter');
+    const reply = page.getByTestId('agent-message').filter({ hasText: 'It is in' });
+
+    // A path with spaces is a link once there is such a file; a command isn't.
+    await reply.getByRole('button', { name: 'Home/Garden Plan (Spring).md' }).click({ timeout: 30_000 });
+    expect(await reply.getByRole('button', { name: 'cat Home/plan.md' }).count()).toBe(0);
+    const pane = page.getByTestId('files-pane');
+    const note = pane.getByTestId('note-page');
+    await note.getByRole('heading', { name: 'Garden Plan (Spring)' }).waitFor({ timeout: 15_000 });
+    expect(await note.locator('dl').innerText()).toMatch(/status\s+active/);
+    // Folded until it is clicked.
+    expect(await note.getByText('Cover the beds.').isVisible()).toBe(false);
+    await note.getByText('Frost').click();
+    await note.getByText('Cover the beds.').waitFor();
+
+    // No such note: said so, and nothing is opened or made.
+    await note.locator('a.missing', { hasText: 'Autumn Plan' }).click();
+    await note.getByRole('status').getByText('No note is called “Autumn Plan”.').waitFor();
+
+    // A note found by its name, at the heading the link names.
+    await note.getByRole('link', { name: 'the seeds' }).click();
+    const tomatoes = note.getByRole('heading', { name: 'Tomatoes' });
+    await tomatoes.waitFor();
+    const fromTop = async () => (await tomatoes.boundingBox())!.y - (await note.boundingBox())!.y;
+    await expect.poll(fromTop).toBeLessThan(40);
+    expect(await fromTop()).toBeGreaterThanOrEqual(0);
+
+    // Back by its keys, though the link clicked went with its page; and
+    // Forward to where the note was left, not to the heading again.
+    await note.evaluate((el) => (el.scrollTop = 300));
+    await expect.poll(fromTop).toBeGreaterThan(100);
+    const left = await fromTop();
+    await page.keyboard.press('Meta+Alt+ArrowLeft');
+    await note.getByRole('heading', { name: 'Garden Plan (Spring)' }).waitFor();
+    await pane.getByRole('button', { name: 'Forward' }).click();
+    await tomatoes.waitFor();
+    await expect.poll(async () => Math.abs((await fromTop()) - left)).toBeLessThan(2);
+
+    await pane.getByRole('button', { name: 'Source' }).click();
+    await expect.poll(() => pane.getByTestId('code-editor').locator('.cm-line').first().textContent()).toBe('A line.');
   });
 
   it('opens a file from the tree and saves what is typed', async () => {
@@ -88,6 +152,7 @@ describe.skipIf(!koda)('the files pane', () => {
 
     // A file opens; typing saves it.
     await tree.getByRole('button', { name: 'notes.md' }).click();
+    await pane.getByRole('button', { name: 'Source' }).click();
     const text = pane.getByRole('textbox', { name: 'File text' });
     const editor = pane.getByTestId('code-editor');
     await expect.poll(() => editorText(editor)).toBe('first line\n');
@@ -157,6 +222,7 @@ describe.skipIf(!koda)('the files pane', () => {
     await tree.getByRole('button', { name: 'notes.md' }).waitFor({ timeout: 15_000 });
     await tree.getByRole('button', { name: 'src' }).click();
     await tree.getByRole('button', { name: 'notes.md' }).click();
+    await pane.getByRole('button', { name: 'Source' }).click();
     const text = pane.getByRole('textbox', { name: 'File text' });
     const editor = pane.getByTestId('code-editor');
     await expect.poll(() => editorText(editor)).toBe('one\n');
