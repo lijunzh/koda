@@ -6574,11 +6574,13 @@ async fn a_run_cut_off_with_an_offer_needs_the_user() {
     ])
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    // Now: the list goes by the computer's clock, and drops a need after a day.
+    let now = jiff::Timestamp::now().to_string();
+    let clock = TestClock::at(&now);
     let config = config(&model);
     let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
     let mut client = Client::ready(&koda).await;
-    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let new = job(dir.path(), &config, daily(), &now);
     let id = db.create_job(new, 0).await.unwrap().id;
     let begun = |l: &Value| l["params"]["run"]["threadId"].is_string();
     let run = client.until(begun).await.pop().unwrap();

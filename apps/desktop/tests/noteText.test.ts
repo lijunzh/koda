@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
-import { belowRoot, besideNote, findNote, headingKey, noteParts, remarkNote, splitAddress } from '../src/renderer/noteText';
+import { belowRoot, besideNote, findNote, headingKey, noteParts, remarkNote, sizedWords, splitAddress } from '../src/renderer/noteText';
 
 /** `text` as the page's HTML, the note's own elements by their names. */
 const html = (text: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkNote] }, text)).replace(/\n/g, '');
@@ -75,13 +75,24 @@ describe('a link between notes', () => {
       ['[[Seed List#Tomatoes]]', '<note-link to="Seed List#Tomatoes">Seed List › Tomatoes</note-link>'],
       ['[[#Tomatoes]]', '<note-link to="#Tomatoes">Tomatoes</note-link>'],
       ['**[[Seed_List_2|the seeds]]**', '<strong><note-link to="Seed_List_2">the seeds</note-link></strong>'],
-      ['![[Bed layout.png|300]]', '<note-link to="Bed layout.png" embed="">Bed layout.png</note-link>'],
+      ['![[Bed layout.png|300]]', '<note-link to="Bed layout.png" embed="" width="300">Bed layout.png</note-link>'],
+      ['![[Bed layout.png|300x200]]', '<note-link to="Bed layout.png" embed="" width="300" height="200">Bed layout.png</note-link>'],
+      ['![[Bed layout.png|the beds]]', '<note-link to="Bed layout.png" embed="">Bed layout.png</note-link>'],
       ['`[[a]]` and [[]]', '<code>[[a]]</code> and [[]]'],
       ['[see [[a]]](https://example.com)', '<a href="https://example.com">see [[a]]</a>'],
     ];
     for (const [text, shown] of cases) expect(html(text), text).toBe(`<p>${shown}</p>`);
     // In a table, where the bar is written `\|`.
     expect(html('| A |\n|---|\n| [[Seed List\\|seeds]] |')).toContain('<td class="short"><note-link to="Seed List">seeds</note-link></td>');
+  });
+});
+
+describe("a Markdown picture's words", () => {
+  it('may end in its size', () => {
+    expect(sizedWords('The beds|300')).toEqual(['The beds', { width: 300 }]);
+    expect(sizedWords('The beds | 300x200')).toEqual(['The beds', { width: 300, height: 200 }]);
+    expect(sizedWords('300')).toEqual(['', { width: 300 }]);
+    expect(sizedWords('Beds | sheds')).toEqual(['Beds | sheds', {}]);
   });
 });
 
