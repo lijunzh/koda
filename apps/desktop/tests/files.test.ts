@@ -1,12 +1,18 @@
 // The Files pane's reads and writes: only inside the thread's folder,
 // links followed; text files edited, others shown as what they are.
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FileWatches, type FilesDeps, listFolder, readFileIn, relative, writeFileIn } from '../src/main/files';
+import { fileExists, FileWatches, type FilesDeps, listFolder, noteNames, readFileIn, relative, writeFileIn } from '../src/main/files';
 import { languageFor } from '../src/renderer/CodeEditor';
-import { filterTree } from '../src/renderer/FilesPane';
+import { filterTree, visited } from '../src/renderer/FilesPane';
+
+/** What an entry is, or leads to, as the server says. */
+const kindOf = (full: string) => {
+  const s = statSync(full);
+  return { isDirectory: s.isDirectory(), isFile: s.isFile() };
+};
 
 function setup() {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'kf-')));
@@ -25,7 +31,7 @@ function setup() {
       if (method === 'thread/read') return { thread: { cwd: folder } };
       if (method === 'fs/readDirectory')
         return {
-          entries: fs.readdirSync(p, { withFileTypes: true }).map((e) => ({ fileName: e.name, isDirectory: e.isDirectory(), isFile: e.isFile() || e.isSymbolicLink() })),
+          entries: fs.readdirSync(p, { withFileTypes: true }).map((e) => ({ fileName: e.name, ...kindOf(path.join(p, e.name)) })),
         };
       if (method === 'fs/getMetadata') return { isFile: fs.statSync(p).isFile(), sizeBytes: fs.statSync(p).size };
       if (method === 'fs/readFile') return { dataBase64: fs.readFileSync(p).toString('base64') };
@@ -106,6 +112,70 @@ describe('files in the thread folder', () => {
     expect(await writeFileIn(deps, { threadId: 's', path: 'a.txt', text: 'mine\n' })).toBe(true);
     expect(written.at(-1)).toEqual({ path: path.join(folder, 'a.txt'), data: 'mine\n' });
     await expect(writeFileIn(deps, { threadId: 's', path: 'a.txt', text: 'x', base: 1 })).rejects.toThrow(/refused/);
+  });
+});
+
+describe("the files a note's links can name", () => {
+  const write = (folder: string, files: string[]) => {
+    for (const file of files) {
+      mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+      writeFileSync(path.join(folder, file), 'x');
+    }
+  };
+
+  it("are those of the vault the note is in, else of its repository, else of the thread's folder", async () => {
+    const { deps, folder } = setup();
+    write(folder, ['notes/.obsidian/app.json', 'notes/a/One.md', 'notes/b/Two.md', 'code/.git/HEAD', 'code/docs/guide.md', 'code/node_modules/x/README.md', 'loose/x.md']);
+    const from = async (note: string) => {
+      const { root, files, all } = await noteNames(deps, { threadId: 's', path: note });
+      return { root, files: files.sort(), all };
+    };
+    expect(await from('notes/a/One.md')).toEqual({ root: 'notes', files: ['notes/a/One.md', 'notes/b/Two.md'], all: true });
+    expect(await from('code/docs/guide.md')).toEqual({ root: 'code', files: ['code/docs/guide.md'], all: true });
+    const { root, files } = await from('loose/x.md');
+    expect(root).toBe('');
+    expect(files).toEqual(expect.arrayContaining(['a.txt', 'notes/b/Two.md', 'loose/x.md']));
+  });
+
+  it('are never outside the folder, and a link back into it is followed once', async () => {
+    const { deps, folder } = setup();
+    write(folder, ['notes/One.md']);
+    write(path.dirname(folder), ['private/Secret.md']);
+    symlinkSync(path.join(folder, '..', 'private'), path.join(folder, 'notes', 'out'));
+    symlinkSync(folder, path.join(folder, 'notes', 'round'));
+    const { files } = await noteNames(deps, { threadId: 's', path: 'notes/One.md' });
+    expect(files.filter((f) => f.endsWith('One.md'))).toEqual(['notes/One.md']);
+    expect(files.filter((f) => f.includes('Secret'))).toEqual([]);
+    await expect(noteNames(deps, { threadId: 's', path: '../private/Secret.md' })).rejects.toThrow(/refused/);
+  });
+
+  it('says whether a path is a file in the folder, and no for one outside it', async () => {
+    const { deps } = setup();
+    const there = (p: unknown) => fileExists(deps, { threadId: 's', path: p });
+    expect(await Promise.all(['a.txt', 'src', 'gone.md', '../secret.txt', 'link.txt', 7].map(there))).toEqual([true, false, false, false, false, false]);
+  });
+});
+
+describe('back and forward in Files', () => {
+  it("goes over the files opened, as a browser over pages, and to a page's place", () => {
+    let view = { visits: [], at: -1 } as unknown as Parameters<typeof visited>[0];
+    const go = (going: Parameters<typeof visited>[1]) => (view = { ...view, ...visited(view, going) });
+    const way = () => ({ paths: view.visits.map((v) => v.path + (v.heading ? `#${v.heading}` : '')), at: view.at });
+    go({ path: 'a.md' });
+    go({ path: 'b.md', heading: 'Greens' });
+    expect(way()).toEqual({ paths: ['a.md', 'b.md#Greens'], at: 1 });
+    // The open file picked again isn't another stop; a heading of it is.
+    go({ path: 'b.md' });
+    expect(view.at).toBe(1);
+    go({ path: 'b.md', heading: 'Roots' });
+    expect(way()).toEqual({ paths: ['a.md', 'b.md#Greens', 'b.md#Roots'], at: 2 });
+    // Back twice, and another way from there: what was ahead goes.
+    const before = view.visits[1].visit;
+    go({ path: 'b.md', step: -1 });
+    expect(view.visits[1].visit).not.toBe(before);
+    go({ path: 'a.md', step: -1 });
+    go({ path: 'c.md' });
+    expect(way()).toEqual({ paths: ['a.md', 'c.md'], at: 1 });
   });
 });
 

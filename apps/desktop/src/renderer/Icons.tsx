@@ -196,8 +196,8 @@ export const FileIcon = ({ size = 18 }: { size?: number }) => (
   </Icon>
 );
 /** A picture: an attached image. */
-export const ImageIcon = () => (
-  <Icon>
+export const ImageIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
     <rect x="2.5" y="3" width="11" height="10" rx="1.6" />
     <circle cx="6" cy="6.5" r="1.1" />
     <path d="M3 12l3.5-3.5 2.5 2.5 1.8-1.8L13 11.4" />
@@ -288,3 +288,34 @@ export const ServerIcon = () => (
     <path d="M5 5h.3M5 11h.3" />
   </Icon>
 );
+/** A file as a page to read. */
+export const EyeIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M1.8 8S4 3.8 8 3.8 14.2 8 14.2 8 12 12.2 8 12.2 1.8 8 1.8 8z" />
+    <circle cx="8" cy="8" r="1.8" />
+  </Icon>
+);
+/** A file as it is written. */
+export const CodeIcon = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" />
+  </Icon>
+);
+/** A note's callouts, each kind with a drawing of what Obsidian shows for it. */
+const CALLOUT_DRAWINGS: Record<string, ReactNode> = {
+  note: <path d="M3 13l.7-3L10.5 3.2l2.3 2.3L6 12.3z" />,
+  info: <path d="M8 2.3a5.7 5.7 0 1 0 0 11.4A5.7 5.7 0 0 0 8 2.3zM8 7.3v3.4M8 5.2v.1" />,
+  todo: <path d="M8 2.3a5.7 5.7 0 1 0 0 11.4A5.7 5.7 0 0 0 8 2.3zM5.5 8.2l1.8 1.8 3.3-3.6" />,
+  abstract: <path d="M4 3.5h8v10H4zM6 2.5h4v2H6zM6.2 7.5h3.6M6.2 10h3.6" />,
+  tip: <path d="M8 2.2c.6 2.3 3.7 3.6 3.7 7a3.7 3.7 0 0 1-7.4 0c0-1.5.8-2.4 1.5-3.2.3 1 .8 1.4 1.3 1.6C7 5.8 7 4 8 2.2z" />,
+  important: <path d="M8 2.3a5.7 5.7 0 1 0 0 11.4A5.7 5.7 0 0 0 8 2.3zM8 4.8v4M8 11v.1" />,
+  success: <path d="M3.5 8.5 6.5 11.5 12.5 5" />,
+  question: <path d="M8 2.3a5.7 5.7 0 1 0 0 11.4A5.7 5.7 0 0 0 8 2.3zM6.4 6.5a1.6 1.6 0 1 1 2.3 1.5c-.5.2-.7.5-.7 1M8 11v.1" />,
+  warning: <path d="M8 2.7 14 13H2zM8 6.7v3M8 11.3v.1" />,
+  failure: <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />,
+  danger: <path d="M8.7 2 3.5 9h4l-.7 5 5.2-7h-4z" />,
+  bug: <path d="M5.2 6.5h5.6v3.7a2.8 2.8 0 0 1-5.6 0zM6 6.5a2 2 0 0 1 4 0M2.5 9h2.7M10.8 9h2.7M3 5.5l2.2 1.5M13 5.5 10.8 7M3.2 13l2.2-1.7M12.8 13l-2.2-1.7" />,
+  example: <path d="M6 4.5h7.5M6 8h7.5M6 11.5h7.5M2.6 4.5h.3M2.6 8h.3M2.6 11.5h.3" />,
+  quote: <path d="M3 10.5c2 0 3-1 3-3V5H3v3h3M9.5 10.5c2 0 3-1 3-3V5h-3v3h3" />,
+};
+export const CalloutIcon = ({ kind }: { kind: string }) => <Icon>{CALLOUT_DRAWINGS[kind] ?? CALLOUT_DRAWINGS.note}</Icon>;

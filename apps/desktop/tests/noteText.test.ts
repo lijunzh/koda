@@ -1,0 +1,115 @@
+// What Obsidian adds to Markdown, in the Files pane's Preview: properties,
+// links between notes and callouts.
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { describe, expect, it } from 'vitest';
+import { findNote, headingKey, linkedPaths, noteParts, remarkNote } from '../src/renderer/noteText';
+
+/** `text` as the page's HTML, the note's own elements by their names. */
+const html = (text: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkNote] }, text)).replace(/\n/g, '');
+
+describe("a note's properties", () => {
+  it('are the block at the top, and only there', () => {
+    const cases: Array<[string, ReturnType<typeof noteParts>]> = [
+      ['---\nstatus: active\ndue: 2027-03-14\n---\n\nText\n', { properties: [['status', 'active'], ['due', '2027-03-14']], body: '\nText\n' }],
+      ['---\ntags:\n  - a\n  - "b c"\nalso: [x, y]\nup: "[[Home]]"\nempty:\n---\nText', { properties: [['tags', 'a, b c'], ['also', 'x, y'], ['up', '[[Home]]'], ['empty', '']], body: 'Text' }],
+      ['---\r\na: 1\r\n---\r\nText', { properties: [['a', '1']], body: 'Text' }],
+      ['---\n---\nText', { properties: [], body: 'Text' }],
+      // A rule, text and another rule; a block that never ends; one further down.
+      ['---\nJust text here\n\n---\nMore', { properties: [], body: '---\nJust text here\n\n---\nMore' }],
+      ['---\na: 1\n', { properties: [], body: '---\na: 1\n' }],
+      ['Text\n\n---\na: 1\n---\n', { properties: [], body: 'Text\n\n---\na: 1\n---\n' }],
+    ];
+    for (const [text, parts] of cases) expect(noteParts(text), text).toEqual(parts);
+  });
+});
+
+describe('a link between notes', () => {
+  const names = {
+    root: 'notes',
+    files: ['notes/Home.md', 'notes/work/Plan.md', 'notes/home/Plan.md', 'notes/home/deep/er/Seeds.md', 'notes/home/Release 1.2.md', 'notes/files/Bed.png', 'notes/Cafe\u0301.md'],
+    all: true,
+  };
+  it('finds the note by its name, as Obsidian does', () => {
+    const cases: Array<[from: string, link: string, found: string | null]> = [
+      ['notes/work/x.md', 'Seeds', 'notes/home/deep/er/Seeds.md'],
+      ['notes/work/x.md', 'seeds.MD', 'notes/home/deep/er/Seeds.md'],
+      ['notes/work/x.md', 'Release 1.2', 'notes/home/Release 1.2.md'],
+      ['notes/work/x.md', 'Bed.png', 'notes/files/Bed.png'],
+      ['notes/work/x.md', 'Caf\u00e9', 'notes/Cafe\u0301.md'],
+      // Of two, the one beside it, unless the link says which.
+      ['notes/home/x.md', 'Plan', 'notes/home/Plan.md'],
+      ['notes/work/x.md', 'Plan', 'notes/work/Plan.md'],
+      ['notes/work/x.md', 'home/Plan', 'notes/home/Plan.md'],
+      ['notes/work/x.md', '../home/Plan', 'notes/home/Plan.md'],
+      ['notes/work/x.md', 'er/Seeds', 'notes/home/deep/er/Seeds.md'],
+      ['notes/work/x.md', '', 'notes/work/x.md'],
+      ['notes/work/x.md', 'eeds', null],
+      ['notes/work/x.md', 'work/Seeds', null],
+      ['notes/work/x.md', '../../../Seeds', null],
+    ];
+    for (const [from, link, found] of cases) expect(findNote(names, from, link), `${link} in ${from}`).toBe(found);
+  });
+
+  it("follows a Markdown link's address from the note, then from the vault's top", () => {
+    expect(linkedPaths('notes/work/x.md', '../home/Plan.md#Greens', 'notes')).toEqual(['notes/home/Plan.md']);
+    expect(linkedPaths('notes/work/x.md', 'home/Plan.md', 'notes')).toEqual(['notes/work/home/Plan.md', 'notes/home/Plan.md']);
+    expect(linkedPaths('notes/work/x.md', '#Greens', 'notes')).toEqual(['notes/work/x.md']);
+    expect(linkedPaths('x.md', '../../etc/passwd', '')).toEqual([]);
+  });
+
+  it("finds a heading by its words, from Obsidian's links and GitHub's", () => {
+    for (const named of ['Early greens: what & when', 'Early greens what & when', 'early-greens-what--when']) {
+      expect(headingKey(named), named).toBe(headingKey('Early greens: what & when'));
+    }
+    expect(headingKey('Greens')).not.toBe(headingKey('Early greens'));
+  });
+
+  it('shows its own words, else the note and heading, and stays as written in code', () => {
+    const cases: Array<[string, string]> = [
+      ['[[Seed List]]', '<note-link to="Seed List">Seed List</note-link>'],
+      ['[[Seed List#Tomatoes]]', '<note-link to="Seed List#Tomatoes">Seed List › Tomatoes</note-link>'],
+      ['[[#Tomatoes]]', '<note-link to="#Tomatoes">Tomatoes</note-link>'],
+      ['**[[Seed_List_2|the seeds]]**', '<strong><note-link to="Seed_List_2">the seeds</note-link></strong>'],
+      ['![[Bed layout.png|300]]', '<note-link to="Bed layout.png" embed="">Bed layout.png</note-link>'],
+      ['`[[a]]` and [[]]', '<code>[[a]]</code> and [[]]'],
+      ['[see [[a]]](https://example.com)', '<a href="https://example.com">see [[a]]</a>'],
+    ];
+    for (const [text, shown] of cases) expect(html(text), text).toBe(`<p>${shown}</p>`);
+    // In a table, where the bar is written `\|`.
+    expect(html('| A |\n|---|\n| [[Seed List\\|seeds]] |')).toContain('<td class="short"><note-link to="Seed List">seeds</note-link></td>');
+  });
+});
+
+describe('a callout', () => {
+  it('takes its kind, fold and title from the first line', () => {
+    const cases: Array<[string, string]> = [
+      ['> [!warning] Frost *moved*\n> Cover the beds.\n> \n> - all', '<note-callout kind="warning" fold=""><note-callout-title kind="warning" fold="">Frost <em>moved</em></note-callout-title><div class="callout-body"><p>Cover the beds.</p><ul><li>all</li></ul></div></note-callout>'],
+      ['> [!quote]- From [[Ann]]\n> Hi.', '<note-callout kind="quote" fold="-"><note-callout-title kind="quote" fold="-">From <note-link to="Ann">Ann</note-link></note-callout-title><div class="callout-body"><p>Hi.</p></div></note-callout>'],
+      // Another name for a kind, no title, no text; a kind Obsidian doesn't have.
+      ['> [!CAUTION]', '<note-callout kind="warning" fold=""><note-callout-title kind="warning" fold="">Caution</note-callout-title></note-callout>'],
+      ['> [!garden]+\n> Text', '<note-callout kind="note" fold="+"><note-callout-title kind="note" fold="+">Garden</note-callout-title><div class="callout-body"><p>Text</p></div></note-callout>'],
+      ['> Only [!note] a quote', '<blockquote><p>Only [!note] a quote</p></blockquote>'],
+    ];
+    for (const [text, shown] of cases) expect(html(text), text).toBe(shown);
+  });
+
+  it('may hold another', () => {
+    expect(html('> [!note] One\n> > [!tip] Two\n> > In.')).toContain('<div class="callout-body"><note-callout kind="tip"');
+  });
+});
+
+describe('the look', () => {
+  it("strikes a finished task's own words, not the list below it", () => {
+    expect(html('- [x] Build\n  - [ ] Buy')).toMatch(/<input[^>]*checked=""\/> <span class="task-done">Build<\/span><ul/);
+    expect(html('- [ ] Buy')).not.toContain('task-done');
+  });
+
+  it('keeps the short cells of a column whole only when all of them are short', () => {
+    const shown = html('| When | What |\n|---|---|\n| 2027-01-15 | A sentence that is longer than a name |\n| soon | Short |');
+    expect(shown).toContain('<td class="short">2027-01-15</td><td>A sentence');
+    expect(shown).toContain('<td class="short">soon</td><td>Short</td>');
+  });
+});

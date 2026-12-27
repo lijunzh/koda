@@ -438,12 +438,13 @@ interface FileProps {
 }
 
 /** Opens in Files the file of a comment that is opened from the prompt box; `open` says whether it could. */
-export function OpenCommented({ box, path, open }: { box: string; path: string | null; open(path: string): Promise<boolean> }) {
+export function OpenCommented({ box, path, open, onShown }: { box: string; path: string | null; open(path: string): Promise<boolean>; onShown(): void }) {
   const [{ commenting }, edit] = useDraft(box);
   useEffect(() => {
-    if (!commenting || !('path' in commenting) || commenting.path === path) return;
+    if (!commenting || !('path' in commenting)) return;
+    if (commenting.path === path) return onShown();
     // Closed again when the file can't be opened, for the next click to try.
-    void open(commenting.path).then((opened) => opened || edit((d) => (d.commenting?.id === commenting.id ? added(d) : d)));
+    void open(commenting.path).then((opened) => (opened ? onShown() : edit((d) => (d.commenting?.id === commenting.id ? added(d) : d))));
     // Once per comment opened: another file picked meanwhile stays.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commenting?.id]);

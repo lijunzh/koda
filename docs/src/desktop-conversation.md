@@ -140,7 +140,7 @@ another keeps running.
 |---|---|
 | **Changes** | The working tree's changes, above |
 | **Browser** | A web page beside the thread, for a dev server or an HTML file. Only you use it; the model doesn't |
-| **Files** | The thread's folder as a tree, with an editor that saves as you type. It follows the disk; if a file changes under your edits, you choose which to keep. Files over 2 MB and binary files don't open |
+| **Files** | The thread's folder as a tree, with an editor that saves as you type. A Markdown file opens [as a page to read](#reading-notes). It follows the disk; if a file changes under your edits, you choose which to keep. Files over 2 MB and binary files don't open |
 | **Terminal** | A shell in the thread's folder, inside Koda's [sandbox](./sandbox.md) with no network. **⋯ > Open outside the sandbox…** gives you a normal one, after asking |
 | **Side chat** | A question about the thread that isn't added to it, like the TUI's [`/side`](./tui.md#side-conversations). Closing its tab deletes it |
 | **Background tasks** | Commands and sub-agents, running and finished. Click a command to see what it prints, as it comes, and to stop it. Click a sub-agent to see its work and talk to it |
@@ -162,6 +162,21 @@ open the window again.
 A pull request that Koda opens on github.com with `gh pr create` is at the top of the
 Changes card, with the state of its checks. Click it to open it in your browser. Its title and checks are read with
 the [GitHub CLI](https://cli.github.com), `gh`, so that has to be installed and signed in.
+
+### Reading notes
+
+A Markdown file opens in Files as a page, under **Preview**. **Source** shows it as it is
+written, to edit it or comment on its lines.
+
+- **Links between notes** work as in Obsidian: `[[Note]]`, `[[Note#Heading]]` and
+  `[[Note|other words]]` find the note by its name, anywhere in the vault the file is
+  in. Without a vault, Koda looks in the file's repository, or else in the thread's folder.
+  A link to a note that isn't there is dashed; a click says so and makes no file.
+- **Back** (⌥⌘←) and **Forward** (⌥⌘→) go over the files you opened, to where you were on
+  the page.
+- **Callouts** (`> [!warning] Title`) have Obsidian's kinds, and fold with `-` or `+`.
+- **Properties** at the top are a short list. A wide table scrolls sideways.
+- Images show as their names, and math and diagrams as they are written.
 
 ### What the Browser keeps
 

@@ -3,28 +3,69 @@
 // is split into chunks at block boundaries and finished chunks are kept, so
 // a streaming reply re-parses only its last chunk on each update (from the
 // Electron spike).
-import { createContext, memo, type ReactNode, useContext, useRef, useState } from 'react';
+import { createContext, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
-import { filePathIn } from './filePath';
+import { filePathIn, spacedPathIn, targetIn } from './filePath';
 
 /**
  * Opening a file of the thread's folder in Files, as Claude Code's desktop
  * app does when a file path in the conversation is clicked; null where the
  * conversation has no Files pane.
  */
-export const OpenFile = createContext<{ open(path: string): void; folder: string | null } | null>(null);
+export const OpenFile = createContext<{
+  /** Open `path`, a Markdown file at a heading when one is named. */
+  open(path: string, heading?: string | null): void;
+  /** Whether `path` is a file in the folder. */
+  exists(path: string): Promise<boolean>;
+  folder: string | null;
+} | null>(null);
 
-/** `children`, a button that opens `path` in Files when there is a Files pane. */
+/** `children`, a button that opens `path` in Files. */
+function OpenButton({ path, heading, children }: { path: string; heading?: string | null; children: ReactNode }) {
+  const files = useContext(OpenFile);
+  return (
+    <button className="file-link" title={`Open ${path} in Files`} onClick={() => files?.open(path, heading)}>
+      {children}
+    </button>
+  );
+}
+
+/**
+ * `children`, inline code that opens the file it names in Files when there is
+ * a Files pane. Words with a space in them may as well be a command: they are
+ * a path once there is such a file.
+ */
 function FileLink({ text, children }: { text: string; children: ReactNode }) {
   const files = useContext(OpenFile);
   const path = files ? filePathIn(text, files.folder) : null;
-  if (!files || !path) return <>{children}</>;
+  const spaced = files && !path ? spacedPathIn(text, files.folder) : null;
+  const [found, setFound] = useState<string | null>(null);
+  useEffect(() => {
+    if (!files || !spaced) return;
+    let shown = true;
+    files.exists(spaced).then(
+      (there) => shown && setFound(there ? spaced : null),
+      () => {},
+    );
+    return () => {
+      shown = false;
+    };
+  }, [files, spaced]);
+  const open = path ?? (spaced && found === spaced ? spaced : null);
+  return open ? <OpenButton path={open}>{children}</OpenButton> : <>{children}</>;
+}
+
+/** `children`, a link's words, that open the file of the folder its address names in Files. */
+function FileTarget({ href, children }: { href: string; children: ReactNode }) {
+  const files = useContext(OpenFile);
+  const target = files ? targetIn(href, files.folder) : null;
+  if (!target) return <span>{children}</span>;
   return (
-    <button className="file-link" title={`Open ${path} in Files`} onClick={() => files.open(path)}>
-      {children}
-    </button>
+    <OpenButton path={target.path} heading={target.heading}>
+      <span>{children}</span>
+    </OpenButton>
   );
 }
 
@@ -62,16 +103,18 @@ function textOf(node: ReactNode): string {
   return '';
 }
 
+/** A code block, with a button that copies it. */
+export const codeBlock: NonNullable<Exclude<Components['pre'], string>> = function CodeBlock({ children, node: _node, ...rest }) {
+  return (
+    <div className="code-block">
+      <CopyButton text={textOf(children).replace(/\n$/, '')} label="Copy code" />
+      <pre {...rest}>{children}</pre>
+    </div>
+  );
+};
+
 const components: Components = {
-  // A code block, with a button that copies it.
-  pre({ children, node: _node, ...rest }) {
-    return (
-      <div className="code-block">
-        <CopyButton text={textOf(children).replace(/\n$/, '')} label="Copy code" />
-        <pre {...rest}>{children}</pre>
-      </div>
-    );
-  },
+  pre: codeBlock,
   code({ className, children, node: _node, ...rest }) {
     if (className?.includes('language-diff')) return <DiffText text={String(children)} />;
     const code = (
@@ -93,19 +136,7 @@ const components: Components = {
       // Not a full URL: shown, not followed.
     }
     // A link to a file of the folder opens it in Files.
-    if (!host) {
-      let target = href ?? '';
-      try {
-        target = decodeURI(target);
-      } catch {
-        // Kept as written.
-      }
-      return (
-        <FileLink text={target}>
-          <span>{children}</span>
-        </FileLink>
-      );
-    }
+    if (!host) return <FileTarget href={href ?? ''}>{children}</FileTarget>;
     return (
       <a href={href} target="_blank" rel="noreferrer" title={href}>
         {children}
