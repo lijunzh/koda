@@ -4428,6 +4428,11 @@ button.link {
   color: inherit;
   outline: none;
 }
+.find-bar button[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: default;
+  background: none;
+}
 ::highlight(koda-find) {
   background: rgba(255, 200, 0, 0.35);
 }

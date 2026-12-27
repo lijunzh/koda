@@ -65,10 +65,11 @@ export function FindBar({ label, testId, query, count, current, box, onQuery, on
       <span className="meta" role="status" data-testid={`${testId}-count`}>
         {!query ? '' : count ? `${current + 1} of ${count}` : 'No results'}
       </span>
-      <button className="icon-button" aria-label="Previous match" title="Previous match (⇧⌘G)" disabled={!count} onClick={() => onStep(-1)}>
+      {/* Not `disabled`: a click on such a button takes the keyboard out of the bar. */}
+      <button className="icon-button" aria-label="Previous match" title="Previous match (⇧⌘G)" aria-disabled={!count} onClick={() => onStep(-1)}>
         <ChevronUpIcon size={16} />
       </button>
-      <button className="icon-button" aria-label="Next match" title="Next match (⌘G)" disabled={!count} onClick={() => onStep(1)}>
+      <button className="icon-button" aria-label="Next match" title="Next match (⌘G)" aria-disabled={!count} onClick={() => onStep(1)}>
         <ChevronDownIcon size={16} />
       </button>
       <button className="icon-button" aria-label="Close find" title="Close (Esc)" onClick={onClose}>

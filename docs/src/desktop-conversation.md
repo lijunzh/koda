@@ -175,9 +175,9 @@ written, to edit it or comment on its lines.
   A link to a note that isn't there is dashed; a click says so and makes no file.
 - **Back** (⌥⌘←) and **Forward** (⌥⌘→) go over the files you opened, to where you were on
   the page.
-- **Contents:** a note with three headings or more has a mark for each at its left edge, and the
-  one you are reading is in colour. Point at the marks for the list, and click a heading to go
-  there. The keyboard gets there with Tab, or **⋯ > Contents**.
+- **Contents:** a note with three headings or more, not counting its title, has a mark for each at
+  its left edge, and the one you are reading is in colour. Point at the marks for the list, and
+  click a heading to go there. The keyboard gets there with Tab, or **⋯ > Contents**.
 - **Find** (⌘F) looks in the page or in the source, and in any other text file. Enter or ⌘G
   goes to the next match, with ⇧ to the one before. A folded callout opens for a match in it.
 - **Callouts** (`> [!warning] Title`) have Obsidian's kinds, and fold with `-` or `+`.

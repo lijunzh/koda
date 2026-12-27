@@ -98,7 +98,11 @@ function editorSurface(editor: EditorView): Surface {
       const i = lastUpTo(starts, top - 1) + 1;
       return i < starts.length ? i : 0;
     },
-    mark: (starts, length, current) => editor.dispatch({ effects: setFound.of(starts.length ? { starts, length, current } : null) }),
+    mark(starts, length, current) {
+      // Words that aren't there: what was gone to on the way to them doesn't count.
+      if (!starts.length) went = null;
+      editor.dispatch({ effects: setFound.of(starts.length ? { starts, length, current } : null) });
+    },
     show(start, length) {
       const effects: StateEffect<unknown>[] = [];
       foldedRanges(editor.state).between(start, start + length, (from, to) => void effects.push(unfoldEffect.of({ from, to })));

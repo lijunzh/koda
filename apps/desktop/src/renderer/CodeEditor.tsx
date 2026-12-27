@@ -115,6 +115,8 @@ const foundField = StateField.define<Found | null>({
 });
 const foundMark = Decoration.mark({ class: 'cm-found' });
 const currentMark = Decoration.mark({ class: 'cm-found-current' });
+/** A line of a whole file is on screen in one piece: no more of its matches are marked than this, around the current one. */
+const MAX_MARKS = 2_000;
 /** The matches on screen, marked: a common letter has far too many in all. */
 const foundMarks = ViewPlugin.fromClass(
   class {
@@ -130,8 +132,10 @@ const foundMarks = ViewPlugin.fromClass(
       if (!found) return Decoration.none;
       const { starts, length, current } = found;
       const ranges = view.visibleRanges.flatMap(({ from, to }) => {
+        const [first, last] = [lastUpTo(starts, from - length) + 1, lastUpTo(starts, to - 1)];
+        const begin = Math.max(first, Math.min(current - MAX_MARKS / 2, last + 1 - MAX_MARKS));
         const inView = [];
-        for (let i = lastUpTo(starts, from - length) + 1; i < starts.length && starts[i] < to; i++) {
+        for (let i = begin; i <= Math.min(last, begin + MAX_MARKS - 1); i++) {
           inView.push((i === current ? currentMark : foundMark).range(starts[i], starts[i] + length));
         }
         return inView;

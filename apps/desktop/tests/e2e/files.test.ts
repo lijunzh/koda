@@ -174,7 +174,13 @@ describe.skipIf(!koda)('the files pane', () => {
     appendFileSync(path.join(project, 'Home', 'Garden Plan (Spring).md'), '\nTwo more beds.\n');
     await expect.poll(() => count.textContent(), { timeout: 15_000 }).toBe('1 of 3');
     await expect.poll(() => pane.getByTestId('code-editor').locator('.cm-found, .cm-found-current').count()).toBe(3);
-    // Esc puts away the bar from any part of it.
+    // Esc puts away the bar from any part of it, also an arrow with nowhere to go.
+    await find.fill('nowhere');
+    // Playwright waits for a button that says it is off.
+    await pane.getByRole('button', { name: 'Next match' }).click({ force: true });
+    await expect.poll(() => find.evaluate((el) => el === document.activeElement)).toBe(true);
+    await find.fill('beds');
+    await expect.poll(() => count.textContent()).toBe('1 of 3');
     await pane.getByRole('button', { name: 'Next match' }).click();
     await expect.poll(() => count.textContent()).toBe('2 of 3');
     await page.keyboard.press('Escape');
