@@ -198,6 +198,10 @@ jobs:
       # out any more; this is the plain workspace build.
       - run: cargo check --workspace --all-targets
         if: steps.scope.outputs.run == 'true'
+      # What a release packs, before there is one.
+      - name: Collect the licenses
+        if: steps.scope.outputs.run == 'true'
+        run: scripts/collect_licenses.sh "$RUNNER_TEMP/licenses"
 
   test:
     name: Test (${{ matrix.os }})
@@ -608,6 +612,17 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         working-directory: .
         run: cargo build -p koda-cli
+      # That the release's check runs, on both programs. The versions are this
+      # runner's, not the release's.
+      - name: Try the check of the Linux versions
+        if: steps.scope.outputs.run == 'true'
+        working-directory: .
+        env:
+          GLIBC: '99'
+          GLIBCXX: '99'
+        run: |
+          scripts/check_glibc.sh target/debug/koda
+          scripts/check_glibc.sh target/debug/koda-logs
       - name: Test against koda serve
         if: steps.scope.outputs.run == 'true'
         run: npx vitest run tests/koda-serve.test.ts

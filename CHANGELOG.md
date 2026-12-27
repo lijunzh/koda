@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`[model_providers.llama.cpp]` gets one warning that names `llama-cpp`,** instead of two confusing ones.
 - **For programs that speak to `koda serve`:** a mistake in `thread/start`'s `config` is an invalid request (-32600) that names `config`, not `-c`, and `config/batchWrite` can remove a provider's table with a wrong name.
 - **Koda inside another macOS sandbox asks before each command,** as on a machine without a sandbox. It took its own for working, and every command failed.
+- **The release archives have every license that `NOTICE` names.** Those of zlib, bzip2, zstd, SLJIT and Codex were missing.
+- **The manual says which Linux systems the released binaries run on:** those with glibc 2.39 or newer, such as Ubuntu 24.04. A release now stops if a binary needs a newer one.
 
 ## [0.10.1] - 2026-12-26
 

@@ -152,8 +152,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Both on one system, by its number: `ubuntu-latest` moves by itself,
+          # and with it the oldest system the binaries run on.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
           - target: aarch64-apple-darwin
@@ -177,6 +179,12 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.target }} -p koda-cli
 
+      - name: Check which Linux systems it runs on
+        if: runner.os == 'Linux'
+        run: |
+          scripts/check_glibc.sh target/${{ matrix.target }}/release/koda
+          scripts/check_glibc.sh target/${{ matrix.target }}/release/koda-logs
+
       # The desktop app, Koda.app, with this build's koda inside it; the Mac
       # tarball carries it beside koda, and the formula installs both.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -198,13 +206,8 @@ jobs:
           mkdir koda-${{ matrix.target }}
           cp target/${{ matrix.target }}/release/koda target/${{ matrix.target }}/release/koda-logs koda-${{ matrix.target }}/
           cp README.md LICENSE NOTICE koda-${{ matrix.target }}/
-          # The licenses of the programs built into koda (koda-search, NOTICE).
-          mkdir koda-${{ matrix.target }}/licenses
-          for d in koda-search/vendor/*/; do
-            for f in "$d"LICEN* "$d"COPYING; do
-              [ -f "$f" ] && cp "$f" "koda-${{ matrix.target }}/licenses/$(basename "$d")-$(basename "$f")"
-            done
-          done
+          # The licenses of what is built into koda (NOTICE).
+          scripts/collect_licenses.sh koda-${{ matrix.target }}/licenses
           if [ -f apps/desktop/release/Koda.app.zip ]; then
             # Zipped: Homebrew rewrites the libraries in a formula's Mach-O
             # files, which breaks the app's signature; `koda app` unzips it.
