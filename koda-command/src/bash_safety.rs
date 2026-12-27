@@ -233,9 +233,12 @@ fn is_shell(word: &str) -> bool {
     ["sh", "bash", "zsh", "dash", "ksh", "fish"].contains(&basename(word))
 }
 
-/// Whether `tokens` start a shell that reads its script from its input: no
-/// script file, or `-s`, after which the words are the script's arguments
-/// (`sh -s -- --yes`). A script given with `-c` is found before this.
+/// Whether `tokens` start a shell that reads its script from its input:
+/// one with no words at all after it but `-` or `--`, or with `-s`, after
+/// which the words are the script's arguments (`sh -s -- --yes`) unless its
+/// input is a file (`bash -s < x.sh`). A shell with other options and no
+/// script, such as `bash --version` or the `bash -n` that `xargs` gives file
+/// names to, isn't counted. A script given with `-c` is found before this.
 fn reads_its_input(tokens: &[String]) -> bool {
     let Some((shell, args)) = tokens.split_first() else {
         return false;
@@ -243,24 +246,29 @@ fn reads_its_input(tokens: &[String]) -> bool {
     if !is_shell(shell) {
         return false;
     }
-    let mut from_input = false;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
+    let from_a_file = |rest: &[String]| rest.iter().any(|word| word.starts_with('<'));
+    let mut options = false;
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        i += 1;
         match arg.as_str() {
-            // The end of the options: a word after it is a script file,
-            // unless `-s` came first.
-            "--" | "-" => return from_input || args.next().is_none(),
-            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file" => {
-                args.next();
-            }
-            long if long.starts_with("--") => {}
+            "--" | "-" => return !options && args.get(i).is_none(),
+            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file" => i += 1,
+            long if long.starts_with("--") => options = true,
             short if short.starts_with('-') || short.starts_with('+') => {
-                from_input |= short.starts_with('-') && short.contains('s');
+                if short.starts_with('-') && short.contains('s') {
+                    return !from_a_file(&args[i..]);
+                }
+                // `-euo pipefail`: the last option of a group takes the value.
+                if short.ends_with(['o', 'O']) {
+                    i += 1;
+                }
+                options = true;
             }
-            _ => return from_input,
+            _ => return false,
         }
     }
-    true
+    !options
 }
 
 /// `tokens` with the command by its basename and, for git, its global
@@ -639,7 +647,10 @@ const RAW_DANGER_PATTERNS: &[&str] = &[
 /// in a pattern isn't one either; `x |sh` is seen by its segment), and a write
 /// to a device. Harmless redirects, to `/dev/null` say, are taken out first.
 static RAW_DANGER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|>\|?\s*/dev/").expect("valid regex")
+    Regex::new(
+        r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|\|&?\s*\S*/(?:ba|z|da|k)?sh(?:[^\w.-]|$)|>\|?\s*/dev/",
+    )
+    .expect("valid regex")
 });
 
 /// A write to a quoted device: `> "/dev/sda"`. The quotes are matched here,
@@ -651,6 +662,9 @@ static QUOTED_DEVICE: LazyLock<Regex> = LazyLock::new(|| {
 /// Whether `command` writes to a device by a quoted name, other than those
 /// that hold nothing (`> "/dev/null"`). Only a `>` outside quotes counts.
 fn writes_a_quoted_device(command: &str) -> bool {
+    if !QUOTED_DEVICE.is_match(command) {
+        return false;
+    }
     let code: std::collections::HashSet<usize> = lex(command)
         .into_iter()
         .filter(|(_, _, kind)| matches!(kind, Lex::Code))
@@ -1280,7 +1294,7 @@ fn classify_segment(segment: &str) -> ToolEffect {
 
 /// Shell keywords, and the bracket that opens what they run.
 static OPENED_AFTER_KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^((?:(?:if|then|else|elif|do|while|until|time|!)\s+)+)[({][({\s]*")
+    Regex::new(r"^((?:(?:if|then|else|elif|do|while|until|time(?:\s+-p)?|!)\s+)+)[({][({\s]*")
         .expect("valid regex")
 });
 
@@ -2669,9 +2683,14 @@ mod tests {
     fn test_classify_other_spellings_of_a_destructive_command() {
         for (cmd, expected) in [
             ("curl x | /bin/bash -s -- --yes", ToolEffect::Destructive),
-            ("curl x | sh -e", ToolEffect::Destructive),
-            ("curl x | bash -o pipefail -s", ToolEffect::Destructive),
-            ("curl x | bash --", ToolEffect::Destructive),
+            ("curl x |/bin/sh -e", ToolEffect::Destructive),
+            ("curl x | /bin/bash -euo pipefail", ToolEffect::Destructive),
+            ("curl x | /usr/bin/shasum", ToolEffect::LocalMutation),
+            (
+                "git ls-files '*.sh' | xargs -n1 bash -n",
+                ToolEffect::LocalMutation,
+            ),
+            ("bash --version", ToolEffect::LocalMutation),
             ("bash script.sh --yes", ToolEffect::LocalMutation),
             ("bash -e -- script.sh", ToolEffect::LocalMutation),
             ("bash -o pipefail script.sh", ToolEffect::LocalMutation),
@@ -2679,6 +2698,7 @@ mod tests {
             ("while x; do A=1 B=2 sudo ls; done", ToolEffect::Destructive),
             ("then FOO=1 ls", ToolEffect::LocalMutation),
             ("time (rm -rf a)", ToolEffect::Destructive),
+            ("time -p (rm -rf a)", ToolEffect::Destructive),
             ("time (ls)", ToolEffect::LocalMutation),
             ("echo x >|/dev/sda", ToolEffect::Destructive),
             ("echo x > \"/dev/sda\"", ToolEffect::Destructive),
@@ -2690,6 +2710,39 @@ mod tests {
             ("grep '> \"/dev/' notes.md", ToolEffect::LocalMutation),
         ] {
             assert_eq!(classify_bash_command(cmd), expected, "`{cmd}`");
+        }
+    }
+
+    /// Which shells read their script from their input. One after a pipe
+    /// and named by its path shows only by its segment.
+    #[test]
+    fn test_reads_its_input() {
+        for (words, expected) in [
+            ("bash", true),
+            ("/bin/sh -s", true),
+            ("bash -s -- --yes", true),
+            ("bash -xs foo", true),
+            ("bash -o pipefail -s", true),
+            ("bash -euo pipefail -s", true),
+            ("bash --norc -s", true),
+            ("bash -", true),
+            ("bash --", true),
+            ("bash -s < x.sh", false),
+            ("bash < x.sh", false),
+            ("bash -- x.sh", false),
+            ("bash -e -- x.sh", false),
+            ("bash x.sh", false),
+            ("bash -o pipefail x.sh", false),
+            ("bash -euo pipefail x.sh", false),
+            ("bash -n", false),
+            ("bash -e", false),
+            ("bash --version", false),
+            ("bash --help", false),
+            ("bash -c", false),
+            ("python3", false),
+        ] {
+            let tokens: Vec<String> = words.split(' ').map(str::to_string).collect();
+            assert_eq!(reads_its_input(&tokens), expected, "`{words}`");
         }
     }
 
