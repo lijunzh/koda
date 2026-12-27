@@ -1720,8 +1720,9 @@ pub(crate) fn own_kill_in_longer_command(
     }
     let own = bg.snapshot_for_caller(caller_spawner);
     let mut pids: Vec<u32> = Vec::new();
-    // The signal it sends, when that isn't the usual one.
-    let mut sends = None;
+    // The first signal it sends to each, and to which: a second one is often
+    // the way out should the first not do.
+    let mut sends: Vec<(&'static str, Vec<u32>)> = Vec::new();
     // `PID=$(cat app.pid)` (or `PID=123`) earlier in the command, for `kill $PID`.
     let mut vars: Vec<(String, String)> = Vec::new();
     for segment in command.split(['\n', ';', '|', '&']) {
@@ -1750,10 +1751,16 @@ pub(crate) fn own_kill_in_longer_command(
             }
         }
         let kill = plain_kill(segment.split("2>").next().unwrap_or(&segment).trim())?;
-        if let PlainKill::Send((_, name), _) = &kill
-            && *name != "SIGTERM"
-        {
-            sends = sends.or(name.strip_prefix("SIG"));
+        if let PlainKill::Send((_, name), found) = &kill {
+            for pid in found {
+                if sends.iter().any(|(_, sent)| sent.contains(pid)) {
+                    continue;
+                }
+                match sends.iter_mut().find(|(sent, _)| sent == name) {
+                    Some((_, pids)) => pids.push(*pid),
+                    None => sends.push((name, vec![*pid])),
+                }
+            }
         }
         let (PlainKill::Check(found) | PlainKill::Send(_, found)) = kill;
         if !found.iter().all(|pid| owner_of(*pid, &own).is_some()) {
@@ -1766,17 +1773,27 @@ pub(crate) fn own_kill_in_longer_command(
     }
     pids.sort_unstable();
     pids.dedup();
-    let list = pids
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let send = match sends {
-        Some(signal) => {
-            format!("Bash{{command: \"kill -{signal} {list}\"}} to send SIG{signal}")
-        }
-        None => format!("Bash{{command: \"kill {list}\"}} to stop"),
+    let list = |pids: &[u32]| {
+        let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+        pids.join(" ")
     };
+    // One that only checks is told how to stop them as well.
+    if sends.is_empty() {
+        sends.push(("SIGTERM", pids.clone()));
+    }
+    let send: Vec<String> = sends
+        .iter()
+        .map(|(name, pids)| match name.strip_prefix("SIG") {
+            Some(signal) if signal != "TERM" => {
+                format!(
+                    "Bash{{command: \"kill -{signal} {}\"}} to send {name}",
+                    list(pids)
+                )
+            }
+            _ => format!("Bash{{command: \"kill {}\"}} to stop", list(pids)),
+        })
+        .collect();
+    let (send, list) = (send.join(", "), list(&pids));
     Some(format!(
         "Not run: {list} {is} Koda's background {process}, and the sandbox can't signal \
          {it} from inside a longer command. Send the kill on its own and Koda does it \
@@ -1920,6 +1937,12 @@ async fn signal_own_background(
             }
             (PlainKill::Send(..), None) if stopped.contains(&entry.pid) => {
                 lines.push(format!("Stopped background process {pid}: {command}"));
+            }
+            (PlainKill::Send(..), None)
+                if unsent.contains(&entry.pid)
+                    && bg.status(entry.pid) != Some(BgProcessStatus::Running) =>
+            {
+                lines.push(format!("{pid} had already exited: {command}"));
             }
             (PlainKill::Send((_, name), _), None) if unsent.contains(&entry.pid) => {
                 all_sent = false;
@@ -3177,6 +3200,14 @@ mod tests {
         assert!(
             reload.contains(&format!("\"kill -USR1 {pid}\"}} to send SIGUSR1")),
             "{reload}"
+        );
+        // With two for one process, it is the first.
+        let twice = hint(format!("kill {pid}; sleep 2; kill -9 {pid}")).unwrap();
+        assert!(
+            twice.contains(&format!(
+                "without asking: Bash{{command: \"kill {pid}\"}} to stop, or"
+            )),
+            "{twice}"
         );
         // A plain kill is Koda's to run, not to explain.
         assert_eq!(hint(format!("kill {pid}")), None);
@@ -4752,11 +4783,38 @@ mod tests {
         assert!(!printed().contains("never"), "{}", printed());
     }
 
+    /// What cleans up at TERM is given the time to, in a terminal too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_in_a_terminal_shuts_down_cleanly() {
+        let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_secs(30));
+        run_with(
+            project(),
+            &registry,
+            serde_json::json!({
+                "command": "trap 'echo closing; sleep 0.5; echo closed; exit 0' TERM; \
+                            echo ready; while :; do sleep 0.1; done",
+                "tty": true
+            }),
+        )
+        .await;
+        let pid = started_group(&registry);
+        let printed = || registry.transcript(pid).unwrap_or_default();
+        until_or(
+            "it traps the signal",
+            || printed().contains("ready"),
+            printed,
+        )
+        .await;
+        bash(&registry, &format!("kill {pid}")).await;
+        until_or("it shuts down", || printed().contains("closed"), printed).await;
+    }
+
     /// An interactive shell ignores TERM, and ends as its terminal closes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_plain_kill_ends_an_interactive_shell() {
         let registry = BgRegistry::new();
-        registry.set_stop_wait(std::time::Duration::from_secs(30));
+        registry.set_stop_wait(std::time::Duration::from_millis(100));
         let started = run_with(
             project(),
             &registry,
@@ -4765,12 +4823,12 @@ mod tests {
         .await;
         let pid = started_group(&registry);
         let stop = bash(&registry, &format!("kill {pid}")).await;
-        assert!(
-            stop.summary.contains("Stopped background process"),
-            "{}\n{}",
-            stop.summary,
-            started.summary
-        );
+        until_or(
+            "it ends",
+            || registry.status(pid) != Some(crate::tools::bg_process::BgProcessStatus::Running),
+            || format!("{}\n{}", stop.summary, started.summary),
+        )
+        .await;
     }
 
     /// One that doesn't stop when it is asked to isn't said to have stopped,

@@ -153,6 +153,8 @@ struct BgEntry {
     /// The model has asked it to stop ([`BgRegistry::signal`]): should it end
     /// by then, it was stopped, and didn't exit by itself.
     stopping_until: Option<Instant>,
+    /// Its terminal is to hang up if it goes on after that ([`BgRegistry::stopped`]).
+    hangs_up: bool,
     /// The time limit stopped it. Unlike a stop by the user or Koda, the
     /// model is told, so it can start the command again with more time.
     timed_out: bool,
@@ -573,14 +575,7 @@ impl BgRegistry {
         let in_terminal = entry.terminal.is_some();
         let ends = ends_a_command(signal);
         let sent = signal_command(pid, signal, in_terminal, ends);
-        // An interactive shell ignores TERM and ends when its terminal hangs
-        // up, so it is told that too, as systemd does (`SendSIGHUP=`).
-        if in_terminal
-            && is("TERM")
-            && let Some((hup, _)) = signal_named("HUP")
-        {
-            signal_command(pid, hup, in_terminal, true);
-        }
+        entry.hangs_up = in_terminal && is("TERM");
         if ends {
             // Longer than `stopped` waits, which takes it back.
             entry.stopping_until = Some(Instant::now() + 2 * self.stop_wait());
@@ -610,13 +605,31 @@ impl BgRegistry {
     /// Wait up to [`STOP_WAIT`] for the commands `pids` lead, which were asked
     /// to stop, to end: those that did. One that didn't runs on, and its end
     /// is reported like any other.
+    ///
+    /// An interactive shell ignores TERM and ends when its terminal hangs up,
+    /// so a command in a terminal that goes on is told that, too, and gets a
+    /// little longer. Only then: what cleans up at TERM may know no HUP, and
+    /// would end halfway.
     pub async fn stopped(&self, pids: &[u32]) -> Vec<u32> {
-        let deadline = Instant::now() + self.stop_wait();
+        use koda_sandbox::process_group::{signal_command, signal_named};
+        let mut deadline = Instant::now() + self.stop_wait();
         loop {
             self.reap();
-            let late = Instant::now() >= deadline;
             {
                 let mut guard = self.inner.lock().unwrap();
+                if Instant::now() >= deadline {
+                    for pid in pids {
+                        if let Some(entry) = guard.get_mut(pid)
+                            && std::mem::take(&mut entry.hangs_up)
+                            && entry.status == BgProcessStatus::Running
+                            && let Some((hup, _)) = signal_named("HUP")
+                        {
+                            signal_command(*pid, hup, true, true);
+                            deadline = Instant::now() + HANG_UP_WAIT;
+                        }
+                    }
+                }
+                let late = Instant::now() >= deadline;
                 let ended: Vec<u32> = pids
                     .iter()
                     .copied()
@@ -703,6 +716,9 @@ impl BgRegistry {
 /// told that it still runs.
 pub const STOP_WAIT: Duration = Duration::from_secs(3);
 
+/// How much longer one gets once its terminal has hung up.
+const HANG_UP_WAIT: Duration = Duration::from_secs(1);
+
 /// Whether a command that ends after `signal` was stopped by it: `TERM`,
 /// `INT`, `QUIT` and `KILL` ask for that, and others, such as `HUP`, may not.
 pub fn ends_a_command(signal: i32) -> bool {
@@ -779,6 +795,7 @@ impl BgEntry {
             limit: None,
             monitor: None,
             stopping_until: None,
+            hangs_up: false,
             timed_out: false,
             moved: false,
             leader_exited_at: None,

@@ -167,8 +167,9 @@ pub fn signal_named(_signal: &str) -> Option<(i32, &'static str)> {
 /// `SIGUSR1` that the command waits for, and the command's exit code would be
 /// lost with it; the bridge's end would cut the command off from the network.
 ///
-/// Nor does a signal that isn't meant to end the command (`ends` is false) go
-/// to a process that would die of it, as long as another one waits for it: the
+/// Nor does a signal that ends a process by default, but isn't meant to end the
+/// command (`ends` is false), go to one that would die of it, as long as another
+/// waits for it: the
 /// shell that started a server, whose end takes the bridge along, or the `tee`
 /// that writes its log. Only Linux says what a process waits for; on macOS,
 /// where no bridge depends on the shell, all of them get the signal.
@@ -189,10 +190,12 @@ pub fn signal_command(leader: u32, signal: i32, in_terminal: bool, ends: bool) -
         .collect();
     #[cfg(target_os = "linux")]
     let pids = {
+        let harmless = [libc::SIGSTOP, libc::SIGTSTP, libc::SIGCONT, libc::SIGWINCH];
+        let picks = !ends && !harmless.contains(&signal);
         let waiting: Vec<libc::pid_t> = pids
             .iter()
             .copied()
-            .filter(|pid| !ends && catches(*pid, signal))
+            .filter(|pid| picks && catches(*pid, signal))
             .collect();
         if waiting.is_empty() { pids } else { waiting }
     };
