@@ -68,7 +68,8 @@ lose work, before it runs. It decides whether the command does what you asked fo
   from isn't offered: it goes on without, or reports it.
 - **If the check fails** or takes longer than 15 seconds, the command is held back too.
 - **It checks [scheduled jobs](./scheduled-jobs.md#what-a-run-may-do) as well:** Koda makes
-  or changes one without asking only if your words ask for it.
+  or changes one without asking only if your words ask for it. So it is with a
+  [message to another thread](./projects.md#messages-between-threads) of the same project.
 - **After 3 commands held back in a row,** or 20 in a thread, you are asked about the next
   one yourself.
 

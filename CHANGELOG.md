@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-27
+
 ### Added
 
 - **Projects in the desktop app.** A project keeps threads that belong together, with a folder they start in and instructions they all get. Its page starts threads and lists them by what they need: those that wait for you first, each with a line on what it asks, does or did. A number in the sidebar says how many wait. See [Projects](https://lijunzh.github.io/koda/projects.html).
@@ -13,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A project's threads are read only from inside it.** Koda can search and read your other threads; those in a project are now left out of that for threads in another project or in none. **Let other projects read this one** in the project's settings opens it.
 
 - **Pass something on to another thread or project.** Ask for it ("pass this on to the weather app"), and Koda starts a thread there, or writes to one you name, with a short text, your own words and the paths of files with the details. To another project it asks every time, in Auto too, and shows all that goes; you can change the text first. See [Messages between threads](https://lijunzh.github.io/koda/projects.html#messages-between-threads).
+
+- **For programs that speak to `koda serve`:** the `project/*` methods, `thread/metadata/update` to move a thread between projects, `projectId` on `thread/start` and `thread/list`, and `thread/summary/updated`, a thread in one line.
 
 ### Fixed
 
@@ -31,7 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The Browser pane asks "Leave site?"** where a page wants to be asked. The address bar and Back did nothing.
 - **The desktop app says when a model, an effort or "Approve for me" picked for new threads couldn't be saved.**
 - **A comment on a very long passage keeps its line numbers** over a restart of the app when the file changes above it.
-- **The desktop app no longer says "inside the sandbox" where Koda has none.** Terminal asks before it opens a shell there.
+- **Koda no longer says "inside the sandbox" where it has none.** In the desktop app, Terminal asks before it opens a shell there.
+- **Commands can always write to `/dev/null`,** also where a protected file such as `~/.gitconfig` is a link to it.
 - **`koda exec fork <id> --worktree` starts no background server.** One stayed for ten minutes.
 - **`koda exec` refuses a `/goal` with `--image` or `--output-schema`.** The image was dropped without a word, and the schema failed the run at its end.
 - **The start of an archived thread's ID names `koda unarchive`,** and one that isn't found says that only this folder's threads were searched.

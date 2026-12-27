@@ -27,7 +27,9 @@ describe.skipIf(!koda)('a message to another project', () => {
       tool: 'StartThread',
       args: { title: 'Earlier rain alerts', project: 'Weather app', message: 'Phones warn earlier.', request: 'Pass it on to Weather app' },
     };
-    model = await scriptedModel([send, { text: 'Passed on.' }, { text: 'Looked at it.' }]);
+    // Both threads ask the model once the message has gone, in either order.
+    const arrived = 'A message from another of the user';
+    model = await scriptedModel([send, { text: 'Passed on.' }, { text: 'Looked at it.', to: arrived }]);
     useModel(home, model);
     const folder = path.join(home, 'work');
     mkdirSync(folder);
@@ -73,7 +75,7 @@ describe.skipIf(!koda)('a message to another project', () => {
     expect(await received.textContent()).toContain('Reading club');
     expect(await received.getByText('Your words there').count()).toBe(1);
     await page.getByTestId('agent-message').getByText('Looked at it.').waitFor({ timeout: 30_000 });
-    const told = model.bodies().filter((body) => body.includes('A message from another of the user'));
+    const told = model.bodies().filter((body) => body.includes(arrived));
     expect(told[0]).toContain('Cab phones warn 20 minutes earlier.');
   });
 });

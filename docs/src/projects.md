@@ -54,8 +54,10 @@ the conversation stays, and so does everything you allowed in it.
 - **To another project, Koda asks you every time,** in Auto too. The question shows all that
   goes, where, and which model reads it there. You can change the text and take your own
   words out before you send it.
-- **Within a project** a message goes at once when you asked for it, and Koda asks you when
-  that isn't clear. Threads without a project count as one here.
+- **Within a project** a message goes at once when you asked for it, on a Claude model over
+  Anthropic's API: the [second model](./approval.md) checks that your words do ask for it.
+  Koda asks you when they don't, whenever there is no second model, and when a thread in Plan
+  writes to one in Auto. Threads without a project count as one here.
 - **A text with `[confidential]` in it isn't sent.** Put that beside something that mustn't
   leave its thread.
 
