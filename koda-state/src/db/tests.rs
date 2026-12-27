@@ -1990,8 +1990,6 @@ async fn taking_the_writer_lock_drops_the_cached_context() {
     assert_eq!(context.len(), 1, "{context:?}");
 }
 
-/// A thread with event rows (every one that used a sub-agent or logged a
-/// notice) deletes, its events with it: they hold a foreign key to it.
 /// The files hold nothing of a deleted thread, neither the database nor its
 /// write-ahead log: not a short message that shared its page with another
 /// thread's, nor a long one that had pages of its own, nor the title.
@@ -2034,6 +2032,8 @@ async fn a_deleted_thread_leaves_no_text_in_the_files() {
     assert_eq!(db.load_context(&kept).await.unwrap().len(), 40);
 }
 
+/// A thread with event rows (every one that used a sub-agent or logged a
+/// notice) deletes, its events with it: they hold a foreign key to it.
 #[tokio::test]
 async fn delete_thread_removes_its_events() {
     let (db, tmp) = setup().await;

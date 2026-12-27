@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Pictures and files in notes.** The desktop app draws a picture from the thread's folder where a Markdown file has it, larger on a click, and shows one picked in the file tree. A PDF, a Word, Excel or PowerPoint file, or a video is a card that opens it in its own app. A picture on the web isn't loaded; it is a link.
 
+### Fixed
+
+- **A deleted thread's text is erased from Koda's files.** Its messages no longer came up anywhere, but parts of them stayed in the database file and in the log beside it until something else was written there.
+
 ## [0.10.3] - 2026-12-27
 
 ### Added
@@ -37,7 +41,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **A deleted thread's text is erased from Koda's files.** Its messages no longer came up anywhere, but parts of them stayed in the database file and in the log beside it until something else was written there.
 - **A scheduled job keeps all you said when you asked for it,** also what you wrote after a quote (`>`) in the same prompt. A limit there, such as "only look", was lost.
 - **An approval too long for the terminal says that there is more,** and `c` shows all of it. A scheduled job's instructions were cut off at the bottom, with the keys.
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.
