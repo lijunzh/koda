@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { describe, expect, it } from 'vitest';
-import { findNote, headingKey, linkedPaths, noteParts, remarkNote } from '../src/renderer/noteText';
+import { belowRoot, besideNote, findNote, headingKey, noteParts, remarkNote, splitAddress } from '../src/renderer/noteText';
 
 /** `text` as the page's HTML, the note's own elements by their names. */
 const html = (text: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkNote] }, text)).replace(/\n/g, '');
@@ -54,10 +54,12 @@ describe('a link between notes', () => {
   });
 
   it("follows a Markdown link's address from the note, then from the vault's top", () => {
-    expect(linkedPaths('notes/work/x.md', '../home/Plan.md#Greens', 'notes')).toEqual(['notes/home/Plan.md']);
-    expect(linkedPaths('notes/work/x.md', 'home/Plan.md', 'notes')).toEqual(['notes/work/home/Plan.md', 'notes/home/Plan.md']);
-    expect(linkedPaths('notes/work/x.md', '#Greens', 'notes')).toEqual(['notes/work/x.md']);
-    expect(linkedPaths('x.md', '../../etc/passwd', '')).toEqual([]);
+    expect([besideNote('notes/work/x.md', '../home/Plan.md'), belowRoot('notes', '../home/Plan.md')]).toEqual(['notes/home/Plan.md', null]);
+    expect([besideNote('notes/work/x.md', 'home/Plan.md'), belowRoot('notes', 'home/Plan.md')]).toEqual(['notes/work/home/Plan.md', 'notes/home/Plan.md']);
+    expect([besideNote('x.md', '../../etc/passwd'), belowRoot('', '../../etc/passwd')]).toEqual([null, null]);
+    expect(splitAddress('C%23%20notes.md#Early%20greens')).toEqual({ note: 'C# notes.md', heading: 'Early greens' });
+    expect(splitAddress('src/main.ts:42')).toEqual({ note: 'src/main.ts', heading: null });
+    expect(splitAddress('#user-content-fn-1')).toEqual({ note: '', heading: 'user-content-fn-1' });
   });
 
   it("finds a heading by its words, from Obsidian's links and GitHub's", () => {
@@ -91,6 +93,8 @@ describe('a callout', () => {
       // Another name for a kind, no title, no text; a kind Obsidian doesn't have.
       ['> [!CAUTION]', '<note-callout kind="warning" fold=""><note-callout-title kind="warning" fold="">Caution</note-callout-title></note-callout>'],
       ['> [!garden]+\n> Text', '<note-callout kind="note" fold="+"><note-callout-title kind="note" fold="+">Garden</note-callout-title><div class="callout-body"><p>Text</p></div></note-callout>'],
+      // A name every JavaScript object has.
+      ['> [!constructor] T', '<note-callout kind="note" fold=""><note-callout-title kind="note" fold="">T</note-callout-title></note-callout>'],
       ['> Only [!note] a quote', '<blockquote><p>Only [!note] a quote</p></blockquote>'],
     ];
     for (const [text, shown] of cases) expect(html(text), text).toBe(shown);
@@ -102,6 +106,10 @@ describe('a callout', () => {
 });
 
 describe('the look', () => {
+  it('leaves out comments', () => {
+    expect(html('One\n\n<!-- for\nwriters -->\n\nTwo <!-- x --> three')).toBe('<p>One</p><p>Two  three</p>');
+  });
+
   it("strikes a finished task's own words, not the list below it", () => {
     expect(html('- [x] Build\n  - [ ] Buy')).toMatch(/<input[^>]*checked=""\/> <span class="task-done">Build<\/span><ul/);
     expect(html('- [ ] Buy')).not.toContain('task-done');

@@ -128,18 +128,26 @@ export function findNote(names: NoteNames, from: string, note: string): string |
   return null;
 }
 
-/**
- * The file a Markdown link's address names, seen from the file `from`: beside
- * it, as Markdown has it, else from `root`, as Obsidian also writes them. Both
- * are given, in that order, for the caller to try.
- */
-export function linkedPaths(from: string, href: string, root: string): string[] {
-  const { note } = splitTarget(href);
-  if (!note) return [from];
-  const beside = note.startsWith('/') ? null : followed(folderOf(from) + note);
-  const below = /^\.\.?\//.test(note) ? null : followed(`${root}/${note}`);
-  return [...new Set([beside, below])].filter((path): path is string => Boolean(path));
+/** A Markdown link's address as the file and heading it names, its `%20`s read; a line number after the file is left out. */
+export function splitAddress(href: string): { note: string; heading: string | null } {
+  const decoded = (words: string) => {
+    try {
+      return decodeURIComponent(words);
+    } catch {
+      // As written.
+      return words;
+    }
+  };
+  // `%23` is a `#` in a name: the heading's comes off first.
+  const { note, heading } = splitTarget(href);
+  return { note: decoded(note).replace(/:\d+(?::\d+)?$/, ''), heading: heading === null ? null : decoded(heading) };
 }
+
+/** The file `note`, from a Markdown link's address in the file `from`, names: beside it, as Markdown has it. */
+export const besideNote = (from: string, note: string) => (note.startsWith('/') ? null : followed(folderOf(from) + note) || null);
+
+/** The same from `root`, as Obsidian also writes addresses. */
+export const belowRoot = (root: string, note: string) => (/^\.\.?\//.test(note) ? null : followed(`${root}/${note}`) || null);
 
 /** A heading's words, for finding the one a link names: Obsidian's links leave out some signs, GitHub's join the words with `-`. */
 export const headingKey = (words: string) =>
@@ -223,7 +231,8 @@ function callout(quote: MdNode): MdNode | null {
   const name = mark[1].trim().toLowerCase();
   const said = title.some((node) => node.type !== 'text' || node.value!.trim());
   const shown = said ? title : [{ type: 'text', value: name.charAt(0).toUpperCase() + name.slice(1) }];
-  const properties = { kind: CALLOUTS[name] ?? 'note', fold: mark[2] };
+  // Its own names only: `constructor` is one of every object's.
+  const properties = { kind: Object.hasOwn(CALLOUTS, name) ? CALLOUTS[name] : 'note', fold: mark[2] };
   const below = body.some((node) => node.type !== 'text' || node.value) ? [{ type: 'paragraph', children: body }, ...rest] : rest;
   return element('callout', 'note-callout', properties, [
     element('calloutTitle', 'note-callout-title', properties, shown),
@@ -271,6 +280,8 @@ function walk(node: MdNode, linked: boolean) {
   const inLink = linked || node.type === 'link' || node.type === 'linkReference';
   node.children = node.children.flatMap((child) => {
     if (child.type === 'text') return inLink ? [child] : linksIn(child.value ?? '');
+    // A comment is for who writes the file.
+    if (child.type === 'html' && /^<!--[\s\S]*-->$/.test((child.value ?? '').trim())) return [];
     const now = child.type === 'blockquote' ? (callout(child) ?? child) : child;
     walk(now, inLink);
     if (now.type === 'table') shortCells(now);

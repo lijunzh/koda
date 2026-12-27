@@ -6,7 +6,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fileExists, FileWatches, type FilesDeps, listFolder, noteNames, readFileIn, relative, writeFileIn } from '../src/main/files';
 import { languageFor } from '../src/renderer/CodeEditor';
-import { filterTree, visited } from '../src/renderer/FilesPane';
+import { filterTree, restored, visited } from '../src/renderer/FilesPane';
 
 /** What an entry is, or leads to, as the server says. */
 const kindOf = (full: string) => {
@@ -125,16 +125,16 @@ describe("the files a note's links can name", () => {
 
   it("are those of the vault the note is in, else of its repository, else of the thread's folder", async () => {
     const { deps, folder } = setup();
-    write(folder, ['notes/.obsidian/app.json', 'notes/a/One.md', 'notes/b/Two.md', 'code/.git/HEAD', 'code/docs/guide.md', 'code/node_modules/x/README.md', 'loose/x.md']);
+    write(folder, ['notes/.obsidian/app.json', 'notes/a/One.md', 'notes/target/Two.md', 'code/.git/HEAD', 'code/docs/guide.md', 'code/node_modules/x/README.md', 'loose/x.md']);
     const from = async (note: string) => {
       const { root, files, all } = await noteNames(deps, { threadId: 's', path: note });
       return { root, files: files.sort(), all };
     };
-    expect(await from('notes/a/One.md')).toEqual({ root: 'notes', files: ['notes/a/One.md', 'notes/b/Two.md'], all: true });
+    expect(await from('notes/a/One.md')).toEqual({ root: 'notes', files: ['notes/a/One.md', 'notes/target/Two.md'], all: true });
     expect(await from('code/docs/guide.md')).toEqual({ root: 'code', files: ['code/docs/guide.md'], all: true });
     const { root, files } = await from('loose/x.md');
     expect(root).toBe('');
-    expect(files).toEqual(expect.arrayContaining(['a.txt', 'notes/b/Two.md', 'loose/x.md']));
+    expect(files).toEqual(expect.arrayContaining(['a.txt', 'notes/a/One.md', 'loose/x.md']));
   });
 
   it('are never outside the folder, and a link back into it is followed once', async () => {
@@ -169,13 +169,20 @@ describe('back and forward in Files', () => {
     expect(view.at).toBe(1);
     go({ path: 'b.md', heading: 'Roots' });
     expect(way()).toEqual({ paths: ['a.md', 'b.md#Greens', 'b.md#Roots'], at: 2 });
-    // Back twice, and another way from there: what was ahead goes.
-    const before = view.visits[1].visit;
-    go({ path: 'b.md', step: -1 });
-    expect(view.visits[1].visit).not.toBe(before);
-    go({ path: 'a.md', step: -1 });
+    // Back to the first, whatever lies between, and another way from there: what was ahead goes.
+    go({ path: 'a.md', to: view.visits[0].visit });
+    expect(way()).toEqual({ paths: ['a.md', 'b.md#Greens', 'b.md#Roots'], at: 0 });
     go({ path: 'c.md' });
     expect(way()).toEqual({ paths: ['a.md', 'c.md'], at: 1 });
+  });
+
+  it('starts at the file whose edits were kept over a restart, also those an older app stored', () => {
+    // As 0.10.2 wrote it.
+    const stored = { file: { path: 'a.md', text: 'mine', readOnly: null }, base: 'theirs', saved: 'unsaved', stale: false, leaving: null };
+    const view = restored(stored);
+    expect(view).toMatchObject({ ...stored, source: false, at: 0 });
+    expect(view.visits.map((v) => v.path)).toEqual(['a.md']);
+    expect(view.expanded.size).toBe(0);
   });
 });
 

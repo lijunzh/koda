@@ -106,12 +106,16 @@ describe.skipIf(!koda)('the files pane', () => {
     await expect.poll(fromTop).toBeLessThan(40);
     expect(await fromTop()).toBeGreaterThanOrEqual(0);
 
-    await pane.getByRole('button', { name: 'Back' }).click();
+    // Back by its keys, though the link clicked went with its page; and
+    // Forward to where the note was left, not to the heading again.
+    await note.evaluate((el) => (el.scrollTop = 300));
+    await expect.poll(fromTop).toBeGreaterThan(100);
+    const left = await fromTop();
+    await page.keyboard.press('Meta+Alt+ArrowLeft');
     await note.getByRole('heading', { name: 'Garden Plan (Spring)' }).waitFor();
     await pane.getByRole('button', { name: 'Forward' }).click();
     await tomatoes.waitFor();
-    // Where it was left.
-    await expect.poll(fromTop).toBeLessThan(40);
+    await expect.poll(async () => Math.abs((await fromTop()) - left)).toBeLessThan(2);
 
     await pane.getByRole('button', { name: 'Source' }).click();
     await expect.poll(() => pane.getByTestId('code-editor').locator('.cm-line').first().textContent()).toBe('A line.');

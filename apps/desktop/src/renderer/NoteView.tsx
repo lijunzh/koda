@@ -3,14 +3,14 @@
 // Links between notes, callouts and the name on top are Obsidian's
 // (`noteText.ts`); properties as a short list and tables that scroll sideways
 // are Claude's.
-import { createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Component, createContext, memo, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import type { NoteNames } from '../main/files';
 import { CalloutIcon, ChevronRightIcon, ImageIcon } from './Icons';
 import { codeBlock } from './Markdown';
-import { findNote, headingKey, isMarkdown, linkedPaths, noteName, noteParts, remarkNote, splitTarget } from './noteText';
+import { belowRoot, besideNote, findNote, headingKey, isMarkdown, noteName, noteParts, remarkNote, splitAddress, splitTarget } from './noteText';
 
 /** Where the page shows: at a heading, or as far down as it was left. */
 export interface Place {
@@ -42,7 +42,11 @@ function InnerLink({ className, title, onFollow, children }: { className?: strin
       tabIndex={0}
       className={className}
       title={title}
-      onClick={(e) => onFollow(e.currentTarget)}
+      onClick={(e) => {
+        // In a callout's title, not a click that folds it.
+        e.preventDefault();
+        onFollow(e.currentTarget);
+      }}
       onKeyDown={(e) => {
         if (e.key !== 'Enter') return;
         e.preventDefault();
@@ -121,7 +125,8 @@ const components = {
         </a>
       );
     }
-    if (!href) return <span>{children}</span>;
+    // An address the app doesn't open (`mailto:`): shown, not followed. One with a line, `main.ts:42`, is a file.
+    if (!href || /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(href)) return <span title={href}>{children}</span>;
     return (
       <InnerLink title={href} onFollow={(at) => links?.followPath(href, at)}>
         {children}
@@ -158,11 +163,13 @@ const Body = memo(function Body({ text }: { text: string }) {
 
 /** How long a list of files is taken as it is: opening the next note asks again after it. */
 const FRESH_MS = 5_000;
-const listed = new Map<string, { at: number; names: NoteNames }>();
+/** Each thread's last list, for the notes in the same folder: another folder may be in another vault. */
+const listed = new Map<string, { at: number; folder: string; names: NoteNames }>();
+const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
 const list = async (threadId: string, path: string): Promise<NoteNames> => {
   const names = await window.koda.noteNames({ threadId, path });
-  listed.set(threadId, { at: Date.now(), names });
+  listed.set(threadId, { at: Date.now(), folder: folderOf(path), names });
   return names;
 };
 
@@ -177,9 +184,9 @@ function useNoteNames(threadId: string, path: string, wanted: boolean): [NoteNam
   useEffect(() => {
     if (!wanted) return;
     const kept = listed.get(threadId);
-    const covers = kept && (!kept.names.root || path.startsWith(`${kept.names.root}/`));
-    setNames(covers ? kept.names : null);
-    if (covers && Date.now() - kept.at < FRESH_MS) return;
+    const same = kept?.folder === folderOf(path) ? kept : null;
+    setNames(same?.names ?? null);
+    if (same && Date.now() - same.at < FRESH_MS) return;
     let shown = true;
     list(threadId, path).then(
       (now) => shown && setNames(now),
@@ -210,6 +217,34 @@ interface Props {
 /** How long what a link had to say stays. */
 const SAID_MS = 2600;
 
+/** The heading of `page` that a link names; of `A#B`, the last. */
+function headingIn(page: HTMLElement, heading: string): HTMLElement | null {
+  const wanted = headingKey(heading.split('#').pop()!);
+  if (!wanted) return null;
+  return [...page.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')].find((h) => headingKey(h.textContent ?? '') === wanted) ?? null;
+}
+
+const scrollTo = (page: HTMLElement, el: HTMLElement) => {
+  page.scrollTop += el.getBoundingClientRect().top - page.getBoundingClientRect().top - 18;
+};
+
+/** The page, or `instead` when a file can't be drawn as one: nested too deep, say. A new file is tried again. */
+export class NoteBoundary extends Component<{ file: string; instead: ReactNode; children: ReactNode }, { failed: string | null }> {
+  override state = { failed: null as string | null };
+  static getDerivedStateFromError() {
+    return { failed: '' };
+  }
+  override componentDidCatch() {
+    this.setState({ failed: this.props.file });
+  }
+  override componentDidUpdate() {
+    if (this.state.failed && this.state.failed !== this.props.file) this.setState({ failed: null });
+  }
+  override render() {
+    return this.state.failed === null ? this.props.children : this.props.instead;
+  }
+}
+
 export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props) {
   const page = useRef<HTMLDivElement>(null);
   const { properties, body } = useMemo(() => noteParts(text), [text]);
@@ -229,19 +264,30 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
   useLayoutEffect(() => {
     const el = page.current!;
     setSaid(null);
-    const wanted = place.heading === null ? '' : headingKey(place.heading.split('#').pop()!);
-    const heading = wanted && [...el.querySelectorAll('h1, h2, h3, h4, h5, h6')].find((h) => headingKey(h.textContent ?? '') === wanted);
-    if (heading) {
-      el.scrollTop += heading.getBoundingClientRect().top - el.getBoundingClientRect().top - 18;
-      heading.classList.add('landed');
-    } else el.scrollTop = place.top;
-    let top = el.scrollTop;
-    const scrolled = () => (top = el.scrollTop);
+    const heading = place.heading === null ? null : headingIn(el, place.heading);
+    let top: number | null = null;
+    const settle = () => {
+      if (heading) {
+        scrollTo(el, heading);
+        heading.classList.add('landed');
+      } else el.scrollTop = place.top;
+      top = el.scrollTop;
+    };
+    const scrolled = () => top !== null && el.clientHeight > 0 && (top = el.scrollTop);
     el.addEventListener('scroll', scrolled, { passive: true });
+    // Behind another pane it has no height, and can't scroll until it is shown.
+    const shown = new ResizeObserver(() => {
+      if (!el.clientHeight) return;
+      shown.disconnect();
+      settle();
+    });
+    if (el.clientHeight) settle();
+    else shown.observe(el);
     return () => {
+      shown.disconnect();
       el.removeEventListener('scroll', scrolled);
-      heading && heading.classList.remove('landed');
-      leave.current(place.visit, top);
+      heading?.classList.remove('landed');
+      if (top !== null) leave.current(place.visit, top);
     };
     // `place` is the visit's: one object as long as it lasts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -258,30 +304,44 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
         top: link.bottom - around.top + el.scrollTop + 6,
       });
     };
+    // Another file opened while this one was looked for: that is where the user is.
+    const open = (file: string, heading: string | null, at: HTMLElement) => {
+      if (at.isConnected) void onOpen(file, heading);
+    };
+    /** To a heading of this note. */
+    const here = (heading: string | null, at: HTMLElement) => {
+      if (heading && page.current && headingIn(page.current, heading)) open(path, heading, at);
+      else say(`There is no heading “${heading ?? ''}” in this note.`, at);
+    };
     return {
       missing: (target) => Boolean(names?.all) && findNote(names!, path, splitTarget(target).note) === null,
       follow(target, at) {
         const { note, heading } = splitTarget(target);
+        if (!note) return here(heading, at);
         void (async () => {
-          // Made since the files were listed, or not listed yet: looked for again before it is missing.
-          const found = (names && findNote(names, path, note)) ?? findNote(await relist(), path, note);
-          if (found) await onOpen(found, heading);
-          else say(`No note is called “${note}”.`, at);
+          let found = names && findNote(names, path, note);
+          if (!found) {
+            // Made since the files were listed, or not listed yet: looked for again before it is missing.
+            const now = await relist();
+            found = findNote(now, path, note);
+            if (!found) return say(now.all ? `No note is called “${note}”.` : `“${note}” isn't in the folders Koda looked through; there are too many for all.`, at);
+          }
+          open(found, heading, at);
         })().catch(() => say("Koda couldn't look for this note.", at));
       },
       followPath(href, at) {
-        let address = href;
-        try {
-          address = decodeURI(href);
-        } catch {
-          // As written.
+        const { note, heading } = splitAddress(href);
+        if (!note) {
+          // A footnote and its way back have ids; headings go by their words.
+          const el = page.current;
+          const marked = el && heading ? el.querySelector<HTMLElement>(`#${CSS.escape(heading)}`) : null;
+          return marked ? scrollTo(el!, marked) : here(heading, at);
         }
         void (async () => {
-          const { note, heading } = splitTarget(address);
-          for (const file of linkedPaths(path, address, names?.root ?? '')) {
-            if (file === path || (await window.koda.fileExists({ threadId, path: file }))) return void (await onOpen(file, heading));
-          }
-          say(`There is no file “${note}” here.`, at);
+          const there = async (file: string | null) => file !== null && (await window.koda.fileExists({ threadId, path: file })) && file;
+          const found = (await there(besideNote(path, note))) || (await there(belowRoot((names ?? (await relist())).root, note)));
+          if (found) open(found, heading, at);
+          else say(`There is no file “${note}” here.`, at);
         })().catch(() => say("Koda couldn't look for this file.", at));
       },
     };
@@ -305,7 +365,8 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
           </dl>
         )}
         <NoteLinks.Provider value={links}>
-          <Body text={body} />
+          {/* Each file's own: what was unfolded in one isn't in the next. */}
+          <Body key={path} text={body} />
         </NoteLinks.Provider>
       </article>
       {said && (

@@ -131,20 +131,21 @@ export async function noteNames(deps: FilesDeps, sent: unknown): Promise<NoteNam
     return { full, entries: await entriesOf(deps, full) };
   };
   let root = '';
+  let vault = false;
   let repository: string | null = null;
   for (let dir = path.posix.dirname(relative(note)); ; dir = path.posix.dirname(dir)) {
     const at = dir === '.' ? '' : dir;
     const { entries } = await read(at);
     if (entries.some((e) => e.fileName === '.obsidian' && e.isDirectory)) {
       root = at;
-      repository = null;
+      vault = true;
       break;
     }
     // A worktree's `.git` is a file.
     if (repository === null && entries.some((e) => e.fileName === '.git')) repository = at;
     if (at === '') break;
   }
-  root = repository ?? root;
+  if (!vault) root = repository ?? '';
 
   const files: string[] = [];
   const seen = new Set<string>();
@@ -161,7 +162,7 @@ export async function noteNames(deps: FilesDeps, sent: unknown): Promise<NoteNam
       for (const e of folder.entries) {
         const file = folder.dir ? `${folder.dir}/${e.fileName}` : e.fileName;
         if (e.isFile) files.push(file);
-        else if (e.isDirectory && !e.fileName.startsWith('.') && !NOT_NOTES.has(e.fileName)) waiting.push(file);
+        else if (e.isDirectory && !e.fileName.startsWith('.') && (vault || !NOT_NOTES.has(e.fileName))) waiting.push(file);
       }
     }
   }

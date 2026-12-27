@@ -2577,6 +2577,18 @@ button.link {
   white-space: nowrap;
   font-weight: 500;
 }
+.files-pane:focus {
+  outline: none;
+}
+.files-source {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.files-source[hidden] {
+  display: none;
+}
 .files-text {
   /* Holds the editor, which draws itself (CodeEditor.tsx). */
   flex: 1;

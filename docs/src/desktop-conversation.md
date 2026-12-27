@@ -176,7 +176,7 @@ written, to edit it or comment on its lines.
   the page.
 - **Callouts** (`> [!warning] Title`) have Obsidian's kinds, and fold with `-` or `+`.
 - **Properties** at the top are a short list. A wide table scrolls sideways.
-- Images show as their names, and math and diagrams as they are written.
+- Images show as their names, and math, diagrams and HTML as they are written.
 
 ### What the Browser keeps
 
