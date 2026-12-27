@@ -376,7 +376,6 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
       child = { type: 'paragraph', children: child.children };
     }
     if (child.type === 'html' && /^<!--[\s\S]*-->$/.test((child.value ?? '').trim())) return [];
-    if (child.type === 'noteFormula') return breaks ? [{ type: 'paragraph', children: broken(child.children![0]) }] : [{ ...child, type: 'paragraph' }];
     if (child.type === 'html') {
       const lines = lineBreaks(child.value ?? '');
       // By itself it is a block, else among words.

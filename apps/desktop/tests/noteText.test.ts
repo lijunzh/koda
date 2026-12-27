@@ -180,6 +180,8 @@ describe("Obsidian's comments", () => {
       // To the end of the list item, also with its lines not indented; and none without an end below.
       ['- %% b\n\nc\n\n%%d%%', '<ul><li></li></ul><p>c</p><p></p>'],
       ['- a\n  %%\nb\n  %%\n\nc', '<ul><li>a</li></ul><p>c</p>'],
+      ['> - a\n>   %%\n>   b\n> %%\n> - c\n\n%%d%%', '<blockquote><ul><li>a</li><li>c</li></ul></blockquote><p></p>'],
+      ['%% 50% done\nb\n%%\n\nc %%d%%', '<p>c </p>'],
       ['a\n\n%% b\n\n- c', '<p>a</p><p>%% b</p><ul><li>c</li></ul>'],
       ['> %% b\n\nc', '<blockquote><p>%% b</p></blockquote><p>c</p>'],
     ];
@@ -195,20 +197,18 @@ describe("Obsidian's comments", () => {
 
 describe('what keeps the marks as written', () => {
   it('is a formula, where `%%` is a comment of its own', () => {
-    const shown = (text: string) => expect(html(`${text}\n\nRest\n\n# After`), text);
-    // Also with a line like a list's or a quote's in it, an empty one, and in a list or a quote.
-    for (const text of ['$$\n\\begin{a}\n%% first\nx ==y== z\n$$', 'Before:\n$$\nx\n+ c\n%% first\n+ d\n$$', '$$\nx\n\n%% first\ny\n$$', '> $$\n> %% first\n> $$', '- $$\n  %% first\n  $$', '$$$\n%% first\n$$$', '$$\na $$ b\n%% first $$']) {
-      shown(text).toMatch(/%% first.*<p>Rest<\/p><h1>After<\/h1>$/);
-      // A stray `$$` before it changes nothing.
-      for (const stray of ['```sql\nDO $$\n$$;\n```', '%%\n$$ todo\n%%', '- $$ Cafe', '> $$ a']) shown(`${stray}\n\nw ==m== %%c%%\n\n${text}`).toMatch(/<p>w <mark>m<\/mark> <\/p>.*%% first.*<p>Rest<\/p>/);
-      shown(text).not.toContain('<mark>');
+    const marked = (text: string) => html(text).replace(/<\/?(?:mark)>/g, '=');
+    const formulas = ['$$\n\\begin{a}\n%% why\nx ==y== z\n$$', 'Before: $$\nx\n%% why\n$$', '$$ x\n%% why\ny $$', '> $$\n> %% why\n> $$', '- $$\n  %% why\n  $$', '1. a\n   $$\n%% why\n$$', '$$$\n%% why\n$$$'];
+    for (const text of formulas) {
+      // A stray `$$` or `%%` before it, and a comment behind it, change nothing.
+      for (const stray of ['', '```sql\nDO $$\n$$;\n```\n\n', '- $$ Cafe\n\n', '$$ Bar\n\n', '%%\n$$ todo\n%%\n\n']) {
+        const drawn = marked(`${stray}${text}\n\n# After ==m==\n\n- b\n\n%%\nc\n%%`);
+        expect(drawn, stray + text).toMatch(/%% why[^]*<h1>After =m=<\/h1><ul><li>b<\/li><\/ul>$/);
+      }
     }
-    // In a list item its lines needn't be indented.
-    for (const text of ['- $$\nx\n%% first\n$$', '1. a\n   $$\n   %% first\n$$']) shown(`${text}\n2. b`).toMatch(/^<[uo]l><li>[^]*%% first[^]*<li>b<\/li><\/ol><p>Rest<\/p><h1>/);
-    // What isn't in one is as ever, and one without an end is none.
-    expect(html('- a\n$$ b\n- c\n\n$$ a\n\n**b** %%c%%')).toBe('<ul><li>a$$ b</li><li>c</li></ul><p>$$ a</p><p><strong>b</strong> </p>');
-    expect(html('$$\nx\n$$\n\n**b** ==c==\n\n- l\n\n$$\ny\n$$')).toBe('<p>$$x$$</p><p><strong>b</strong> <mark>c</mark></p><ul><li>l</li></ul><p>$$y$$</p>');
-    expect(html('- $$ **Cafe** ==one==\n\n> q %%c%%')).toBe('<ul><li>$$ <strong>Cafe</strong> <mark>one</mark></li></ul><blockquote><p>q </p></blockquote>');
+    // Drawn as in any file: what follows it in a list is the list's.
+    expect(html('> - a\n>   $$\n>   x\n> $$\n> - [[N]]\n\n$$\ny\n$$')).toBe(html('> - a\n>   $$\n>   x\n>   $$\n> - [[N]]\n\n$$\ny\n$$'));
+    expect(html('- l $$\n  x\n$$\n- b\n\n**c** ==d==\n\n$$\ny\n$$')).toBe('<ul><li>l $$x$$</li><li>b</li></ul><p><strong>c</strong> <mark>d</mark></p><p>$$y$$</p>');
     expect(html('$$a==b$$ and **c**')).toBe('<p>$$a==b$$ and <strong>c</strong></p>');
     // Prices aren't one.
     expect(html('from $5 ==to $10== or **$20**')).toBe('<p>from $5 <mark>to $10</mark> or <strong>$20</strong></p>');

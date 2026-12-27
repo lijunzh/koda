@@ -6,6 +6,8 @@
 // remark's, micromark: a mark is a small state machine that takes one
 // character at a time and says whether they are one.
 
+import { lastUpTo } from './findText';
+
 /** A character; null at the text's end, and negative for a line's end or a tab. */
 type Code = number | null;
 type State = (code: Code) => State | undefined;
@@ -165,24 +167,43 @@ const comment: Construct = {
   },
 };
 
+/** What stands in a line behind the quotes it is in. */
+const unquoted = (line: string) => line.replace(/^[ \t>]+/, '');
+const quotes = (line: string) => /^[ \t>]*/.exec(line)![0].split('>').length;
+
 /**
- * A note's lines, for what the parser can't see from where it is: whether a
- * comment or a formula that begins has an end below. One that is looked for in
- * vain would have taken the lists and quotes on the way for its own.
+ * A note's text, for what the parser can't see from where it is: whether a
+ * comment that begins has an end below, and what is in a formula. A mistake
+ * here only leaves a mark as written: nothing else is drawn by it.
  */
 export class NoteLines {
   private lines: string[];
   private lastComment = 0;
-  /** The lines that can end a formula: by their numbers, how many `$` they end in. */
-  private formulaEnds: Array<[line: number, signs: number]> = [];
-  private lastFormula = new Map<number, number>();
+  /** Where formulas of several lines begin in the text, and where each ends. */
+  private begins: number[] = [];
+  private ends: number[] = [];
 
   constructor(text: string) {
     this.lines = text.split(/\r\n?|\n/);
+    let offset = 0;
+    /** Behind the `$$` that waits for another: an empty line ends the wait, as it would the formula in LaTeX. */
+    let open = -1;
+    let code: string | null = null;
     for (const [i, line] of this.lines.entries()) {
       if (line.includes('%%')) this.lastComment = i + 1;
-      const end = line.includes('$$') ? /^[^$]*(\${2,})\s*$/.exec(line) : null;
-      if (end) this.formulaEnds.push([i + 1, end[1].length]);
+      const words = unquoted(line);
+      const fence = /^(?:(?:[-*+]|\d+[.)])[ \t]+)*(```|~~~)/.exec(words)?.[1];
+      if (fence && (!code || code === fence)) code = code ? null : fence;
+      const at = code || fence ? -1 : line.indexOf('$$');
+      if (open >= 0 && (at >= 0 || !words)) {
+        if (at >= 0) {
+          this.begins.push(open);
+          this.ends.push(offset + at);
+        }
+        open = -1;
+      } else if (at >= 0 && !/\$/.test(line.slice(0, at) + line.slice(at).replace(/^\$+/, ''))) open = offset + at + 2;
+      offset += line.length;
+      offset += text.startsWith('\r\n', offset) ? 2 : 1;
     }
   }
 
@@ -191,25 +212,20 @@ export class NoteLines {
     return line < this.lastComment;
   }
 
-  /** Whether a line below `line` can end a formula that began with so many `$`. */
-  formulaEndsBelow(line: number, signs: number): boolean {
-    let last = this.lastFormula.get(signs);
-    if (last === undefined) {
-      last = 0;
-      for (const [at, count] of this.formulaEnds) if (count >= signs) last = at;
-      this.lastFormula.set(signs, last);
-    }
-    return line < last;
+  /** Whether what stands at `offset` is in a formula of several lines. */
+  inFormula(offset: number): boolean {
+    const i = lastUpTo(this.begins, offset);
+    return i >= 0 && offset < this.ends[i];
   }
 
   /**
    * Whether `line`, which isn't indented as the list item around it is, still
    * belongs to what began in the line `from` of it: as in Obsidian, until an
-   * empty line, a heading, a rule or a block of code. In a quote none does.
+   * empty line, a heading, a rule or a block of code. A quote's have its `>`.
    */
   goesOn(from: number, line: number): boolean {
     const [first, before, now] = [this.lines[from - 1], this.lines[line - 2], this.lines[line - 1]];
-    return !/^[^$%]*>/.test(first) && Boolean(before?.trim()) && !/^ {0,3}(?:#{1,6}(?:\s|$)|```|~~~|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/.test(now);
+    return quotes(first) === quotes(now) && Boolean(unquoted(before)) && !/^(?:#{1,6}(?:\s|$)|```|~~~|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/.test(unquoted(now));
   }
 }
 
@@ -247,9 +263,11 @@ const commentBlock = (note: () => NoteLines): Construct => ({
       effects.consume(code);
       return first;
     };
-    // With another `%` in its first line it is one in the line, or none.
+    // With another `%%` in its first line it is one in the line.
+    let before: Code = null;
     const first: State = (code) => {
-      if (code === PERCENT) return nok(code);
+      if (code === PERCENT && before === PERCENT) return nok(code);
+      before = code;
       if (code === null || lineEnd(code)) {
         if (!note().commentEnds(from)) return nok(code);
         return interrupt ? ok(code) : ends(code);
@@ -433,88 +451,21 @@ const formula: Construct = {
   },
 };
 
-/**
- * A formula of several lines, by Obsidian's rule: from a line that begins with
- * `$$` and has no other `$`, to the next that ends in as many and has no
- * other, or to the end of the list item or quote. With no such line below, or
- * alone in those, it is none: a `$$` can also be how dear a place is, and
- * Obsidian then shows the rest of the note as one formula. The lines stay as
- * written, whatever they look like.
- */
-const formulaBlock = (note: () => NoteLines): Construct => ({
-  name: 'noteFormula',
-  concrete: true,
-  tokenize(effects, ok, nok) {
-    const { interrupt } = this;
-    const from = this.now().line;
-    const below = nextLine(note, from);
-    let signs = 0;
-    /** The `$` of this line so far, and whether one is followed by more than spaces. */
-    let ending = 0;
-    let other = false;
-    let before: Code = null;
-    /** Whether more than empty lines came after the first. */
-    let more = false;
-    const opens: State = (code) => {
-      if (code !== DOLLAR) return signs < 2 ? nok(code) : first(code);
-      signs++;
-      effects.consume(code);
-      return opens;
-    };
-    const first: State = (code) => {
-      if (code === null || code === DOLLAR) return nok(code);
-      if (lineEnd(code)) {
-        if (!note().formulaEndsBelow(from, signs)) return nok(code);
-        if (interrupt) return ok(code);
-        effects.exit('noteFormulaLine');
-        return next(code);
-      }
-      effects.consume(code);
-      return first;
-    };
-    const next: State = (code) => effects.check(below, begins, more ? done : nok)(code);
-    const begins: State = (code) => {
-      effects.enter('lineEnding');
-      effects.consume(code);
-      effects.exit('lineEnding');
-      return line;
-    };
-    const line: State = (code) => {
-      ending = 0;
-      other = false;
-      if (code === null || lineEnd(code)) return next(code);
-      effects.enter('noteFormulaLine');
-      return words(code);
-    };
-    const words: State = (code) => {
-      if (code === null || lineEnd(code)) {
-        effects.exit('noteFormulaLine');
-        return ending >= signs && !other ? done(code) : next(code);
-      }
-      if (!blank(code)) more = true;
-      if (ending && (code === DOLLAR ? before !== DOLLAR : !blank(code))) other = true;
-      if (code === DOLLAR) ending++;
-      before = code;
-      effects.consume(code);
-      return words;
-    };
-    const done: State = (code) => {
-      effects.exit('noteFormula');
-      return ok(code);
-    };
-    return (code) => {
-      effects.enter('noteFormula');
-      effects.enter('noteFormulaLine');
-      return opens(code);
-    };
-  },
-});
-
 /** For micromark: Obsidian's marks, and what keeps them as written, by where each can begin; `note` is the one being parsed. */
-export const noteSyntax = (note: () => NoteLines) => ({
-  flow: { [PERCENT]: commentBlock(note), [DOLLAR]: formulaBlock(note) },
-  text: { [EQUALS]: highlight, [PERCENT]: comment, [DOLLAR]: formula, [OPEN]: link, [BANG]: link },
-});
+export const noteSyntax = (note: () => NoteLines) => {
+  /** `construct`, but none that would begin in a formula of several lines, where `%%` is a comment of LaTeX's. */
+  const outside = (construct: Construct): Construct => ({
+    ...construct,
+    tokenize(effects, ok, nok) {
+      const start = construct.tokenize.call(this, effects, ok, nok);
+      return (code) => (note().inFormula(this.now().offset) ? nok(code) : start(code));
+    },
+  });
+  return {
+    flow: { [PERCENT]: outside(commentBlock(note)) },
+    text: { [EQUALS]: outside(highlight), [PERCENT]: outside(comment), [DOLLAR]: formula, [OPEN]: link, [BANG]: link },
+  };
+};
 
 interface Token {
   type: string;
@@ -535,7 +486,7 @@ function exits(this: Building, token: Token) {
   this.exit(token);
 }
 
-/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line in it; a `noteFormula` holds its lines as they are. */
+/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line in it. */
 export const noteTree = {
   canContainEols: ['noteMark'],
   enter: {
@@ -545,9 +496,6 @@ export const noteTree = {
     noteComment: enterComment,
     noteCommentBlock: enterComment,
     noteText: enterText,
-    noteFormula(this: Building, token: Token) {
-      this.enter({ type: 'noteFormula', children: [{ type: 'text', value: '' }] }, token);
-    },
   },
   exit: {
     noteMark: exits,
@@ -558,10 +506,5 @@ export const noteTree = {
       (this.stack.at(-1) as { value: string }).value = this.sliceSerialize(token).replaceAll('\\|', '|').replaceAll('&amp;', '&');
       this.exit(token);
     },
-    noteFormulaLine(this: Building, token: Token) {
-      const [text] = (this.stack.at(-1) as { children: Array<{ value: string }> }).children;
-      text.value += `${text.value && '\n'}${this.sliceSerialize(token)}`;
-    },
-    noteFormula: exits,
   },
 };
