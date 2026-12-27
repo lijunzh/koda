@@ -2624,10 +2624,37 @@ print(\"connected\")'"
             let wrote = wrote.await;
             assert!(wrote.status.success(), "{wrote:?}");
         }
+        // Made after the thread started, for a sub-agent as well.
+        let child = compose_child_policy(&before, auto, &worktree);
         for kind in ["agents", "skills"] {
-            let wrote = sandboxed(format!("echo x > shared/{kind}/new"), &root, &before).await;
-            assert!(!wrote.status.success(), "{kind}: {wrote:?}");
+            for (from, policy) in [(&root, &before), (&worktree, &child)] {
+                let script = format!("echo x > {at}/shared/{kind}/new");
+                let wrote = sandboxed(script, from, policy).await;
+                assert!(!wrote.status.success(), "{kind}: {wrote:?}");
+            }
         }
+        // A project that is shut stays shut and as it is.
+        let shut = sandboxed(format!("chmod 000 {at}"), &worktree, &child).await;
+        assert!(shut.status.success(), "{shut:?}");
+        let script = format!("chmod 755 {at}; mv {at}/x {at}/old; ln -s shared {at}/x");
+        let wrote = sandboxed(script, &worktree, &child).await;
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&root, mode).unwrap();
+        assert!(!wrote.status.success(), "{wrote:?}");
+        assert!(root.join("x").is_dir() && !root.join("old").exists());
+    }
+
+    /// Without links, a command may still set the mode of `.koda`, as macOS's
+    /// `rsync -a` does for every folder.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_command_may_set_the_mode_of_an_ordinary_koda_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join(".koda/agents")).unwrap();
+        let policy = policy_for_agent(crate::trust::TrustMode::Auto, &root);
+        let set = sandboxed("chmod 700 .koda".into(), &root, &policy).await;
+        assert!(set.status.success(), "{set:?}");
     }
 
     /// With no `.koda` in the project, a command can't make one, as Codex's

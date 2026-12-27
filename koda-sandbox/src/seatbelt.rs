@@ -147,7 +147,7 @@ fn build_command_inner(
         home: home.clone(),
         config_folders: crate::defaults::config_folders(&home),
         tmpdir,
-        protected: crate::protected_folders::protected_paths(&canonical),
+        protected: protected_folders(&canonical, policy),
         passed: passed_folders(&canonical, policy),
         proxy,
         loopback_ports,
@@ -588,12 +588,25 @@ pub fn loopback_port_rules(ports: &[u16]) -> String {
         .collect()
 }
 
-/// The folders that links to agents and skills only pass through, in the project
-/// and in what else the policy opens: a sub-agent's parent project, say.
-fn passed_folders(root: &Path, policy: &SandboxPolicy) -> Vec<PathBuf> {
+/// What the policy opens beside the project at `root`: a sub-agent's parent
+/// project, say.
+fn opened_beside<'a>(root: &'a Path, policy: &'a SandboxPolicy) -> impl Iterator<Item = &'a Path> {
     let opened = policy.fs.allow_write.iter().map(|p| p.as_path());
+    opened.filter(move |opened| *opened != root)
+}
+
+/// The project's agents and skills and where they lead, and where links to those
+/// of the other folders a command may write do.
+fn protected_folders(root: &Path, policy: &SandboxPolicy) -> Vec<PathBuf> {
+    let mut paths = crate::protected_folders::protected_paths(root);
+    paths.extend(opened_beside(root, policy).flat_map(crate::protected_folders::linked_paths));
+    paths
+}
+
+/// The folders that those links are in or lead through.
+fn passed_folders(root: &Path, policy: &SandboxPolicy) -> Vec<PathBuf> {
     std::iter::once(root)
-        .chain(opened.filter(|opened| *opened != root))
+        .chain(opened_beside(root, policy))
         .flat_map(crate::protected_folders::passed_folders)
         .collect()
 }
@@ -873,8 +886,9 @@ pub(crate) fn protected_ancestor_rules(
         rules.push_str(&format!(
             "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal \"{p}\")))\n"
         ));
-        // Nor shut: Koda couldn't see the links in it for the next command.
-        if !writable.contains(&folder) {
+        // Nor shut, where a link is in it or below it: Koda couldn't see it for
+        // the next command. A writable root can be; then it is closed whole.
+        if !writable.contains(&folder) && passed.iter().any(|p| p.starts_with(&folder)) {
             rules.push_str(&format!(
                 "(deny file-write-mode file-write-acl (literal \"{p}\"))\n"
             ));

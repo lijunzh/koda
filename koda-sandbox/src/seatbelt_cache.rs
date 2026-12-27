@@ -84,7 +84,7 @@ pub struct ProfileKey {
     /// The project's protected folders, by [`crate::protected_folders`]. In the key because one
     /// may become a link, or lead somewhere else, at any time.
     pub protected: Vec<std::path::PathBuf>,
-    /// The folders their links only pass through.
+    /// The folders their links are in or lead through.
     pub passed: Vec<std::path::PathBuf>,
 
     /// Proxy parameters, when the proxied profile is in use. `None`

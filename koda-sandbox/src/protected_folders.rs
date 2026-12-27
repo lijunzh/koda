@@ -30,9 +30,22 @@ pub fn protected_paths(root: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// The folders a link only passes through, as `x` in `../x/../shared`. Another
-/// folder or link in the place of one would lead elsewhere, so they stay where
-/// they are; what is in them is free.
+/// [`protected_paths`] of `root` as far as links are on the way, for a folder
+/// that a command may write beside its own project.
+#[cfg(target_os = "macos")]
+pub(crate) fn linked_paths(root: &Path) -> Vec<PathBuf> {
+    let ways = PROTECTED_PROJECT_SUBDIRS
+        .iter()
+        .map(|rel| Way::from(root, rel));
+    ways.filter(|way| way.shut || !way.passed.is_empty())
+        .flat_map(|way| way.closed)
+        .collect()
+}
+
+/// The folders that hold a link on the way, or that one only passes through, as
+/// `x` in `../x/../shared`. Another folder in the place of one would lead
+/// elsewhere, and a shut one hides its link, so they stay as they are; what is
+/// in them is free. None where nothing is a link.
 #[cfg(target_os = "macos")]
 pub(crate) fn passed_folders(root: &Path) -> Vec<PathBuf> {
     PROTECTED_PROJECT_SUBDIRS
@@ -46,9 +59,12 @@ pub(crate) fn passed_folders(root: &Path) -> Vec<PathBuf> {
 struct Way {
     /// The links on it, and where it ends.
     closed: Vec<PathBuf>,
-    /// The folders it enters and leaves again.
+    /// The folders its links are in, and those it enters and leaves again.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     passed: Vec<PathBuf>,
+    /// It ends at a folder that can't be looked into.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    shut: bool,
 }
 
 impl Way {
@@ -72,13 +88,25 @@ impl Way {
             }
             // From the start again for an absolute path, whose first part is `/`.
             let next = at.join(&part);
-            if let Ok(target) = std::fs::read_link(&next) {
+            let link = std::fs::read_link(&next);
+            let real = next.canonicalize();
+            let refused = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+            if link.as_ref().is_err_and(refused)
+                || (link.is_err() && real.as_ref().is_err_and(refused))
+            {
+                // Someone shut it, and where it leads can't be told: all of it
+                // stays as it is, shut included.
+                way.shut = true;
+                break;
+            }
+            if let Ok(target) = link {
+                way.passed.push(at.clone());
                 way.closed.push(next);
                 if way.closed.len() > MOST_LINKS {
                     return way;
                 }
                 left.extend(parts(&target));
-            } else if let Ok(real) = next.canonicalize() {
+            } else if let Ok(real) = real {
                 at = as_the_kernel_names(real);
             } else {
                 // What a link leads to isn't there: who makes the first folder
@@ -146,6 +174,23 @@ mod tests {
             );
         }
         assert_eq!(paths.len(), 6, "{paths:?}");
+    }
+
+    #[test]
+    fn a_shut_folder_is_closed_whole() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_dir, root) = project();
+        symlink("../shared/agents", root.join(".koda/agents")).unwrap();
+        let mode = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(root.join(".koda"), mode).unwrap();
+        };
+        mode(0o000);
+        // Root looks into any folder.
+        let shut = root.join(".koda/agents").read_link().is_err();
+        let paths = protected_paths(&root);
+        mode(0o755);
+        assert!(!shut || paths.contains(&root.join(".koda")), "{paths:?}");
     }
 
     #[test]
