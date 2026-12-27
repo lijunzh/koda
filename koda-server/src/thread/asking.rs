@@ -12,6 +12,21 @@ pub(super) struct HostApprover {
     pub(super) config_file: Option<koda_config::ConfigFile>,
 }
 
+impl HostApprover {
+    /// Tell the person that Koda couldn't save `what`, which they answered for
+    /// good, as where `config.toml` is in a folder nobody may write. `so` is what
+    /// holds now.
+    fn say_unsaved(&self, what: &str, so: &str, error: &koda_protocol::rpc::ErrorObject) {
+        // The first line: one about a broken file goes on to quote it.
+        let why = error.message.lines().next().unwrap_or_default();
+        let message = format!("Koda couldn't save {what}. {so}: {why}");
+        tracing::warn!("{message}");
+        if let Some(sink) = self.sink.upgrade() {
+            sink.emit(EngineEvent::Warn { message });
+        }
+    }
+}
+
 /// Withdraws a request when its sub-agent stops waiting for it.
 pub(super) struct Asked {
     pub(super) sink: Arc<HostSink>,
@@ -65,11 +80,13 @@ impl koda_core::approval_flow::Approver for HostApprover {
         if let (Some(amendment), Some(file)) = (amendment, &self.config_file) {
             let allow = amendment.action == koda_protocol::item::NetworkPolicyRuleAction::Allow;
             if let Err(error) = crate::config_file::save_host(file, &amendment.host, allow) {
-                tracing::warn!(
-                    "couldn't save {} for good: {}",
-                    amendment.host,
-                    error.message
-                );
+                // A thread keeps the hosts it may reach, and not those refused.
+                let (answer, so) = match allow {
+                    true => ("allowed", "It is in this thread"),
+                    false => ("refused", "Koda will ask again"),
+                };
+                let what = format!("that {} is always {answer}", amendment.host);
+                self.say_unsaved(&what, so, &error);
             }
         }
         Some(decision)
@@ -81,9 +98,10 @@ impl koda_core::approval_flow::Approver for HostApprover {
         };
         let saved = crate::config_file::save_commands(file, repository, rules);
         if let Err(error) = &saved {
-            tracing::warn!(
-                "couldn't keep the commands allowed in {repository}: {}",
-                error.message
+            self.say_unsaved(
+                "the commands allowed in this repository",
+                "They are allowed in this thread",
+                error,
             );
         }
         saved.is_ok()
