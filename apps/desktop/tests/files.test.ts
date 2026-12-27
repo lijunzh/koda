@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync, writeFileS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { fileExists, FileWatches, type FilesDeps, listFolder, MAX_PICTURE_BYTES, noteNames, openOutside, pictureIn, readFileIn, relative, writeFileIn } from '../src/main/files';
+import { fileExists, FileWatches, type FilesDeps, listFolder, MAX_PICTURE_BYTES, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, relative, writeFileIn } from '../src/main/files';
+import { appFor, openByKind, type Run } from '../src/main/open-file';
 import { languageFor } from '../src/renderer/CodeEditor';
 import { filterTree, restored, visited } from '../src/renderer/FilesPane';
 
@@ -159,42 +160,59 @@ describe("the files a note's links can name", () => {
 describe('pictures and other files in a note', () => {
   const PNG = Buffer.from('89504e470d0a1a0a0000', 'hex');
 
-  it('hands the page a picture by what it holds, not by its name, and only from inside the folder', async () => {
+  it('hands the window a picture by what it holds, not by its name, and only from inside the folder', async () => {
     const { deps, folder } = setup();
     const add = (name: string, bytes: Buffer | string) => writeFileSync(path.join(folder, name), bytes);
     add('a.png', PNG);
     add('photo.png', Buffer.from('ffd8ffe000', 'hex'));
-    add('b.svg', '<?xml version="1.0"?>\n<!-- drawn -->\n<svg xmlns="http://www.w3.org/2000/svg"/>');
-    add('page.png', '<html><svg></svg></html>');
+    add('drawing.png', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    add('page.png', '<html></html>');
     writeFileSync(path.join(folder, '..', 'secret.png'), PNG);
     symlinkSync(path.join(folder, '..', 'secret.png'), path.join(folder, 'out.png'));
-    const picture = (p: string) => pictureIn(deps, { threadId: 's', path: p });
-    expect(await picture('a.png')).toEqual({ url: `data:image/png;base64,${PNG.toString('base64')}` });
-    expect(await picture('photo.png')).toMatchObject({ url: expect.stringMatching(/^data:image\/jpeg;/) });
-    expect(await picture('b.svg')).toMatchObject({ url: expect.stringMatching(/^data:image\/svg\+xml;/) });
-    expect(await picture('page.png')).toEqual({ problem: 'notPicture' });
-    for (const p of ['gone.png', 'src', '../secret.png', 'out.png']) expect(await picture(p), p).toEqual({ problem: 'missing' });
+    const at = (p: string) => pictureAt(deps, { threadId: 's', path: p });
+    const bytes = (p: string) => pictureBytes(deps, new URLSearchParams({ thread: 's', path: p, v: '1' }));
+    expect(await bytes('a.png')).toEqual({ type: 'image/png', bytes: PNG });
+    expect((await bytes('photo.png'))?.type).toBe('image/jpeg');
+    for (const p of ['drawing.png', 'page.png']) expect(await bytes(p), p).toBeNull();
+    for (const p of ['gone.png', 'src', '../secret.png', 'out.png']) {
+      expect(await at(p), p).toEqual({ problem: 'missing' });
+      expect(await bytes(p), p).toBeNull();
+    }
+    expect(await pictureBytes(deps, new URLSearchParams())).toBeNull();
   });
 
-  it("doesn't read a picture that is too large", async () => {
+  it('tells a changed picture from the one before, and one too large or not read just now from one that is gone', async () => {
     const { deps } = setup();
+    let meta: unknown = { isFile: true, sizeBytes: 10, modifiedAtMs: 1 };
     const asked: string[] = [];
-    const large: FilesDeps = {
+    const told: FilesDeps = {
       ...deps,
       request: async (method, params) => {
         asked.push(method);
-        return method === 'fs/getMetadata' ? { isFile: true, sizeBytes: MAX_PICTURE_BYTES + 1 } : deps.request(method, params);
+        if (method !== 'fs/getMetadata') return deps.request(method, params);
+        if (meta instanceof Error) throw meta;
+        return meta;
       },
     };
-    expect(await pictureIn(large, { threadId: 's', path: 'a.txt' })).toEqual({ problem: 'tooLarge' });
+    const at = () => pictureAt(told, { threadId: 's', path: 'a.txt' });
+    const before = await at();
+    meta = { isFile: true, sizeBytes: 10, modifiedAtMs: 2 };
+    const after = await at();
+    expect([before, after].every((a) => 'version' in a)).toBe(true);
+    expect(after).not.toEqual(before);
+    meta = new Error('Koda is not connected');
+    expect(await at()).toEqual({ problem: 'unread' });
+    meta = { isFile: true, sizeBytes: MAX_PICTURE_BYTES + 1 };
+    expect(await at()).toEqual({ problem: 'tooLarge' });
+    expect(await pictureBytes(told, new URLSearchParams({ thread: 's', path: 'a.txt' }))).toBeNull();
     expect(asked).not.toContain('fs/readFile');
   });
 
   it('opens a document in its app, and shows in Finder what may be a program, also behind a link', async () => {
     const { deps, folder } = setup();
     const done: string[] = [];
-    const opening: FilesDeps = { ...deps, openFile: async (f) => void done.push(`open ${path.basename(f)}`), showFile: (f) => void done.push(`show ${path.basename(f)}`) };
-    for (const name of ['report.PDF', 'run.command', 'tool.app.sh', 'page.html', 'none']) writeFileSync(path.join(folder, name), 'x');
+    const opening: FilesDeps = { ...deps, openFile: async (f) => (done.push(`open ${path.basename(f)}`), !f.endsWith('.odt')), showFile: (f) => void done.push(`show ${path.basename(f)}`) };
+    for (const name of ['report.PDF', 'run.command', 'tool.app.sh', 'page.html', 'none', 'no-app.odt']) writeFileSync(path.join(folder, name), 'x');
     mkdirSync(path.join(folder, 'folder.pdf'));
     symlinkSync(path.join(folder, 'run.command'), path.join(folder, 'invoice.pdf'));
     const open = (p: string) => openOutside(opening, { threadId: 's', path: p });
@@ -204,6 +222,26 @@ describe('pictures and other files in a note', () => {
     await expect(open('../secret.txt')).rejects.toThrow(/refused/);
     await expect(open('link.txt')).rejects.toThrow(/refused/);
     expect(done).toHaveLength(7);
+    // No app for it here: Finder.
+    expect(await open('no-app.odt')).toBe('shown');
+  });
+
+  it('has macOS choose the app by the ending alone: the file may name another', async () => {
+    const calls: Array<[string, string[]]> = [];
+    const runs = (app: string): Run => async (program, args) => (calls.push([program, args]), program.endsWith('osascript') ? `${app}\n` : '');
+    expect(await openByKind('/p/-Report.PDF', runs('/System/Applications/Preview.app'))).toBe(true);
+    expect(calls[0][0]).toBe('/usr/bin/osascript');
+    expect(calls[0][1].at(-1)).toBe('pdf');
+    expect(calls[0][1].join(' ')).not.toContain('Report');
+    expect(calls[1]).toEqual(['/usr/bin/open', ['-a', '/System/Applications/Preview.app', '/p/-Report.PDF']]);
+    calls.length = 0;
+    expect(await openByKind('/p/a.odt', runs(''))).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === 'darwin')('finds the app for a PDF on this Mac, and none for an ending nobody has', async () => {
+    expect(await appFor('pdf')).toMatch(/^\/.*\.app$/);
+    expect(await appFor('nobody-has-this')).toBeNull();
   });
 });
 

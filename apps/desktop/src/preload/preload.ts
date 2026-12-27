@@ -118,7 +118,7 @@ contextBridge.exposeInMainWorld('koda', {
   filesList: (target: { threadId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
   /** Whether a path is a file in the thread's folder. */
   fileExists: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:fileExists', target),
-  /** A picture in the thread's folder, to draw. */
+  /** Which state of a picture in the thread's folder there is to draw. */
   picture: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:picture', target),
   /** Open a file of the thread's folder in its own app, or show it in Finder. */
   openOutside: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:openOutside', target),

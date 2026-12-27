@@ -140,7 +140,7 @@ another keeps running.
 |---|---|
 | **Changes** | The working tree's changes, above |
 | **Browser** | A web page beside the thread, for a dev server or an HTML file. Only you use it; the model doesn't |
-| **Files** | The thread's folder as a tree, with an editor that saves as you type. A Markdown file opens [as a page to read](#reading-notes). It follows the disk; if a file changes under your edits, you choose which to keep. Pictures show; other binary files, and text over 2 MB, open outside Koda |
+| **Files** | The thread's folder as a tree, with an editor that saves as you type. A Markdown file opens [as a page to read](#reading-notes). It follows the disk; if a file changes under your edits, you choose which to keep. Pictures show, but not SVG drawings, which open as text. Other binary files, and text over 2 MB, open in their own app or show in Finder |
 | **Terminal** | A shell in the thread's folder, inside Koda's [sandbox](./sandbox.md) with no network. **⋯ > Open outside the sandbox…** gives you a normal one, after asking |
 | **Side chat** | A question about the thread that isn't added to it, like the TUI's [`/side`](./tui.md#side-conversations). Closing its tab deletes it |
 | **Background tasks** | Commands and sub-agents, running and finished. Click a command to see what it prints, as it comes, and to stop it. Click a sub-agent to see its work and talk to it |
@@ -179,7 +179,7 @@ written, to edit it or comment on its lines.
 - **Properties** at the top are a short list. A wide table scrolls sideways.
 - **Pictures** in the thread's folder show in place (`![[Plan.png]]`, or `|300` after the name
   for its width). Click one to see it larger. One on the web is a link that opens in your browser:
-  a note loads nothing by itself.
+  a note loads nothing by itself. An SVG is a card, like other files.
 - **Other files** (`![[Report.pdf]]`) are a card. A click opens a document, video or sound in its
   own app, and shows anything else in Finder.
 - Math, diagrams and HTML show as they are written.

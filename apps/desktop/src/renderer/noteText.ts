@@ -256,7 +256,7 @@ export function sizedWords(alt: string): [string, { width?: number; height?: num
 /** What a file is, for its card, by its ending; and whether it is a picture the page draws. */
 export function fileKind(file: string): { kind: string; picture: boolean } {
   const ending = /\.([A-Za-z0-9]{1,8})$/.exec(file)?.[1].toLowerCase() ?? '';
-  const picture = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ending);
+  const picture = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp'].includes(ending);
   const names: Record<string, string> = { docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', eml: 'Email', mp4: 'Video', mov: 'Video', mp3: 'Audio', m4a: 'Audio' };
   return { kind: Object.hasOwn(names, ending) ? names[ending] : ending ? ending.toUpperCase() : 'File', picture };
 }

@@ -77,7 +77,8 @@ import { type PullRequestDeps, readPullRequest } from './pull-requests';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
-import { fileExists, type FilesDeps, FileWatches, listFolder, noteNames, openOutside, pictureIn, readFileIn, writeFileIn } from './files';
+import { fileExists, type FilesDeps, FileWatches, listFolder, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, writeFileIn } from './files';
+import { openByKind } from './open-file';
 import { BrowserViews } from './browser-views';
 import { pageMayUse } from './permissions';
 import { Dictation } from './dictation';
@@ -166,8 +167,19 @@ async function main() {
     Menu.buildFromTemplate(menuTemplate(process.platform, !app.isPackaged, () => void shell.openExternal(HELP_URL))),
   );
 
+  // Set once the server's connection is made: what `/picture` reads through.
+  let pictures: FilesDeps | null = null;
+  // The app's own window alone can ask here: the Browser's pages are in
+  // sessions of their own, which don't have this scheme.
   protocol.handle('app', async (request) => {
     const url = new URL(request.url);
+    if (url.host === 'koda' && url.pathname === '/picture') {
+      const picture = pictures && (await pictureBytes(pictures, url.searchParams).catch(() => null));
+      if (!picture) return new Response('not found', { status: 404 });
+      return new Response(new Uint8Array(picture.bytes), {
+        headers: { 'Content-Type': picture.type, 'Content-Security-Policy': CONTENT_POLICY, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' },
+      });
+    }
     const relative = path.normalize(decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
     const file = path.join(RENDERER_DIR, relative);
     if (url.host !== 'koda' || !file.startsWith(RENDERER_DIR + path.sep)) {
@@ -521,10 +533,8 @@ async function main() {
   ipcMain.handle('koda:removeAllowedCommand', guarded((sent: unknown) => removeAllowedCommand(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
   const folderDeps: FilesDeps = {
-    openFile: async (file) => {
-      const problem = await shell.openPath(file);
-      if (problem) throw new Error(problem);
-    },
+    // Elsewhere than on macOS the system goes by the file's ending itself.
+    openFile: async (file) => (process.platform === 'darwin' ? openByKind(file) : !(await shell.openPath(file))),
     showFile: (file) => shell.showItemInFolder(file),
     request: (method, params) => conn.request(method, params),
     isFolder: (folder) => stat(folder).then((found) => found.isDirectory(), () => false),
@@ -539,6 +549,7 @@ async function main() {
         execFile('open', ['-a', 'Terminal', folder], (error) => (error ? reject(error) : resolve()));
       }),
   };
+  pictures = folderDeps;
   ipcMain.handle('koda:revealFolder', guarded((sent: unknown) => revealFolder(folderDeps, sent)));
   const mcpDeps = { request: (method: string, params: unknown) => conn.request(method, params), openExternal: (url: string) => shell.openExternal(url) };
   ipcMain.handle('koda:mcpSignIn', guarded((name: unknown) => mcpSignIn(mcpDeps, name)));
@@ -703,7 +714,7 @@ async function main() {
   // The Files pane: the thread's folder only (`files.ts`).
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
   ipcMain.handle('koda:fileExists', guarded((sent: unknown) => fileExists(folderDeps, sent)));
-  ipcMain.handle('koda:picture', guarded((sent: unknown) => pictureIn(folderDeps, sent)));
+  ipcMain.handle('koda:picture', guarded((sent: unknown) => pictureAt(folderDeps, sent)));
   ipcMain.handle('koda:openOutside', guarded((sent: unknown) => openOutside(folderDeps, sent)));
   ipcMain.handle('koda:noteNames', guarded((sent: unknown) => noteNames(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));

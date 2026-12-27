@@ -9,7 +9,7 @@ import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import type { NoteNames } from '../main/files';
 import { CalloutIcon, ChevronRightIcon, FileIcon, ImageIcon } from './Icons';
-import { FileCard, Picture } from './Picture';
+import { FileCard, Picture, useLookAgain } from './Picture';
 import { codeBlock } from './Markdown';
 import { belowRoot, besideNote, fileKind, findNote, headingKey, isMarkdown, noteName, noteParts, remarkNote, sizedWords, splitAddress, splitTarget } from './noteText';
 
@@ -25,6 +25,8 @@ interface Links {
   threadId: string;
   /** The file an embed names: null when there is none, undefined until the files are listed. */
   file(target: string): string | null | undefined;
+  /** List the files again: an embed's may be there by now. */
+  look(): void;
   /** The file a Markdown picture's address names; null when there is none. */
   beside(href: string): Promise<string | null>;
   /** Whether no file has the name: known once the files are listed. */
@@ -69,21 +71,27 @@ function InnerLink({ className, title, onFollow, children }: { className?: strin
 /** A file set into a note: the picture, or a card that opens it. */
 function Embedded({ path, label, width, height }: { path: string; label: string; width?: number; height?: number }) {
   const links = useContext(NoteLinks)!;
+  const inLink = useContext(InLink);
+  if (inLink && !fileKind(path).picture) return <Named name={label} title={path} />;
   return fileKind(path).picture ? (
-    <Picture threadId={links.threadId} path={path} label={label} width={width} height={height} />
+    <Picture threadId={links.threadId} path={path} label={label} width={width} height={height} inLink={inLink} />
   ) : (
     <FileCard threadId={links.threadId} path={path} name={label} />
   );
 }
 
 /** A file set into a note that can't be shown: its name, and why when that is known. */
-const Named = ({ name, title, missing }: { name: ReactNode; title?: string; missing?: boolean }) => (
-  <span className={missing ? 'note-embed missing' : 'note-embed'} title={title}>
-    {fileKind(title ?? '').picture ? <ImageIcon size={16} /> : <FileIcon size={16} />}
-    {name}
-    {missing && " isn't there"}
-  </span>
-);
+function Named({ name, title, look }: { name: ReactNode; title?: string; look?: () => void }) {
+  const missing = look !== undefined;
+  useLookAgain(missing, () => look?.());
+  return (
+    <span className={missing ? 'note-embed missing' : 'note-embed'} title={title}>
+      {fileKind(title ?? '').picture ? <ImageIcon size={16} /> : <FileIcon size={16} />}
+      {name}
+      {missing && " isn't there"}
+    </span>
+  );
+}
 
 /** `![words](address)`: a picture of the folder. One on the web is a link to it: a note loads nothing by itself. */
 function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
@@ -92,7 +100,8 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
   const [found, setFound] = useState<{ src: string; path: string | null } | null>(null);
   const [words, size] = sizedWords(alt ?? '');
   const web = src && URL.canParse(src) && new URL(src).host ? new URL(src) : null;
-  const local = web || !src || inLink ? null : src;
+  const local = web || !src ? null : src;
+  const [looks, setLooks] = useState(0);
   useEffect(() => {
     if (!local || !links) return;
     let current = true;
@@ -103,7 +112,7 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
     return () => {
       current = false;
     };
-  }, [local, links]);
+  }, [local, links, looks]);
   if (web && !inLink) {
     return (
       <a className="note-embed web" href={src} target="_blank" rel="noreferrer" title={`Open the image in your browser: ${src}`}>
@@ -114,7 +123,7 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
   }
   const name = words || src?.split('/').pop() || 'Image';
   if (!local || found?.src !== local) return <Named name={name} title={src} />;
-  return found.path ? <Embedded path={found.path} label={name} {...size} /> : <Named name={name} title={local} missing />;
+  return found.path ? <Embedded path={found.path} label={name} {...size} /> : <Named name={name} title={local} look={() => setLooks((n) => n + 1)} />;
 }
 
 /** `[[Note]]`, or `![[file]]`: a file is set in, a note's a link to it. */
@@ -125,7 +134,7 @@ function NoteLink({ to = '', embed, width, height, children }: { to?: string; em
   const file = /\.[A-Za-z0-9]{1,5}$/.test(note) && !isMarkdown(note);
   if (embed && file) {
     const path = links?.file(note);
-    return path ? <Embedded path={path} label={note.split('/').pop()!} width={width} height={height} /> : <Named name={children} title={note} missing={path === null} />;
+    return path ? <Embedded path={path} label={note.split('/').pop()!} width={width} height={height} /> : <Named name={children} title={note} look={path === null ? links?.look : undefined} />;
   }
   return (
     <InnerLink className={missing ? 'missing' : undefined} title={missing ? 'No note has this name' : to} onFollow={(at) => links?.follow(to, at)}>
@@ -262,6 +271,9 @@ interface Props {
   onLeave(visit: number, top: number): void;
 }
 
+/** What the user does that says the page is where they want it. */
+const ACTS = ['wheel', 'pointerdown', 'keydown', 'touchmove'];
+
 /** How long what a link had to say stays. */
 const SAID_MS = 2600;
 
@@ -305,6 +317,15 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
     return () => clearTimeout(timer);
   }, [said]);
 
+  // Whether the page still goes back to its place as pictures come in. Text
+  // read again from disk ends it: a heading may be another one by then.
+  const settling = useRef(false);
+  const read = useRef(text);
+  useLayoutEffect(() => {
+    if (read.current !== text) settling.current = false;
+    read.current = text;
+  }, [text]);
+
   // To the place asked for once the page is drawn, and its own place told
   // before it goes. The text read again from disk leaves the page where it is.
   const leave = useRef(onLeave);
@@ -321,16 +342,15 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
       } else el.scrollTop = place.top;
       top = el.scrollTop;
     };
+    const scrolled = () => top !== null && el.clientHeight > 0 && (top = el.scrollTop);
     // Pictures still coming in move what is below them, or the page is too
-    // short yet for its place: there again, until the user scrolls.
-    let moved = false;
-    const grown = new ResizeObserver(() => !moved && top !== null && el.clientHeight > 0 && settle());
-    const scrolled = () => {
-      if (top === null || !el.clientHeight) return;
-      if (el.scrollTop !== top) moved = true;
-      top = el.scrollTop;
-    };
-    if (el.firstElementChild) grown.observe(el.firstElementChild);
+    // short yet for its place: there again with each, until the user does
+    // anything or the text changes.
+    settling.current = true;
+    const drawn = (e: Event) => settling.current && top !== null && el.clientHeight > 0 && (e.target as Element).tagName === 'IMG' && settle();
+    const done = () => (settling.current = false);
+    el.addEventListener('load', drawn, true);
+    for (const act of ACTS) el.addEventListener(act, done, { passive: true });
     el.addEventListener('scroll', scrolled, { passive: true });
     // Behind another pane it has no height, and can't scroll until it is shown.
     const shown = new ResizeObserver(() => {
@@ -342,8 +362,9 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
     else shown.observe(el);
     return () => {
       shown.disconnect();
-      grown.disconnect();
       el.removeEventListener('scroll', scrolled);
+      el.removeEventListener('load', drawn, true);
+      for (const act of ACTS) el.removeEventListener(act, done);
       heading?.classList.remove('landed');
       if (top !== null) leave.current(place.visit, top);
     };
@@ -379,6 +400,7 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
     return {
       threadId,
       file: (target) => (names ? (findNote(names, path, target) ?? (names.all ? null : undefined)) : undefined),
+      look: () => void relist().catch(() => {}),
       beside: (href) => beside(splitAddress(href).note),
       missing: (target) => Boolean(names?.all) && findNote(names!, path, splitTarget(target).note) === null,
       follow(target, at) {

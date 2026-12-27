@@ -2909,18 +2909,17 @@ details[open] > .callout-title > .callout-fold {
 .picture {
   display: inline-block;
   max-width: 100%;
+  vertical-align: top;
+}
+.picture > button {
+  display: block;
+  max-width: 100%;
   padding: 0;
   background: none;
-  border-radius: var(--radius);
-  vertical-align: top;
   cursor: zoom-in;
 }
-.picture:hover:not(:disabled) {
+.picture > button:hover:not(:disabled) {
   background: none;
-}
-.picture:disabled {
-  opacity: 1;
-  cursor: default;
 }
 .picture img {
   display: block;
@@ -2959,6 +2958,9 @@ details[open] > .callout-title > .callout-fold {
   overflow: auto;
   padding: 20px;
   text-align: center;
+}
+.other-file .picture > button {
+  margin: 0 auto;
 }
 /* A file that opens outside Koda */
 .file-card {

@@ -27,8 +27,8 @@ export interface OpenedFile {
 }
 
 export interface FilesDeps extends FolderDeps {
-  /** Open a file in the app the computer has for it. */
-  openFile?(file: string): Promise<void>;
+  /** Open a file in the app the computer has for its kind; false when it has none. */
+  openFile?(file: string): Promise<boolean>;
   /** Show it in Finder, not opened. */
   showFile?(file: string): void;
   /** The real path of `p`, links followed (rejects if it doesn't exist). */
@@ -109,7 +109,11 @@ export async function fileExists(deps: FilesDeps, sent: unknown): Promise<boolea
 /** Pictures larger than this aren't drawn. */
 export const MAX_PICTURE_BYTES = 30 * 1024 * 1024;
 
-/** What a picture is, by how it begins: a name can say anything. */
+/**
+ * What a picture is, by how it begins: a name can say anything. An SVG isn't
+ * one here: it is a program of a kind, and a small one can keep the window
+ * busy for hours.
+ */
 function pictureType(bytes: Buffer): string | null {
   const at = (from: number, text: string) => bytes.subarray(from, from + text.length).toString('latin1') === text;
   if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
@@ -118,30 +122,39 @@ function pictureType(bytes: Buffer): string | null {
   if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
   if (at(4, 'ftypavif') || at(4, 'ftypavis')) return 'image/avif';
   if (at(0, 'BM')) return 'image/bmp';
-  // In an `<img>` an SVG runs no script and loads nothing.
-  if (/^\uFEFF?\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*|<!DOCTYPE[^>]*>\s*)*<svg[\s>]/i.test(bytes.subarray(0, 4096).toString('utf8'))) return 'image/svg+xml';
   return null;
 }
 
-/** A picture in the thread's folder as an address the page can draw, or why there is none. */
-export type Picture = { url: string } | { problem: 'missing' | 'tooLarge' | 'notPicture' };
+/** Which state of a picture in the thread's folder the page can ask for, or why there is none. */
+export type Picture = { version: string } | { problem: 'missing' | 'tooLarge' | 'unread' };
 
-/** The picture at a path in the thread's folder. It goes to the window only, never to the model. */
-export async function pictureIn(deps: FilesDeps, sent: unknown): Promise<Picture> {
-  let full: string;
-  let sizeBytes: number;
+/** What is at a path in the thread's folder, for the page to draw as a picture (`pictureBytes`). */
+export async function pictureAt(deps: FilesDeps, sent: unknown): Promise<Picture> {
   try {
-    ({ full } = await inside(deps, sent, 'path', true));
-    const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number };
+    const { full } = await inside(deps, sent, 'path', true);
+    const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number; modifiedAtMs?: number };
     if (!meta.isFile) return { problem: 'missing' };
-    sizeBytes = meta.sizeBytes ?? 0;
-  } catch {
-    return { problem: 'missing' };
+    if ((meta.sizeBytes ?? 0) > MAX_PICTURE_BYTES) return { problem: 'tooLarge' };
+    return { version: `${meta.modifiedAtMs ?? 0}-${meta.sizeBytes ?? 0}` };
+  } catch (e) {
+    // Any other: the server is away for a moment, or the file can't be read.
+    return { problem: /ENOENT|ENOTDIR|refused/.test((e as Error).message) ? 'missing' : 'unread' };
   }
-  if (sizeBytes > MAX_PICTURE_BYTES) return { problem: 'tooLarge' };
+}
+
+/**
+ * The picture that the page's address `/picture?thread=…&path=…` names, which
+ * the window asks for as it draws; null when there is none. It goes to the
+ * window only, never to the model.
+ */
+export async function pictureBytes(deps: FilesDeps, query: URLSearchParams): Promise<{ type: string; bytes: Buffer } | null> {
+  const sent = { threadId: query.get('thread'), path: query.get('path') };
+  if (!('version' in (await pictureAt(deps, sent)))) return null;
+  const { full } = await inside(deps, sent, 'path', true);
   const { dataBase64 } = (await deps.request('fs/readFile', { path: full })) as { dataBase64: string };
-  const type = pictureType(Buffer.from(dataBase64.slice(0, 8192), 'base64'));
-  return type ? { url: `data:${type};base64,${dataBase64}` } : { problem: 'notPicture' };
+  const bytes = Buffer.from(dataBase64, 'base64');
+  const type = pictureType(bytes);
+  return type === null ? null : { type, bytes };
 }
 
 /** Open a file of the thread's folder in its own app, or show it in Finder: which of the two it was. */
@@ -149,10 +162,7 @@ export async function openOutside(deps: FilesDeps, sent: unknown): Promise<'open
   const { full } = await inside(deps, sent, 'path', true);
   const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean };
   // By where a link leads, not by the link's name.
-  if (meta.isFile && opensOutside(full)) {
-    await deps.openFile?.(full);
-    return 'opened';
-  }
+  if (meta.isFile && opensOutside(full) && (await deps.openFile?.(full))) return 'opened';
   deps.showFile?.(full);
   return 'shown';
 }
