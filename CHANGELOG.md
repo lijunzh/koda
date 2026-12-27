@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-26
+
 ### Added
 
 - **Scheduled jobs.** Ask in any thread for something at a time or again and again ("every weekday at 9, check my open pull requests"), and Koda does it by itself, in a new thread each time or back in that thread, with no window open. A card shows the schedule and the next run and takes it back. The desktop app has a **Scheduled** page with every job, its runs and what each found, and notifies you when a run needs you or found something. In the terminal, `/schedule` lists them and runs, pauses or removes one. See [Scheduled jobs](https://lijunzh.github.io/koda/scheduled-jobs.html).
@@ -43,7 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`kill` on a background command sends the signal it names.** Any of them ended the command at once; now `kill -USR1` lets a server load its settings again, and a plain `kill` lets a database shut down cleanly. A command that still runs three seconds after it was asked to stop is said to.
 - **The model is told how many lines a command printed,** not how many of them were kept, when the output is shortened.
 - **`kill $(cat app.pid)` finds the file in the thread's folder,** also when Koda was started in another one.
-- **Gemini can call a tool that takes no arguments.** When it left the arguments out, the call was dropped, and the text beside it too.
+- **Gemini can call a tool that takes no arguments.** When it left the arguments out, the call was dropped, and the text beside it too. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **In Auto, linked `.koda/agents` and `.koda/skills` folders are protected like ordinary ones:** `Write` and `Edit` don't change a file there without your yes, and on macOS commands can't change one.
 - **In Auto, a linked `~/.config/koda` or `config.toml` is protected like an ordinary one,** also in a thread on the folder it leads to: commands can't change the file there, and `Write` and `Edit` ask. On Linux, no command or file edit runs where such a link is right in the folder you opened, and Koda says what to do.
 - **A linked `config.toml` stays a link when Koda saves a setting,** and the file it leads to is written. A plain file took its place.
