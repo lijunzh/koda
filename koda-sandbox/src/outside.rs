@@ -129,7 +129,8 @@ fn beside(path: &Path, kept: &[&Path]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// [`other_names`] by the mounts of this machine as they are now.
+/// The other paths that `path`, or a part of it, has on this machine as it is now: where a file
+/// system, or a part of it, is mounted a second time.
 ///
 /// # Errors
 ///
