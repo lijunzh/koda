@@ -3725,7 +3725,7 @@ mod tests {
 
     /// A line without an end is kept up to the limits, like many short ones:
     /// its start and its end.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_endless_line_stays_within_the_limits() {
         let mut stream = Stream::new(tokio::io::repeat(b'a'));
         assert!(stream.next().await.unwrap());
@@ -3759,7 +3759,7 @@ mod tests {
     }
 
     /// A long line read in pieces is one line, as it was printed.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_line_read_in_pieces_is_whole() {
         // Two and three bytes a character, so that some piece ends in one.
         let line = "é€".repeat(LINE_PIECE_BYTES / 2);
