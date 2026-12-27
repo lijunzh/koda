@@ -70,7 +70,7 @@ describe.skipIf(!koda)('the files pane', () => {
     // Two pixels by one.
     writeFileSync(path.join(project, 'Home', 'Lists', 'Beds.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGM4YWNk0+MGAAi9AkVjJw0wAAAAAElFTkSuQmCC', 'base64'));
     writeFileSync(path.join(project, 'Home', 'Report.pdf'), '%PDF-1.4\n');
-    writeFileSync(path.join(project, 'Home', 'Lists', 'Seed List.md'), `${'A line.\n\n'.repeat(80)}## Tomatoes\n\nStart indoors.\n\n${'A line.\n\n'.repeat(80)}`);
+    writeFileSync(path.join(project, 'Home', 'Lists', 'Seed List.md'), `A line.\n\n## Greens\n\n${'A line.\n\n'.repeat(80)}## Tomatoes\n\nStart **in**doors.\n\n${'A line.\n\n'.repeat(80)}## Left over\n\n> [!tip]- Trays\n> Wash them indoors.\n`);
     model = await scriptedModel([{ text: 'It is in `Home/Garden Plan (Spring).md`; `cat Home/plan.md` shows nothing.' }]);
     useModel(home, model);
     open = await openApp(home);
@@ -139,8 +139,36 @@ describe.skipIf(!koda)('the files pane', () => {
     await tomatoes.waitFor();
     await expect.poll(async () => Math.abs((await fromTop()) - left)).toBeLessThan(2);
 
+    // Its contents, from the marks at the edge: a click goes there.
+    await note.getByRole('button', { name: 'Show contents' }).hover();
+    const contents = note.getByRole('navigation', { name: 'Contents' }).getByRole('listitem');
+    await expect.poll(() => contents.allTextContents()).toEqual(['Greens', 'Tomatoes', 'Left over']);
+    await contents.getByRole('button', { name: 'Tomatoes' }).click();
+    await expect.poll(fromTop).toBeLessThan(40);
+    await expect.poll(() => contents.count()).toBe(0);
+
+    // Found through bold words, and in a folded callout, which opens for it.
+    await page.keyboard.press('ControlOrMeta+f');
+    const find = pane.getByRole('textbox', { name: 'Find in file' });
+    await find.fill('INDOORS');
+    const count = pane.getByTestId('file-find-count');
+    await expect.poll(() => count.textContent()).toBe('1 of 2');
+    expect(await note.getByText('Wash them').isVisible()).toBe(false);
+    await page.keyboard.press('ControlOrMeta+g');
+    await expect.poll(() => count.textContent()).toBe('2 of 2');
+    await note.getByText('Wash them').waitFor();
+    await find.press('Enter');
+    await expect.poll(() => note.getByText('Wash them').isVisible()).toBe(false);
+
     await pane.getByRole('button', { name: 'Source' }).click();
     await expect.poll(() => pane.getByTestId('code-editor').locator('.cm-line').first().textContent()).toBe('A line.');
+    // The same words in the source, where bold ones have their marks.
+    await expect.poll(() => count.textContent()).toBe('1 of 1');
+    await find.fill('start');
+    await find.press('Enter');
+    await expect.poll(() => pane.getByTestId('code-editor').locator('.cm-found-current').textContent()).toBe('Start');
+    await find.press('Escape');
+    await expect.poll(() => pane.getByTestId('file-find').count()).toBe(0);
   });
 
   it('opens a file from the tree and saves what is typed', async () => {

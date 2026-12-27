@@ -3,9 +3,10 @@
 // Codex's `fs/*`, as the user; the main process lets the page name only a
 // thread and a path inside its folder, which it checks after following
 // links, so the page can't reach a file outside the folder the thread
-// works in. Pictures alone it reads itself (`pictureBytes`), past the same check.
+// works in. Pictures (`pictureBytes`) and the names of a vault's files
+// (`noteNames`) it reads itself, past the same check.
 import { constants } from 'node:fs';
-import { type FileHandle, lstat, open, readlink, realpath } from 'node:fs/promises';
+import { type FileHandle, lstat, open, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { opensOutside } from '../openedFiles';
 import { folderFor, type FolderDeps } from './folders';
@@ -229,6 +230,21 @@ export async function openOutside(deps: FilesDeps, sent: unknown): Promise<'open
   return 'shown';
 }
 
+/**
+ * What the folder at `full`, checked by the caller, has in it, read here: a
+ * vault has thousands of folders, and the server's one connection carries the
+ * replies and approvals too.
+ */
+async function entriesHere(full: string): ReturnType<typeof entriesOf> {
+  return Promise.all(
+    (await readdir(full, { withFileTypes: true })).map(async (e) => {
+      // As the server says: of a link, what it leads to.
+      const kind = e.isSymbolicLink() ? await stat(path.join(full, e.name)).catch(() => e) : e;
+      return { fileName: e.name, isDirectory: kind.isDirectory(), isFile: kind.isFile() };
+    }),
+  );
+}
+
 /** The files a note's links can name. */
 export interface NoteNames {
   /** The folder they are in, relative to the thread's: '' for that one. */
@@ -256,7 +272,7 @@ export async function noteNames(deps: FilesDeps, sent: unknown): Promise<NoteNam
   const top = await threadRoot(deps, threadId);
   const read = async (dir: string) => {
     const { full } = await within(deps, top, dir, true);
-    return { full, entries: await entriesOf(deps, full) };
+    return { full, entries: await entriesHere(full) };
   };
   let root = '';
   let vault = false;

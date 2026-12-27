@@ -31,8 +31,10 @@ import { draftOf } from './drafts';
 import { keptByThread } from './kept';
 import { onPaneEnd } from './sidePanels';
 import type { FoundFile } from './bridge';
+import type { EditorView } from '@codemirror/view';
 import { CodeEditor } from './CodeEditor';
 import { OpenCommented } from './CommentLayer';
+import { FileFind } from './FileFind';
 import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, CodeIcon, CollapseAllIcon, EyeIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { NoteBoundary, NoteView, type Place } from './NoteView';
@@ -410,6 +412,14 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
   const [found, setFound] = useState<FoundFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const filterBox = useRef<HTMLInputElement>(null);
+  // Find in the open file: open from its first Cmd+F, and told each one after.
+  const [finding, setFinding] = useState<number | null>(null);
+  const canFind = Boolean(file && !file.readOnly);
+  const find = () => setFinding((n) => (n ?? 0) + 1);
+  const [editor, setEditor] = useState<EditorView | null>(null);
+  const shownFile = useRef<HTMLDivElement>(null);
+  const [contents, setContents] = useState<(() => void) | null>(null);
+  const onContents = useCallback((open: (() => void) | null) => setContents(() => open), []);
 
   const change = (next: Partial<FilesPrefs>) =>
     setPrefs((now) => {
@@ -611,6 +621,11 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
         go(e.key === 'ArrowLeft' ? -1 : 1);
         return;
       }
+      // Ctrl+F in the editor on a Mac moves its cursor.
+      if (e.key.toLowerCase() === 'f' && canFind && !e.defaultPrevented) {
+        e.preventDefault();
+        find();
+      }
       if (e.key.toLowerCase() === 'p') {
         e.preventDefault();
         goTo();
@@ -627,6 +642,8 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
 
   const menu: Entry[] = [
     { type: 'item', id: 'goto', label: 'Go to file or search', hint: '⌘P', onPick: goTo },
+    { type: 'item', id: 'find', label: 'Find in file', hint: '⌘F', disabled: !canFind, onPick: find },
+    { type: 'item', id: 'contents', label: 'Contents', disabled: !contents, onPick: () => contents?.() },
     { type: 'separator' },
     { type: 'item', id: 'tree', label: 'Show file tree', hint: '⇧⌘Y', checked: prefs.tree, toggle: true, onPick: () => change({ tree: !prefs.tree }) },
     { type: 'item', id: 'collapse', label: 'Collapse all folders', disabled: expanded.size === 0, onPick: () => setExpanded(() => new Set<string>()) },
@@ -796,12 +813,12 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
         </MenuButton>
       </div>
       <div className="files-body">
-      <div className="files-editor">
+      <div className="files-editor" ref={shownFile}>
         {file ? (
           <>
             {page && !source && (
               <NoteBoundary file={file.path} instead={<p className="problem">Koda can't show this file as a page. Source has its text.</p>}>
-                <NoteView threadId={threadId} path={file.path} text={file.text} place={visit} onOpen={openLink} onLeave={leftAt} />
+                <NoteView threadId={threadId} path={file.path} text={file.text} place={visit} onOpen={openLink} onLeave={leftAt} onContents={onContents} />
               </NoteBoundary>
             )}
             {file.readOnly && <OtherFile key={file.path} threadId={threadId} path={file.path} tooLarge={file.readOnly === 'tooLarge'} />}
@@ -815,8 +832,12 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
                   tabSize={prefs.tabSize}
                   onChange={edit}
                   commentBox={comments && !(page && !source) ? threadId : null}
+                  onEditor={setEditor}
                 />
               </div>
+            )}
+            {finding !== null && canFind && (
+              <FileFind around={shownFile} editor={page && !source ? null : editor} path={file.path} text={file.text} asked={finding} onClose={() => setFinding(null)} />
             )}
           </>
         ) : (

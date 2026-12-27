@@ -2567,6 +2567,7 @@ button.link {
   display: flex;
 }
 .files-editor {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -2648,9 +2649,112 @@ button.link {
   min-height: 0;
   overflow: auto;
   position: relative;
+  container: note-page / size;
 }
 .note-page:focus-visible {
   outline: none;
+}
+/* A long note's contents, over its left edge (NoteContents.tsx): the marks, and the list they open */
+.note-rail {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 4;
+}
+.note-marks {
+  position: absolute;
+  top: 14px;
+  left: 0;
+  box-sizing: border-box;
+  width: 40px;
+  max-height: calc(100cqh - 28px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 0 6px 13px;
+  background: none;
+  border-radius: var(--radius);
+}
+.note-marks:hover:not(:disabled) {
+  background: none;
+}
+.note-marks > span {
+  flex: 0 1 14px;
+  min-height: 5px;
+  display: flex;
+  align-items: center;
+}
+.note-marks > span::before {
+  content: '';
+  width: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+}
+.note-marks > [data-level='1']::before {
+  width: 9px;
+  margin-left: 3px;
+}
+.note-marks > [data-level='2']::before {
+  width: 6px;
+  margin-left: 6px;
+}
+.note-marks > .read::before {
+  background: var(--muted);
+}
+.note-marks > .current::before {
+  width: 18px;
+  height: 3px;
+  margin-left: 0;
+  background: var(--accent);
+}
+.note-contents {
+  position: absolute;
+  top: 10px;
+  left: 8px;
+  box-sizing: border-box;
+  width: min(272px, calc(100cqw - 24px));
+  max-height: calc(100cqh - 20px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 5px;
+  list-style: none;
+  background: var(--menu);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+.note-contents button {
+  display: block;
+  width: 100%;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-contents button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.note-contents [data-level='1'] {
+  padding-left: 26px;
+  color: var(--muted);
+}
+.note-contents [data-level='2'] {
+  padding-left: 42px;
+  color: var(--muted);
+}
+.note-contents [aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+}
+/* Room for the marks, where the text doesn't leave it */
+.with-contents .note {
+  padding-left: clamp(20px, calc(48px - (100cqw - var(--text-column) - 40px) / 2), 48px);
 }
 .note {
   max-width: calc(var(--text-column) + 40px);
@@ -4291,12 +4395,14 @@ button.link {
   display: flex;
   gap: 8px;
 }
-/* Find in the conversation (Cmd+F), over its top right, as Codex's. */
-.conversation-find {
+/* Find in the conversation or in the open file (Cmd+F), over its top right, as Codex's. */
+.find-bar {
   position: absolute;
   top: 8px;
   right: 24px;
   z-index: 5;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -4306,8 +4412,16 @@ button.link {
   border-radius: var(--radius-lg);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
-.conversation-find input {
-  width: 200px;
+.find-bar .meta {
+  flex: none;
+  margin: 0 4px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.find-bar input {
+  flex: 0 1 200px;
+  min-width: 40px;
   border: none;
   background: none;
   font: inherit;

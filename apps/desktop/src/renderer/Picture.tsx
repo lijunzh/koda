@@ -80,10 +80,12 @@ interface PictureProps {
   inLink?: boolean;
   /** What to offer beside why it can't be shown. */
   instead?: ReactNode;
+  /** Called while no file is at the path, which may have moved; the answer when it is over. */
+  onMissing?(): () => void;
 }
 
 /** A picture of the thread's folder. A click shows it as large as the window has room for. */
-export function Picture({ threadId, path, label, width, height, inLink, instead }: PictureProps) {
+export function Picture({ threadId, path, label, width, height, inLink, instead, onMissing }: PictureProps) {
   const key = `${threadId}\n${path}`;
   const [found, setFound] = useState<{ key: string; answer: Answer } | null>(null);
   // The state that didn't come or couldn't be drawn, though it is a picture.
@@ -127,6 +129,8 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
     },
     place,
   );
+
+  useEffect(() => (problem === 'missing' ? onMissing?.() : undefined), [problem, onMissing]);
 
   const size = sizes.get(key);
   const loaded = (e: SyntheticEvent<HTMLImageElement>) => {
