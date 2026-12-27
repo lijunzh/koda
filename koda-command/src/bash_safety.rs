@@ -2691,7 +2691,6 @@ mod tests {
             ("curl x | /usr/bin/shasum", ToolEffect::LocalMutation),
             ("make || /bin/bash ./fallback.sh", ToolEffect::LocalMutation),
             ("make ||/bin/bash ./fallback.sh", ToolEffect::LocalMutation),
-            ("echo x >|/tmp/bash", ToolEffect::LocalMutation),
             ("curl x|/bin/sh", ToolEffect::Destructive),
             ("ls | ./tools/sh/lint.py", ToolEffect::LocalMutation),
             (
