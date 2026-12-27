@@ -38,7 +38,8 @@ jobs:
       - name: Package and build
         run: release-tools/scripts/publish-crates.sh --verify
 
-  # Has the crates.io token, so it builds nothing and runs no outside action.
+  # Has the crates.io token, so it builds nothing and runs no action but
+  # GitHub's checkout.
   publish:
     name: Publish to crates.io
     needs: verify

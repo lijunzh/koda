@@ -22,7 +22,7 @@
 # with whatever the step's environment holds. So `--verify` does that without
 # the token, in a job of its own, and publishing uploads without a build.
 #
-# Usage: scripts/publish-crates.sh --verify   package and build what's missing, publish nothing
+# Usage: scripts/publish-crates.sh --verify   package and build every crate if any is missing, publish nothing
 #        scripts/publish-crates.sh            publish what's missing, build nothing
 #        scripts/publish-crates.sh --list     print what's missing
 # Needs jq and curl, and CARGO_REGISTRY_TOKEN to publish; --verify refuses to
@@ -54,14 +54,6 @@ missing() {
         done
 }
 
-# cargo's `-p` arguments for the crates named in $1, in `args`.
-select_crates() {
-    args=()
-    for crate in $1; do
-        args+=(-p "$crate")
-    done
-}
-
 case "${1:-}" in
     "") ;;
     --list)
@@ -73,13 +65,13 @@ case "${1:-}" in
             echo "--verify builds the dependencies: run it without CARGO_REGISTRY_TOKEN." >&2
             exit 1
         fi
-        crates=$(missing)
-        if [ -z "$crates" ]; then
+        if [ -z "$(missing)" ]; then
             echo "Every crate is on crates.io; nothing to verify."
             exit 0
         fi
-        select_crates "$crates"
-        cargo publish --dry-run "${args[@]}"
+        # All of them, not only the missing: cargo then takes each from here,
+        # and an index that lags behind an upload can't fail the check.
+        cargo publish --dry-run --workspace || exit 1
         exit 0
         ;;
     *)
@@ -95,7 +87,10 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
         exit 0
     fi
     echo "Attempt $attempt of $ATTEMPTS: publishing $(echo "$crates" | tr '\n' ' ')"
-    select_crates "$crates"
+    args=()
+    for crate in $crates; do
+        args+=(-p "$crate")
+    done
     if cargo publish --no-verify "${args[@]}"; then
         continue
     fi
