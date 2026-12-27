@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
+
+### Fixed
+
+- **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
+- **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.
+
 ## [0.10.4] - 2026-12-27
 
 ### Added

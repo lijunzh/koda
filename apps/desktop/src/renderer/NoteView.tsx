@@ -12,6 +12,7 @@ import { CalloutIcon, ChevronRightIcon, FileIcon, ImageIcon } from './Icons';
 import { FileCard, Picture, useLookAgain } from './Picture';
 import { Watches } from './Watch';
 import { codeBlock } from './Markdown';
+import { NoteContents } from './NoteContents';
 import { belowRoot, besideNote, fileKind, findNote, headingKey, isMarkdown, noteName, noteParts, remarkNote, sizedWords, splitAddress, splitTarget } from './noteText';
 
 /** Where the page shows: at a heading, or as far down as it was left. */
@@ -72,12 +73,12 @@ function InnerLink({ className, title, onFollow, children }: { className?: strin
 }
 
 /** A file set into a note: the picture, or a card that opens it. */
-function Embedded({ path, label, width, height }: { path: string; label: string; width?: number; height?: number }) {
+function Embedded({ path, label, width, height, onMissing }: { path: string; label: string; width?: number; height?: number; onMissing(): () => void }) {
   const links = useContext(NoteLinks)!;
   const inLink = useContext(InLink);
   if (inLink && !fileKind(path).picture) return <Named name={label} title={path} />;
   return fileKind(path).picture ? (
-    <Picture threadId={links.threadId} path={path} label={label} width={width} height={height} inLink={inLink} />
+    <Picture threadId={links.threadId} path={path} label={label} width={width} height={height} inLink={inLink} onMissing={onMissing} />
   ) : (
     <FileCard threadId={links.threadId} path={path} name={label} />
   );
@@ -101,12 +102,23 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
   const links = useContext(NoteLinks);
   const inLink = useContext(InLink);
   const [found, setFound] = useState<{ src: string; path: string | null } | null>(null);
+  /** The picture found isn't there any more: its address may lead to another file now. */
+  const left = useRef(false);
+  const lost = links?.lost;
+  const onMissing = useCallback(() => {
+    left.current = true;
+    const done = lost?.('address');
+    return () => {
+      left.current = false;
+      done?.();
+    };
+  }, [lost]);
   const [words, size] = sizedWords(alt ?? '');
   const web = src && URL.canParse(src) && new URL(src).host ? new URL(src) : null;
   const local = web || !src ? null : src;
   useEffect(() => {
     // Found: from here on it is the picture's own to follow.
-    if (!local || !links || (found?.src === local && found.path)) return;
+    if (!local || !links || (found?.src === local && found.path && !left.current)) return;
     let current = true;
     links.beside(local).then(
       (path) => current && setFound({ src: local, path }),
@@ -128,7 +140,7 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
   }
   const name = words || src?.split('/').pop() || 'Image';
   if (!local || found?.src !== local) return <Named name={name} title={src} />;
-  return found.path ? <Embedded path={found.path} label={name} {...size} /> : <Named name={name} title={local} missing="address" />;
+  return found.path ? <Embedded path={found.path} label={name} {...size} onMissing={onMissing} /> : <Named name={name} title={local} missing="address" />;
 }
 
 /** `[[Note]]`, or `![[file]]`: a file is set in, a note's a link to it. */
@@ -137,10 +149,12 @@ function NoteLink({ to = '', embed, width, height, children }: { to?: string; em
   const missing = links?.missing(to) ?? false;
   const { note } = splitTarget(to);
   const path = embed ? links?.file(note) : undefined;
+  const lost = links?.lost;
+  const onMissing = useCallback(() => lost?.('name') ?? (() => {}), [lost]);
   // `Release 1.5` may be a note: what it leads to says so, and its ending only when that isn't there.
   const file = path ? !isMarkdown(path) : /\.[A-Za-z0-9]{1,5}$/.test(note) && !isMarkdown(note);
   if (embed && file) {
-    return path ? <Embedded path={path} label={note.split('/').pop()!} width={width} height={height} /> : <Named name={children} title={note} missing={path === null ? 'name' : undefined} />;
+    return path ? <Embedded path={path} label={note.split('/').pop()!} width={width} height={height} onMissing={onMissing} /> : <Named name={children} title={note} missing={path === null ? 'name' : undefined} />;
   }
   return (
     <InnerLink className={missing ? 'missing' : undefined} title={missing ? 'No note has this name' : to} onFollow={(at) => links?.follow(to, at)}>
@@ -296,10 +310,14 @@ interface Props {
   onOpen(path: string, heading: string | null): Promise<boolean>;
   /** How far down the page is, told when it goes. */
   onLeave(visit: number, top: number): void;
+  /** Told how to open the note's contents; null while it has none. */
+  onContents?(open: (() => void) | null): void;
 }
 
+/** Sent to the page by what moves it for the user from outside, as Find does. */
+export const MOVED = 'koda-moved';
 /** What the user does that says the page is where they want it. */
-const ACTS = ['wheel', 'pointerdown', 'keydown', 'touchmove'];
+const ACTS = ['wheel', 'pointerdown', 'keydown', 'touchmove', MOVED];
 
 /** How long what a link had to say stays. */
 const SAID_MS = 2600;
@@ -314,6 +332,14 @@ function headingIn(page: HTMLElement, heading: string): HTMLElement | null {
 const scrollTo = (page: HTMLElement, el: HTMLElement) => {
   page.scrollTop += el.getBoundingClientRect().top - page.getBoundingClientRect().top - 18;
 };
+
+/** Says which heading was gone to. */
+function land(page: HTMLElement, heading: HTMLElement) {
+  for (const el of page.querySelectorAll('.landed')) el.classList.remove('landed');
+  // Styled without it once, so that the same one is said again.
+  void heading.offsetWidth;
+  heading.classList.add('landed');
+}
 
 /** The page, or `instead` when a file can't be drawn as one: nested too deep, say. A new file is tried again. */
 export class NoteBoundary extends Component<{ file: string; instead: ReactNode; children: ReactNode }, { failed: string | null }> {
@@ -332,7 +358,7 @@ export class NoteBoundary extends Component<{ file: string; instead: ReactNode; 
   }
 }
 
-export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props) {
+export function NoteView({ threadId, path, text, place, onOpen, onLeave, onContents }: Props) {
   const page = useRef<HTMLDivElement>(null);
   const { properties, body } = useMemo(() => noteParts(text), [text]);
   const [names, relist] = useNoteNames(threadId, path, body.includes('[['));
@@ -362,11 +388,10 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
     setSaid(null);
     const heading = place.heading === null ? null : headingIn(el, place.heading);
     let top: number | null = null;
+    if (heading) land(el, heading);
     const settle = () => {
-      if (heading) {
-        scrollTo(el, heading);
-        heading.classList.add('landed');
-      } else el.scrollTop = place.top;
+      if (heading) scrollTo(el, heading);
+      else el.scrollTop = place.top;
       top = el.scrollTop;
     };
     const scrolled = () => top !== null && el.clientHeight > 0 && (top = el.scrollTop);
@@ -392,7 +417,7 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
       el.removeEventListener('scroll', scrolled);
       el.removeEventListener('load', drawn, true);
       for (const act of ACTS) el.removeEventListener(act, done);
-      heading?.classList.remove('landed');
+      for (const landed of el.querySelectorAll('.landed')) landed.classList.remove('landed');
       if (top !== null) leave.current(place.visit, top);
     };
     // `place` is the visit's: one object as long as it lasts.
@@ -486,8 +511,17 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
   return (
     // Focusable, for the keys that scroll.
     <div className="note-page" ref={page} tabIndex={0} role="document" aria-label={noteName(path)} data-testid="note-page">
+      <NoteContents
+        page={page}
+        note={`${path}\n${body}`}
+        onGo={(heading) => {
+          scrollTo(page.current!, heading);
+          land(page.current!, heading);
+        }}
+        onList={onContents}
+      />
       <article className="md note">
-        {!titled && <h1>{noteName(path)}</h1>}
+        {!titled && <h1 className="note-title">{noteName(path)}</h1>}
         {properties.length > 0 && (
           <dl className="note-properties">
             {properties.map(([key, value], i) => (
