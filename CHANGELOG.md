@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **Scheduled jobs.** Ask in any thread for something at a time or again and again ("every weekday at 9, check my open pull requests"), and Koda does it by itself, in a new thread each time or back in that thread, with no window open. A card shows the schedule and the next run and takes it back. The desktop app has a **Scheduled** page with every job, its runs and what each found, and notifies you when a run needs you or found something. In the terminal, `/schedule` lists them and runs, pauses or removes one. See [Scheduled jobs](https://lijunzh.github.io/koda/scheduled-jobs.html).
+- **Scheduled jobs.** Ask in any thread for something at a time or again and again ("every weekday at 9, check my open pull requests"), and Koda does it by itself, in a new thread each time or back in that thread, with no window open. The desktop app shows a card with the schedule and the next run, where you can undo it, and has a **Scheduled** page with every job, its runs and what each found, and notifies you when a run needs you or found something. In the terminal, `/schedule` lists them and runs, pauses or removes one. See [Scheduled jobs](https://lijunzh.github.io/koda/scheduled-jobs.html).
 
 ### Changed
 
@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Opening a thread just as its turn starts no longer freezes it for a quarter of a minute.** What the turn had said until then could also be missing when the thread was opened again.
 - **A command that prints one very long line no longer fills Koda's memory.** It grew by about 30 MB a second, with `base64` of a large file on macOS for example.
 - **Changes in the desktop app opens at once with many new files.** 1,500 of them took 26 seconds. It shows up to 2,000 new files, or 4 MiB of them, and says how many it leaves out.
-- **A prompt recalled with `↑` in the terminal is sent with its image.** Only its text went out, and nothing said so. An image of an earlier run is gone, and Koda says that.
+- **A prompt recalled with `↑` in the terminal is sent with its image.** Only its text went out, and nothing said so. An image of an earlier run is gone, and Koda says that. `/rewind` puts a prompt back with its images, too.
 - **`what's in @README.md` attaches the file.** In the terminal, an apostrophe ahead of an `@` file hid it.
 - **A long message in the terminal's input box scrolls,** with the cursor in sight. The box takes at most the lower half of the screen, and its rules say how many more lines there are.
 - **The terminal's context meter is right as soon as a thread opens,** after `/resume` and at the start. It said 100% until the next reply.
@@ -51,7 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A linked `config.toml` stays a link when Koda saves a setting,** and the file it leads to is written. A plain file took its place.
 - **An MCP tool with a dot in its name, or a long one, no longer makes every turn fail.** The model gets a name it can use.
 - **An MCP server that crashes shows as failed,** and `/mcp reconnect` starts it again. It stayed "connected".
-- **Images, files and links that an MCP tool returns reach the model,** and so does an answer that is only structured data. It got "non-text content" instead.
+- **Images, text files and links that an MCP tool returns reach the model,** and so does an answer that is only structured data. It got "non-text content" instead.
 - **What an MCP server writes to stderr is in Koda's log,** and its last lines are in the error when it fails. It was printed over the terminal's prompt box.
 - **Threads that open together no longer sign you out of an MCP server.** They renewed the same sign-in at once, which some servers refuse.
 - **`tool_timeout_sec` holds for reading an MCP resource too,** and a server that never lists its resources keeps its tools.
