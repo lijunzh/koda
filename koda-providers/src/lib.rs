@@ -369,7 +369,7 @@ const CONNECT_TIMEOUT_SECS: u64 = 30;
 fn unproxied() -> String {
     let named = ["NO_PROXY", "no_proxy"]
         .into_iter()
-        .find_map(koda_config::runtime_env::get)
+        .find_map(|name| koda_config::runtime_env::get(name).filter(|value| !value.is_empty()))
         .unwrap_or_default();
     format!("localhost,127.0.0.1,::1,{named}")
 }
