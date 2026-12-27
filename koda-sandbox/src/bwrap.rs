@@ -359,15 +359,24 @@ pub fn build_outside(
 /// away from its name. What isn't there can't be covered, and holds nothing.
 /// Nor can what is reached through a link that a command could replace: no
 /// command runs then. A folder that is mounted a second time is closed there,
-/// too, with all that is in it.
+/// too.
 fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
-    let borders = fs.borders();
-    if borders.is_empty() && fs.held.is_empty() {
+    if fs.borders().is_empty() && fs.held.is_empty() {
         return Ok(());
     }
     let mount_table = std::fs::read_to_string("/proc/self/mountinfo")
         .context("couldn't read which file systems are mounted, so no folder can be closed")?;
     let other_names = |path: &Path| crate::outside::other_names(path, &mount_table);
+    // What is open in one is open there, too.
+    let mut named = fs.clone();
+    for list in [&mut named.deny_read, &mut named.allow_read_within_deny] {
+        for path in list.clone() {
+            let path = path.as_path();
+            let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            list.extend(other_names(&real).into_iter().map(Into::into));
+        }
+    }
+    let borders = named.borders();
     let before = mounts_of(cmd);
     let shown_read_only = |path: &Path| {
         let above = before
@@ -407,19 +416,6 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
         let hides = |mount: &&Mount| hidden(mount) && real.starts_with(&mount.at);
         if before.iter().any(|mount| hides(&mount)) || covered.contains(&real) {
             continue;
-        }
-        if *closed {
-            for name in other_names(&real) {
-                match name.is_dir() {
-                    true => {
-                        cmd.arg("--tmpfs").arg(&name);
-                        covered.push(name);
-                    }
-                    false => {
-                        cmd.args(["--ro-bind", "/dev/null"]).arg(&name);
-                    }
-                }
-            }
         }
         if !closed {
             let at = |mount: &&Mount| real.starts_with(&mount.at);
