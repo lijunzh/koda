@@ -227,8 +227,8 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # ── Private folders ────────────────────────────────────────────────────
 
 # Folders and files closed to every thread whose project doesn't open them:
-# "ask" for one that a project can open, "deny" for one that none can, and "open"
-# for one inside a closed folder.
+# "ask" for one that a project can open and a thread can ask you for, "deny" for one
+# that stays closed, and "open" for one inside a closed folder.
 # [folder_access]
 # "~/notes/family" = "ask"
 # "~/notes/passwords.md" = "deny"

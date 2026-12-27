@@ -14,10 +14,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A thread can ask you to open one closed file or folder.** With [private folders](https://lijunzh.github.io/koda/private-folders.html#opening-one-thing-to-one-thread), the model names what it needs and why, and you open it once, open it for that thread, or keep it closed. Only you can answer, in Auto too. It is read-only.
 - **Pictures and files in notes.** The desktop app draws a picture from the thread's folder where a Markdown file has it, larger on a click, and shows one picked in the file tree. A PDF, a Word, Excel or PowerPoint file, or a video is a card that opens it in its own app. A picture on the web isn't loaded; it is a link.
 
+### Security
+
+- **Did you use Koda 0.10.2 or older on a Mac?** A command in the sandbox could copy Koda's own folder there, with saved API keys, MCP sign-ins and your threads. 0.10.3 closed that, and its notes didn't say so. No use of it is known. To be safe, renew the API keys you saved with `/key` or in **Settings > API keys**, and sign in to your MCP servers again.
+
 ### Fixed
 
-- **Deleting a thread erases its text from Koda's database,** with what threads deleted before left there. It no longer came up anywhere, but parts of it stayed in the files until something else was written over them. Scraps can stay in a database of more than 512 MB, or with little free disk space. What a scheduled job's run found is kept, and the log keeps its lines for up to ten days, as before.
+- **Deleting a thread erases its text from Koda's database,** with what threads deleted before left there. It no longer came up anywhere, but parts of it stayed in the files until something else was written over them. Scraps can stay in a database of more than 128 MB, or with little free disk space. What a scheduled job's run found is kept, as is what you typed, for `↑`; the log keeps its lines for up to ten days, as before.
 - **The desktop app says when a message to another thread may quote a private folder** that is closed to that thread, as the terminal does.
+
+### For programs that speak to `koda serve`
+
+- `item/toolCall/requestApproval` has `folderAccess` for a request to open something private, and `config/batchWrite` takes `folder_access`, whole.
 
 ## [0.10.3] - 2026-12-27
 
@@ -28,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **A command in the sandbox on macOS can't copy Koda's saved API keys.** By copying a folder above them as a whole, it got around the rule that closes them. No use of this is known. To be safe, renew keys that you saved with `/key`.
+- **A command in the sandbox on macOS can't copy Koda's own folder,** with saved API keys, MCP sign-ins and your threads. By copying a folder above it as a whole, it got around the rule that closes it.
 - **Memories from past threads, which are off by default, leave out projects that you didn't open to the others.** Their threads were summarized with the rest.
 - **A file with a space in its path opens from a reply in the desktop app.** Koda named it, and a click did nothing. A link to a heading of a file opens there.
 - **Files keeps what you type while another file is opening.** With a slow disk it was dropped, or saved without looking whether the file had changed.

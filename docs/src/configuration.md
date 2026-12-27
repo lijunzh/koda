@@ -34,7 +34,8 @@ from `/key`.
   `log_dir`, `approval_wait_timeout_secs`, `thread_unload_delay_secs` and `shutdown_grace_secs`.
 - **A file that isn't valid stops Koda,** and it says where the mistake is.
 - **A key Koda doesn't know** is named in a warning and ignored. In `-c` it stops the run.
-- **Koda keeps your comments** when it writes the file, and makes it readable only by you. If you
+- **Koda keeps your comments** when it writes the file, but for those between the entries of
+  `[folder_access]`, and makes it readable only by you. If you
   create it yourself and put a token in it, do the same: `chmod 600`.
 
 ## Files
