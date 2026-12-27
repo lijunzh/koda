@@ -2056,12 +2056,23 @@ async fn a_deletion_beside_a_reader_is_quick() {
         assert!(erased.is_err(), "it was still waiting");
     }
     drop(reader);
+    // All of the pool's at once, or it gives the same one each time.
+    let mut held = Vec::new();
     for _ in 0..5 {
+        let mut conn = db.pool.acquire().await.unwrap();
         let wait: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
-            .fetch_one(&db.pool)
+            .fetch_one(&mut *conn)
             .await
             .unwrap();
         assert_eq!(wait, 5000);
+        // Nothing of the database goes to a temporary file, which a sandboxed
+        // command could read.
+        let temporary: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(temporary, 2, "in memory");
+        held.push(conn);
     }
 }
 

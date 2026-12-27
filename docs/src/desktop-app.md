@@ -76,6 +76,7 @@ it.
 | Conversation | The view a conversation opens in, and [suggested prompts](./desktop-conversation.md#a-suggested-prompt) |
 | Notes | Your [notes vault](./approval.md#the-notes-vault) |
 | Permissions | The commands that may [leave the sandbox without asking](./approval.md#not-being-asked-again), by repository, and the hosts that commands may or may not reach for good. **Remove** makes Koda ask again: about a command at once, about a host in new threads |
+| Private folders | The folders and files [closed to every thread](./private-folders.md) |
 | API keys | A key for each provider, and Brave Search for `WebSearch`. A saved key is never shown again |
 | Browser | What the [Browser](./desktop-conversation.md#the-panes) keeps, and importing cookies |
 | Desktop app | Notifications, keeping the computer awake, and the versions |

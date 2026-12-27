@@ -44,7 +44,9 @@ plan under it.
   its end. `/stop`, `/side` and `/goal` run at once; others don't run during a turn.
 
 **When the model asks a question** with choices, pick one with `↑`/`↓` and `Enter`, or press
-its number. To answer in your own words, start typing. `Esc` stops the turn.
+its number. To answer in your own words, start typing. `Esc` stops the turn. When it asks to
+read something in a [private folder](./private-folders.md#opening-one-thing-to-one-thread),
+only its three answers count, and `Esc` keeps it closed.
 
 **The panel above the status bar** lists running sub-agents and background commands.
 `↓` on an empty prompt goes into it: `x` stops a row, and `Enter` opens a sub-agent's own

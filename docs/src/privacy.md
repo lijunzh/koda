@@ -36,7 +36,10 @@ in `config.toml`, without API keys. The desktop app has a folder of its own,
 ## Deleting it
 
 `/resume delete <id>` deletes one of this project's threads, though not the one you are in, or an
-archived one until you bring it back. Its lines in the log go within ten days. **Settings > API
+archived one until you bring it back. Its text is erased from the database; in one of more than
+128 MB, scraps can stay until something is written over them. What you typed stays in
+`history.jsonl`, and what a scheduled job found with the job. Its lines in the log go within ten
+days. **Settings > API
 keys** in the desktop app deletes a single key.
 
 For the rest, close the desktop app and every Koda window, or they start the server again. Run

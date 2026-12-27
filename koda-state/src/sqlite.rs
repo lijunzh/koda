@@ -102,6 +102,10 @@ impl DbSpec {
             // written there. Not all of it goes this way: see
             // [`erase_deleted`].
             .pragma("secure_delete", "ON")
+            // SQLite's temporary files, a whole copy of the database when it is
+            // written anew among them, would go to the temporary folder, which
+            // sandboxed commands read: with the saved API keys and every thread.
+            .pragma("temp_store", "MEMORY")
             .create_if_missing(true)
             // Wait up to 5 s when another connection holds the write lock,
             // as Codex does; writes then retry twice more
@@ -155,8 +159,9 @@ async fn initialize_file(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 const USUAL_LOG: u64 = 16 * 1024 * 1024;
 
 /// The largest file that is written anew to erase what was deleted, in bytes:
-/// that takes a second or two then, and holds up every other write.
-const COMPACTED: i64 = 512 * 1024 * 1024;
+/// that takes half a second then, holds up every other write, and needs as much
+/// memory.
+const COMPACTED: i64 = 128 * 1024 * 1024;
 
 /// Erase from `pool`'s files what was just deleted.
 ///
@@ -198,9 +203,8 @@ async fn compact(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query(compact).execute(pool).await.map(|_| ())
 }
 
-/// Whether `file`, of `size` bytes, can be written anew beside itself: the whole
-/// of it goes to a temporary file and to its log, and a disk that fills up keeps
-/// Koda from opening it. A log that is longer than the file already, by more than
+/// Whether `file`, of `size` bytes, can be written anew: the whole of it goes to its
+/// log first, and a disk that fills up keeps Koda from opening it. A log that is longer than the file already, by more than
 /// it ever is in use ([`USUAL_LOG`]), has somebody reading it, and would grow by as
 /// much each time.
 fn has_room(file: &Path, size: u64) -> bool {
