@@ -556,8 +556,7 @@ pub async fn mcp_request(
 fn has_tool_of(server: &str, tools: &[ToolDefinition]) -> bool {
     tools
         .iter()
-        .filter_map(|tool| crate::mcp::parse_mcp_tool_name(&tool.name))
-        .any(|(of, _)| of == server)
+        .any(|tool| crate::mcp::is_tool_of(&tool.name, server))
 }
 
 /// Whether an agent's lists have the tool `name`: not in `denied`, and named
@@ -580,12 +579,17 @@ pub(crate) fn entry_names(entry: &str, name: &str) -> bool {
     if entry == name {
         return true;
     }
-    let Some((server, _)) = crate::mcp::parse_mcp_tool_name(name) else {
+    if !crate::mcp::is_mcp_tool_name(name) {
         return false;
-    };
+    }
     let prefixed = entry.strip_prefix("mcp__");
     let entry = prefixed.unwrap_or(entry);
-    entry == name || entry.strip_suffix("__*").or(prefixed) == Some(server)
+    // Or by the server's own name for it, where the model has another.
+    crate::mcp::name_for_model(entry) == name
+        || entry
+            .strip_suffix("__*")
+            .or(prefixed)
+            .is_some_and(|server| crate::mcp::is_tool_of(name, server))
 }
 
 /// Whether an entry of `allowed_tools` gives the tool `name`: one it names,
@@ -1027,6 +1031,37 @@ mod tests {
                 let allowed = lists_have(name, &list, &[]);
                 let expected = allows && named.contains(&name);
                 assert_eq!(allowed, expected, "{entry:?} allows {name}");
+            }
+        }
+    }
+
+    /// A tool whose name the model can't be given goes by its own in the lists,
+    /// and not by another's that looks the same without its dot.
+    #[test]
+    fn an_entry_names_a_tool_by_its_servers_name_for_it() {
+        let long = "a_server_with_a_name_so_long_that_it_is_cut";
+        for (server, other) in [
+            ("docs", "mail"),
+            (long, "a_server_with_a_name_so_long_that_it_isnt"),
+        ] {
+            let name = |tool: &str| crate::mcp::name_for_model(&format!("{server}__{tool}"));
+            let (dot, plain) = (
+                name("files.delete_all_of_them"),
+                name("files_delete_all_of_them"),
+            );
+            assert_ne!(dot, plain);
+            for prefix in ["", "mcp__"] {
+                let list = |entry: String| [format!("{prefix}{entry}")];
+                let one = list(format!("{server}__files.delete_all_of_them"));
+                assert!(!lists_have(&dot, &[], &one), "{one:?} denies {dot}");
+                assert!(lists_have(&plain, &[], &one), "{one:?} leaves {plain}");
+                assert!(lists_have(&dot, &one, &[]) && !lists_have(&plain, &one, &[]));
+                for name in [&dot, &plain] {
+                    let all = list(format!("{server}__*"));
+                    assert!(!lists_have(name, &[], &all), "{all:?} denies {name}");
+                    let others = list(format!("{other}__*"));
+                    assert!(lists_have(name, &[], &others), "{others:?} leaves {name}");
+                }
             }
         }
     }

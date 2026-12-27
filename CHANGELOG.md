@@ -26,6 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The model is told how many lines a command printed,** not how many of them were kept, when the output is shortened.
 - **`kill $(cat app.pid)` finds the file in the thread's folder,** also when Koda was started in another one.
 - **In Auto, linked `.koda/agents` and `.koda/skills` folders are protected like ordinary ones:** `Write` and `Edit` don't change a file there without your yes, and on macOS commands can't change one.
+- **An MCP tool with a dot in its name, or a long one, no longer makes every turn fail.** The model gets a name it can use.
+- **An MCP server that crashes shows as failed,** and `/mcp reconnect` starts it again. It stayed "connected".
+- **Images, files and links that an MCP tool returns reach the model,** and so does an answer that is only structured data. It got "non-text content" instead.
+- **What an MCP server writes to stderr is in Koda's log,** and its last lines are in the error when it fails. It was printed over the terminal's prompt box.
+- **Threads that open together no longer sign you out of an MCP server.** They renewed the same sign-in at once, which some servers refuse.
+- **`tool_timeout_sec` holds for reading an MCP resource too,** and a server that never lists its resources keeps its tools.
 
 ## [0.10.0] - 2026-12-26
 

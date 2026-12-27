@@ -18,7 +18,10 @@ Every new thread starts them. An open one takes a change after `/mcp reconnect`.
 shows each server's state and tools, and `/mcp verbose` its settings too.
 
 A tool shows up as `<server>__<tool>`, such as `playwright__navigate`. A server's name is
-letters, digits, `-` and `_`, without `__`.
+letters, digits, `-` and `_`, without `__`. Models take only those characters, and 64 of
+them, in a tool's name. A tool with another name shows up with `_` for the rest or cut
+short, and a few letters and digits at its end: `files.read` as `files_read_3f2a91c0`. In
+settings and [agents' lists](./agents.md), write its own name.
 
 ## Settings
 
@@ -35,7 +38,7 @@ can edit:
 | `scopes` | What `koda mcp login` asks for |
 | `enabled_tools`, `disabled_tools` | Only these tools, and never these. A tool in both isn't offered |
 | `required` | `true`: a thread doesn't start without this server |
-| `startup_timeout_sec`, `tool_timeout_sec` | How long it may take to start (30) and to answer a call (120) |
+| `startup_timeout_sec`, `tool_timeout_sec` | How long it may take to start (30), and to answer a call or give a resource (120) |
 | `tool_input_schema_max_bytes`, `omit_tools_from` | For servers with many or large tools ([below](#many-tools)) |
 
 ### A server's environment
@@ -149,7 +152,8 @@ stops the start; a field it doesn't know is ignored. Koda doesn't read a project
 
 | Problem | What to do |
 |---------|-----|
-| A server shows **failed** in `/mcp` | It gives the reason. Check it with `koda mcp get <name>`, then `/mcp reconnect` |
+| A server shows **failed** in `/mcp` | It gives the reason, with the last lines the server wrote to stderr; the rest is in [Koda's log](./troubleshooting.md). Check it with `koda mcp get <name>`, then `/mcp reconnect` |
+| It stopped in the middle of a thread | `/mcp` shows it as failed. `/mcp reconnect` starts it again |
 | A new server isn't there | An open thread takes it after `/mcp reconnect` |
 | It starts too slowly | Raise `startup_timeout_sec` |
 | It misses a token from your shell | Name the variable in [`env_vars`](#a-servers-environment) |

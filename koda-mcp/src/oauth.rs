@@ -20,12 +20,13 @@
 //!   request and refreshes it.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use rmcp::transport::auth::{
-    AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, CredentialStore, OAuthState,
-    StoredCredentials,
+    AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, CredentialRefreshGuard,
+    CredentialStore, OAuthState, StoredCredentials,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -76,16 +77,78 @@ pub fn logout(server: &str, url: &str) -> Result<bool> {
     }
 }
 
-/// Tokens in a file only the user can read.
+/// Tokens in a file only the user can read. Every thread has its own
+/// connection to a server, and they share the file.
+#[derive(Clone)]
 struct FileStore {
     path: PathBuf,
+    /// The lock for renewing, when this store has taken it ahead
+    /// ([`renewed_by_one`]).
+    held: Arc<Mutex<Option<std::fs::File>>>,
 }
+
+/// How long another may take to renew a sign-in: Codex's limit.
+const LOCK_WAIT: Duration = Duration::from_secs(60);
+/// How often a lock that another holds is tried again.
+const LOCK_RETRY: Duration = Duration::from_millis(50);
 
 impl FileStore {
     fn new(server: &str, url: &str) -> Result<Self> {
         Ok(Self {
             path: credentials_path(server, url)?,
+            held: Arc::default(),
         })
+    }
+
+    /// The lock for renewing these tokens, once no other thread or Koda has
+    /// it. It goes with the file returned.
+    async fn lock(&self) -> std::io::Result<std::fs::File> {
+        private_folder(&self.path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(self.path.with_extension("lock"))?;
+        let asked = tokio::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) if asked.elapsed() > LOCK_WAIT => {
+                    return Err(std::io::Error::other(
+                        "another Koda has been renewing this sign-in for a minute",
+                    ));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => tokio::time::sleep(LOCK_RETRY).await,
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
+    }
+
+    /// Whether the access token is one that rmcp would renew before a request:
+    /// it does so in the token's last half minute. The minute here leaves room.
+    async fn runs_out_soon(&self) -> bool {
+        let Ok(Some(stored)) = self.load().await else {
+            return false;
+        };
+        let lasts = serde_json::to_value(&stored.token_response)
+            .ok()
+            .and_then(|token| token.get("expires_in")?.as_u64());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        match (stored.token_received_at, lasts) {
+            (Some(received), Some(lasts)) => {
+                received.saturating_add(lasts) < now.as_secs().saturating_add(60)
+            }
+            _ => false,
+        }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<std::fs::File>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -116,10 +179,22 @@ impl CredentialStore for FileStore {
     async fn clear(&self) -> Result<(), AuthError> {
         Ok(())
     }
+
+    /// One renews at a time: a server that gives a new refresh token with each
+    /// access token refuses the old one, and a second renewal with it would end
+    /// the sign-in. rmcp reads the store again once it has this.
+    async fn acquire_refresh_guard(&self) -> Result<Option<CredentialRefreshGuard>, AuthError> {
+        let ahead = self.held().take();
+        let lock = match ahead {
+            Some(lock) => lock,
+            None => self.lock().await.map_err(store_error)?,
+        };
+        Ok(Some(CredentialRefreshGuard::new(lock)))
+    }
 }
 
-/// Write `text` to `path` through a temporary file, user-only.
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+/// Make `path`'s folder, for the user only.
+fn private_folder(path: &Path) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("no parent folder"))?;
@@ -129,7 +204,15 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let tmp = path.with_extension("json.tmp");
+    Ok(())
+}
+
+/// Write `text` to `path` through a temporary file of its own, user-only.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    private_folder(path)?;
+    let write = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}-{write}.tmp", std::process::id()));
     {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -300,11 +383,33 @@ pub(crate) async fn authorized_client(
     let mut manager = AuthorizationManager::new(url)
         .await
         .map_err(|e| anyhow!("{e}"))?;
-    manager.set_credential_store(FileStore::new(server, url)?);
+    let store = FileStore::new(server, url)?;
+    manager.set_credential_store(store.clone());
     let found = manager.initialize_from_store().await.map_err(|e| {
         anyhow!("{server}'s stored sign-in can't be used ({e}); run `koda mcp login {server}`")
     })?;
+    if found && store.runs_out_soon().await {
+        renewed_by_one(&store, &manager).await;
+    }
     Ok(found.then(|| AuthClient::new(http, manager)))
+}
+
+/// Renew an access token that has run out, unless another thread is at it: then
+/// this one waits, and finds the new token in the store. Without this each of
+/// several threads that connect together would renew it in turn.
+async fn renewed_by_one(store: &FileStore, manager: &AuthorizationManager) {
+    match store.lock().await {
+        Ok(lock) => *store.held() = Some(lock),
+        Err(e) => {
+            tracing::warn!("couldn't lock an MCP sign-in: {e}");
+            return;
+        }
+    }
+    // Refused or not, the first request says so.
+    if let Err(e) = manager.get_access_token().await {
+        tracing::debug!("couldn't renew an MCP sign-in: {e}");
+    }
+    store.held().take();
 }
 
 #[cfg(test)]

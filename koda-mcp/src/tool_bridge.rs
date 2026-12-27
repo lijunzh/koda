@@ -17,6 +17,83 @@ pub fn format_mcp_tool_name(server: &str, tool: &str) -> String {
     format!("{server}{MCP_SEPARATOR}{tool}")
 }
 
+/// The longest tool name every provider takes: OpenAI's limit. Anthropic's is
+/// 128.
+const MAX_NAME: usize = 64;
+/// The hex digits of a hash that keeps a changed name apart.
+const HASH_DIGITS: usize = 8;
+/// How much of a server's name a shortened tool name has.
+const MAX_SERVER: usize = 40;
+
+/// `qualified`, a `server__tool` name, as the model is given it: providers
+/// refuse a whole request for one name with a character other than letters,
+/// digits, `_` and `-`, or a longer one, and MCP allows both. In such a name
+/// those characters become `_`, it is cut, and a hash of the whole is at its
+/// end, so no other tool has it, and an agent's list can tell which one is
+/// meant. (Codex adds the hash to long names and to names that would be the same.)
+/// Any other name stays as it is: agent files and stored threads have it.
+pub fn name_for_model(qualified: &str) -> String {
+    let clean = sanitized(qualified);
+    if clean == qualified && clean.len() <= MAX_NAME {
+        return clean;
+    }
+    // The separator stays, whatever is cut: it makes it an MCP tool's name.
+    let (server, tool) = clean.split_once(MCP_SEPARATOR).unwrap_or(("", &clean));
+    let server = if clean.len() + HASH_DIGITS < MAX_NAME {
+        server.to_string()
+    } else {
+        shortened(server)
+    };
+    let start: String = server
+        .chars()
+        .chain(MCP_SEPARATOR.chars())
+        .chain(tool.chars())
+        .take(MAX_NAME - HASH_DIGITS - 1)
+        .collect();
+    format!("{start}_{}", hash_of(qualified))
+}
+
+fn sanitized(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn hash_of(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        .chars()
+        .take(HASH_DIGITS)
+        .collect()
+}
+
+/// A server's name as a shortened tool name has it: a long one cut, with a hash
+/// of its own, so that no other server goes by it.
+fn shortened(server: &str) -> String {
+    if server.len() <= MAX_SERVER {
+        return server.to_string();
+    }
+    let start: String = server.chars().take(MAX_SERVER - HASH_DIGITS - 1).collect();
+    format!("{start}-{}", hash_of(server))
+}
+
+/// Whether the tool the model knows as `name` is `server`'s.
+pub fn is_tool_of(name: &str, server: &str) -> bool {
+    [server, &shortened(server)].iter().any(|server| {
+        name.strip_prefix(*server)
+            .is_some_and(|rest| rest.starts_with(MCP_SEPARATOR))
+    })
+}
+
 /// Parse a qualified MCP tool name back into `(server, tool)`.
 ///
 /// Returns `None` if the name doesn't contain the separator.
@@ -85,15 +162,14 @@ pub struct McpToolAnnotations {
 
 /// Convert an rmcp Tool into a Koda ToolDefinition.
 ///
-/// The tool name is qualified with the server name (`server__tool`).
+/// `name` is the one the model is given ([`name_for_model`]).
 /// The JSON Schema `properties` field is fixed up if missing (some MCP
 /// servers omit it).
 pub fn mcp_tool_to_definition(
     server_name: &str,
+    name: String,
     tool: &rmcp::model::Tool,
 ) -> (ToolDefinition, McpToolAnnotations) {
-    let qualified_name = format_mcp_tool_name(server_name, &tool.name);
-
     // Build the parameters JSON Schema.
     // rmcp gives us the input_schema as a serde_json::Map.
     let schema_value = serde_json::to_value(&tool.input_schema).unwrap_or_default();
@@ -120,7 +196,7 @@ pub fn mcp_tool_to_definition(
         .to_string();
 
     let def = ToolDefinition {
-        name: qualified_name,
+        name,
         description: format!("[MCP:{server_name}] {description}"),
         parameters: params,
     };
@@ -150,6 +226,45 @@ mod tests {
         let (server, tool) = parse_mcp_tool_name(&name).unwrap();
         assert_eq!(server, "playwright");
         assert_eq!(tool, "navigate");
+    }
+
+    /// A name providers take stays, since agent files and stored threads have
+    /// it; any other becomes one they take, and no two the same.
+    #[test]
+    fn names_are_ones_providers_take() {
+        for same in ["docs__navigate", "docs__read-file_2"] {
+            assert_eq!(name_for_model(same), same);
+        }
+        let long = "x".repeat(80);
+        let tools = [
+            "files_read",
+            "files.read",
+            "files/read",
+            "caf\u{e9}",
+            &format!("{long}a"),
+            &format!("{long}b"),
+        ];
+        let servers = [
+            "docs",
+            &"s".repeat(60),
+            &format!("{}-b", "s".repeat(60)),
+            &format!("{}b", "a_".repeat(25)),
+        ];
+        let mut names = std::collections::HashSet::new();
+        for server in servers {
+            for tool in tools {
+                let name = name_for_model(&format_mcp_tool_name(server, tool));
+                assert!(name.len() <= MAX_NAME, "{name}");
+                assert_eq!(sanitized(&name), name);
+                assert!(is_mcp_tool_name(&name), "{name}");
+                for other in servers {
+                    assert_eq!(is_tool_of(&name, other), other == server, "{name}, {other}");
+                }
+                assert!(names.insert(name), "{server}, {tool}");
+            }
+        }
+        assert!(name_for_model("docs__files.read").starts_with("docs__files_read_"));
+        assert!(!is_tool_of("docs__read", "doc"));
     }
 
     #[test]
