@@ -148,6 +148,7 @@ fn build_command_inner(
         config_folders: crate::defaults::config_folders(&home),
         tmpdir,
         protected: crate::protected_folders::protected_paths(&canonical),
+        passed: passed_folders(&canonical, policy),
         proxy,
         loopback_ports,
         policy: policy.clone(),
@@ -208,6 +209,7 @@ fn build_command_inner(
             k.tmpdir.as_deref(),
             &k.policy,
             &k.protected,
+            &k.passed,
         ));
         profile
     });
@@ -586,6 +588,16 @@ pub fn loopback_port_rules(ports: &[u16]) -> String {
         .collect()
 }
 
+/// The folders that links to agents and skills only pass through, in the project
+/// and in what else the policy opens: a sub-agent's parent project, say.
+fn passed_folders(root: &Path, policy: &SandboxPolicy) -> Vec<PathBuf> {
+    let opened = policy.fs.allow_write.iter().map(|p| p.as_path());
+    std::iter::once(root)
+        .chain(opened.filter(|opened| *opened != root))
+        .flat_map(crate::protected_folders::passed_folders)
+        .collect()
+}
+
 /// Generate seatbelt deny-write rules for protected project subdirectories.
 ///
 /// Prevents sandboxed commands from modifying agent definitions or skills
@@ -809,13 +821,15 @@ pub(crate) fn git_config_deny_rules(root: &str) -> String {
 /// in the roots are unaffected.
 ///
 /// The writable roots are the project, the temp folders and the policy's
-/// `allow_write`; the protected paths are `.koda/agents`, `.koda/skills`,
-/// the git paths and the policy's `deny_write_within_allow`.
+/// `allow_write`; the protected paths are `.koda/agents`, `.koda/skills` and
+/// what they lead to, the git paths and the policy's
+/// `deny_write_within_allow`. The folders in `passed` stay in place, too.
 pub(crate) fn protected_ancestor_rules(
     root: &Path,
     tmpdir: Option<&str>,
     policy: &SandboxPolicy,
     protected_folders: &[PathBuf],
+    passed: &[PathBuf],
 ) -> String {
     let mut writable: Vec<PathBuf> = vec![root.to_path_buf(), PathBuf::from("/private/tmp")];
     writable.extend(tmpdir.map(PathBuf::from));
@@ -838,16 +852,17 @@ pub(crate) fn protected_ancestor_rules(
             .iter()
             .map(|p| p.as_path().to_path_buf()),
     );
+    let holding: Vec<&Path> = protected
+        .iter()
+        .filter_map(|path| path.parent())
+        .chain(passed.iter().map(PathBuf::as_path))
+        .collect();
     let mut ancestors = std::collections::BTreeSet::new();
     for writable_root in &writable {
         ancestors.insert(writable_root.clone());
-        for path in protected.iter().filter(|p| p.starts_with(writable_root)) {
-            for ancestor in path.ancestors().skip(1) {
-                if !ancestor.starts_with(writable_root) {
-                    break;
-                }
-                ancestors.insert(ancestor.to_path_buf());
-            }
+        for folder in &holding {
+            let inside = |above: &&Path| above.starts_with(writable_root);
+            ancestors.extend(folder.ancestors().take_while(inside).map(Path::to_path_buf));
         }
     }
     let mut rules = String::from(
@@ -858,6 +873,12 @@ pub(crate) fn protected_ancestor_rules(
         rules.push_str(&format!(
             "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal \"{p}\")))\n"
         ));
+        // Nor shut: Koda couldn't see the links in it for the next command.
+        if !writable.contains(&folder) {
+            rules.push_str(&format!(
+                "(deny file-write-mode file-write-acl (literal \"{p}\"))\n"
+            ));
+        }
     }
     rules
 }
@@ -1789,10 +1810,12 @@ mod tests {
             Some("/private/var/folders/t/T"),
             &policy,
             &["/work/.koda/agents".into()],
+            &["/work/way".into()],
         );
         for p in [
             "/work",
             "/work/.koda",
+            "/work/way",
             "/work/.git",
             "/private/tmp",
             "/private/var/folders/t/T",

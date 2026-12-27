@@ -2588,6 +2588,48 @@ print(\"connected\")'"
         assert!(wrote.status.success(), "{wrote:?}");
     }
 
+    /// A command can't hide a link from the next one, nor lead one elsewhere by
+    /// a folder it only passes through; a sub-agent can't either. A link made
+    /// after the thread started counts as well.
+    #[cfg(target_os = "macos")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_command_cannot_hide_linked_agents_or_skills() {
+        let auto = crate::trust::TrustMode::Auto;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        for folder in [".koda", "x", "shared/agents", "shared/skills"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let before = policy_for_agent(auto, &root);
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        link("../shared/agents", ".koda/agents");
+        link("../x/../shared/skills", ".koda/skills");
+
+        let worktree = tempfile::tempdir().unwrap();
+        let worktree = worktree.path().canonicalize().unwrap();
+        let policy = policy_for_agent(auto, &root);
+        let child = compose_child_policy(&policy, auto, &worktree);
+        let at = root.display();
+        for (from, policy) in [(&root, &before), (&root, &policy), (&worktree, &child)] {
+            for script in [
+                format!("chmod 000 {at}/.koda"),
+                format!("chmod +a 'everyone deny search' {at}/.koda"),
+                format!("mv {at}/x {at}/old"),
+                format!("rmdir {at}/x"),
+            ] {
+                let wrote = sandboxed(script.clone(), from, policy).await;
+                assert!(!wrote.status.success(), "`{script}` ran: {wrote:?}");
+            }
+            let wrote = sandboxed(format!("echo ok > {at}/x/a && rm {at}/x/a"), from, policy);
+            let wrote = wrote.await;
+            assert!(wrote.status.success(), "{wrote:?}");
+        }
+        for kind in ["agents", "skills"] {
+            let wrote = sandboxed(format!("echo x > shared/{kind}/new"), &root, &before).await;
+            assert!(!wrote.status.success(), "{kind}: {wrote:?}");
+        }
+    }
+
     /// With no `.koda` in the project, a command can't make one, as Codex's
     /// sandbox protects a missing `.codex` in the workspace: a `.koda` that is
     /// a link to a writable folder, or a folder renamed into place, would hold
