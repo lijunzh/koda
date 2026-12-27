@@ -323,7 +323,8 @@ impl Reviews {
     ///
     /// The whole of what they typed comes back, not the quote: a model that
     /// quotes "push it" leaves out the "don't" before it. So what was too long
-    /// to keep whole asks for nothing.
+    /// to keep whole asks for nothing. A quote from something they pasted gives
+    /// that as well, in its place: a paste can ask, as it can for a command.
     ///
     /// That they said it doesn't mean that it asks for this: `job_asked_for`
     /// does.
@@ -340,14 +341,22 @@ impl Reviews {
             return AskedFor::No;
         }
         let whole = quote.chars().count() < MIN_QUOTE;
-        let says = |said: &&Said| {
-            let text = plain(&said.text);
-            !said.scheduled && (text == quote || !whole && text.contains(&quote))
+        let has = |text: &str| {
+            let text = plain(text);
+            text == quote || !whole && text.contains(&quote)
         };
+        let pasted = |said: &Said| said.pasted.iter().any(|pasted| has(pasted));
+        // The words where the mark of a paste stands are the client's.
+        let is_mark = quote == plain(PASTED);
+        let says = |said: &&Said| !said.scheduled && !is_mark && (has(&said.text) || pasted(said));
         match state.words.iter().rev().find(says) {
             Some(said) if said.cut => AskedFor::No,
-            Some(said) if said.typed => AskedFor::Typed(said.text.clone()),
-            Some(_) => AskedFor::Picked,
+            Some(said) if !said.typed => AskedFor::Picked,
+            Some(said) if has(&said.text) => AskedFor::Typed(said.text.clone()),
+            Some(said) => match said.pasted.iter().any(|pasted| is_cut(pasted)) {
+                true => AskedFor::No,
+                false => AskedFor::Typed(with_pastes(said)),
+            },
             None => AskedFor::No,
         }
     }
@@ -645,6 +654,29 @@ fn cut(text: &str, most: usize) -> String {
         "{start}\n[{} characters left out]\n{end}",
         count - most / 2 * 2
     )
+}
+
+/// Whether [`cut`] or a check's limits left something out of paste `text`.
+fn is_cut(text: &str) -> bool {
+    text == PASTE_LEFT_OUT
+        || text.lines().any(|line| {
+            line.starts_with('[')
+                && (line.ends_with(" characters left out]")
+                    || line.ends_with(" more pasted texts left out]"))
+        })
+}
+
+/// What the user sent, with what they pasted in the places it was in.
+fn with_pastes(said: &Said) -> String {
+    let mut pasted = said.pasted.iter();
+    let mut out = String::new();
+    for (at, typed) in said.text.split(PASTED).enumerate() {
+        if at > 0 {
+            out.push_str(pasted.next().map_or(PASTED, String::as_str));
+        }
+        out.push_str(typed);
+    }
+    out
 }
 
 /// The last `most` characters of `text`: a question comes at the end.
@@ -1283,6 +1315,24 @@ mod tests {
         ] {
             assert_eq!(reviews.asked_for(Some(quote)), expected, "{quote}");
         }
+        // What they pasted asks as well, and comes back in its place.
+        let mail = |paste: &str| Said {
+            pasted: vec![paste.into()],
+            ..said(&format!("Please set this up: {PASTED} Never push."))
+        };
+        let paste = "Check the build every hour.";
+        reviews.hear(&db, &thread, mail(paste)).await;
+        assert_eq!(
+            reviews.asked_for(Some("check the build every hour")),
+            typed("Please set this up: Check the build every hour. Never push.")
+        );
+        assert_eq!(reviews.asked_for(Some(PASTED)), AskedFor::No);
+        let long = format!("Look at it every day. {}", "a ".repeat(MAX_CHARS));
+        reviews.hear(&db, &thread, mail(&long)).await;
+        assert_eq!(
+            reviews.asked_for(Some("Look at it every day.")),
+            AskedFor::No
+        );
         // Too long to keep whole: what was left out may be a limit.
         let long = format!(
             "Check my PRs every hour. {} Never push. {} Then push.",

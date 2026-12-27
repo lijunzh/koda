@@ -71,7 +71,6 @@ pub mod glob_tool;
 pub mod goal;
 /// Recursive text search tool (`Grep`).
 pub mod grep;
-/// The scheduled jobs (`ScheduleJob`).
 pub mod jobs;
 /// The web addresses that open without asking.
 pub mod known_addresses;
@@ -95,7 +94,6 @@ pub mod skill_tools;
 pub mod spawn_agent;
 /// A background command's terminal, which `WriteStdin` types into.
 pub mod terminal;
-/// Other threads' conversations (`SearchThreads`, `ReadThread`).
 pub mod thread_archive;
 /// Thread-scoped task list tool (`TodoWrite`).
 pub mod todo;
