@@ -4595,6 +4595,9 @@ button.link {
 .job-facts .meta {
   margin-top: 2px;
 }
+.job-facts a {
+  color: var(--accent);
+}
 .job-prompt {
   white-space: pre-line;
   overflow-wrap: anywhere;
