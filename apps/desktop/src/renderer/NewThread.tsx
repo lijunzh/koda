@@ -17,8 +17,8 @@ import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { unseen } from './comments';
 import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
-import { added } from './dictation';
-import { carriedOver, editDraft } from './drafts';
+import { added, draftBox } from './dictation';
+import { carriedOver, draftOf, editDraft, fieldSetter, useDraft, withBack } from './drafts';
 import { usePromptHistory } from './HistoryRecall';
 import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS, takesNothing } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
@@ -34,6 +34,13 @@ interface Props {
   onStarted(thread: Thread, input: UserInput[]): void;
   /** The pane the page is in, by its key: what is typed is kept by it. */
   pane: number;
+  /**
+   * The project it starts in: the page is then only the box, for the project's
+   * page to hold, and what is in it is kept for when that shows again. Without
+   * a main folder the box asks for one. `promptAt` changes when the cursor is
+   * wanted in it.
+   */
+  project?: { id: string; name: string; folder: string | null; promptAt: number };
   /** Open a thread there already, by its id, for `/resume <id>`. */
   onResume(id: string, archived: boolean): void;
   /** Close the pane, when there are others. */
@@ -48,7 +55,7 @@ interface Choice {
   mode: Mode;
 }
 
-export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props) {
+export function NewThread({ pane, threads, project, onStarted, onResume, onClose }: Props) {
   const folders = byFolder(threads)
     .map((group) => group.folder)
     .filter((folder): folder is string => Boolean(folder));
@@ -58,12 +65,21 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
   // meanwhile moves that folder up, and not this one from under the prompt.
   const led = useRef<string | null>(null);
   led.current ??= folders[0] ?? null;
-  const folder = picked ?? led.current;
+  const folder = project ? (project.folder ?? picked) : (picked ?? led.current);
   const [defaults, setDefaults] = useState<Choice | null>(null);
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [text, setText] = useState(() => newThreadText(pane));
-  useEffect(() => keepNewThreadText(pane, text), [pane, text]);
-  const [error, setError] = useState<string | null>(null);
+  // A project's box is kept as a thread's is.
+  const draftKey = `project:${project?.id ?? ''}`;
+  const [draft, edit] = useDraft(draftKey);
+  const [own, setOwn] = useState(() => (project ? '' : newThreadText(pane)));
+  useEffect(() => {
+    if (!project) keepNewThreadText(pane, own);
+  }, [pane, own]);
+  const text = project ? draft.text : own;
+  const setText = project ? fieldSetter(edit, 'text') : setOwn;
+  const [ownError, setOwnError] = useState<string | null>(null);
+  const error = project ? draft.error : ownError;
+  const setError = project ? fieldSetter(edit, 'error') : setOwnError;
   const [starting, setStarting] = useState(false);
   // Claude Code's Worktree toggle: off by default, offered in a git
   // repository; the thread then works in a checkout of its own.
@@ -88,10 +104,16 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
   picks.current = choice;
   const box = useRef<HTMLTextAreaElement>(null);
   // `@` looks in the folder the thread will start in.
-  const attach = useAttachments({ folder }, box);
+  const kept = project && {
+    attachments: draft.attachments,
+    setAttachments: fieldSetter(edit, 'attachments'),
+    mentions: draft.mentions,
+    setMentions: fieldSetter(edit, 'mentions'),
+  };
+  const attach = useAttachments({ folder }, box, kept);
   const menu = usePromptMenu(folder, START_COMMANDS, box);
   const [cursorAt, setCursorAt] = useState<number | null>(null);
-  // What is typed here is this page's alone, and so are the words said: both go with it.
+  // What is typed here is this page's alone, and so are the words said: both go with it. A project's stay in its box.
   const written = useRef(text);
   written.current = text;
   const boxKey = useId();
@@ -100,7 +122,7 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
     // Drawn with the box's end, which puts the cursor in it.
     flushSync(() => setText(next));
   };
-  const dictate = usePromptDictation({ key: boxKey, read: () => written.current, write }, box, false);
+  const dictate = usePromptDictation(project ? draftBox(draftKey) : { key: boxKey, read: () => written.current, write }, box, Boolean(project));
   const dictating = dictate.listening !== null;
   // What was typed before, shared with threads and the TUI: ↑/↓ and Ctrl+R.
   const recallHistory = usePromptHistory((typed: string) => {
@@ -114,9 +136,14 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
   }, [cursorAt]);
 
   useEffect(() => {
-    // An open window keeps the keys.
-    if (!windowOpen()) box.current?.focus();
+    // An open window keeps the keys, and a project's page is there to look at first.
+    if (!windowOpen() && !project) box.current?.focus();
   }, []);
+  useEffect(() => {
+    if (project?.promptAt) box.current?.focus();
+  }, [project?.promptAt]);
+  // How many threads a project's box has started: each next one starts as a new page would.
+  const [started, setStarted] = useState(0);
   useEffect(() => {
     let live = true;
     void call('state/read', {}).then(
@@ -129,14 +156,14 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
           mode: state.mode === 'plan' ? 'plan' : 'auto',
         };
         setDefaults(start);
-        setChoice((now) => now ?? start);
+        setChoice((now) => (started ? start : (now ?? start)));
       },
       () => {},
     );
     return () => {
       live = false;
     };
-  }, []);
+  }, [started]);
 
   const folderEntries: Entry[] = [
     ...folders.map(
@@ -258,15 +285,27 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
   const start = async (prompt: string, wanted: Mode | undefined, { whole, seen, dictated }: { whole: string; seen: boolean; dictated: boolean }) => {
     setStarting(true);
     setError(null);
+    // A project's box is empty for the next one at once: the page may be left
+    // and shown again before this one has started. It comes back if it doesn't.
+    const { attachments, mentions } = draftOf(draftKey);
+    const back = (error: string | null) =>
+      editDraft(draftKey, (now) => ({ ...withBack(now, [{ text: whole, attachments, mentions }]), error }));
+    if (project) {
+      editDraft(draftKey, (now) => ({ ...now, text: dictated ? added(whole, now.text).trimStart() : '', attachments: [], mentions: [] }));
+    }
     try {
       const where = folder ?? (await window.koda.pickFolder());
-      if (!where) return;
+      if (!where) {
+        if (project) back(null);
+        return;
+      }
       setPicked(where);
       const changed = choice && defaults && (choice.provider !== defaults.provider || choice.model !== defaults.model);
       const thread = await window.koda.startThread({
         folder: where,
         ...(changed ? { provider: choice.provider, model: choice.model } : {}),
         ...(worktree && repository ? { worktree: true } : {}),
+        ...(project ? { project: project.id } : {}),
       });
       // The effort and the mode aren't part of starting a thread: set them
       // before its first turn. Auto asks in the system's dialog, as ever.
@@ -280,35 +319,25 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
       if (wanted && wanted !== mode) await window.koda.setMode(thread.id, wanted);
       if (whole.trim()) recallHistory.remember(whole.trim(), thread.id);
       // What was typed while the last words came is the thread's: its box takes this one's place.
-      const later = dictated ? added(whole, written.current).trimStart() : '';
+      const later = dictated && !project ? added(whole, written.current).trimStart() : '';
       if (later) {
         editDraft(thread.id, (draft) => ({ ...draft, text: later }));
         carriedOver.add(thread.id);
       }
       onStarted(thread, seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt)));
+      if (project) {
+        setWorktree(false);
+        setStarted((n) => n + 1);
+      }
     } catch (e) {
-      setError((e as Error).message);
+      if (project) back((e as Error).message);
+      else setError((e as Error).message);
     } finally {
       setStarting(false);
     }
   };
 
-  return (
-    <main className="thread-view new-thread-view" data-testid="new-thread" ref={view}>
-      <header>
-        <div className="heading">
-          <h1>New thread</h1>
-        </div>
-        {onClose && (
-          <button className="close-pane icon-button" aria-label="Close pane" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        )}
-      </header>
-      <div className="new-thread-body">
-        <Logo size={72} />
-        <p className="meta">Describe a task or ask a question. Koda works in the folder below.</p>
-      </div>
+  const prompt = (
       <div className="bottom">
         {error && <p className="problem">{error}</p>}
         {dictate.problem}
@@ -343,8 +372,8 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
               ref={box}
               hidden={dictating}
               value={text}
-              rows={3}
-              placeholder="Describe a task or ask a question"
+              rows={project ? 1 : 3}
+              placeholder={project ? (starting ? 'Starting…' : `Start a thread in ${project.name}…`) : 'Describe a task or ask a question'}
               aria-label="Prompt"
               data-prompt-box
               onPaste={attach.onPaste}
@@ -400,13 +429,20 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
               ) : (
                 <>
                   <AttachButton attach={attach} />
-                  <MenuButton label="Folder" entries={folderEntries} up>
-                    <FolderIcon />
-                    <span data-testid="new-thread-folder">{folder ? folderName(folder) : 'Choose a folder'}</span>
-                    <span className="caret" aria-hidden>
-                      <ChevronDownIcon size={14} />
+                  {project?.folder ? (
+                    <span className="foot-folder" title={project.folder}>
+                      <FolderIcon />
+                      {folderName(project.folder)}
                     </span>
-                  </MenuButton>
+                  ) : (
+                    <MenuButton label="Folder" entries={folderEntries} up>
+                      <FolderIcon />
+                      <span data-testid="new-thread-folder">{folder ? folderName(folder) : 'Choose a folder'}</span>
+                      <span className="caret" aria-hidden>
+                        <ChevronDownIcon size={14} />
+                      </span>
+                    </MenuButton>
+                  )}
                   {repository && (
                     <button
                       className={worktree ? 'worktree-toggle on' : 'worktree-toggle'}
@@ -442,6 +478,31 @@ export function NewThread({ pane, threads, onStarted, onResume, onClose }: Props
           </div>
         </div>
       </div>
+  );
+  if (project) {
+    return (
+      <section className="project-prompt" aria-label="New thread" ref={view}>
+        {prompt}
+      </section>
+    );
+  }
+  return (
+    <main className="thread-view new-thread-view" data-testid="new-thread" ref={view}>
+      <header>
+        <div className="heading">
+          <h1>New thread</h1>
+        </div>
+        {onClose && (
+          <button className="close-pane icon-button" aria-label="Close pane" onClick={onClose}>
+            <CloseIcon />
+          </button>
+        )}
+      </header>
+      <div className="new-thread-body">
+        <Logo size={72} />
+        <p className="meta">Describe a task or ask a question. Koda works in the folder below.</p>
+      </div>
+      {prompt}
     </main>
   );
 }

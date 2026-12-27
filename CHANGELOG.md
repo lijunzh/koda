@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Projects in the desktop app.** A project keeps threads that belong together, with a folder they start in and instructions they all get. Its page starts threads and lists them by what they need: those that wait for you first, each with a line on what it asks, does or did. A number in the sidebar says how many wait. See [Projects](https://lijunzh.github.io/koda/projects.html).
+
 ### Fixed
 
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.

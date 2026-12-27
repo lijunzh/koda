@@ -5,7 +5,7 @@
 // list stays current without opening any thread. An archived thread leaves
 // the list, as Claude Code's desktop app puts it away; the Archived list is
 // asked for on its own (`thread/list` with `archived`).
-import type { Thread, ThreadListResponse, ThreadStatus } from '../protocol/types.gen';
+import type { Thread, ThreadListResponse, ThreadStatus, ThreadSummary } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
 import { textIn } from './comments';
 
@@ -16,6 +16,10 @@ export interface ListedThread {
   cwd: string | null;
   updatedAt: number;
   status: ThreadStatus | null;
+  /** The project it is in. */
+  projectId: string | null;
+  /** The thread in one line: what it asks, does or did. */
+  summary: ThreadSummary | null;
 }
 
 export interface ThreadsState {
@@ -45,6 +49,9 @@ function entry(thread: Thread, before?: ListedThread): ListedThread {
     cwd: thread.cwd ?? before?.cwd ?? null,
     updatedAt: Math.max(thread.updatedAt, before?.updatedAt ?? 0),
     status: thread.status ?? before?.status ?? null,
+    // The server leaves out what there is none of.
+    projectId: thread.projectId ?? null,
+    summary: thread.summary ?? null,
   };
 }
 
@@ -55,6 +62,13 @@ export function withPage(state: ThreadsState, page: ThreadListResponse, fresh: b
     if (listed(thread)) byId.set(thread.id, entry(thread, byId.get(thread.id)));
   }
   return { byId, nextCursor: page.nextCursor ?? null, loaded: true };
+}
+
+/** With `threads` in the list, however far down it they are: a project's. */
+export function withThreads(state: ThreadsState, threads: readonly Thread[]): ThreadsState {
+  const byId = new Map(state.byId);
+  for (const thread of threads) if (listed(thread)) byId.set(thread.id, entry(thread, byId.get(thread.id)));
+  return { ...state, byId };
 }
 
 /** Apply the server's notifications about threads; others are ignored. */
@@ -72,6 +86,16 @@ export function withMessages(state: ThreadsState, batch: readonly RpcMessage[], 
       case 'thread/name/updated': {
         const current = (byId ?? state.byId).get(params?.threadId as string);
         if (current) edit().set(current.id, { ...current, name: params?.threadName as string });
+        break;
+      }
+      case 'thread/project/updated': {
+        const current = (byId ?? state.byId).get(params?.threadId as string);
+        if (current) edit().set(current.id, { ...current, projectId: (params?.projectId as string | undefined) ?? null });
+        break;
+      }
+      case 'thread/summary/updated': {
+        const current = (byId ?? state.byId).get(params?.threadId as string);
+        if (current) edit().set(current.id, { ...current, summary: (params?.summary as ThreadSummary | undefined) ?? null });
         break;
       }
       case 'thread/deleted':
@@ -118,9 +142,9 @@ export interface FolderGroup {
 }
 
 /** The threads by folder: the most recently active folder first, its newest thread first. */
-export function byFolder(state: ThreadsState): FolderGroup[] {
+export function byFolder(state: ThreadsState, only: (thread: ListedThread) => boolean = () => true): FolderGroup[] {
   const groups = new Map<string | null, ListedThread[]>();
-  for (const thread of state.byId.values()) {
+  for (const thread of [...state.byId.values()].filter(only)) {
     const list = groups.get(thread.cwd) ?? [];
     list.push(thread);
     groups.set(thread.cwd, list);

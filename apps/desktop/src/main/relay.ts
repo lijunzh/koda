@@ -46,6 +46,11 @@ const PAGE_METHODS: ReadonlySet<string> = new Set([
   // The scheduled jobs, and taking back what the model did to one: the server
   // goes by its own record of that, so nothing of the page's gets in.
   'job/list',
+  // The projects, their order, and which one a thread is in. What a project
+  // is made of goes through the main process (`main/projects.ts`).
+  'project/list',
+  'project/move',
+  'thread/metadata/update',
   'job/undo',
   'job/runs/list',
   'job/run',

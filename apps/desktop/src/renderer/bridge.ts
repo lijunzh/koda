@@ -1,6 +1,6 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
-import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
+import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { PullRequestAnswer } from '../main/pull-requests';
 import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
@@ -31,6 +31,18 @@ export interface JobForm {
   runsWith?: Partial<JobRunsWith>;
 }
 
+/** A project as its form and its settings send it: with an id, only what changes. */
+export interface ProjectForm {
+  id?: string;
+  name?: string;
+  /** Empty for none. */
+  instructions?: string;
+  /** The folder its threads start in. */
+  folder?: string;
+  icon?: string;
+  color?: string;
+}
+
 interface KodaBridge {
   platform: string;
   onFullScreen(listener: (full: boolean) => void): () => void;
@@ -41,6 +53,10 @@ interface KodaBridge {
   /** Make a scheduled job, or change the one of `id`. */
   saveJob(job: JobForm): Promise<Job>;
   deleteJob(id: string): Promise<boolean>;
+  /** Make a project, or change the one of `id`. */
+  saveProject(project: ProjectForm): Promise<Project>;
+  /** Remove a project, once the user confirmed it; whether it was. */
+  deleteProject(id: string): Promise<boolean>;
   /** A notification about job `id` was clicked. */
   onOpenJob(listener: (id: string) => void): () => void;
   canStartAtLogin(): Promise<boolean>;
@@ -68,7 +84,7 @@ interface KodaBridge {
   pastedImage(image: { type: string; bytes: Uint8Array }): Promise<Attachment>;
   thumbnail(path: string): Promise<string | null>;
   searchFiles(search: { threadId?: string; folder?: string; query: string; box?: string }): Promise<FoundFile[]>;
-  startThread(options: { folder: string; provider?: string; model?: string; worktree?: boolean }): Promise<Thread>;
+  startThread(options: { folder: string; provider?: string; model?: string; worktree?: boolean; project?: string }): Promise<Thread>;
   /** Whether a folder a thread may start in is in a git repository. */
   isRepository(folder: string): Promise<boolean>;
   /** Archive a thread, asking first when its worktree has uncommitted changes; whether it was archived. */

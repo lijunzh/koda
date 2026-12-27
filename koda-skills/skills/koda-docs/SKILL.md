@@ -40,6 +40,7 @@ Managing threads:
 
 - https://lijunzh.github.io/koda/threads.html — resuming, forking and deleting threads
 - https://lijunzh.github.io/koda/background-server.html — the background server
+- https://lijunzh.github.io/koda/projects.html — projects: threads that belong together, with a folder and instructions
 - https://lijunzh.github.io/koda/scheduled-jobs.html — scheduled jobs: something at a time, or again and again
 - https://lijunzh.github.io/koda/context.html — the context window and compaction
 - https://lijunzh.github.io/koda/memory.html — instruction files (`AGENTS.md`) and memory from past threads

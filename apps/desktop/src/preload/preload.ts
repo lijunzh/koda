@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld('koda', {
   saveJob: (job: object) => ipcRenderer.invoke('koda:saveJob', job),
   /** Remove a scheduled job, asking first; whether it was removed. */
   deleteJob: (id: string) => ipcRenderer.invoke('koda:deleteJob', id),
+  saveProject: (project: object) => ipcRenderer.invoke('koda:saveProject', project),
+  deleteProject: (id: string) => ipcRenderer.invoke('koda:deleteProject', id),
   /** Called when a notification about a scheduled job is clicked. Returns a function that stops it. */
   onOpenJob: (listener: (id: string) => void) => {
     const handler = (_event: IpcRendererEvent, id: unknown) => typeof id === 'string' && listener(id);
@@ -73,7 +75,7 @@ contextBridge.exposeInMainWorld('koda', {
   searchFiles: (search: { threadId?: string; folder?: string; query: string; box?: string }) =>
     ipcRenderer.invoke('koda:searchFiles', search),
   /** A new thread in a folder the user picked or that has a thread, on a provider the server lists. */
-  startThread: (options: { folder: string; provider?: string; model?: string; worktree?: boolean }) =>
+  startThread: (options: { folder: string; provider?: string; model?: string; worktree?: boolean; project?: string }) =>
     ipcRenderer.invoke('koda:startThread', options),
   /** Whether a folder a thread may start in is in a git repository, for the Worktree toggle. */
   isRepository: (folder: string) => ipcRenderer.invoke('koda:isRepository', folder),

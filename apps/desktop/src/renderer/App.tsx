@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Thread, UserInput } from '../protocol/types.gen';
+import type { Project, Thread, UserInput } from '../protocol/types.gen';
 import { onAppAction } from './appActions';
 import type { Section } from './Settings';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
-import { hearForDrafts, type QueueDeps } from './drafts';
+import { textIn } from './comments';
+import { editDraft, hearForDrafts, type QueueDeps, queuedId } from './drafts';
 import { fileText } from './FilesPane';
+import type { Entry } from './Menu';
 import { type Listener, Pane } from './Pane';
 import { PoppedPanes } from './PoppedPanes';
+import { ProjectDialog } from './ProjectDialog';
+import { PROJECT_THREADS, ProjectPage, type ProjectTab, removeProject } from './ProjectPage';
+import { besidePage, useProjects } from './projects';
 import { forThread, type Pending, withRequests, without } from './requests';
 import { Logo } from './Logo';
 import { Reconnects } from './reconnects';
@@ -15,10 +20,10 @@ import { dismissed, NO_NOTES, type ServerNotes, withServerNotes } from './server
 import { back, canGoBack, canGoForward, forget, forward, here, type History, START, visit } from './history';
 import { NewThread } from './NewThread';
 import { JobPage } from './JobPage';
-import { OpenJob } from './jobs';
+import { OpenJob, reason } from './jobs';
 import { ScheduledPage } from './ScheduledPage';
 import { onlyNewThreads } from './newThreadText';
-import { EMPTY, listedPage, type ThreadsState, title, withMessages, withPage, withThread } from './threads';
+import { EMPTY, listedPage, type ThreadsState, title, withMessages, withPage, withThread, withThreads } from './threads';
 import { applyPrefs, loadPrefs, type Prefs, savePrefs } from './prefs';
 import { Settings } from './Settings';
 import { seenStore, useLooking } from './seen';
@@ -48,20 +53,28 @@ interface PaneState {
   archived?: boolean;
   /** Where a search result opened it: the conversation shows that item. */
   at?: Place;
-  /** The scheduled jobs, or one of them, in place of a thread. */
+  /** The scheduled jobs, one of them, or a project, in place of a thread. */
   page?: Page;
+  /** The pane with the project's page that opened this one beside it, by its key. */
+  from?: number;
 }
 
 /** A page of the app's own in a pane. */
-type Page = { kind: 'scheduled' } | { kind: 'job'; id: string };
+type Page = { kind: 'scheduled' } | { kind: 'job'; id: string } | { kind: 'project'; id: string; tab?: ProjectTab };
 
 /** What a pane shows, for Back and Forward: a thread's id, or a page's name. */
 const placeOf = (pane: PaneState | undefined): string | null =>
-  pane?.page ? (pane.page.kind === 'job' ? `page:job:${pane.page.id}` : 'page:scheduled') : (pane?.id ?? null);
+  pane?.page ? namePage(pane.page) : (pane?.id ?? null);
+
+const namePage = (page: Page) => (page.kind === 'scheduled' ? 'page:scheduled' : `page:${page.kind}:${page.id}`);
+
+/** Whether the pane of key `key` shows a project's page still: a thread opened in it keeps its key. */
+const showsProject = (panes: readonly PaneState[], key: number) => panes.some((p) => p.key === key && p.page?.kind === 'project');
 
 /** The page that a place names, if it isn't a thread. */
 function pageOf(place: string): Page | null {
   if (place === 'page:scheduled') return { kind: 'scheduled' };
+  if (place.startsWith('page:project:')) return { kind: 'project', id: place.slice('page:project:'.length) };
   return place.startsWith('page:job:') ? { kind: 'job', id: place.slice('page:job:'.length) } : null;
 }
 
@@ -239,6 +252,7 @@ export function App() {
   }, []);
 
   const connected = status?.state === 'connected';
+  const [makingProject, setMakingProject] = useState(false);
   // Each time the connection comes back after it was lost, everything tied to
   // the old one is made again ([`Reconnects`]).
   const [reconnects, setReconnects] = useState(0);
@@ -255,15 +269,43 @@ export function App() {
     if (everConnected.current) setReconnects((n) => n + 1);
     everConnected.current = true;
     setPending([]);
-    void call('thread/list', { limit: PAGE, sortKey: 'updated_at' }).then((page) => {
-      setThreads((state) => withPage(state, page, true));
+    // Those in no project; the projects' are asked for below. With the latest
+    // of all, whose folder New thread offers.
+    const latest = call('thread/list', { limit: 1, sortKey: 'updated_at' }).then((page) => page.data, () => []);
+    void call('thread/list', { projectId: null, limit: PAGE, sortKey: 'updated_at' }).then(async (page) => {
+      const first = await latest;
+      setThreads((state) => withThreads(withPage(state, page, true), first));
       seenStore().hearList(listedPage(page));
+      setListed((n) => n + 1);
     });
   }, [connected]);
+  // How many times the list was asked for afresh, which drops what was added to it.
+  const [listed, setListed] = useState(0);
+  const { projects, move: moveProject } = useProjects(connected, reconnects);
+  const addThreads = useCallback((more: Thread[]) => {
+    setThreads((state) => withThreads(state, more));
+    seenStore().hearList(listedPage({ data: more }));
+  }, []);
+  // Each project's threads, which its row in the sidebar tells of, however far
+  // down the list they are.
+  const projectIds = projects?.map((p) => p.id).sort().join(' ') ?? '';
+  useEffect(() => {
+    if (!listed || !projectIds) return;
+    for (const projectId of projectIds.split(' ')) {
+      call('thread/list', { projectId, limit: PROJECT_THREADS, sortKey: 'updated_at' }).then((page) => addThreads(page.data), () => {});
+    }
+  }, [listed, projectIds, addThreads]);
+  // A project that was removed takes its page with it, from Back and Forward too.
+  useEffect(() => {
+    if (!projects) return;
+    const gone = (page: Page | null | undefined) => page?.kind === 'project' && !projects.some((p) => p.id === page.id);
+    setHistory((h) => h.places.filter((place) => place && gone(pageOf(place))).reduce((left, place) => forget(left, place!), h));
+    setPanes((all) => (all.some((p) => gone(p.page)) ? all.map((p) => (gone(p.page) ? { key: nextKey++, id: null } : p)) : all));
+  }, [projects]);
 
   const more = useCallback(() => {
     if (!threads.nextCursor) return;
-    void call('thread/list', { limit: PAGE, sortKey: 'updated_at', cursor: threads.nextCursor }).then((page) => {
+    void call('thread/list', { projectId: null, limit: PAGE, sortKey: 'updated_at', cursor: threads.nextCursor }).then((page) => {
       setThreads((state) => withPage(state, page, false));
       seenStore().hearList(listedPage(page));
     });
@@ -320,13 +362,66 @@ export function App() {
     [],
   );
 
-  /** Show a page of the app's own in the focused pane, or in `pane`. */
+  /** Show a page of the app's own in the focused pane, or in `pane`; a project's, where it is shown already. */
   const openPage = useCallback((page: Page, pane?: number) => {
+    const at = current.current.panes.findIndex((p) => p.page?.kind === 'project' && namePage(p.page) === namePage(page));
+    if (at >= 0) return setFocused(at);
     const where = pane ?? current.current.focused;
     setPanes((all) => all.map((p, i) => (i === where ? { key: nextKey++, id: null, page } : p)));
     setFocused(where);
   }, []);
   const openJob = useCallback((id: string) => openPage({ kind: 'job', id }), [openPage]);
+
+  /** Open a thread from the project's page in the pane of key `page` (`besidePage`); with that page gone, the user went elsewhere and it stays in the list. */
+  const openFromProject = (page: number, id: string, options: { thread?: Thread; archived?: boolean } = {}) => {
+    const { panes } = current.current;
+    if (panes.some((p) => p.id === id)) return open(id, options);
+    const where = showsProject(panes, page) && besidePage(panes, page, MAX_PANES);
+    if (!where) return;
+    open(id, { ...options, ...where });
+    setPanes((all) => all.map((p) => (p.id === id ? { ...p, from: page } : p)));
+  };
+
+  /**
+   * A thread that started from the project's page in the pane of key `page`: send `input`, and open it.
+   * It goes to work whether or not its pane stays; with the page gone, it gets none.
+   */
+  const startedInProject = (page: number, thread: Thread, input: UserInput[]) => {
+    call('turn/start', { threadId: thread.id, input }).catch((e: unknown) =>
+      // Kept with why, as a queued one that fails off screen is.
+      editDraft(thread.id, (draft) => ({ ...draft, queued: [{ id: queuedId(), text: textIn(input), input }, ...draft.queued], error: reason(e) })),
+    );
+    openFromProject(page, thread.id);
+  };
+
+  /** What a project's menu offers; `rename` changes its name where the menu is, and `failed` says why it couldn't be removed. */
+  const projectEntries = (project: Project, rename: () => void, failed: (e: unknown) => void): Entry[] => [
+    { type: 'item', id: 'new', label: 'New thread', onPick: () => showProject(project.id, 'threads', true) },
+    { type: 'separator' },
+    { type: 'item', id: 'rename', label: 'Rename', onPick: rename },
+    { type: 'item', id: 'settings', label: 'Settings', onPick: () => showProject(project.id, 'settings') },
+    { type: 'separator' },
+    { type: 'item', id: 'delete', label: 'Delete…', danger: true, onPick: () => void removeProject(project.id).catch(failed) },
+  ];
+  // The project whose menu's "New thread" wants the cursor in its box; `n` tells one click from the next.
+  const [prompting, setPrompting] = useState<{ id: string; n: number } | null>(null);
+  const setTab = (id: string, tab: ProjectTab) =>
+    setPanes((all) => all.map((p) => (p.page?.kind === 'project' && p.page.id === id ? { ...p, page: { ...p.page, tab } } : p)));
+  /** Show project `id`'s page at `tab`, with the cursor in its box if `prompt`. */
+  const showProject = (id: string, tab: ProjectTab, prompt = false) => {
+    setPrompting(prompt ? { id, n: nextPlace++ } : null);
+    const { panes } = current.current;
+    // In place of another project's, whose threads beside it go with it.
+    const other = panes.find((p) => p.page?.kind === 'project');
+    if (other && (other.page as { id: string }).id !== id) {
+      const left = panes.filter((p) => p.from !== other.key);
+      setPanes(left.map((p) => (p === other ? { key: nextKey++, id: null, page: { kind: 'project', id, tab } } : p)));
+      setFocused(left.indexOf(other));
+      return;
+    }
+    openPage({ kind: 'project', id, tab });
+    setTab(id, tab);
+  };
 
   const closePane = (index: number) => {
     setPanes((all) => all.filter((_, i) => i !== index));
@@ -347,8 +442,11 @@ export function App() {
       if (next === current.current.history) return;
       setHistory(next);
       const place = here(next);
-      const page = place && pageOf(place);
-      if (page) openPage(page);
+      const page = place ? pageOf(place) : null;
+      // One on screen stays as it is.
+      const shown = current.current.panes.some((p) => p.page && namePage(p.page) === place);
+      if (page?.kind === 'project' && !shown) showProject(page.id, 'threads');
+      else if (page) openPage(page);
       else if (place) open(place);
       else start();
     },
@@ -472,11 +570,19 @@ export function App() {
         archiveTick={archiveTick}
         page={placeOf(panes[focused])}
         onScheduled={() => openPage({ kind: 'scheduled' })}
+        projects={projects}
+        onOpenProject={(id) => showProject(id, 'threads')}
+        onNewProject={() => setMakingProject(true)}
+        projectEntries={projectEntries}
+        onMoveProject={moveProject}
         onNew={start}
         onMore={more}
         onSettings={() => openSettings()}
         connectedTo={connected ? status.serverVersion : null}
       />
+      {makingProject && (
+        <ProjectDialog threads={threads} onClose={() => setMakingProject(false)} onSaved={(project) => showProject(project.id, 'threads')} />
+      )}
       {settingsOpen && (
         <Settings
           prefs={prefs}
@@ -526,7 +632,7 @@ export function App() {
               data-testid="pane"
               // A card's Esc answers keys pressed in its own pane only.
               data-request-scope
-              className={panes.length > 1 && i === focused ? 'pane focused' : 'pane'}
+              className={['pane', panes.length > 1 && i === focused && 'focused', panes.length > 1 && pane.page?.kind === 'project' && 'beside'].filter(Boolean).join(' ')}
               onMouseDownCapture={() => setFocused(i)}
               onFocusCapture={() => setFocused(i)}
             >
@@ -567,6 +673,32 @@ export function App() {
                   onOpenThread={(id) => open(id, { pane: i })}
                   onClose={panes.length > 1 ? () => closePane(i) : undefined}
                 />
+              ) : pane.page?.kind === 'project' ? (
+                projects?.some((p) => p.id === (pane.page as { id: string }).id) && (
+                  <ProjectPage
+                    key={pane.page.id}
+                    project={projects.find((p) => p.id === (pane.page as { id: string }).id)!}
+                    tab={pane.page.tab ?? 'threads'}
+                    onTab={(tab) => setTab((pane.page as { id: string }).id, tab)}
+                    entries={projectEntries}
+                    threads={threads}
+                    menu={{
+                      projects,
+                      canSplit: (thread) => panes.length < MAX_PANES && !openIds.includes(thread.id),
+                      onOpen: (id, beside) => (beside && panes.length < MAX_PANES ? open(id, { beside, pane: i }) : openFromProject(pane.key, id)),
+                      onOpenThread: (thread) => openFromProject(pane.key, thread.id, { thread }),
+                    }}
+                    openIds={openIds}
+                    archiveTick={archiveTick}
+                    pane={pane.key}
+                    fresh={listed}
+                    onOpen={(id, archived) => openFromProject(pane.key, id, { archived })}
+                    onStarted={(thread, input) => startedInProject(pane.key, thread, input)}
+                    promptAt={prompting?.id === pane.page.id ? prompting.n : 0}
+                    onThreads={addThreads}
+                    onClose={panes.length > 1 ? () => closePane(i) : undefined}
+                  />
+                )
               ) : (
                 <NewThread
                   pane={pane.key}
