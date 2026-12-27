@@ -30,6 +30,7 @@ fn approval(id: &str, effect: ToolEffect, detail: &str) -> EngineEvent {
         tool_name: "Bash".into(),
         detail: detail.into(),
         command: None,
+        message: None,
         preview: None,
         effect,
         allow_for_session: false,

@@ -129,6 +129,8 @@ struct OpenCall {
     applied: Option<AppliedEdit>,
     /// What it did to a scheduled job.
     job_change: Option<Box<koda_protocol::job::JobChange>>,
+    /// Where the message it sent went.
+    sent_message: Option<Box<koda_protocol::message::SentThreadMessage>>,
     /// How many output lines it has sent.
     deltas: usize,
 }
@@ -570,6 +572,11 @@ impl EventProjector {
                     call.job_change = Some(change);
                 }
             }
+            EngineEvent::MessageSent { id, sent } => {
+                if let Some(call) = self.calls.get_mut(&id) {
+                    call.sent_message = Some(sent);
+                }
+            }
             EngineEvent::HeldBack { commands } if parent.is_none() => {
                 out.push(notification(ServerNotification::ThreadHeldBack(
                     koda_protocol::turn::ThreadHeldBackNotification {
@@ -777,6 +784,7 @@ impl EventProjector {
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
             job_change: None,
+            sent_message: None,
         };
         self.calls.insert(
             id,
@@ -790,6 +798,7 @@ impl EventProjector {
                 progress: Vec::new(),
                 applied,
                 job_change: None,
+                sent_message: None,
                 deltas: 0,
             },
         );
@@ -858,6 +867,7 @@ impl EventProjector {
         let receiver_thread_ids = self.agent_threads.remove(&id).unwrap_or_default();
         let mut call = self.calls.remove(&id);
         let job_change = call.as_mut().and_then(|call| call.job_change.take());
+        let sent_message = call.as_mut().and_then(|call| call.sent_message.take());
         let (tool, arguments, effect, call_parent, detail, changes, progress, applied) = match call
         {
             Some(c) => (
@@ -900,6 +910,7 @@ impl EventProjector {
             progress,
             receiver_thread_ids,
             job_change,
+            sent_message,
         };
         out.push(self.item_completed(item));
         if tracked {
@@ -915,6 +926,7 @@ impl EventProjector {
             tool_name,
             detail,
             command,
+            message,
             preview,
             effect,
             allow_for_session,
@@ -939,6 +951,7 @@ impl EventProjector {
                     tool: tool_name,
                     detail,
                     changes,
+                    thread_message: message,
                     effect: effect_of(effect),
                     allow_for_session,
                     agent: None,
@@ -1320,6 +1333,7 @@ impl EventProjector {
             tool: request.tool_name,
             detail: request.detail,
             changes: changes_of(request.preview.as_ref()),
+            thread_message: None,
             effect: effect_of(request.effect),
             allow_for_session: request.allow_for_session,
             agent: Some(koda_protocol::item::ApprovalAgent {
@@ -1376,6 +1390,7 @@ impl EventProjector {
                 reason: None,
                 outside_sandbox: false,
                 background: false,
+                thread_message: None,
                 effect: effect_of(koda_core::tools::ToolEffect::RemoteAction),
                 allow_for_session: true,
                 session_commands: None,
@@ -1625,6 +1640,7 @@ impl EventProjector {
                 progress: call.progress,
                 receiver_thread_ids: Vec::new(),
                 job_change: call.job_change,
+                sent_message: call.sent_message,
             };
             out.push(self.item_completed(item));
         }
@@ -2121,6 +2137,7 @@ mod tests {
                         tool_name: "Edit".into(),
                         detail: "config.toml".into(),
                         command: None,
+                        message: None,
                         preview: Some(preview),
                         effect: koda_core::tools::ToolEffect::LocalMutation,
                         allow_for_session: true,
@@ -2165,6 +2182,7 @@ mod tests {
                             tool_name: "Write".into(),
                             detail: "/home/me/notes/a.md".into(),
                             command: None,
+                            message: None,
                             preview: None,
                             effect: koda_core::tools::ToolEffect::LocalMutation,
                             allow_for_session: offered,
@@ -2203,6 +2221,7 @@ mod tests {
                             std::path::Path::new("/work/app"),
                         )
                         .map(Box::new),
+                        message: None,
                         preview: None,
                         effect: koda_core::tools::ToolEffect::Destructive,
                         allow_for_session: false,
@@ -2264,6 +2283,7 @@ mod tests {
                     repository.path(),
                 )
                 .map(Box::new),
+                message: None,
                 preview: None,
                 effect: koda_core::tools::ToolEffect::Destructive,
                 allow_for_session,

@@ -44,6 +44,7 @@ use crate::thread::{
 mod job_keeper;
 mod memories;
 mod thread_archive;
+mod thread_post;
 
 /// Koda's worktrees folder, in its config folder, as `koda --worktree`
 /// uses it.
@@ -3034,11 +3035,14 @@ impl Host {
                 self.me.clone(),
                 id.clone(),
             )));
-        // And the scheduled jobs, where they run.
+        // And the scheduled jobs, where they run, and the way to write to
+        // other threads.
         if self.context.jobs.is_some() {
             let sink = opened.task.sink();
             let keeper = job_keeper::HostJobs::new(self.me.clone(), id.clone(), &sink);
             opened.handles.agent.tools.set_job_keeper(Arc::new(keeper));
+            let post = thread_post::HostPost::new(self.me.clone(), id.clone(), &sink);
+            opened.handles.agent.tools.set_thread_post(Arc::new(post));
         }
         // A resumed thread comes back with its turns, as Codex's
         // `thread/resume` does.

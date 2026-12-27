@@ -281,6 +281,9 @@ impl KodaAgent {
         if self.tools.job_keeper().is_none() {
             defs.retain(|d| d.name != crate::tools::jobs::NAME);
         }
+        if self.tools.thread_post().is_none() {
+            defs.retain(|d| !crate::tools::thread_messages::NAMES.contains(&d.name.as_str()));
+        }
         defs.extend(mcp);
         defs
     }

@@ -116,6 +116,13 @@ impl Tool for CreateGoalTool {
         if ctx.jobs.as_ref().is_some_and(|(_, said)| said.in_run()) {
             return failed("a scheduled run can't set a goal: nobody is here to ask for one");
         }
+        let passed_on = ctx.thread_post.as_ref();
+        if passed_on.is_some_and(|(_, _, said)| said.message_from().is_some()) {
+            return failed(
+                "another thread's message started this turn, which can't set a goal: only the \
+                 user can ask for one, here",
+            );
+        }
         let objective = args["objective"].as_str().unwrap_or_default().trim();
         if let Err(why) = goals::validate_objective(objective) {
             return failed(why);

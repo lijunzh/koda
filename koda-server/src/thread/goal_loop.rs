@@ -28,8 +28,10 @@ impl ThreadTask {
             return;
         };
         if set.starts || set.objective_changed {
+            let reviews = self.thread.agent.tools.reviews();
+            reviews.end_run(&self.thread.db, &self.thread.id).await;
             hear_goal(
-                self.thread.agent.tools.reviews(),
+                reviews,
                 &self.sink,
                 &self.thread.db,
                 &self.thread.id,
@@ -45,7 +47,7 @@ impl ThreadTask {
         // A thread started with a goal is named by it, as by a first prompt.
         if !self.thread.title_set {
             self.thread.title_set = true;
-            let title: String = set.goal.objective.chars().take(50).collect();
+            let title = first_name(&set.goal.objective);
             let _ = self
                 .thread
                 .db
@@ -150,9 +152,9 @@ impl ThreadTask {
     /// It says first what the user stopped, which nothing else tells the
     /// model.
     pub(super) async fn start_goal_turn(&mut self, message: &str) -> Option<Next> {
-        // The goal's, not a scheduled job's that ran before it.
+        // The goal's, not a scheduled job's or a message's that ran before it.
         let reviews = self.thread.agent.tools.reviews();
-        reviews.end_run(&self.thread.db, &self.thread.id).await;
+        reviews.goal_goes_on(&self.thread.db, &self.thread.id).await;
         let stopped = self.background().agents().take_user_stopped();
         let message = &if stopped.is_empty() {
             message.to_string()

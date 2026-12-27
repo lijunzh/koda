@@ -12,8 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **A project's threads are read only from inside it.** Koda can search and read your other threads; those in a project are now left out of that for threads in another project or in none. **Let other projects read this one** in the project's settings opens it.
 
+- **Pass something on to another thread or project.** Ask for it ("pass this on to the weather app"), and Koda starts a thread there, or writes to one you name, with a short text, your own words and the paths of files with the details. To another project it asks every time, in Auto too, and shows all that goes; you can change the text first. See [Messages between threads](https://lijunzh.github.io/koda/projects.html#messages-between-threads).
+
 ### Fixed
 
+- **A scheduled job keeps all you said when you asked for it,** also what you wrote after a quote (`>`) in the same prompt. A limit there, such as "only look", was lost.
+- **An approval too long for the terminal says that there is more,** and `c` shows all of it. A scheduled job's instructions were cut off at the bottom, with the keys.
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.
 - **`koda exec … | head` ends quietly,** and stops the turn and its commands, once `head` has read enough. It ended in a crash message. The exit code is 141, or 0 when the whole reply was read. `koda-logs | head` ends quietly too.
 - **A `koda exec --worktree` run that is refused leaves no worktree behind,** and neither does `koda --worktree`.

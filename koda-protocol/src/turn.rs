@@ -219,6 +219,33 @@ pub enum UserInput {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timing: Option<String>,
     },
+    /// A message that another thread's model sent (its `StartThread` or
+    /// `MessageThread`), which Koda delivers, alone in `turn/start` and never
+    /// in `turn/steer`. Nobody typed it here: like a scheduled job's prompt it
+    /// is never the answer to something the model asked. What needs a yes is
+    /// asked as usual. Codex hands one over as a tool's output, never as a
+    /// user's message.
+    #[serde(rename_all = "camelCase")]
+    ThreadMessage {
+        /// The thread that sent it.
+        from_thread_id: String,
+        /// What that was called then.
+        from_thread_name: String,
+        /// Its project's name then, if it was in one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_project_name: Option<String>,
+        /// What that thread's model wrote.
+        text: String,
+        /// The user's own words there that asked for it. In Auto the turn may
+        /// do what they plainly say; the text permits nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+        /// The files it points to, by their absolute paths.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        /// When it was sent, in Unix seconds.
+        sent_at: i64,
+    },
 }
 
 /// A span of a text part that the client drew as something else. Codex's.
@@ -282,8 +309,8 @@ impl UserInput {
 }
 
 /// The text of `input`: its text parts, in order, a blank line between. A
-/// scheduled job's instructions aren't in it: they are nobody's words
-/// ([`shown_of`]).
+/// scheduled job's instructions and another thread's message aren't in it: they
+/// are nobody's words ([`shown_of`]).
 pub fn text_of(input: &[UserInput]) -> String {
     input
         .iter()
@@ -296,15 +323,48 @@ pub fn text_of(input: &[UserInput]) -> String {
 }
 
 /// `input` as a list or a history shows it: its text, or what a scheduled job
-/// was told to do, under its name.
+/// was told to do or another thread sent, under its name.
 pub fn shown_of(input: &[UserInput]) -> String {
-    let job = input.iter().find_map(|part| match part {
+    let untyped = input.iter().find_map(|part| match part {
         UserInput::ScheduledJob { name, text, .. } => {
             Some(format!("Scheduled job: {name}\n{text}"))
         }
+        UserInput::ThreadMessage {
+            from_thread_name,
+            from_project_name,
+            text,
+            request,
+            files,
+            ..
+        } => {
+            let mut shown = format!("Message from thread: {from_thread_name}");
+            if let Some(project) = from_project_name {
+                shown.push_str(&format!(", in {project}"));
+            }
+            if let Some(request) = request {
+                shown.push_str(&format!("\nYour words there: {request}"));
+            }
+            shown.push_str(&format!("\nWritten by Koda: {text}"));
+            if !files.is_empty() {
+                shown.push_str(&format!("\nWith it: {}", files.join(", ")));
+            }
+            Some(shown)
+        }
         _ => None,
     });
-    job.unwrap_or_else(|| text_of(input))
+    untyped.unwrap_or_else(|| text_of(input))
+}
+
+/// Whether `input` is a prompt that nobody typed: a scheduled job's, or another
+/// thread's message.
+pub fn is_untyped(input: &[UserInput]) -> bool {
+    let untyped = |part: &UserInput| {
+        matches!(
+            part,
+            UserInput::ScheduledJob { .. } | UserInput::ThreadMessage { .. }
+        )
+    };
+    input.iter().any(untyped)
 }
 
 /// A `data:` URL's media type and base64 content, if it is one.

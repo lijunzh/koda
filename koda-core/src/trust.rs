@@ -349,6 +349,11 @@ fn check_tool_inner(
     if tool_name == crate::tools::jobs::NAME && crate::tools::jobs::changes(args) {
         return ToolApproval::NeedsConfirmation;
     }
+    // Nor is a message to another thread: the caller finds out whether it may
+    // go without asking.
+    if crate::tools::thread_messages::sends(tool_name) {
+        return ToolApproval::NeedsConfirmation;
+    }
 
     // Read-only tools always auto-approve in every mode and context
     if effect == ToolEffect::ReadOnly {
@@ -1459,8 +1464,11 @@ pub fn thread_allow_keys(
             offer.commands.iter().map(key).collect()
         });
     }
-    // A yes to one job is for that one alone.
-    if effect != ToolEffect::LocalMutation || tool_name == crate::tools::jobs::NAME {
+    // A yes to one job is for that one alone, and so is one to a message.
+    if effect != ToolEffect::LocalMutation
+        || tool_name == crate::tools::jobs::NAME
+        || crate::tools::thread_messages::sends(tool_name)
+    {
         return None;
     }
     match edit_target(tool_name, args, project_root, notes_vault) {

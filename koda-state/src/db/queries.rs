@@ -1442,6 +1442,7 @@ impl ThreadStore for Database {
                 "DELETE FROM turn_records WHERE session_id = ?",
                 "DELETE FROM session_goals WHERE session_id = ?",
                 "DELETE FROM session_events WHERE session_id = ?",
+                "DELETE FROM waiting_messages WHERE thread_id = ?",
             ] {
                 sqlx::query(delete).bind(id).execute(&mut *tx).await?;
             }

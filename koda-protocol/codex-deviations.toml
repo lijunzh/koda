@@ -189,6 +189,7 @@
 "Item.toolCall" = "Koda's one tool-call item, as the Agent Client Protocol has it, where Codex has commandExecution, fileChange, mcpToolCall and others"
 "TurnItem.toolCall" = "As Item.toolCall"
 "UserInput.scheduledJob" = "A scheduled run's prompt with the job it is from, in turn/start alone; Codex's desktop app sends its own as turn/start.toolOutput with kind automation"
+"UserInput.threadMessage" = "Another thread's message, with whose it is and the user's words that asked for it, in turn/start alone; Codex's terminal sends its own as turn/start.toolOutput"
 
 [values]
 "ThreadSourceKind.scheduled" = "A run of a scheduled job, which Koda's server starts; Codex's desktop app starts its own as an app server client"

@@ -993,6 +993,7 @@ impl HostSink {
                 detail: request.detail,
                 // The policy reads whether it asks to leave the sandbox.
                 command: request.command.map(Box::new),
+                message: None,
                 preview: None,
                 effect: request.effect,
                 allow_for_session: false,
@@ -1112,6 +1113,9 @@ pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> E
                     item::ApprovalDecision::AcceptForRepository => {
                         ApprovalDecision::ApproveForRepository
                     }
+                    item::ApprovalDecision::AcceptWithMessage { text, request } => {
+                        ApprovalDecision::ApproveMessage { text, request }
+                    }
                     item::ApprovalDecision::DeclineWithFeedback { feedback } => {
                         ApprovalDecision::RejectWithFeedback { feedback }
                     }
@@ -1170,9 +1174,16 @@ pub(super) fn policy_answer(event: &EngineEvent) -> Option<(String, EngineComman
             effect,
             tool_name,
             command,
+            message,
             ..
         } => {
-            let decision = if command.as_ref().is_some_and(|c| c.outside_sandbox) {
+            let decision = if message.is_some() {
+                ApprovalDecision::RejectAuto {
+                    reason: "only the user can send this message, and nobody is here to say yes. \
+                             Do without it, and say what you would have sent."
+                        .into(),
+                }
+            } else if command.as_ref().is_some_and(|c| c.outside_sandbox) {
                 ApprovalDecision::RejectAuto {
                     reason: format!(
                         "running '{tool_name}' outside the sandbox auto-rejected (headless \

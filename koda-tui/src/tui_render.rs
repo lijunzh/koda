@@ -645,9 +645,7 @@ impl TuiRenderer {
             return;
         }
         match &stored.item {
-            Item::UserMessage { content, .. } => buffer.push_lines(prompt_lines(
-                &koda_client::protocol::turn::shown_of(content),
-            )),
+            Item::UserMessage { content, .. } => buffer.push_lines(sent_lines(content)),
             item => {
                 let parent = self.review_parent(item);
                 self.item_started(parent.as_deref(), item, stored.started_at_ms, buffer)
@@ -795,6 +793,12 @@ impl TuiRenderer {
                 self.has_emitted_text = false;
                 self.ruled = false;
                 self.working.set(Step::Writing);
+            }
+            // What the user typed is drawn as they send it.
+            Item::UserMessage { content, .. }
+                if parent.is_none() && koda_client::protocol::turn::is_untyped(content) =>
+            {
+                buffer.push_lines(sent_lines(content));
             }
             Item::Reasoning { id, .. } if parent.is_none() => {
                 self.reasoning.insert(id.clone());
@@ -1281,6 +1285,18 @@ impl TuiRenderer {
 
 /// A prompt from an earlier turn: its first line after `❯`, the rest
 /// indented, after a blank line.
+fn sent_lines(content: &[koda_client::protocol::turn::UserInput]) -> Vec<Line<'static>> {
+    let text = koda_client::protocol::turn::shown_of(content);
+    let mut lines = prompt_lines(&text);
+    if koda_client::protocol::turn::is_untyped(content)
+        && let (Some(line), Some(first)) = (lines.get_mut(1), text.lines().next())
+    {
+        *line = Line::styled(format!("  \u{21aa} {first}"), crate::tui_output::DIM);
+    }
+    lines
+}
+
+/// `text` as the user typed it, after the prompt's mark.
 fn prompt_lines(text: &str) -> Vec<Line<'static>> {
     let mut lines = vec![Line::default()];
     let mut rest = text.lines();
@@ -1901,6 +1917,7 @@ mod tests {
             duration_ms: None,
             receiver_thread_ids: Vec::new(),
             job_change: None,
+            sent_message: None,
         }
     }
 
@@ -1932,6 +1949,7 @@ mod tests {
                 duration_ms: None,
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
+                sent_message: None,
             },
             other => other,
         }
@@ -1991,6 +2009,43 @@ mod tests {
             .filter(|(_, f)| *f != hide)
             .map(|(l, _)| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect()
+    }
+
+    /// A message from another thread is drawn as it arrives, whole and not as
+    /// something the user typed; what they typed was drawn as they sent it.
+    #[test]
+    fn a_message_from_another_thread_is_drawn_as_it_arrives() {
+        use koda_client::protocol::turn::UserInput;
+        let prompt = |id: &str, part: UserInput| {
+            started(Item::UserMessage {
+                id: id.into(),
+                content: vec![part],
+                client_user_message_ids: Vec::new(),
+            })
+        };
+        let message = UserInput::ThreadMessage {
+            from_thread_id: "a".into(),
+            from_thread_name: "Paper".into(),
+            from_project_name: Some("Reading club".into()),
+            text: "Phones warn earlier.".into(),
+            request: Some("Pass it on.".into()),
+            files: vec!["/notes/Phones.md".into()],
+            sent_at: 5,
+        };
+        let mut renderer = TuiRenderer::new();
+        let mut buffer = ScrollBuffer::new(100);
+        renderer.render(&prompt("u1", UserInput::text("typed")), &mut buffer);
+        renderer.render(&prompt("u2", message), &mut buffer);
+        assert_eq!(
+            text(&buffer),
+            [
+                "",
+                "  \u{21aa} Message from thread: Paper, in Reading club",
+                "    Your words there: Pass it on.",
+                "    Written by Koda: Phones warn earlier.",
+                "    With it: /notes/Phones.md",
+            ]
+        );
     }
 
     #[test]
@@ -2291,6 +2346,7 @@ mod tests {
                 progress: Vec::new(),
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
+                sent_message: None,
             };
             renderer.render(&completed(done), &mut buffer);
             let added: Vec<String> = text(&buffer).split_off(before);
@@ -2370,6 +2426,7 @@ mod tests {
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
             job_change: None,
+            sent_message: None,
         };
         renderer.render(&started(blocked.clone()), &mut buffer);
         renderer.render(&completed(blocked), &mut buffer);
@@ -2510,6 +2567,7 @@ mod tests {
                 duration_ms,
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
+                sent_message: None,
             },
             other => other,
         }
@@ -2875,6 +2933,7 @@ mod tests {
                 duration_ms,
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
+                sent_message: None,
             },
             other => other,
         };
@@ -2961,6 +3020,7 @@ mod tests {
                 duration_ms,
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
+                sent_message: None,
             },
             other => other,
         };
@@ -2997,6 +3057,7 @@ mod tests {
                     duration_ms,
                     receiver_thread_ids: Vec::new(),
                     job_change: None,
+                    sent_message: None,
                 },
                 other => other,
             };
@@ -3416,6 +3477,7 @@ mod tests {
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
             job_change: None,
+            sent_message: None,
         };
         let mut failed = turn(vec![stored(refused, None)], TurnStatus::Failed, None);
         failed.error = Some(koda_client::protocol::turn::TurnError {

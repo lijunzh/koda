@@ -36,7 +36,7 @@ use crate::inference_helpers::finish_unless_cancelled;
 use crate::preview;
 use crate::providers::ToolCall;
 use crate::sub_agent_dispatch;
-use crate::tools;
+use crate::tools::{self, thread_messages};
 use crate::trust::{self, ToolApproval, TrustMode};
 use crate::turn_context::{ToolExecutionContext, TurnContext};
 use koda_state::db::Role;
@@ -437,14 +437,21 @@ async fn run_registry_tool(
         sub_agent_cache.invalidate();
     }
     // `Bash` streams its output; `WebSearch` and `WebFetch` report what
-    // their model requests used; `TodoWrite` sends the plan and `ScheduleJob`
-    // what it changed;
+    // their model requests used; `TodoWrite` sends the plan, `ScheduleJob`
+    // what it changed and a message where it went;
     // `Monitor`, like `Bash`, needs its call's id to be named in a
     // network question. A call run early, while the reply streams
     // (Anthropic's), always gets the sink.
     let streaming = if matches!(
         tc.function_name.as_str(),
-        "Bash" | "Monitor" | "WebSearch" | "WebFetch" | "TodoWrite" | tools::jobs::NAME
+        "Bash"
+            | "Monitor"
+            | "WebSearch"
+            | "WebFetch"
+            | "TodoWrite"
+            | tools::jobs::NAME
+            | thread_messages::START_THREAD
+            | thread_messages::MESSAGE_THREAD
     ) {
         Some((sink, tc.id.as_str()))
     } else {
@@ -925,6 +932,12 @@ async fn admit(
             ControlFlow::Break(exit) => return Ok(ControlFlow::Break(exit)),
         };
     }
+    if thread_messages::sends(&tc.function_name) && approval == ToolApproval::NeedsConfirmation {
+        approval = match check_message(call).await? {
+            ControlFlow::Continue(approval) => approval,
+            ControlFlow::Break(exit) => return Ok(ControlFlow::Break(exit)),
+        };
+    }
     // A `kill` of Koda's own processes inside a longer command can't work
     // in the sandbox, approved or not: say how instead of asking.
     if mode != TrustMode::Plan
@@ -1085,6 +1098,46 @@ async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval
     }
 }
 
+/// Whether a message to another thread goes without asking: to one of the same
+/// project, when the user asked for it. To another project they are always
+/// asked, whatever the mode and whatever they said, and nobody answers in their
+/// place. What is let through waits in the outbox, which the call sends from.
+/// Breaks for one that can't be sent, before anyone is asked.
+async fn check_message(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval>> {
+    let Call { tc, ctx, .. } = call;
+    let planned = thread_messages::plan(ctx.tools, &tc.function_name, &call.args, ctx.project_root);
+    let (ask, message) = match planned.await {
+        Ok(planned) => planned,
+        Err(why) => {
+            record_tool_result(tc, &why, false, None, &[], Ran::default(), ctx).await?;
+            return Ok(ControlFlow::Break(Exit::Skip));
+        }
+    };
+    // As for a job: a thread in Plan gets nothing done in Auto by way of
+    // another without the user's own yes.
+    let from_plan =
+        ctx.mode == TrustMode::Plan && message.mode == koda_protocol::state::TrustMode::Auto;
+    let asked_for = !message.to_other_project
+        && !from_plan
+        && crate::auto_review::message_asked_for(
+            ctx.config,
+            ctx.tools.reviews(),
+            ask.request.as_deref(),
+            &thread_messages::in_words(&message),
+            ctx.sink,
+            &ctx.cancel,
+        )
+        .await;
+    if ctx.cancel.is_cancelled() {
+        return Ok(ControlFlow::Break(Exit::Stopped));
+    }
+    ctx.tools.outbox().put(&tc.id, message);
+    Ok(ControlFlow::Continue(match asked_for {
+        true => ToolApproval::AutoApprove,
+        false => ToolApproval::NeedsConfirmation,
+    }))
+}
+
 /// A `ScheduleJob` call read, and what it would do, for the question about it:
 /// only its keeper knows the job it means and says its schedule in words. Or why
 /// it can't be done.
@@ -1200,6 +1253,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
         typed,
         scheduled: false,
         cut: false,
+        follows: false,
         used: Vec::new(),
         text,
         pasted: Vec::new(),
@@ -1221,6 +1275,16 @@ async fn refused(call: &Call<'_, '_>, feedback: Option<&str>) {
             None => "No, don't.".to_string(),
         };
         hear(call.ctx, true, no, format!("May I do this?\n{job}")).await;
+        return;
+    }
+    if let Some(message) = call.ctx.tools.outbox().take(&call.tc.id) {
+        call.ctx.tools.reviews().refuse_job();
+        let no = match feedback {
+            Some(feedback) => format!("No. {feedback}"),
+            None => "No, don't send it.".to_string(),
+        };
+        let asked = thread_messages::in_words(&message);
+        hear(call.ctx, true, no, asked).await;
         return;
     }
     let command = match call.args["command"].as_str() {
@@ -1339,6 +1403,21 @@ async fn confirm_call(
     let ctx = call.ctx;
     match decision {
         Some(ApprovalDecision::Approve) => {}
+        Some(ApprovalDecision::ApproveMessage { text, request }) => {
+            let outbox = ctx.tools.outbox();
+            let changed = match outbox.take(&tc.id) {
+                Some(message) => thread_messages::changed(message, text, request),
+                None => Err("this isn't a message".into()),
+            };
+            match changed {
+                Ok(message) => outbox.put(&tc.id, message),
+                Err(why) => {
+                    let result = format!("The user changed the message, but it wasn't sent: {why}");
+                    record_unrun_call(tc, &result, ToolOutcome::Declined, ctx).await?;
+                    return Ok(ControlFlow::Break(Exit::Skip));
+                }
+            }
+        }
         Some(ApprovalDecision::ApproveForSession) => {
             if let Some(keys) = thread_keys {
                 ctx.thread_allows.insert(keys);
@@ -1378,6 +1457,7 @@ async fn confirm_call(
             return Ok(ControlFlow::Break(Exit::Skip));
         }
         Some(ApprovalDecision::RejectAuto { reason }) => {
+            ctx.tools.outbox().take(&tc.id);
             // #1022 B15: distinct from Reject so the model knows
             // there's no human in the loop — it should adapt its
             // plan to the structural constraint, not ask for
@@ -1389,6 +1469,7 @@ async fn confirm_call(
         // Asking stopped the turn (a sub-agent's: only its own)
         // and said `None`.
         Some(ApprovalDecision::Cancel) | None => {
+            ctx.tools.outbox().take(&tc.id);
             return Ok(ControlFlow::Break(Exit::Stopped));
         }
     }
@@ -1417,9 +1498,10 @@ async fn ask_decision(
         ref cancel,
         ..
     } = **ctx;
+    let message = tools.outbox().held(&tc.id);
     let detail = match tc.function_name.as_str() {
         tools::jobs::NAME => describe_job(call).await.ok().map(|(_, job)| job.text),
-        _ => None,
+        _ => message.as_ref().map(thread_messages::in_words),
     };
     let detail = detail.unwrap_or_else(|| tools::describe_action(&tc.function_name, parsed_args));
     let command = tools::approval_command(&tc.function_name, parsed_args, project_root);
@@ -1468,6 +1550,7 @@ async fn ask_decision(
             &tc.function_name,
             &detail,
             command,
+            message,
             diff_preview.clone(),
             effect,
             allow_for_session,
@@ -1549,6 +1632,8 @@ fn finishes_on_stop(tool: &str) -> bool {
             | "CreateGoal"
             | "UpdateGoal"
             | tools::jobs::NAME
+            | thread_messages::START_THREAD
+            | thread_messages::MESSAGE_THREAD
     )
 }
 
@@ -1820,6 +1905,8 @@ mod tests {
             "CreateGoal",
             "UpdateGoal",
             "ScheduleJob",
+            "StartThread",
+            "MessageThread",
             "InvokeAgent",
             "SpawnAgent",
         ];

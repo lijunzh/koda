@@ -160,6 +160,8 @@ impl TuiContext {
         use crossterm::event::KeyCode;
         let MenuContent::Approval {
             id,
+            tool_name,
+            detail,
             about,
             allow_for_session,
             always,
@@ -201,8 +203,11 @@ impl TuiContext {
                     ApprovalDecision::AcceptForRepository
                 }
                 KeyCode::Char('c' | 'C') => {
-                    let command = about.as_mut().map(|a| a.print()).unwrap_or_default();
-                    self.scroll_buffer.push_lines(command);
+                    let whole = match about {
+                        Some(about) => about.print(),
+                        None => crate::tui_viewport::whole_detail(tool_name, detail),
+                    };
+                    self.scroll_buffer.push_lines(whole);
                     return true;
                 }
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => ApprovalDecision::Decline,

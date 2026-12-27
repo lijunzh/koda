@@ -149,16 +149,30 @@ pub fn parse(args: &Value) -> Result<JobAsk, String> {
 /// `text` on one line, without characters that nobody sees: a job's name with
 /// line breaks in it could pass for the rest of the question about it.
 pub fn one_line(text: &str) -> String {
-    let unseen = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
-            || matches!(c, '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
     let seen: String = text
         .chars()
         .map(|c| if unseen(c) { ' ' } else { c })
         .collect();
     seen.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether nobody sees `c`, or it changes the order in which the rest is read:
+/// text that holds one isn't what it looks like.
+pub(crate) fn unseen(c: char) -> bool {
+    // Unicode's Default_Ignorable_Code_Point, with the line separators, the
+    // annotation marks and the blank Braille pattern. Variation selectors are
+    // among them: any number can follow a letter, and carry a text of their own.
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{2800}' | '\u{3164}'
+        )
+        || matches!(c, '\u{feff}' | '\u{ffa0}' | '\u{115f}'..='\u{1160}')
+        || matches!(c, '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}')
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+        || matches!(c, '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}')
+        || matches!(c, '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}')
+        || matches!(c, '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Whether a call changes a job or starts a run, which needs the user's words

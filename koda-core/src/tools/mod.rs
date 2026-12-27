@@ -96,6 +96,7 @@ pub mod spawn_agent;
 pub mod terminal;
 /// Other threads' conversations (`SearchThreads`, `ReadThread`).
 pub mod thread_archive;
+pub mod thread_messages;
 /// Thread-scoped task list tool (`TodoWrite`).
 pub mod todo;
 /// Pre-flight validation for tool calls (runs before approval).
@@ -307,6 +308,11 @@ pub struct ToolRegistry {
 
     /// The scheduled jobs, for `ScheduleJob` ([`Self::set_job_keeper`]).
     job_keeper: std::sync::RwLock<Option<Arc<dyn jobs::JobKeeper>>>,
+    /// The way to the other threads, for the tools that write to them
+    /// ([`Self::set_thread_post`]).
+    thread_post: std::sync::RwLock<Option<Arc<dyn thread_messages::ThreadPost>>>,
+    /// The messages to them that were let through.
+    outbox: Arc<thread_messages::Outbox>,
     /// The model provider's own web search, set each turn from the
     /// provider and model ([`Self::set_web_searcher`]).
     web_searcher: std::sync::RwLock<Option<Arc<dyn crate::providers::WebSearcher>>>,
@@ -478,6 +484,8 @@ impl ToolRegistry {
             thread_id: std::sync::RwLock::new(None),
             thread_archive: std::sync::RwLock::new(None),
             job_keeper: std::sync::RwLock::new(None),
+            thread_post: std::sync::RwLock::new(None),
+            outbox: Arc::default(),
             web_searcher: std::sync::RwLock::new(None),
             page_reader: std::sync::RwLock::new(None),
             approver: std::sync::RwLock::new(None),
@@ -656,6 +664,24 @@ impl ToolRegistry {
     /// What keeps the scheduled jobs, where a scheduler runs.
     pub(crate) fn job_keeper(&self) -> Option<Arc<dyn jobs::JobKeeper>> {
         self.job_keeper.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Let the model write to the user's other threads, through `post`. Without
+    /// one it isn't offered [`thread_messages`]' tools.
+    pub fn set_thread_post(&self, post: Arc<dyn thread_messages::ThreadPost>) {
+        if let Ok(mut guard) = self.thread_post.write() {
+            *guard = Some(post);
+        }
+    }
+
+    /// The way to the other threads, where they can be written to.
+    pub(crate) fn thread_post(&self) -> Option<Arc<dyn thread_messages::ThreadPost>> {
+        self.thread_post.read().ok().and_then(|g| g.clone())
+    }
+
+    /// The messages that were let through.
+    pub(crate) fn outbox(&self) -> &thread_messages::Outbox {
+        &self.outbox
     }
 
     /// Share `reviews`, the parent's, with a sub-agent's registry.
@@ -1143,6 +1169,9 @@ impl ToolRegistry {
             jobs: self
                 .job_keeper()
                 .map(|keeper| (keeper, self.reviews.clone())),
+            thread_post: self
+                .thread_post()
+                .map(|post| (post, Arc::clone(&self.outbox), self.reviews.clone())),
             skill_registry: &self.skill_registry,
             web_searcher: self.web_searcher.read().ok().and_then(|g| g.clone()),
             page_reader: self.page_reader.read().ok().and_then(|g| g.clone()),
@@ -2804,6 +2833,15 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
             }
         }
         "WriteStdin" => write_stdin::describe(args),
+        // In full it is said by [`thread_messages::in_words`].
+        thread_messages::START_THREAD | thread_messages::MESSAGE_THREAD => format!(
+            "{}: {}",
+            args["title"]
+                .as_str()
+                .or(args["thread"].as_str())
+                .unwrap_or("?"),
+            args["message"].as_str().unwrap_or("?")
+        ),
         // In full it is said by what keeps the jobs ([`jobs::JobKeeper`]).
         jobs::NAME => format!(
             "Scheduled jobs: {}",
