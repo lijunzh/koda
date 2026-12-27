@@ -68,7 +68,7 @@ describe.skipIf(!koda)('requests', () => {
     expect(await page.getByTestId('request').count()).toBe(0);
   });
 
-  it('asks before a closed file is read, and B opens it for the thread', async () => {
+  it('asks before a closed file is read, and opens it for the thread', async () => {
     const asks = { tool: 'RequestFolderAccess', args: { paths: ['family/trip.md'], reason: 'It should have the date.' } };
     const { page } = await turn([asks, { text: 'Read it.' }], 'When is the trip?', (project) => {
       const family = path.join(project, 'family');
@@ -80,7 +80,7 @@ describe.skipIf(!koda)('requests', () => {
     await card.waitFor({ timeout: 30_000 });
     const text = await card.textContent();
     for (const said of ['Let this thread read a closed file?', 'It should have the date.', 'family/trip.md', 'Goes to ']) expect(text).toContain(said);
-    await page.keyboard.press('b');
+    await card.getByRole('button', { name: /Open it for this thread/ }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Read it.' }).waitFor({ timeout: 30_000 });
     expect(await page.getByTestId('request').count()).toBe(0);
     expect(model!.bodies().at(-1)).toContain('until the thread closes');
@@ -354,7 +354,7 @@ describe.skipIf(!koda)('requests', () => {
     await page.keyboard.press('c');
     expect(await card.getByRole('textbox', { name: 'Your answer' }).evaluate((el) => el === document.activeElement)).toBe(true);
     await card.getByRole('button', { name: 'red' }).focus();
-    await page.keyboard.press('b');
+    await card.getByRole('button', { name: /Open it for this thread/ }).click();
     await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
     expect(model!.bodies().at(-1)).toMatch(/blue(?!-green)/);
   });
