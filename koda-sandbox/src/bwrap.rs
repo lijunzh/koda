@@ -402,6 +402,12 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
         let Ok(real) = path.canonicalize() else {
             continue;
         };
+        // In a folder that is hidden whole already ([`mask_acting_sockets`]).
+        let hidden = |mount: &Mount| mount.args.iter().any(|arg| arg == "--tmpfs");
+        let hides = |mount: &&Mount| hidden(mount) && real.starts_with(&mount.at);
+        if before.iter().any(|mount| hides(&mount)) || covered.contains(&real) {
+            continue;
+        }
         if *closed {
             for name in other_names(&real) {
                 match name.is_dir() {

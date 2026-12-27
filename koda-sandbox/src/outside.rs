@@ -50,11 +50,13 @@ pub fn build_command(
 }
 
 /// `ssh-agent`'s socket, for git over SSH with keys the agent holds. Not
-/// `gpg-agent`'s: its settings name a program that it runs.
+/// `gpg-agent`'s, which can stand in for it: its settings name a program that it
+/// runs.
 pub(crate) fn ssh_agent() -> Option<PathBuf> {
     let socket = PathBuf::from(std::env::var_os("SSH_AUTH_SOCK")?);
     let socket = socket.is_absolute().then_some(socket)?;
-    Some(socket.canonicalize().unwrap_or(socket))
+    let socket = socket.canonicalize().unwrap_or(socket);
+    (!socket.to_string_lossy().contains("gpg-agent")).then_some(socket)
 }
 
 /// Where programs listen that would run something, or open a file, for a
@@ -97,8 +99,7 @@ pub(crate) fn acting_sockets(project_root: &Path) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = found
         // By its real path: bubblewrap mounts nothing over a link.
         .filter_map(|path| path.canonicalize().ok())
-        // A folder that holds more than sockets: the project, or every temp file.
-        .filter(|path| !project_root.starts_with(path) && !std::env::temp_dir().starts_with(path))
+        .flat_map(|path| beside(&path, &[project_root, &std::env::temp_dir()]))
         .collect();
     // Those in a folder that is closed whole are gone with it.
     found.sort();
@@ -111,7 +112,45 @@ pub(crate) fn acting_sockets(project_root: &Path) -> Vec<PathBuf> {
     outermost
 }
 
-/// The other paths that `path` has on this machine: where a file system, or a
+/// `path`, or, where the command needs one of `kept` in it, what else is there.
+#[cfg(target_os = "linux")]
+fn beside(path: &Path, kept: &[&Path]) -> Vec<PathBuf> {
+    if !kept.iter().any(|kept| kept.starts_with(path)) {
+        return vec![path.to_path_buf()];
+    }
+    // Every file is below the root and the temp folder: those hold no sockets by
+    // their name.
+    if !path.starts_with("/run") || kept.contains(&path) {
+        return Vec::new();
+    }
+    let inside = std::fs::read_dir(path).into_iter().flatten().flatten();
+    inside
+        .flat_map(|entry| beside(&entry.path(), kept))
+        .collect()
+}
+
+/// [`other_names`] by the mounts of this machine as they are now.
+///
+/// # Errors
+///
+/// They can't be read.
+#[cfg(target_os = "linux")]
+pub fn names_now(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
+    Ok(other_names(path, &mounts))
+}
+
+/// Nothing is mounted twice where this isn't Linux.
+///
+/// # Errors
+///
+/// None.
+#[cfg(not(target_os = "linux"))]
+pub fn names_now(_path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    Ok(Vec::new())
+}
+
+/// The other paths that `path`, or a part of it, has on this machine: where a file system, or a
 /// part of it, is mounted a second time. `mounts` is `/proc/self/mountinfo`.
 #[cfg(target_os = "linux")]
 pub(crate) fn other_names(path: &Path, mounts: &str) -> Vec<PathBuf> {
@@ -167,10 +206,14 @@ pub(crate) fn other_names(path: &Path, mounts: &str) -> Vec<PathBuf> {
     let mut names: Vec<PathBuf> = mounts
         .iter()
         .filter(|mount| mount.device == own.device)
-        .filter_map(|mount| Some(mount.at.join(on_disk.strip_prefix(&mount.root).ok()?)))
+        .filter_map(|mount| match on_disk.strip_prefix(&mount.root) {
+            Ok(below) => Some(mount.at.join(below)),
+            // A part of it, mounted somewhere else.
+            Err(_) => mount.root.starts_with(&on_disk).then(|| mount.at.clone()),
+        })
         // `join` with nothing leaves a slash at the end.
         .map(|name| name.components().collect::<PathBuf>())
-        .filter(|name| name != path && name.exists())
+        .filter(|name| !name.starts_with(path) && name.exists())
         .collect();
     names.sort();
     names.dedup();
@@ -186,7 +229,13 @@ mod tests {
     fn a_second_mount_gives_a_second_name() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        for folder in ["a/x y/private", "b/x y/private", "c/private", "d/private"] {
+        for folder in [
+            "a/x y/private",
+            "b/x y/private",
+            "c/private",
+            "d/private",
+            "e",
+        ] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
         let at = root.display();
@@ -194,10 +243,12 @@ mod tests {
             "1 0 8:1 / {at}/a rw - ext4 /dev/sda1 rw\n\
              2 0 8:1 / {at}/b ro - ext4 /dev/sda1 rw\n\
              3 0 8:1 /x\\040y {at}/c rw - ext4 /dev/sda1 rw\n\
-             4 0 8:2 / {at}/d rw - ext4 /dev/sdb1 rw\n"
+             4 0 8:2 / {at}/d rw - ext4 /dev/sdb1 rw\n\
+             5 0 8:1 /x\\040y/private/sub {at}/e rw - ext4 /dev/sda1 rw\n"
         );
         let names = other_names(&root.join("a/x y/private"), &mounts);
-        assert_eq!(names, [root.join("b/x y/private"), root.join("c/private")]);
+        let expected = ["b/x y/private", "c/private", "e"].map(|name| root.join(name));
+        assert_eq!(names, expected);
         assert_eq!(
             other_names(&root.join("d/private"), &mounts),
             Vec::<PathBuf>::new()

@@ -17,6 +17,7 @@ use koda_state::thread_store::{ThreadInfo, ThreadListQuery, ThreadStore as _};
 use serde_json::json;
 
 use super::Host;
+use super::folder_access;
 use super::thread_archive::{Reach, a_persons};
 use crate::courier::{Place, beginning, name_of, runs_locally, same_provider, told_name};
 use crate::thread::HostSink;
@@ -479,6 +480,7 @@ impl ThreadPost for HostPost {
         let settings = self.sink.upgrade().and_then(|sink| sink.settings());
         // In a task: a turn isn't polled while its thread takes a client's
         // request, and a message half sent would be sent again.
+        let sender = self.thread_id.clone();
         let sending = tokio::spawn(async move {
             let jobs = host.context.jobs.clone();
             let courier = &jobs
@@ -486,6 +488,14 @@ impl ThreadPost for HostPost {
                 .ok_or("Koda's shared server isn't running")?
                 .courier;
             let name = message.to_thread_name;
+            // The user let this one read it, not every thread that has the same
+            // folders closed.
+            let note = async |id: &str| match message.from_open_folders {
+                true => folder_access::told_by(&host.context.db, id, &sender)
+                    .await
+                    .map_err(|e| format!("couldn't note what the thread may quote: {e:#}")),
+                false => Ok(()),
+            };
             let place = match &message.to_project_name {
                 Some(project) => format!(" in the project {project:?}"),
                 None => String::new(),
@@ -498,6 +508,8 @@ impl ThreadPost for HostPost {
                         provider: message.model_provider.clone(),
                         local_model: message.local_model,
                     };
+                    // Before it is there to be read.
+                    note(&id).await?;
                     let taken = courier.give(&id, input, Some(to)).await?;
                     // Not by its name, which the user saw and this thread
                     // may not have.
@@ -530,6 +542,7 @@ impl ThreadPost for HostPost {
                         ..Default::default()
                     };
                     let id = courier.start_thread(params, name.clone(), input).await?;
+                    note(&id).await?;
                     let told = format!(
                         "Started the thread {name:?}{place}, id {id}. It works by itself, and \
                          answers the user there."

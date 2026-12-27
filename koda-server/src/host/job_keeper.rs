@@ -222,7 +222,7 @@ impl JobKeeper for HostJobs {
         let host = self.host()?;
         let db = &host.context.db;
         let job = crate::jobs::read(db, id).await.map_err(told)?.job;
-        host.may_change(&self.thread_id, &job).await?;
+        host.may_change(&self.thread_id, &job, ask.action).await?;
         let params = update_of(ask, id)?;
         crate::jobs::check_update(db, params.clone())
             .await
@@ -341,7 +341,7 @@ impl Host {
         let id = needed(ask.job.clone(), "job", "every action on a job")?;
         let before = crate::jobs::read(&self.context.db, &id).await;
         let before = before.map_err(told)?.job;
-        self.may_change(&thread_id, &before).await?;
+        self.may_change(&thread_id, &before, ask.action).await?;
         let mut params = update_of(&ask, &id)?;
         match ask.action {
             JobAction::Run => {
@@ -415,29 +415,44 @@ impl Host {
         Ok(said)
     }
 
-    /// Refuse thread `thread_id` a change to `job` when its runs may read more than
-    /// the thread: they would do for it what it can't.
-    pub(super) async fn may_change(&self, thread_id: &str, job: &Job) -> Result<(), String> {
-        let reach = self.reach_of(thread_id).await;
-        let reach = reach.map_err(|e| format!("{e:#}"))?;
-        let made_in = self.thread_of_job(job).await?;
+    /// Refuse thread `thread_id` what it asks of `job` when the job's runs may read
+    /// more than the thread, and would do for it what it can't; or when they may
+    /// read less and it would tell them something: that can quote what is closed
+    /// to them.
+    pub(super) async fn may_change(
+        &self,
+        thread_id: &str,
+        job: &Job,
+        action: JobAction,
+    ) -> Result<(), String> {
+        let unread = |e: anyhow::Error| format!("couldn't read the job's thread: {e:#}");
+        let own = self
+            .context
+            .db
+            .get_thread(thread_id)
+            .await
+            .map_err(unread)?;
+        let reach = self.reach_of(thread_id).await.map_err(unread)?;
         let works_in = match &job.thread_id {
-            Some(id) => self.context.db.get_thread(id).await,
-            None => Ok(None),
+            Some(id) => self.context.db.get_thread(id).await.map_err(unread)?,
+            None => None,
         };
-        let works_in = works_in.map_err(|e| format!("couldn't read the job's thread: {e:#}"))?;
-        let mut others = made_in
-            .iter()
-            .chain(&works_in)
-            .filter(|t| t.id != thread_id);
-        match others.any(|thread| reach.knows_more(thread)) {
-            true => Err(format!(
-                "{:?} belongs to a thread that could read folders which are closed to this one, so \
-                 only the user can change or run it",
-                job.name
-            )),
-            false => Ok(()),
+        let made_in = self.thread_of_job(job).await?;
+        let others = [made_in, works_in].into_iter().flatten();
+        for other in others.filter(|other| other.id != thread_id) {
+            let theirs = self.reach_from(other.project_id.clone()).await;
+            let theirs = theirs.map_err(unread)?;
+            let tells = action == JobAction::Change
+                && own.as_ref().is_none_or(|own| theirs.knows_more(own));
+            if tells || reach.knows_more(&other) {
+                return Err(format!(
+                    "{:?} belongs to a thread that has other folders closed than this one, so only \
+                     the user can do that",
+                    job.name
+                ));
+            }
         }
+        Ok(())
     }
 
     /// The thread that `job` was made in, if it was made in one that is still

@@ -288,25 +288,22 @@ pub fn build_outside(
          (allow file-read* file-read-data file-ioctl (require-all \
          (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n",
     );
-    // And sockets in the folder it works in, unless that holds the home folder,
-    // where Docker and others have theirs.
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let (root, real_home) = (real(project_root), real(Path::new(&home)));
-    if !real_home.starts_with(&root) {
-        let root = quoted(&root.to_string_lossy());
-        profile.push_str(&format!(
-            "(allow network-bind (local unix-socket (subpath \"{root}\")))\n\
-             (allow network-outbound (remote unix-socket (subpath \"{root}\")))\n"
-        ));
-    }
     profile.push_str(&trustd_mach_lookup_rules());
+    // By its path, so nothing else takes its place: another program's socket,
+    // moved there, would be reached. That's also why none in the project is open.
+    // The agent loads a key provider only from these folders.
     if let Some(socket) = crate::outside::ssh_agent() {
-        let socket = quoted(&socket.to_string_lossy());
-        // The agent loads a key provider only from here.
+        let at = quoted(&socket.to_string_lossy());
         profile.push_str(&format!(
-            "(allow network-outbound (remote unix-socket (path-literal \"{socket}\")))\n\
-             (deny file-write* (subpath \"/usr/local/lib\"))\n"
+            "(allow network-outbound (remote unix-socket (path-literal \"{at}\")))\n\
+             (deny file-write* (literal \"{at}\") (regex #\"^/usr/local/lib\"))\n"
         ));
+        for folder in socket.ancestors().skip(1) {
+            let folder = quoted(&folder.to_string_lossy());
+            profile.push_str(&format!(
+                "(deny file-write-unlink (literal \"{folder}\"))\n"
+            ));
+        }
     }
     profile.push_str(&koda_settings_rules(&home));
     let configs = crate::protected_folders::linked_configs(&home);

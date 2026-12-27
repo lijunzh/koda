@@ -37,10 +37,11 @@ and `project/update`. The desktop app has no switch for it yet.
   - **It can't have another program act for it,** since that would read the folder for it: no
     Docker, `launchctl`, `systemd-run`, Apple events or `sudo`. On macOS it also can't run
     `ps`, `top` or `pgrep`, use the clipboard, start a sandbox of its own, as Homebrew and
-    Swift do for a build, or connect to a Unix socket outside the folder it works in, but for
-    `ssh-agent`'s. So it can't sign with `gpg`. Run what needs those in a terminal.
-  - **On Linux this holds in the sandbox too,** and closes your whole `/run/user` folder, where
-    programs keep their sockets.
+    Swift do for a build, or connect to a Unix socket other than `ssh-agent`'s. So it can't
+    sign with `gpg`, or test with a database that listens on one. Run what needs those in a
+    terminal.
+  - **On Linux this holds in the sandbox too,** and closes your folder in `/run/user`, where
+    programs keep their sockets. If your `TMPDIR` or project is in there, the rest is closed.
 - **Sub-agents and scheduled jobs.** They have what their thread or project has.
 - **Koda's own settings:** `config.toml`, the global `AGENTS.md`, and your agents and skills. A
   thread that has a folder closed can't change them, also not with your yes.
@@ -51,8 +52,9 @@ and `project/update`. The desktop app has no switch for it yet.
 - **Most of Koda's own folder,** `~/.config/koda`: its logs, the prompts you typed and backups of
   its database can quote what is private.
 - **Threads that could read more.** A thread that had a folder open can quote it, so threads that
-  have it closed can't search or read that one, even after it has moved to another project, nor
-  see, change or run its scheduled jobs.
+  have it closed can't search or read that one, even after it has moved to another project. Of
+  its scheduled jobs they see the name and time, not the instructions, and can't change or run
+  them.
   Threads from before you made the list count as such. A message from one asks you first.
 
 A thread doesn't start work in a folder that is closed to it.
@@ -72,7 +74,8 @@ A thread doesn't start work in a folder that is closed to it.
   can also read a closed file, or the whole folder, that you or an editor replace while it runs.
 - **Servers and other computers.** A command outside the sandbox can reach a server on this one,
   such as Jupyter or a Docker that listens on a port, and use `ssh`, also to log in here if you
-  allow that. On Linux it can also connect to a program's socket that is outside `/run`.
+  allow that. On Linux a command, also in the sandbox, can connect to a program's socket, but for
+  those in `/run/user` and those of Docker and the like.
 - **What a command leaves for later.** One that you let out of the sandbox can write a file that
   your shell or another program runs afterwards.
 - **You.** The desktop app shows you every file, and lines you comment on or paste go to the

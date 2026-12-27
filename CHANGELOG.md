@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Memories from past threads, which are off by default, leave out projects that you didn't open to the others.** Their threads were summarized with the rest.
 - **A file with a space in its path opens from a reply in the desktop app.** Koda named it, and a click did nothing. A link to a heading of a file opens there.
 - **Files keeps what you type while another file is opening.** With a slow disk it was dropped, or saved without looking whether the file had changed.
 

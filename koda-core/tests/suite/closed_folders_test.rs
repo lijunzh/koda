@@ -660,6 +660,35 @@ async fn kodas_settings_stay_as_they_are() {
     }
 }
 
+/// A closed folder that comes, or comes back, after the first search is as closed
+/// to the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_comes_later_is_closed_to_a_search() {
+    let vault = Vault::new();
+    vault.set("later", FolderAccess::Ask);
+    let grep = || json!({"pattern": SECRET, "output_mode": "content"});
+    vault.call("Grep", grep()).await;
+    let (private, aside) = (
+        vault.root.join("private"),
+        vault.root.with_file_name("aside"),
+    );
+    std::fs::rename(&private, &aside).unwrap();
+    for folder in ["later", "private"] {
+        std::fs::create_dir(vault.root.join(folder)).unwrap();
+        std::fs::write(vault.root.join(folder).join("n.md"), SECRET).unwrap();
+    }
+    let found = vault.call("Grep", grep()).await.output;
+    assert!(!found.contains("n.md"), "{found}");
+    let found = vault
+        .call("Glob", json!({"pattern": "**/*.md"}))
+        .await
+        .output;
+    assert!(
+        found.contains("open.md") && !found.contains("n.md"),
+        "{found}"
+    );
+}
+
 /// A list that can't be read closes everything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_that_cant_be_read_stops_every_call() {

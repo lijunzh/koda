@@ -68,8 +68,8 @@ pub(super) fn may_be_read(stored: &ThreadInfo, rules: &FolderRules) -> bool {
     !rules.closes_any() || ran_under(stored).is_some_and(|ran| ran.close_all_of(rules))
 }
 
-/// Note that thread `id`, a job's run that hasn't begun, is told what thread
-/// `maker` wrote: from its first message on it can quote what that could read.
+/// Note that thread `id` is told what thread `maker` wrote, as a job's run or in a
+/// message: from then on it can quote what that could read.
 pub(crate) async fn told_by(db: &Database, id: &str, maker: &str) -> anyhow::Result<()> {
     let maker = db.get_thread(maker).await?;
     let run = db.get_thread(id).await?;
@@ -172,6 +172,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::super::thread_archive::tests::{Bench, cli, says};
+    use koda_core::tools::jobs::JobAction;
     use koda_state::thread_store::{ThreadOrigin, ThreadStore as _};
     use serde_json::{Value, json};
 
@@ -431,12 +432,25 @@ mod tests {
             let listed = host.jobs_in_words(caller).await.unwrap();
             assert!(listed.contains("Weekly"), "{listed}");
             assert_eq!(listed.contains(SECRET), open, "{listed}");
-            assert_eq!(host.may_change(caller, &job).await.is_ok(), open);
+            let run = JobAction::Run;
+            assert_eq!(host.may_change(caller, &job, run).await.is_ok(), open);
         }
         let stored = db.get_thread(&maker).await.unwrap().unwrap();
         assert!(!host.readable_by_all(&stored).await.unwrap());
         folders.list(&[]);
         assert!(host.readable_by_all(&stored).await.unwrap());
+        // The other way round: one that could read more tells such a job nothing,
+        // but may stop it.
+        folders.list(&[("family", "ask")]);
+        host.keep_first_rules(&maker).await.unwrap();
+        host.keep_rules(caller, &Default::default()).await.unwrap();
+        folders.move_to(Some(&folders.family)).await;
+        for (action, allowed) in [(JobAction::Change, false), (JobAction::Pause, true)] {
+            let may = host.may_change(caller, &job, action).await;
+            assert_eq!(may.is_ok(), allowed, "{action:?}: {may:?}");
+        }
+        folders.list(&[]);
+        host.keep_rules(&maker, &Default::default()).await.unwrap();
         // Closed by one project only.
         let family = folders.bench.root.join("family").display().to_string();
         let change = json!({"projectId": folders.work, "folderAccess": {(family): "ask"}});

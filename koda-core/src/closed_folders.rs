@@ -352,6 +352,11 @@ impl Closed {
             }
             closed.push(home);
         }
+        // On Linux a folder can be mounted under a second name.
+        for path in closed.clone() {
+            let names = koda_sandbox::outside::names_now(&path);
+            closed.extend(names.context("couldn't read which file systems are mounted")?);
+        }
         for list in [&mut closed, &mut open, &mut held] {
             list.sort();
             list.dedup();

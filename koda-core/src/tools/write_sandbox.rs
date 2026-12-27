@@ -163,6 +163,12 @@ impl CallFileSystem<'_> {
         let couldnt_start = |e: anyhow::Error| FsError::PolicyDenied {
             message: format!("Couldn't set up the sandbox for this call, so it didn't run: {e:#}"),
         };
+        // On Linux what is closed is covered as the worker starts: one kept from an
+        // earlier call would see a folder that has come, or come back, since.
+        if cfg!(target_os = "linux") && self.closed.is_some() {
+            let fresh = SandboxedFileSystem::spawn_in_sandbox(self.project_root, self.policy);
+            return ask(fresh.await.map_err(couldnt_start)?).await;
+        }
         match ask(start().await.map_err(couldnt_start)?).await {
             Err(FsError::Transport { message }) => {
                 tracing::warn!("file worker stopped ({message}); starting another");

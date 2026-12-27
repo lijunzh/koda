@@ -315,22 +315,14 @@ async fn a_command_outside_the_sandbox_writes_elsewhere() {
     assert!(beside.exists(), "{said}");
 }
 
-/// A test suite outside the sandbox has what it needs: a terminal, and a socket
-/// in its folder.
+/// A test suite outside the sandbox has terminals of its own.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_command_outside_the_sandbox_has_terminals_and_sockets_of_its_own() {
+async fn a_command_outside_the_sandbox_has_terminals_of_its_own() {
     let Some(vault) = Vault::new() else { return };
-    let script = "import os, pty, socket, tempfile\n\
-                  m, s = pty.openpty(); os.write(s, b'x'); print('terminal', os.read(m, 1))\n\
-                  os.chdir('shared')\n\
-                  a = socket.socket(socket.AF_UNIX); a.bind('s.sock'); a.listen()\n\
-                  b = socket.socket(socket.AF_UNIX); b.connect('s.sock'); print('socket')\n";
-    std::fs::write(vault.root.join("shared/needs.py"), script).unwrap();
-    let said = vault.outside("python3 shared/needs.py").await;
-    for expected in ["terminal", "socket"] {
-        assert!(said.contains(expected), "{expected}: {said}");
-    }
+    let script = "import os, pty; m, s = pty.openpty(); os.write(s, b'x'); print(os.read(m, 1))";
+    let said = vault.outside(&format!("python3 -c \"{script}\"")).await;
+    assert!(said.contains("b'x'"), "{said}");
 }
 
 /// Nor has one in the sandbox or out of it on Linux: the user's service manager
@@ -348,6 +340,7 @@ async fn no_command_has_the_service_manager_act_for_it() {
         .args(["-c", &script])
         .output();
     if !String::from_utf8_lossy(&alone.unwrap().stdout).contains(SECRET) {
+        // Not `skip_test`: CI's machines have none.
         eprintln!("skip: no service manager runs for the user here");
         return;
     }
@@ -359,7 +352,7 @@ async fn no_command_has_the_service_manager_act_for_it() {
 
 /// A command outside the sandbox reaches no socket that it could have another
 /// program act through: not `gpg-agent`'s, whose settings name what it runs, nor
-/// Docker's in the home folder, also in a thread that works there.
+/// Docker's, wherever it moves them.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_outside_the_sandbox_reaches_no_programs_socket() {
@@ -384,11 +377,29 @@ async fn a_command_outside_the_sandbox_reaches_no_programs_socket() {
         assert!(String::from_utf8_lossy(&alone.unwrap().stdout).contains("reached"));
         let said = vault.outside(&script).await;
         assert!(!said.contains("reached"), "{}: {said}", socket.display());
+        // Nor by moving it into the project.
+        let here = vault.root.join("shared/s");
+        let moved = script.replace(&*socket.to_string_lossy(), "shared/s");
+        let script = format!("mv '{}' shared/s; {moved}", socket.display());
+        let said = vault.outside(&script).await;
+        assert!(here.exists() && !said.contains("reached"), "{said}");
+        std::fs::remove_file(here).unwrap();
     }
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    let command = koda_sandbox::outside::build_command("true", &home, &vault.policy);
-    let profile = format!("{:?}", command.unwrap());
-    assert!(!profile.contains("(allow network-bind (local unix-socket"));
+    // Nothing takes the place of the one that is open.
+    if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from) {
+        let command = koda_sandbox::outside::build_command("true", &vault.root, &vault.policy);
+        let command = command.unwrap();
+        let profile = command
+            .as_std()
+            .get_args()
+            .nth(1)
+            .unwrap()
+            .to_string_lossy();
+        let agent = agent.canonicalize().unwrap_or(agent);
+        let held = format!("(deny file-write* (literal \"{}\")", agent.display());
+        let gpg = agent.to_string_lossy().contains("gpg-agent");
+        assert!(gpg || profile.contains(&held), "{held}");
+    }
 }
 
 /// It asks no other program to read a closed folder for it.

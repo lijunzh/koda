@@ -7887,9 +7887,17 @@ async fn a_message_from_a_thread_that_could_read_more_is_asked_about() {
         assert_eq!(message[field], expected, "{field}");
     }
     client
-        .answer(&asked["id"], json!({"decision": "decline"}))
+        .answer(&asked["id"], json!({"decision": "accept"}))
         .await;
     client.until_method("turn/completed").await;
+    // What it told that thread, others may not read there.
+    let in_home = json!({"projectId": made[1]});
+    let threads = listed_ids(&mut client, in_home).await;
+    let started = threads.iter().find(|id| **id != sender).unwrap();
+    let db = Database::init(&dir.path().join("config")).await.unwrap();
+    let rules = db.get_thread(started).await.unwrap().unwrap().folder_rules;
+    let rules = rules.unwrap();
+    assert!(!rules.contains("\"ask\""), "{rules}");
     koda.stop().await;
 }
 
