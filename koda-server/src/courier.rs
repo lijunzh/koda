@@ -202,14 +202,7 @@ impl Courier {
             .map_err(told)?;
         let thread_id = started.thread.id;
         router.opened(&thread_id);
-        let named = ThreadNameSetParams {
-            thread_id: thread_id.clone(),
-            name,
-        };
-        if let Err(e) = router.handle.request::<methods::ThreadNameSet>(named).await {
-            tracing::warn!("couldn't name thread {thread_id}: {e}");
-        }
-        // Before the first prompt is there to be read.
+        // Before its name or the first prompt is there to be read.
         let noted = match maker {
             Some(maker) => crate::host::folder_access::told_by(&db, &thread_id, maker)
                 .await
@@ -217,7 +210,16 @@ impl Courier {
             None => Ok(()),
         };
         let begun = match noted {
-            Ok(()) => begin(&router, &thread_id, input).await.map_err(told),
+            Ok(()) => {
+                let named = ThreadNameSetParams {
+                    thread_id: thread_id.clone(),
+                    name,
+                };
+                if let Err(e) = router.handle.request::<methods::ThreadNameSet>(named).await {
+                    tracing::warn!("couldn't name thread {thread_id}: {e}");
+                }
+                begin(&router, &thread_id, input).await.map_err(told)
+            }
             Err(why) => Err(why),
         };
         if let Err(why) = begun {

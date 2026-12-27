@@ -391,7 +391,8 @@ impl Host {
         anyhow::ensure!(
             !reach.knows_more(&stored),
             "Thread {id} could read folders that are closed to this one, and may quote them, so it \
-             can't be read from here. Only the user can open them, in Koda's settings."
+             can't be read from here. Only the user can open them, by `[folder_access]` in \
+             Koda's config.toml."
         );
         let turns = self.thread_turns(id).await.map_err(told)?;
         let start = match &read.turn_id {

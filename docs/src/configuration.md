@@ -28,7 +28,8 @@ from `/key`.
 
 ## How the file is read
 
-- **An edit applies to the next thread.** `/mcp reconnect` takes changes to MCP servers into an
+- **An edit applies to the next thread,** but for `[folder_access]`, which applies to the next
+  thing any thread does. `/mcp reconnect` takes changes to MCP servers into an
   open one. Five settings wait for Koda's server to start again (`koda serve --stop`): `agent`,
   `log_dir`, `approval_wait_timeout_secs`, `thread_unload_delay_secs` and `shutdown_grace_secs`.
 - **A file that isn't valid stops Koda,** and it says where the mistake is.

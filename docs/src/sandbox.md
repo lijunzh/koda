@@ -182,7 +182,8 @@ Only what the sandbox blocks should come to you. When a request also holds sever
 that only read and work inside, such as `ls`, `df` or `git status`, Koda sends it back to
 the model once, to run those inside and ask for the rest.
 
-The command then runs with no sandbox, but still sees only [a few of your environment
+The command then runs with no sandbox, or in one that closes little more than your [private
+folders](./private-folders.md) if you listed any. It still sees only [a few of your environment
 variables](./environment.md#what-commands-see). Each one asks again, unless you answer `s`
 or `a` where the prompt offers it ([Not being asked
 again](./approval.md#not-being-asked-again)).

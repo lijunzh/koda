@@ -524,9 +524,9 @@ pub(crate) fn opens(closed: &Option<Closed>) -> impl Fn(&Path) -> bool + '_ {
 }
 
 /// What the model reads after the path of a closed file or folder.
-const CLOSED: &str = "is closed to this thread. Only the user can open it, in Koda's settings: \
-     leaving the sandbox or taking another way there doesn't. Go on without it, and tell the \
-     user if the task needs it.";
+const CLOSED: &str = "is closed to this thread. Only the user can open it, by \
+     `[folder_access]` in Koda's config.toml: leaving the sandbox or taking another way there \
+     doesn't. Go on without it, and tell the user if the task needs it.";
 
 /// What the model reads after a command that the sandbox refused something, in
 /// a thread with closed folders.
