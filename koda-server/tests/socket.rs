@@ -5772,11 +5772,20 @@ async fn a_run_isnt_kept_going_by_what_it_left_running() {
 
     clock.set("2026-12-28T09:00:00-06:00");
     turn_over(&mut client).await;
-    clock.set("2026-12-28T10:00:01-06:00");
+    // Hour after hour: the thread says that its turn is over before the
+    // scheduler has heard it, and the hour counts from there.
+    let clock = clock.clone();
+    let hours = tokio::spawn(async move {
+        for hour in 10..24 {
+            clock.set(&format!("2026-12-28T{hour}:00:{hour}-06:00"));
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
     assert_eq!(
         run_that_is(&mut client, "completed").await["summary"],
         "Three."
     );
+    hours.abort();
     koda.stop().await;
 }
 
