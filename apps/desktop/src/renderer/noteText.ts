@@ -3,9 +3,9 @@
 // highlights and comments. The text is parsed as Markdown, with the last two
 // (`noteSyntax.ts`); `remarkNote` then finds the others in the parsed tree,
 // so what stands in code stays as written.
-import type { NoteNames } from '../main/files';
+import type { NoteNames, Vault } from '../main/files';
 import { MARKDOWN } from '../openedFiles';
-import { noteSyntax, noteTree } from './noteSyntax';
+import { linkSyntax, markSyntax, noteTree } from './noteSyntax';
 
 // --- Properties -----------------------------------------------------------
 
@@ -335,6 +335,9 @@ function lineBreaks(html: string): MdNode[] | null {
   return parts.flatMap((words, i) => [...(i ? [{ type: 'break' }] : []), ...(words.trim() ? [{ type: 'text', value: words.trim() }] : [])]);
 }
 
+/** Whether `node` is `<br>`. */
+const isBreak = (node: MdNode | undefined) => node?.type === 'html' && /^<br\s*\/?>$/i.test(node.value ?? '');
+
 /** `text` with a line break at each line's end. */
 const broken = (text: MdNode): MdNode[] =>
   text.type === 'text' && text.value!.includes('\n')
@@ -345,14 +348,21 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
   if (!node.children) return;
   if (depth > MAX_DEPTH) throw new Error('nested too deep to show as a page');
   const inLink = linked || node.type === 'link' || node.type === 'linkReference';
-  node.children = node.children.flatMap((child) => {
+  node.children = node.children.flatMap((child, i, all) => {
     if (child.type === 'text') {
+      // One space where a comment stood between two, and none beside a break: as they are drawn, for Find.
+      if (i && /^[ \t]/.test(child.value!) && (isBreak(all[i - 1]) || (all[i - 1].type === 'noteComment' && /\s$/.test(all[i - 2]?.value ?? ' ')))) child = { ...child, value: child.value!.replace(/^[ \t]+/, '') };
+      if (isBreak(all[i + 1])) child = { ...child, value: child.value!.replace(/[ \t]+$/, '') };
       const words = inLink ? [child] : linksIn(child.value ?? '');
       return breaks ? words.flatMap(broken) : words;
     }
     // A comment is for who writes the file. What stands behind one of several lines is text.
-    if (child.type === 'noteComment') return child.value?.trim() ? [{ type: 'paragraph', children: linksIn(child.value.trim()) }] : [];
+    if (child.type === 'noteComment') {
+      if (!child.children?.length) return [];
+      child = { type: 'paragraph', children: child.children };
+    }
     if (child.type === 'html' && /^<!--[\s\S]*-->$/.test((child.value ?? '').trim())) return [];
+    if (child.type === 'noteFormula') child = { ...child, type: 'paragraph' };
     if (child.type === 'html') {
       const lines = lineBreaks(child.value ?? '');
       // By itself it is a block, else among words.
@@ -369,13 +379,14 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
 }
 
 /**
- * The remark plugin: links between notes, callouts, highlights, comments, and
- * what the look needs to know of tasks and tables. With `breaks`, a line's end
- * is one on the page too, as in Obsidian; Markdown joins the lines.
+ * The remark plugin: links between notes, callouts, and what the look needs
+ * to know of tasks and tables. In a `vault` also highlights and comments: in
+ * another file `a==1.2` and `%%time` are what they say. There a line's end can
+ * be one on the page too (`breaks`); Markdown joins the lines.
  */
-export function remarkNote(this: unknown, { breaks = false }: { breaks?: boolean } = {}) {
+export function remarkNote(this: unknown, { vault }: { vault?: Vault } = {}) {
   const data = (this as { data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } }).data();
-  (data.micromarkExtensions ??= []).push(noteSyntax);
+  (data.micromarkExtensions ??= []).push(linkSyntax, ...(vault ? [markSyntax] : []));
   (data.fromMarkdownExtensions ??= []).push(noteTree);
-  return (tree: unknown) => walk(tree as MdNode, breaks, false);
+  return (tree: unknown) => walk(tree as MdNode, vault === 'breaks', false);
 }

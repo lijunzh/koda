@@ -26,9 +26,12 @@ export interface OpenedFile {
   text: string;
   /** Not text (it has a NUL byte), or larger than [`MAX_EDIT_BYTES`]: shown, not edited. */
   readOnly: 'binary' | 'tooLarge' | null;
-  /** A note in an Obsidian vault whose lines end on the page where they end in the file (`lineBreaks`). */
-  breaks?: boolean;
+  /** For a note in an Obsidian vault: what its lines' ends are on the page. */
+  vault?: Vault;
 }
+
+/** Obsidian draws a line's end as one, unless its vault is set to "Strict line breaks": then, as Markdown has it, it joins the lines. */
+export type Vault = 'breaks' | 'joined';
 
 export interface FilesDeps extends FolderDeps {
   /** Open a file in the app the computer has for its kind; false when it has none. */
@@ -319,18 +322,18 @@ export async function noteNames(deps: FilesDeps, sent: unknown): Promise<NoteNam
 export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<OpenedFile> {
   const { folder, full, rel } = await inside(deps, sent, 'path', true);
   const file = await readText(deps, full, rel);
-  return isMarkdown(rel) && (await lineBreaks(deps, folder, rel)) ? { ...file, breaks: true } : file;
+  const vault = isMarkdown(rel) ? await vaultOf(deps, folder, rel) : undefined;
+  return vault ? { ...file, vault } : file;
 }
 
 /** An Obsidian vault's settings are smaller than this. */
 const MAX_SETTINGS_BYTES = 1024 * 1024;
 
 /**
- * Whether a line's end in the note `rel`, below the thread's folder `root`,
- * is one on its page too: Obsidian has it so, unless its vault is set to
- * "Strict line breaks". Markdown elsewhere joins the lines.
+ * How the vault that the note `rel` is in, below the thread's folder `root`,
+ * has its lines; undefined without one. A vault around that folder isn't seen.
  */
-async function lineBreaks(deps: FilesDeps, root: string, rel: string): Promise<boolean> {
+async function vaultOf(deps: FilesDeps, root: string, rel: string): Promise<Vault | undefined> {
   for (let dir = rel; dir; ) {
     dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '';
     const settings = dir ? `${dir}/.obsidian` : '.obsidian';
@@ -339,13 +342,13 @@ async function lineBreaks(deps: FilesDeps, root: string, rel: string): Promise<b
     try {
       const { full } = await within(deps, root, `${settings}/app.json`, true);
       const read = await readChecked(full, MAX_SETTINGS_BYTES, MAX_SETTINGS_BYTES);
-      return (JSON.parse(read!.bytes.toString('utf8')) as { strictLineBreaks?: unknown }).strictLineBreaks !== true;
+      return (JSON.parse(read!.bytes.toString('utf8')) as { strictLineBreaks?: unknown }).strictLineBreaks === true ? 'joined' : 'breaks';
     } catch {
       // None, or not to be read: Obsidian's default.
-      return true;
+      return 'breaks';
     }
   }
-  return false;
+  return undefined;
 }
 
 /** The file at `full`, checked by the caller, as the pane shows `rel`. */

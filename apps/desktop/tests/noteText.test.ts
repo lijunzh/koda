@@ -8,8 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { belowRoot, besideNote, findNote, headingKey, noteParts, remarkNote, sizedWords, splitAddress } from '../src/renderer/noteText';
 
 /** `text` as the page's HTML, the note's own elements by their names. */
-const html = (text: string, breaks = false) =>
-  renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, [remarkNote, { breaks }]] as never[] }, text)).replace(/\n/g, '');
+const html = (text: string, vault: 'breaks' | 'joined' | undefined = 'joined') =>
+  renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, [remarkNote, { vault }]] as never[] }, text)).replace(/\n/g, '');
 
 describe("a note's properties", () => {
   it('are the block at the top, and only there', () => {
@@ -166,12 +166,12 @@ describe("Obsidian's highlights", () => {
 describe("Obsidian's comments", () => {
   it('are left out, in a line and over several', () => {
     const cases: Array<[string, string]> = [
-      ['a %%b%% c', '<p>a  c</p>'],
+      ['a %%b%% c', '<p>a c</p>'],
       ['a%%%%b', '<p>ab</p>'],
-      ['==a %%b%% c==', '<p><mark>a  c</mark></p>'],
+      ['==a %%b%% c==', '<p><mark>a c</mark></p>'],
       ['%%\nb\n\n- c\n%%\n\nd', '<p>d</p>'],
       ['a\n%%\nb\n%%\nc', '<p>a</p><p>c</p>'],
-      ['%%\nb\n%% c', '<p>c</p>'],
+      ['%%\nb\n%% **c** [d](https://x.y) %%e%%', '<p><strong>c</strong> <a href="https://x.y">d</a> </p>'],
       ['> %%\n> b\n> %%\n> c', '<blockquote><p>c</p></blockquote>'],
       ['%%\n```\nx %%\n\nafter', '<p>after</p>'],
       // Without an end, all that follows.
@@ -188,9 +188,36 @@ describe("Obsidian's comments", () => {
   });
 });
 
+describe('what keeps the marks as written', () => {
+  it('is a formula, where `%%` is a comment of its own', () => {
+    const block = '$$\n\\begin{a}\n%% first\n\nx &= y\n\\end{a}\n$$';
+    for (const text of [`${block}\n\n# After`, `Before:\n${block}\n\n# After`]) {
+      expect(html(text)).toContain('%% first');
+      expect(html(text)).toContain('<h1>After</h1>');
+    }
+    expect(html(`> ${block.replaceAll('\n', '\n> ')}\n\nafter`)).toMatch(/%% first.*<\/blockquote><p>after<\/p>/);
+    for (const text of ['$a==b$ and $c==d$', '$x%%y$ z%% w', '$$a==b==c$$']) expect(html(text), text).toBe(`<p>${text}</p>`);
+    // Prices aren't one.
+    expect(html('from $5 ==to $10== or **$20**')).toBe('<p>from $5 <mark>to $10</mark> or <strong>$20</strong></p>');
+  });
+
+  it("is a link's name", () => {
+    const link = (to: string, words = to) => `<note-link to="${to}">${words}</note-link>`;
+    expect(html('[[a%%b]] and [[c%%d]]')).toBe(`<p>${link('a%%b')} and ${link('c%%d')}</p>`);
+    expect(html('[[N|==a==]] [[a_b_c]]')).toBe(`<p>${link('N', '==a==')} ${link('a_b_c')}</p>`);
+    expect(html('[a==b](https://x.y/?q==c)')).toBe('<p><a href="https://x.y/?q==c">a==b</a></p>');
+    expect(html('| [[N\\|a]] |\n|---|')).toContain(link('N', 'a'));
+    expect(html('[[1]](https://x.y) `[[N]]`')).toBe('<p><a href="https://x.y">[1]</a> <code>[[N]]</code></p>');
+  });
+
+  it('is any file outside a vault', () => {
+    for (const text of ['Needs numpy==1.24 and pandas==2.0 to run.', '%%time measures a cell.']) expect(renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkNote] }, text))).toBe(`<p>${text}</p>`);
+  });
+});
+
 describe('line breaks', () => {
   it('are drawn for `<br>`, and no other HTML is', () => {
-    expect(html('a<br>b<BR />c')).toBe('<p>a<br/>b<br/>c</p>');
+    expect(html('a<br>b<BR />c <br> d')).toBe('<p>a<br/>b<br/>c<br/>d</p>');
     expect(html('| a<br>b | c |\n|---|---|')).toBe('<table><thead><tr><th>a<br/>b</th><th>c</th></tr></thead></table>');
     expect(html('a\n\n<br>\n\nb')).toBe('<p>a</p><br/><p>b</p>');
     expect(html('<br>\nb')).toBe('<p><br/>b</p>');
@@ -199,10 +226,11 @@ describe('line breaks', () => {
 
   it("are at a line's end where the vault has them", () => {
     expect(html('a\nb')).toBe('<p>ab</p>');
-    expect(html('a\n**b\nc**\n\nd', true)).toBe('<p>a<br/><strong>b<br/>c</strong></p><p>d</p>');
-    expect(html('- a\n  b\n- c', true)).toBe('<ul><li>a<br/>b</li><li>c</li></ul>');
-    expect(html('==a\nb==', true)).toBe('<p><mark>a<br/>b</mark></p>');
-    expect(html('```\na\nb\n```', true)).toBe('<pre><code>ab</code></pre>');
-    expect(html('> [!note] T\n> a\n> b', true)).toContain('<p>a<br/>b</p>');
+    expect(html('a\n**b\nc**\n\nd', 'breaks')).toBe('<p>a<br/><strong>b<br/>c</strong></p><p>d</p>');
+    expect(html('- a\n  b\n- c', 'breaks')).toBe('<ul><li>a<br/>b</li><li>c</li></ul>');
+    expect(html('a %%b%%\nc', 'breaks')).toBe('<p>a <br/>c</p>');
+    expect(html('==a\nb==', 'breaks')).toBe('<p><mark>a<br/>b</mark></p>');
+    expect(html('```\na\nb\n```', 'breaks')).toBe('<pre><code>ab</code></pre>');
+    expect(html('> [!note] T\n> a\n> b', 'breaks')).toContain('<p>a<br/>b</p>');
   });
 });

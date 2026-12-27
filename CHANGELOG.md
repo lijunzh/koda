@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
-- **Highlights, comments and line breaks in notes.** A Markdown page in the desktop app marks `==words==`, leaves out `%%comments%%` and breaks the line at `<br>`. In an Obsidian vault, a line's end breaks it too, unless the vault has **Strict line breaks** on.
+- **Highlights, comments and line breaks in notes.** For a note in an Obsidian vault, the desktop app marks `==words==`, leaves out `%%comments%%` and ends a line where the file does, unless the vault has **Strict line breaks** on. `<br>` breaks the line in any Markdown file.
 
 ### Fixed
 

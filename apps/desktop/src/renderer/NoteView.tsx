@@ -7,7 +7,7 @@ import { Component, createContext, memo, type ReactNode, useCallback, useContext
 import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
-import type { NoteNames } from '../main/files';
+import type { NoteNames, Vault } from '../main/files';
 import { CalloutIcon, ChevronRightIcon, FileIcon, ImageIcon } from './Icons';
 import { FileCard, Picture, useLookAgain } from './Picture';
 import { Watches } from './Watch';
@@ -224,14 +224,15 @@ const components = {
   'note-callout-title': CalloutTitle,
 } as Components;
 
-const joined = [remarkGfm, remarkNote];
-const broken = [remarkGfm, [remarkNote, { breaks: true }]] as never[];
+/** By the vault a note is in: the same list each time, or the page is drawn anew. */
+const plugins = (vault?: Vault) => [remarkGfm, [remarkNote, { vault }]] as never[];
+const remarkPlugins = { none: plugins(), breaks: plugins('breaks'), joined: plugins('joined') };
 const rehypePlugins = [[rehypeHighlight, { detect: false, plainText: ['diff'] }]] as never[];
 
 /** The note's text, drawn again only when it changes: its links ask what they need. */
-const Body = memo(function Body({ text, breaks }: { text: string; breaks?: boolean }) {
+const Body = memo(function Body({ text, vault }: { text: string; vault?: Vault }) {
   return (
-    <ReactMarkdown remarkPlugins={breaks ? broken : joined} rehypePlugins={rehypePlugins} components={components}>
+    <ReactMarkdown remarkPlugins={remarkPlugins[vault ?? 'none']} rehypePlugins={rehypePlugins} components={components}>
       {text}
     </ReactMarkdown>
   );
@@ -307,8 +308,8 @@ interface Props {
   /** The file, by its path in the thread's folder. */
   path: string;
   text: string;
-  /** Its lines end on the page where they end in it. */
-  breaks?: boolean;
+  /** The kind of Obsidian vault it is in, if any. */
+  vault?: Vault;
   place: Place;
   /** Go to a file, at a heading of it; whether it opened. */
   onOpen(path: string, heading: string | null): Promise<boolean>;
@@ -362,7 +363,7 @@ export class NoteBoundary extends Component<{ file: string; instead: ReactNode; 
   }
 }
 
-export function NoteView({ threadId, path, text, breaks, place, onOpen, onLeave, onContents }: Props) {
+export function NoteView({ threadId, path, text, vault, place, onOpen, onLeave, onContents }: Props) {
   const page = useRef<HTMLDivElement>(null);
   const { properties, body } = useMemo(() => noteParts(text), [text]);
   const [names, relist] = useNoteNames(threadId, path, body.includes('[['));
@@ -539,7 +540,7 @@ export function NoteView({ threadId, path, text, breaks, place, onOpen, onLeave,
         <Watches threadId={threadId}>
           <NoteLinks.Provider value={shownLinks}>
             {/* Each file's own: what was unfolded in one isn't in the next. */}
-            <Body key={path} text={body} breaks={breaks} />
+            <Body key={path} text={body} vault={vault} />
           </NoteLinks.Provider>
         </Watches>
       </article>

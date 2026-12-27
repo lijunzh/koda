@@ -161,10 +161,10 @@ describe("the files a note's links can name", () => {
     symlinkSync(path.dirname(folder), path.join(folder, 'far/.obsidian'));
     writeFileSync(path.join(folder, '..', 'app.json'), '{"strictLineBreaks": true}');
     writeFileSync(path.join(folder, 'far/Five.md'), '');
-    const breaks = async (p: string) => (await readFileIn(deps, { threadId: 's', path: p })).breaks;
-    expect(await Promise.all(['notes/a/One.md', 'notes/a/one.txt', 'strict/Two.md', 'odd/Three.md', 'loose/Four.md'].map(breaks))).toEqual([true, undefined, undefined, true, undefined]);
+    const vault = async (p: string) => (await readFileIn(deps, { threadId: 's', path: p })).vault;
+    expect(await Promise.all(['notes/a/One.md', 'notes/a/one.txt', 'strict/Two.md', 'odd/Three.md', 'loose/Four.md'].map(vault))).toEqual(['breaks', undefined, 'joined', 'breaks', undefined]);
     // Settings outside the folder aren't read.
-    expect(await breaks('far/Five.md')).toBe(true);
+    expect(await vault('far/Five.md')).toBe('breaks');
   });
 
   it('says whether a path is a file in the folder, and no for one outside it', async () => {
@@ -198,7 +198,8 @@ describe('a file that changes on disk while it is open in the editor', () => {
     // Selected around the change: it stays selected, unless more text came in.
     expect(after('one\n2\nthree\nfour\n', 0, 13)).toBe('[one\n2\nthree]');
     expect(after('one\ntwo\nand\nmany\nmore\nthree\nfour\n', 0, 13)).toBe('and[]');
-    // A cursor keeps its line, also at its end.
+    // A cursor keeps its line, also at its end, and at the start of the one below.
+    expect(after('one\nthree\nfour\n', 8)).toBe('[]');
     expect(after('ONE\ntwo\nthree\nFOUR\nfive\n', 18)).toBe('FOUR[]');
     expect(after('ONE\ntwo\nthree\nFOUR\n', 5)).toBe('t[]');
   });

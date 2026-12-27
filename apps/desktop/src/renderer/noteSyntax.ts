@@ -1,7 +1,8 @@
 // Obsidian's marks that Markdown doesn't have, for the parser: `==words==`
 // are highlighted, and what stands between `%%` and `%%` is a comment for
 // who writes the note. They are found as Obsidian's own renderer finds them
-// (1.16, run on 2026-12-27), and code keeps them as written. The parser is
+// (1.16, run on 2026-12-27), and code keeps them as written, as do formulas,
+// where `%%` is a comment of LaTeX's, and `[[links]]`. The parser is
 // remark's, micromark: a mark is a small state machine that takes one
 // character at a time and says whether they are one.
 
@@ -34,6 +35,9 @@ interface Construct {
 
 const EQUALS = 61;
 const PERCENT = 37;
+const DOLLAR = 36;
+const BANG = 33;
+const [OPEN, CLOSE] = [91, 93];
 const lineEnd = (code: Code) => code !== null && code < -2;
 /** A space of any kind, a line's end or the text's. */
 const blank = (code: Code) => code === null || code < 0 || /\s/.test(String.fromCharCode(code));
@@ -49,6 +53,8 @@ const highlight: Construct = {
     const text = this;
     let before: Code = null;
     let piece: Piece | undefined;
+    /** How many `[` in it wait for their `]`. */
+    let open = 0;
     const start: State = (code) => {
       if (unmarked.has(text)) return nok(code);
       effects.enter('noteMark');
@@ -79,6 +85,9 @@ const highlight: Construct = {
         return nok(code);
       }
       if (code === EQUALS && !blank(before)) return effects.check(sign, end, one)(code);
+      if (code === OPEN) open++;
+      // It began in a link's words, which end here: the link is one.
+      if (code === CLOSE && open-- === 0) return nok(code);
       return one(code);
     };
     const one: State = (code) => {
@@ -210,8 +219,20 @@ const commentBlock: Construct = {
     };
     const after: State = (code) => {
       if (code === null || lineEnd(code)) return done(code);
-      effects.enter('noteCommentAfter');
-      return rest(code);
+      if (!blank(code)) {
+        effects.enter('noteCommentAfter', { contentType: 'text' });
+        return rest(code);
+      }
+      effects.enter('noteCommentSpace');
+      return space(code);
+    };
+    const space: State = (code) => {
+      if (code !== null && !lineEnd(code) && blank(code)) {
+        effects.consume(code);
+        return space;
+      }
+      effects.exit('noteCommentSpace');
+      return after(code);
     };
     const rest: State = (code) => {
       if (code !== null && !lineEnd(code)) {
@@ -234,10 +255,186 @@ const commentBlock: Construct = {
   },
 };
 
-/** For micromark: where each of them can begin. */
-export const noteSyntax = {
-  flow: { [PERCENT]: commentBlock },
-  text: { [EQUALS]: highlight, [PERCENT]: comment },
+/** `[[words]]` or `![[words]]` as one piece of text, whatever signs the name has; `remarkNote` makes it a link. */
+const link: Construct = {
+  name: 'noteText',
+  tokenize(effects, ok, nok) {
+    let size = 0;
+    const second: State = (code) => {
+      if (code !== OPEN) return nok(code);
+      effects.consume(code);
+      return words;
+    };
+    const words: State = (code) => {
+      if (code === CLOSE && size) {
+        effects.consume(code);
+        return last;
+      }
+      if (code === null || lineEnd(code) || code === OPEN || code === CLOSE) return nok(code);
+      size++;
+      effects.consume(code);
+      return words;
+    };
+    const last: State = (code) => {
+      if (code !== CLOSE) return nok(code);
+      effects.consume(code);
+      effects.exit('noteText');
+      return after;
+    };
+    // `[[words]](address)` is Markdown's link, with brackets in its words.
+    const after: State = (code) => (code === 40 ? nok(code) : ok(code));
+    const start: State = (code) => {
+      if (code !== OPEN) return nok(code);
+      effects.consume(code);
+      return second;
+    };
+    return (code) => {
+      effects.enter('noteText');
+      if (code !== BANG) return start(code);
+      effects.consume(code);
+      return start;
+    };
+  },
+};
+
+/** A formula in a line is looked for this far: a page of prices has a `$` at every step. */
+const MAX_FORMULA = 500;
+
+/** Whether the last two characters were one of the marks, told each in turn. */
+function marks(): (code: Code) => boolean {
+  let before: Code = null;
+  let found = false;
+  return (code) => {
+    if (code === before && (code === EQUALS || code === PERCENT)) found = true;
+    before = code;
+    return found;
+  };
+}
+
+/**
+ * `$formula$` or `$$formula$$` in a line, when one of the marks is in it: it
+ * stays as written, as formulas do here. Any other is left to the parser, so
+ * that prices are nothing special.
+ */
+const formula: Construct = {
+  name: 'noteText',
+  tokenize(effects, ok, nok) {
+    const marked = marks();
+    let signs = 0;
+    let ending = 0;
+    let size = 0;
+    let before: Code = null;
+    let has = false;
+    const opens: State = (code) => {
+      if (code === DOLLAR && signs < 2) {
+        signs++;
+        effects.consume(code);
+        return opens;
+      }
+      return blank(code) || code === DOLLAR ? nok(code) : words(code);
+    };
+    const words: State = (code) => {
+      if (code === null || lineEnd(code) || ++size > MAX_FORMULA) return nok(code);
+      if (code === DOLLAR && !blank(before)) {
+        ending = 0;
+        return ends(code);
+      }
+      has = marked(code);
+      before = code;
+      effects.consume(code);
+      return words;
+    };
+    const ends: State = (code) => {
+      if (code === DOLLAR && ending < signs) {
+        ending++;
+        effects.consume(code);
+        return ends;
+      }
+      if (ending < signs) {
+        before = DOLLAR;
+        return words(code);
+      }
+      // A price behind it: `$5 to $10`.
+      if (!has || (code !== null && code >= 48 && code <= 57)) return nok(code);
+      effects.exit('noteText');
+      return ok(code);
+    };
+    return (code) => {
+      effects.enter('noteText');
+      return opens(code);
+    };
+  },
+};
+
+/** The same over several lines, from one that begins with `$$` to the next `$$`. */
+const formulaBlock: Construct = {
+  name: 'noteFormula',
+  concrete: true,
+  tokenize(effects, ok, nok) {
+    const { interrupt } = this;
+    const marked = marks();
+    let has = false;
+    let signs = 0;
+    const opens: State = (code) => {
+      if (code !== DOLLAR) return signs === 2 ? words(code) : nok(code);
+      if (signs === 2) return nok(code);
+      signs++;
+      effects.consume(code);
+      return opens;
+    };
+    const words: State = (code) => {
+      if (code === null) return nok(code);
+      if (lineEnd(code)) {
+        // A paragraph ends here, whether or not one of the marks follows.
+        if (interrupt) return ok(code);
+        effects.exit('noteFormulaLine');
+        return effects.check(nextLine, begins, nok)(code);
+      }
+      has = marked(code);
+      effects.consume(code);
+      return code === DOLLAR ? last : words;
+    };
+    const begins: State = (code) => {
+      effects.enter('lineEnding');
+      effects.consume(code);
+      effects.exit('lineEnding');
+      marked(null);
+      return line;
+    };
+    const line: State = (code) => {
+      if (code === null) return nok(code);
+      if (lineEnd(code)) return effects.check(nextLine, begins, nok)(code);
+      effects.enter('noteFormulaLine');
+      return words(code);
+    };
+    const last: State = (code) => {
+      if (code !== DOLLAR) return words(code);
+      effects.consume(code);
+      return has && !interrupt ? rest : nok;
+    };
+    const rest: State = (code) => {
+      if (code !== null && !lineEnd(code)) {
+        effects.consume(code);
+        return rest;
+      }
+      effects.exit('noteFormulaLine');
+      effects.exit('noteFormula');
+      return ok(code);
+    };
+    return (code) => {
+      effects.enter('noteFormula');
+      effects.enter('noteFormulaLine');
+      return opens(code);
+    };
+  },
+};
+
+/** For micromark: links between notes, which any file can have. */
+export const linkSyntax = { text: { [OPEN]: link, [BANG]: link } };
+/** For micromark: Obsidian's marks, by where each can begin. */
+export const markSyntax = {
+  flow: { [PERCENT]: commentBlock, [DOLLAR]: formulaBlock },
+  text: { [EQUALS]: highlight, [PERCENT]: comment, [DOLLAR]: formula },
 };
 
 interface Token {
@@ -250,13 +447,16 @@ interface Building {
   sliceSerialize(token: Token): string;
 }
 function enterComment(this: Building, token: Token) {
-  this.enter({ type: 'noteComment', value: '' }, token);
+  this.enter({ type: 'noteComment', children: [] }, token);
+}
+function enterText(this: Building, token: Token) {
+  this.enter({ type: 'text', value: '' }, token);
 }
 function exits(this: Building, token: Token) {
   this.exit(token);
 }
 
-/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line. */
+/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line in it; a `noteFormula` holds its lines as they are. */
 export const noteTree = {
   canContainEols: ['noteMark'],
   enter: {
@@ -265,13 +465,24 @@ export const noteTree = {
     },
     noteComment: enterComment,
     noteCommentBlock: enterComment,
+    noteText: enterText,
+    noteFormula(this: Building, token: Token) {
+      this.enter({ type: 'noteFormula', children: [{ type: 'text', value: '' }] }, token);
+    },
   },
   exit: {
     noteMark: exits,
     noteComment: exits,
     noteCommentBlock: exits,
-    noteCommentAfter(this: Building, token: Token) {
-      (this.stack.at(-1) as { value: string }).value = this.sliceSerialize(token);
+    noteText(this: Building, token: Token) {
+      // A table's cell has its bars behind a backslash.
+      (this.stack.at(-1) as { value: string }).value = this.sliceSerialize(token).replaceAll('\\|', '|');
+      this.exit(token);
     },
+    noteFormulaLine(this: Building, token: Token) {
+      const [text] = (this.stack.at(-1) as { children: Array<{ value: string }> }).children;
+      text.value += `${text.value && '\n'}${this.sliceSerialize(token)}`;
+    },
+    noteFormula: exits,
   },
 };

@@ -38,6 +38,7 @@ import { FileFind } from './FileFind';
 import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, CodeIcon, CollapseAllIcon, EyeIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { NoteBoundary, NoteView, type Place } from './NoteView';
+import type { Vault } from '../main/files';
 import { isMarkdown } from '../openedFiles';
 import { OtherFile } from './Picture';
 import { storedByThread } from './stored';
@@ -91,7 +92,7 @@ const inEditor = (file: OpenFile): OpenFile => ({ ...file, text: editorText(file
 /** How long typing rests before an auto save. */
 const SAVE_AFTER_MS = 800;
 
-type OpenFile = { path: string; text: string; readOnly: 'binary' | 'tooLarge' | null; breaks?: boolean };
+type OpenFile = { path: string; text: string; readOnly: 'binary' | 'tooLarge' | null; vault?: Vault };
 
 /** Text with its lines ended as the editor's are, by `\n` alone. */
 const editorText = (text: string) => text.replace(/\r\n?/g, '\n');
@@ -459,7 +460,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
       (opened) => {
         setView((v) => {
           if (v.file?.path !== path) return v;
-          if (v.saved === 'saved') return v.base === opened.text ? v : { ...v, file: inEditor(opened), base: opened.text };
+          if (v.saved === 'saved') return v.base === opened.text && v.file.vault === opened.vault ? v : { ...v, file: inEditor(opened), base: opened.text };
           // Written after all, as the app closed.
           if (editorText(opened.text) === v.file.text) return { ...v, base: opened.text, saved: 'saved', stale: false };
           return opened.text === v.base ? v : { ...v, stale: true };
@@ -576,7 +577,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
         setView((v) => {
           if (v.file?.path !== path) return v;
           if (v.saved !== 'saved') return opened.text === v.base || v.stale ? v : { ...v, stale: true };
-          return v.base === opened.text && v.file.readOnly === opened.readOnly ? v : { ...v, file: inEditor(opened), base: opened.text };
+          return v.base === opened.text && v.file.readOnly === opened.readOnly && v.file.vault === opened.vault ? v : { ...v, file: inEditor(opened), base: opened.text };
         });
         setError(null);
       },
@@ -822,7 +823,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
           <>
             {page && !source && (
               <NoteBoundary file={file.path} instead={<p className="problem">Koda can't show this file as a page. Source has its text.</p>}>
-                <NoteView threadId={threadId} path={file.path} text={file.text} breaks={file.breaks} place={visit} onOpen={openLink} onLeave={leftAt} onContents={onContents} />
+                <NoteView threadId={threadId} path={file.path} text={file.text} vault={file.vault} place={visit} onOpen={openLink} onLeave={leftAt} onContents={onContents} />
               </NoteBoundary>
             )}
             {file.readOnly && <OtherFile key={file.path} threadId={threadId} path={file.path} tooLarge={file.readOnly === 'tooLarge'} />}
