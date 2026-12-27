@@ -137,7 +137,8 @@ impl ScrollBuffer {
         self.entries.iter().filter(|e| self.shows(e))
     }
 
-    fn push_entry(&mut self, entry: Entry) {
+    fn push_entry(&mut self, mut entry: Entry) {
+        entry.line = without_tabs(entry.line);
         if entry.fold == Fold::Full
             && let Some(item) = entry.item
         {
@@ -210,7 +211,7 @@ impl ScrollBuffer {
                 self.foldable.insert(item);
             }
             self.entries.push_back(Entry {
-                line,
+                line: without_tabs(line),
                 gutter: 0,
                 fold,
                 item,
@@ -410,7 +411,7 @@ impl ScrollBuffer {
     /// top, if that line belongs to one worth opening.
     pub fn item_at(&self, row: usize, term_width: usize, viewport_height: usize) -> Option<u64> {
         let target = self.top_row(term_width, viewport_height) + row;
-        let w = term_width.max(1);
+        let w = text_width(term_width);
         let mut at = 0;
         for entry in self.visible() {
             let height = visual_height(&entry.line, w);
@@ -484,7 +485,7 @@ impl ScrollBuffer {
     /// The visual row of the first line of `item` the view shows, from the
     /// top of the buffer.
     fn row_of(&self, item: u64, term_width: usize) -> Option<usize> {
-        let w = term_width.max(1);
+        let w = text_width(term_width);
         let mut at = 0;
         for entry in self.visible() {
             if entry.item == Some(item) {
@@ -641,7 +642,7 @@ impl ScrollBuffer {
     /// Compute the total number of visual (wrapped) lines at a given
     /// terminal width. Used for scrollbar state and offset clamping.
     pub fn total_visual_lines(&self, term_width: usize) -> usize {
-        let w = term_width.max(1);
+        let w = text_width(term_width);
         self.visible().map(|e| visual_height(&e.line, w)).sum()
     }
 
@@ -696,7 +697,7 @@ impl ScrollBuffer {
     /// lines are evicted (#528). A line the current view hides takes up
     /// no rows, so it moves nothing.
     fn enforce_capacity(&mut self) {
-        let w = self.cached_term_width.max(1);
+        let w = text_width(self.cached_term_width);
         while self.entries.len() > MAX_CACHE_LINES {
             if let Some(evicted) = self.entries.pop_front() {
                 self.first_seq += 1;
@@ -732,6 +733,28 @@ impl ScrollBuffer {
         self.enforce_capacity();
     }
 }
+
+/// The columns the history has for its text on a terminal `term_width` wide:
+/// all but the last, which is the scroll bar's once there is more than fits.
+/// The one place that says so. The text keeps its width when the bar comes, so
+/// it doesn't wrap anew just then.
+pub(crate) fn text_width(term_width: usize) -> usize {
+    term_width.saturating_sub(1).max(1)
+}
+
+/// `line` as the screen can show it: ratatui draws no control characters, so a
+/// tab would vanish.
+fn without_tabs(mut line: Line<'static>) -> Line<'static> {
+    for span in &mut line.spans {
+        if span.content.contains('\t') {
+            span.content = span.content.replace('\t', TAB).into();
+        }
+    }
+    line
+}
+
+/// What a tab is shown as.
+pub(crate) const TAB: &str = "    ";
 
 /// Extract plain text from a `Line` by concatenating all span contents.
 fn line_text(line: &Line<'_>) -> String {
@@ -1149,11 +1172,23 @@ mod tests {
         assert_eq!(visual_height(&line, 80), 2);
     }
 
+    /// Every way in turns tabs into spaces, which the screen can show.
+    #[test]
+    fn a_tab_is_four_spaces() {
+        let mut buf = ScrollBuffer::new(10);
+        buf.push(make_line("a\tb"));
+        buf.push_with_gutter(make_line("   1 + \tcode"), 7);
+        buf.push_lines([make_line("\t\tdeep")]);
+        let shown: Vec<String> = buf.all_lines().map(line_text).collect();
+        assert_eq!(shown, ["a    b", "   1 +     code", "        deep"]);
+    }
+
     #[test]
     fn test_total_visual_lines() {
         let mut buf = ScrollBuffer::new(2500);
         buf.push(make_line("short")); // 1 visual line
-        buf.push(make_line(&"x".repeat(160))); // 2 visual lines
+        // One column is the scroll bar's.
+        buf.push(make_line(&"x".repeat(158))); // 2 visual lines
         buf.push(make_line("")); // 1 visual line
         assert_eq!(buf.total_visual_lines(80), 4);
     }

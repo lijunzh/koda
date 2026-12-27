@@ -10,9 +10,12 @@
 //! is copied to clipboard automatically.
 
 use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
     style::{Color, Modifier, Style},
-    text::{Line, Span},
+    text::Line,
 };
+use std::ops::Range;
 
 /// A position in the history panel.
 ///
@@ -62,174 +65,149 @@ impl Selection {
     }
 }
 
-/// Build ALL visual rows from logical lines, accounting for line wrapping.
-///
-/// Returns one String per visual row across the entire scroll buffer.
-/// Also returns a parallel vec of gutter widths per visual row.
-/// Used for buffer-space text extraction during copy operations.
-pub(crate) fn build_all_visual_rows(
-    lines: &[Line<'_>],
-    gutter_widths: &[u16],
-    viewport_width: usize,
-) -> (Vec<String>, Vec<u16>) {
-    let mut visual_rows: Vec<String> = Vec::new();
-    let mut visual_gutters: Vec<u16> = Vec::new();
-    let w = viewport_width.max(1);
-
-    for (i, line) in lines.iter().enumerate() {
-        let gw = gutter_widths.get(i).copied().unwrap_or(0);
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        if text.is_empty() {
-            visual_rows.push(String::new());
-            visual_gutters.push(gw);
-        } else {
-            let chars: Vec<char> = text.chars().collect();
-            for (j, chunk) in chars.chunks(w).enumerate() {
-                visual_rows.push(chunk.iter().collect());
-                // Only the first visual row of a wrapped line has the gutter
-                visual_gutters.push(if j == 0 { gw } else { 0 });
-            }
-        }
-    }
-
-    (visual_rows, visual_gutters)
+/// What is selected on one row of the history: whole characters, without the
+/// gutter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SelectedRow {
+    /// The row, in buffer space.
+    pub row: u16,
+    /// The line it is a row of, by its index.
+    line: usize,
+    /// The columns, for the highlight.
+    pub cols: Range<u16>,
+    /// The bytes of the line, for the copy.
+    bytes: Range<usize>,
 }
 
-/// Extract the plain text content visible in the history area.
-///
-/// Returns one String per visual row, accounting for line wrapping.
-/// The returned vec has exactly `viewport_height` entries (or fewer
-/// if the buffer is shorter than the viewport).
-#[cfg(test)]
-fn extract_visible_text(
+/// The rows `selection` covers, where the panel wraps `lines` at `width`
+/// ([`crate::wrap_util::wrap`]). A row with nothing selected on it, such as an
+/// empty line, is there with an empty range. `gutters` has each line's gutter,
+/// which its first row alone has.
+pub(crate) fn selected_rows(
     lines: &[Line<'_>],
-    scroll_from_top: u16,
-    viewport_width: usize,
-    viewport_height: usize,
-) -> Vec<String> {
-    let mut visual_rows: Vec<String> = Vec::new();
-
-    // Build all visual rows from logical lines
-    for line in lines {
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        if text.is_empty() {
-            visual_rows.push(String::new());
-        } else {
-            // Wrap at viewport_width
-            let chars: Vec<char> = text.chars().collect();
-            for chunk in chars.chunks(viewport_width.max(1)) {
-                visual_rows.push(chunk.iter().collect());
-            }
-        }
-    }
-
-    // Slice to the visible window
-    let start = scroll_from_top as usize;
-    let end = (start + viewport_height).min(visual_rows.len());
-    if start < visual_rows.len() {
-        visual_rows[start..end].to_vec()
-    } else {
-        Vec::new()
-    }
-}
-
-/// Extract the selected text from visual rows, skipping gutter columns.
-///
-/// `rows` and `gutters` must be parallel (from `build_all_visual_rows`).
-/// For each row with a non-zero gutter width, that many leading columns
-/// are excluded from the extracted text (NoSelect behavior).
-pub(crate) fn extract_selected_text(
-    rows: &[String],
     gutters: &[u16],
+    width: usize,
     selection: &Selection,
-) -> String {
+) -> Vec<SelectedRow> {
     let (start, end) = selection.ordered();
-    let mut result = String::new();
-
-    for row in start.row..=end.row {
-        let idx = row as usize;
-        if idx >= rows.len() {
+    let mut found = Vec::new();
+    let mut at = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        if at > usize::from(end.row) {
             break;
         }
-        let line = &rows[idx];
-        let gutter_w = gutters.get(idx).copied().unwrap_or(0) as usize;
-        let chars: Vec<char> = line.chars().collect();
-
-        let col_start = if row == start.row {
-            start.col as usize
-        } else {
-            0
-        };
-        let col_end = if row == end.row {
-            (end.col as usize + 1).min(chars.len())
-        } else {
-            chars.len()
-        };
-
-        // Skip gutter columns (NoSelect)
-        let effective_start = col_start.max(gutter_w);
-
-        if effective_start < chars.len() && effective_start < col_end {
-            let selected: String = chars[effective_start..col_end.min(chars.len())]
-                .iter()
-                .collect();
-            result.push_str(&selected);
+        let text = line.to_string();
+        let height = crate::wrap_util::visual_line_count(&text, width);
+        if at + height <= usize::from(start.row) {
+            at += height;
+            continue;
         }
-        if row < end.row {
-            result.push('\n');
+        for (i, row) in crate::wrap_util::wrap(&text, width).into_iter().enumerate() {
+            let Ok(number) = u16::try_from(at + i) else {
+                break;
+            };
+            if number < start.row || number > end.row {
+                continue;
+            }
+            let gutter = if i == 0 {
+                gutters.get(index).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let from = if number == start.row { start.col } else { 0 }.max(gutter);
+            let to = if number == end.row { end.col } else { u16::MAX };
+            found.push(select(&text, row, (number, index), from, to));
         }
+        at += height;
     }
-
-    result
+    found
 }
 
-/// Apply selection highlighting to lines being rendered.
-///
-/// Returns modified lines with inverted styles on selected regions.
-/// Selection coordinates are in **buffer space** (absolute visual rows).
-pub(crate) fn apply_selection_highlight<'a>(
-    lines: Vec<Line<'a>>,
-    selection: &Selection,
-    _scroll_from_top: u16,
-    viewport_width: usize,
-    _history_y: u16,
-) -> Vec<Line<'a>> {
-    let (sel_start, sel_end) = selection.ordered();
-    let highlight = Style::default()
+/// The characters of `row` that are in the columns `from` to `to`, that one
+/// included. One two columns wide is selected by either.
+fn select(
+    text: &str,
+    row: Range<usize>,
+    (number, line): (u16, usize),
+    from: u16,
+    to: u16,
+) -> SelectedRow {
+    let mut selected = SelectedRow {
+        row: number,
+        line,
+        cols: 0..0,
+        bytes: row.start..row.start,
+    };
+    #[expect(
+        clippy::string_slice,
+        reason = "wrap returns ranges of whole graphemes, so both ends are char boundaries"
+    )]
+    let shown = &text[row.clone()];
+    let mut col = 0u16;
+    for (bytes, _, width) in crate::wrap_util::symbols(shown) {
+        let next = col.saturating_add(width as u16);
+        // One without a width goes with the character before it.
+        let last = next.saturating_sub(1).max(col);
+        if last >= from && col <= to {
+            if selected.bytes.is_empty() {
+                selected.cols.start = col;
+                selected.bytes.start = row.start + bytes.start;
+            }
+            selected.cols.end = next;
+            selected.bytes.end = row.start + bytes.end;
+        }
+        col = next;
+    }
+    selected
+}
+
+/// The selected text as it was written: the rows of one line in one, with the
+/// spaces it was wrapped at.
+pub(crate) fn selected_text(lines: &[Line<'_>], rows: &[SelectedRow]) -> String {
+    rows.chunk_by(|a, b| a.line == b.line)
+        .map(|rows| {
+            let mut picked = rows.iter().map(|row| &row.bytes).filter(|b| !b.is_empty());
+            let Some(first) = picked.next() else {
+                return String::new();
+            };
+            let end = picked.next_back().unwrap_or(first).end;
+            let text = lines[rows[0].line].to_string();
+            #[expect(
+                clippy::string_slice,
+                reason = "both ends are ends of graphemes in this line's text"
+            )]
+            text[first.start..end].to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Mark the selected cells that are on screen: `area` is the text's, and
+/// `scroll_from_top` the row it begins with.
+pub(crate) fn highlight(
+    buffer: &mut Buffer,
+    area: Rect,
+    scroll_from_top: u16,
+    rows: &[SelectedRow],
+) {
+    let style = Style::default()
         .bg(Color::Rgb(68, 68, 120))
         .fg(Color::White)
         .add_modifier(Modifier::BOLD);
-
-    let mut visual_row: u16 = 0;
-    let mut result = Vec::with_capacity(lines.len());
-
-    for line in lines {
-        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        let rows_this_line = if text.is_empty() {
-            1
-        } else {
-            text.chars().count().div_ceil(viewport_width.max(1))
-        } as u16;
-
-        // Selection is in buffer space — compare directly against visual_row
-        let line_end = visual_row + rows_this_line - 1;
-        let in_selection = line_end >= sel_start.row && visual_row <= sel_end.row;
-
-        if in_selection {
-            let highlighted_spans: Vec<Span<'a>> = line
-                .spans
-                .into_iter()
-                .map(|s| Span::styled(s.content, highlight))
-                .collect();
-            result.push(Line::from(highlighted_spans));
-        } else {
-            result.push(line);
+    for row in rows {
+        let Some(y) = row.row.checked_sub(scroll_from_top) else {
+            continue;
+        };
+        if y < area.height {
+            let cells = Rect::new(
+                area.x + row.cols.start,
+                area.y + y,
+                row.cols.end - row.cols.start,
+                1,
+            );
+            buffer.set_style(cells.intersection(area), style);
         }
-
-        visual_row += rows_this_line;
     }
-
-    result
 }
 
 /// Copy text to the system clipboard, returning a short status phrase.
@@ -274,164 +252,103 @@ mod tests {
         assert!(!sel.contains_row(6));
     }
 
-    #[test]
-    fn test_extract_visible_text_basic() {
-        let lines = vec![
-            make_line("line one"),
-            make_line("line two"),
-            make_line("line three"),
-        ];
-        let visible = extract_visible_text(&lines, 0, 80, 10);
-        assert_eq!(visible.len(), 3);
-        assert_eq!(visible[0], "line one");
-        assert_eq!(visible[2], "line three");
-    }
-
-    #[test]
-    fn test_extract_visible_text_with_scroll() {
-        let lines = vec![
-            make_line("line one"),
-            make_line("line two"),
-            make_line("line three"),
-        ];
-        let visible = extract_visible_text(&lines, 1, 80, 10);
-        assert_eq!(visible.len(), 2);
-        assert_eq!(visible[0], "line two");
-    }
-
-    #[test]
-    fn test_extract_visible_text_with_wrapping() {
-        // A line that wraps at width 10
-        let lines = vec![make_line("abcdefghij12345")];
-        let visible = extract_visible_text(&lines, 0, 10, 10);
-        assert_eq!(visible.len(), 2);
-        assert_eq!(visible[0], "abcdefghij");
-        assert_eq!(visible[1], "12345");
-    }
-
-    fn no_gutters(n: usize) -> Vec<u16> {
-        vec![0; n]
-    }
-
-    #[test]
-    fn test_extract_selected_text_single_line() {
-        let rows = vec!["hello world".to_string()];
-        let sel = Selection {
-            anchor: VisualPos { row: 0, col: 6 },
-            cursor: VisualPos { row: 0, col: 10 },
+    /// What is copied when `lines` are drawn `width` wide and the mouse goes
+    /// from one (row, column) to the other. The marked cells must hold the
+    /// same text, but for the spaces the panel wraps at.
+    #[track_caller]
+    fn copied(
+        lines: &[Line<'static>],
+        gutters: &[u16],
+        width: u16,
+        from: (u16, u16),
+        to: (u16, u16),
+    ) -> String {
+        use ratatui::widgets::{Paragraph, Widget, Wrap};
+        let selection = Selection {
+            anchor: VisualPos {
+                row: from.0,
+                col: from.1,
+            },
+            cursor: VisualPos {
+                row: to.0,
+                col: to.1,
+            },
             scroll_from_top: 0,
         };
-        let text = extract_selected_text(&rows, &no_gutters(1), &sel);
-        assert_eq!(text, "world");
+        let rows = selected_rows(lines, gutters, width.into(), &selection);
+        let text = selected_text(lines, &rows);
+
+        let area = Rect::new(0, 0, width, 60);
+        let mut screen = Buffer::empty(area);
+        Paragraph::new(lines.to_vec())
+            .wrap(Wrap { trim: false })
+            .render(area, &mut screen);
+        highlight(&mut screen, area, 0, &rows);
+        let marked: String = area
+            .positions()
+            .filter(|at| screen[*at].bg == Color::Rgb(68, 68, 120))
+            .map(|at| screen[at].symbol())
+            .collect();
+        let bare = |text: &str| text.replace([' ', '\n'], "");
+        assert_eq!(bare(&marked), bare(&text), "marked and copied differ");
+        text
     }
 
     #[test]
-    fn test_extract_selected_text_multi_line() {
-        let rows = vec![
-            "first line".to_string(),
-            "second line".to_string(),
-            "third line".to_string(),
-        ];
-        let sel = Selection {
-            anchor: VisualPos { row: 0, col: 6 },
-            cursor: VisualPos { row: 2, col: 4 },
-            scroll_from_top: 0,
-        };
-        let text = extract_selected_text(&rows, &no_gutters(3), &sel);
-        assert_eq!(text, "line\nsecond line\nthird");
+    fn a_selection_within_and_across_lines() {
+        let lines = ["first line", "", "third line"].map(make_line);
+        assert_eq!(copied(&lines, &[], 80, (0, 6), (0, 8)), "lin");
+        assert_eq!(
+            copied(&lines, &[], 80, (0, 6), (2, 4)),
+            "line\n\nthird",
+            "an empty line is one"
+        );
+        // Past the end of a row, and of the text.
+        assert_eq!(copied(&lines, &[], 80, (0, 50), (2, 4)), "\n\nthird");
+        assert_eq!(copied(&lines, &[], 80, (2, 6), (9, 0)), "line");
+    }
+
+    /// The panel wraps at words, so a row below a long paragraph isn't where
+    /// cutting every line at the width would put it.
+    #[test]
+    fn rows_are_those_the_panel_draws() {
+        let prose = "The panel wraps a paragraph between its words, and not after so \
+                     many characters, which moves everything below it down a row or two.";
+        let lines = [prose, "the row you mean", "another"].map(make_line);
+        let below = crate::wrap_util::visual_line_count(prose, 20) as u16;
+        assert!(usize::from(below) > prose.len().div_ceil(20));
+        assert_eq!(
+            copied(&lines, &[], 20, (below, 0), (below, 19)),
+            "the row you mean"
+        );
+        // The rows of one line are one line, with the spaces it was cut at.
+        assert_eq!(copied(&lines, &[], 20, (0, 0), (below - 1, 19)), prose);
     }
 
     #[test]
-    fn test_copy_to_clipboard_format() {
-        let rows = vec!["hello".to_string(), "world".to_string()];
-        let sel = Selection {
-            anchor: VisualPos { row: 0, col: 0 },
-            cursor: VisualPos { row: 1, col: 4 },
-            scroll_from_top: 0,
-        };
-        let text = extract_selected_text(&rows, &no_gutters(2), &sel);
-        assert_eq!(text, "hello\nworld");
+    fn wide_characters_take_two_columns() {
+        let lines = ["把这个文件复制到剪贴板", "ab中cd"].map(make_line);
+        // Five to a row of ten columns.
+        assert_eq!(copied(&lines, &[], 10, (1, 0), (1, 3)), "复制");
+        assert_eq!(
+            copied(&lines, &[], 10, (0, 0), (2, 1)),
+            "把这个文件复制到剪贴板"
+        );
+        // Either half of one selects it.
+        assert_eq!(copied(&lines, &[], 10, (3, 3), (3, 4)), "中c");
     }
 
+    /// The gutter of a diff line isn't copied. Its first row alone has one.
     #[test]
-    fn test_build_all_visual_rows_basic() {
-        let lines = vec![
-            make_line("line one"),
-            make_line("line two"),
-            make_line("line three"),
-        ];
-        let (rows, _) = build_all_visual_rows(&lines, &no_gutters(3), 80);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0], "line one");
-        assert_eq!(rows[2], "line three");
-    }
-
-    #[test]
-    fn test_build_all_visual_rows_with_wrapping() {
-        let lines = vec![make_line("abcdefghij12345")];
-        let (rows, _) = build_all_visual_rows(&lines, &no_gutters(1), 10);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], "abcdefghij");
-        assert_eq!(rows[1], "12345");
-    }
-
-    #[test]
-    fn test_build_all_visual_rows_empty_lines() {
-        let lines = vec![make_line("hello"), make_line(""), make_line("world")];
-        let (rows, _) = build_all_visual_rows(&lines, &no_gutters(3), 80);
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0], "hello");
-        assert_eq!(rows[1], "");
-        assert_eq!(rows[2], "world");
-    }
-
-    /// Simulates a cross-page selection: anchor at buffer row 2, cursor at
-    /// buffer row 8, with a viewport that only shows 5 rows at a time.
-    /// The selection should capture all rows 2–8 regardless of viewport.
-    #[test]
-    fn test_cross_page_selection() {
-        let lines: Vec<Line<'_>> = (0..20).map(|i| make_line(&format!("line {i}"))).collect();
-        let (all_rows, all_gutters) = build_all_visual_rows(&lines, &no_gutters(20), 80);
-        assert_eq!(all_rows.len(), 20);
-
-        let sel = Selection {
-            anchor: VisualPos { row: 2, col: 0 },
-            cursor: VisualPos { row: 8, col: 5 },
-            scroll_from_top: 0,
-        };
-        let text = extract_selected_text(&all_rows, &all_gutters, &sel);
-        assert!(text.contains("line 2"));
-        assert!(text.contains("line 5"));
-        assert!(text.contains("line 8"));
-        assert!(!text.contains("line 1\n"));
-        assert!(!text.contains("line 9"));
-        assert_eq!(text.lines().count(), 7);
-    }
-
-    /// Test NoSelect: gutter columns are skipped during text extraction.
-    #[test]
-    fn test_noselect_gutter_skipped() {
-        // Simulate diff lines with 7-char gutter: "{:>4} {} "
-        // e.g. "   1   fn main() {" (context, sigil=' ')
-        let rows = vec![
-            "   1   fn main() {".to_string(),
-            "   2 - println!(\"hello\");".to_string(),
-            "   2 + println!(\"world\");".to_string(),
-            "   3   }".to_string(),
-        ];
-        let gutters = vec![7u16, 7, 7, 7];
-        let sel = Selection {
-            anchor: VisualPos { row: 0, col: 0 },
-            cursor: VisualPos { row: 3, col: 30 },
-            scroll_from_top: 0,
-        };
-        let text = extract_selected_text(&rows, &gutters, &sel);
-        // Should NOT contain line numbers or +/- markers
-        assert!(!text.contains("   1"), "should skip gutter: {text}");
-        assert!(!text.contains(" - "), "should skip sigil: {text}");
-        assert!(!text.contains(" + "), "should skip sigil: {text}");
-        // Should contain the code content
-        assert!(text.contains("fn main()"));
-        assert!(text.contains("println"));
+    fn the_gutter_is_left_out() {
+        let lines = [
+            "   1   fn main() {",
+            "   2 + println!(\"a long line that wraps\");",
+        ]
+        .map(make_line);
+        assert_eq!(
+            copied(&lines, &[7, 7], 24, (0, 0), (2, 23)),
+            "fn main() {\nprintln!(\"a long line that wraps\");"
+        );
     }
 }

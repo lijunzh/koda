@@ -2008,9 +2008,9 @@ async fn skills_lists_them_and_names_a_broken_file() {
     run_command(&mut tui, "/skills");
     tui.wait_for_screen("deploy \u{2014} Ships the release [project]");
     tui.wait_for_screen("code-review");
-    // The path is long enough to wrap; its end and the reason's start share
-    // a line.
-    tui.wait_for_screen("broken/SKILL.md: it doesn't");
+    // The line is long enough to wrap, somewhere between these two.
+    tui.wait_for_screen("broken/SKILL.md:");
+    tui.wait_for_screen("frontmatter block");
     assert!(!tui.screen().contains("Model only"), "{}", tui.screen());
 
     run_command(&mut tui, "/skills release");
