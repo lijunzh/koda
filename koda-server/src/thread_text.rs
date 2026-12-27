@@ -195,6 +195,7 @@ mod tests {
             command_actions: Vec::new(),
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
+            job_change: None,
         }
     }
 

@@ -61,7 +61,7 @@ use std::sync::{Arc, RwLock};
 
 use super::{
     DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, file_tools, glob_tool, goal,
-    grep, monitor, recall, shell, skill_tools, spawn_agent, thread_archive, todo, web_fetch,
+    grep, jobs, monitor, recall, shell, skill_tools, spawn_agent, thread_archive, todo, web_fetch,
     web_search, wrap_up, write_stdin,
 };
 
@@ -195,6 +195,8 @@ impl ToolCatalog {
         for def in thread_archive::definitions() {
             definitions.insert(def.name.clone(), def);
         }
+        let schedule_job = jobs::ScheduleJobTool.definition();
+        definitions.insert(schedule_job.name.clone(), schedule_job);
         // Typing into a background command's terminal.
         let write_stdin_def = write_stdin::WriteStdinTool.definition();
         definitions.insert(write_stdin_def.name.clone(), write_stdin_def);
@@ -240,6 +242,7 @@ impl ToolCatalog {
             boxed(recall::RecallContextTool),
             boxed(thread_archive::SearchThreadsTool),
             boxed(thread_archive::ReadThreadTool),
+            boxed(jobs::ScheduleJobTool),
             // PR-8: meta cohort. `InvokeAgent` and `AskUser` are
             // intercepted upstream of the registry; their trait
             // impls preserve the pre-#1265 "should not be reached"
@@ -797,6 +800,7 @@ mod tests {
             "RecallContext",
             "SearchThreads",
             "ReadThread",
+            "ScheduleJob",
         ] {
             assert!(
                 names.contains(&expected.to_string()),

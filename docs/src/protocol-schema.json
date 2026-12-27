@@ -2491,6 +2491,17 @@
               "description": "The call's id, from the model.",
               "type": "string"
             },
+            "jobChange": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobChange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What a `ScheduleJob` call did to a job, on completion, for the\nclient's card. Absent when it changed none."
+            },
             "kind": {
               "anyOf": [
                 {
@@ -2737,6 +2748,13 @@
           "description": "The folder its runs work in.",
           "type": "string"
         },
+        "description": {
+          "description": "What it does, in a few words for a list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "effort": {
           "description": "The reasoning effort, if any.",
           "type": [
@@ -2809,6 +2827,13 @@
             "null"
           ]
         },
+        "until": {
+          "description": "What it goes on until, as in \"until the build passes\". A run that finds\nit so ends the job.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "updatedAt": {
           "description": "When it last changed, in Unix seconds. A run isn't a change.",
           "format": "int64",
@@ -2828,6 +2853,126 @@
         "model",
         "createdAt",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "JobChange": {
+      "description": "What a `ScheduleJob` call did to a job, on its tool-call item, for a card.\n`job/undo` takes it back.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Job"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The job after; absent when the call removed it."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Job"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The job before; absent when the call made it."
+        }
+      },
+      "type": "object"
+    },
+    "JobCreateParams": {
+      "additionalProperties": false,
+      "description": "`job/create`: make a job. The client is the user's, so this asks nothing.\n`job/updated` follows.",
+      "properties": {
+        "cwd": {
+          "description": "The folder its runs work in, in full.",
+          "type": "string"
+        },
+        "description": {
+          "description": "What it does, in a few words for a list: at most 200 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "description": "The reasoning effort, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/TrustMode",
+          "description": "The mode they run in."
+        },
+        "model": {
+          "description": "The model, by its alias or its id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "The provider's id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What it is called: not empty, at most 100 characters.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "What each run is told to do: not empty, at most 20,000 characters.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The user's own words that ask for it, which its runs' commands are\nchecked against: the instructions, where the user wrote those.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule": {
+          "$ref": "#/$defs/JobSchedule",
+          "description": "When it runs."
+        },
+        "threadId": {
+          "description": "The thread each run comes back to; without one, each run is a new\nthread.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "until": {
+          "description": "What it goes on until: at most 200 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "prompt",
+        "schedule",
+        "cwd",
+        "mode",
+        "modelProvider",
+        "model"
+      ],
+      "type": "object"
+    },
+    "JobCreateResponse": {
+      "description": "The answer to `job/create`.",
+      "properties": {
+        "job": {
+          "$ref": "#/$defs/Job",
+          "description": "The new job."
+        }
+      },
+      "required": [
+        "job"
       ],
       "type": "object"
     },
@@ -2944,7 +3089,11 @@
           "type": "string"
         },
         "needsUser": {
-          "description": "It waits for the user: for an answer, or with a command that was held\nback and that they can still allow.",
+          "description": "It waits for the user: for an answer, with a command that was held back\nand that they can still allow, or with something it said only they can\ndo.",
+          "type": "boolean"
+        },
+        "quiet": {
+          "description": "It said that there is nothing for the user to look at.",
           "type": "boolean"
         },
         "reason": {
@@ -2967,7 +3116,7 @@
           "description": "How it went."
         },
         "summary": {
-          "description": "How it ended: the beginning of the model's closing message.",
+          "description": "How it ended: what the model reported, or the beginning of its closing\nmessage.",
           "type": [
             "string",
             "null"
@@ -3171,15 +3320,58 @@
         },
         {
           "const": "finished",
-          "description": "It was to run once, and has.",
+          "description": "It was to run once, and has, or a run of it found that it is done.",
           "type": "string"
         }
       ]
+    },
+    "JobUndoParams": {
+      "additionalProperties": false,
+      "description": "`job/undo`: take back what a `ScheduleJob` call did to a job. A new job is\nremoved, whatever was changed about it since. A changed one is as it was\nbefore, unless it was changed again: then this is refused. A removed one is\nmade again, without its runs. Refused, too, once it was taken back.\n`job/updated` or `job/deleted` follows.",
+      "properties": {
+        "itemId": {
+          "description": "The call's item.",
+          "type": "string"
+        },
+        "threadId": {
+          "description": "The thread of the call.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "itemId"
+      ],
+      "type": "object"
+    },
+    "JobUndoResponse": {
+      "description": "The answer to `job/undo`.",
+      "properties": {
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Job"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The job as it is now; absent when it is gone."
+        }
+      },
+      "type": "object"
     },
     "JobUpdateParams": {
       "additionalProperties": false,
       "description": "`job/update`: change a job. Only what is given changes. A new schedule\nmakes a finished job active again; a paused one stays paused until\n`status` says otherwise. `job/updated` follows.",
       "properties": {
+        "description": {
+          "description": "A new description, at most 200 characters; empty for none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "jobId": {
           "description": "The job.",
           "type": "string"
@@ -3193,6 +3385,13 @@
         },
         "prompt": {
           "description": "New instructions: not empty, at most 20,000 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request": {
+          "description": "Other words of the user's that ask for it; empty for none.",
           "type": [
             "string",
             "null"
@@ -3219,6 +3418,13 @@
             }
           ],
           "description": "`active` to resume it, `paused` to pause it. A job finishes by\nitself."
+        },
+        "until": {
+          "description": "Another end, at most 200 characters; empty for none.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -7733,6 +7939,17 @@
               "description": "The call's id, from the model.",
               "type": "string"
             },
+            "jobChange": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobChange"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What a `ScheduleJob` call did to a job, on completion, for the\nclient's card. Absent when it changed none."
+            },
             "kind": {
               "anyOf": [
                 {
@@ -8639,6 +8856,14 @@
         "$ref": "#/$defs/InitializeResponse"
       }
     },
+    "job/create": {
+      "params": {
+        "$ref": "#/$defs/JobCreateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobCreateResponse"
+      }
+    },
     "job/delete": {
       "params": {
         "$ref": "#/$defs/JobDeleteParams"
@@ -8677,6 +8902,14 @@
       },
       "result": {
         "$ref": "#/$defs/JobRunsListResponse"
+      }
+    },
+    "job/undo": {
+      "params": {
+        "$ref": "#/$defs/JobUndoParams"
+      },
+      "result": {
+        "$ref": "#/$defs/JobUndoResponse"
       }
     },
     "job/update": {

@@ -127,6 +127,7 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         // as TodoWrite changes its plan.
         ("GetGoal", ToolEffect::ReadOnly),
         ("CreateGoal", ToolEffect::ReadOnly),
+        ("ScheduleJob", ToolEffect::LocalMutation),
         ("UpdateGoal", ToolEffect::ReadOnly),
         // Pre-#1325 Phase 5b also pinned the bg-task management trio
         // (`ListBackgroundTasks`, `CancelTask`, `WaitTask`) here —

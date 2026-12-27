@@ -8,6 +8,7 @@ import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEff
 import type { Place } from './App';
 import { Thumbnail } from './Attachments';
 import { FileIcon, ImageIcon } from './Icons';
+import { JobCard } from './JobCard';
 import { ReplyComments } from './CommentLayer';
 import { quotesIn, shownQuote } from './comments';
 import { ConversationFind } from './ConversationFind';
@@ -203,7 +204,7 @@ export function Conversation({ transcript, view, at, newSince, after, commentBox
                     New
                   </div>
                 )}
-                <RowView row={row} open={open} toggle={toggle} full={view === 'verbose'} />
+                <RowView threadId={transcript.threadId} row={row} open={open} toggle={toggle} full={view === 'verbose'} />
               </Fragment>
             ))}
           </section>
@@ -245,13 +246,14 @@ function UserText({ text }: { text: string }) {
 }
 
 interface RowProps {
+  threadId: string;
   row: Row;
   open: ReadonlySet<string>;
   toggle(key: string): void;
   full: boolean;
 }
 
-const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
+const RowView = memo(function RowView({ threadId, row, open, toggle, full }: RowProps) {
   const opened = full || open.has(row.key);
   switch (row.kind) {
     case 'user':
@@ -334,6 +336,8 @@ const RowView = memo(function RowView({ row, open, toggle, full }: RowProps) {
       return <ToolRow row={row} opened={opened} toggle={toggle} full={full} />;
     case 'compaction':
       return <div className="row note">{row.text}</div>;
+    case 'job':
+      return <JobCard threadId={threadId} itemId={row.key.slice('job-'.length)} change={row.change} />;
     case 'review':
       return <ReviewCard row={row} />;
     case 'note':

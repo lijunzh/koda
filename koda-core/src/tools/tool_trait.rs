@@ -254,6 +254,14 @@ pub struct ToolExecCtx<'a> {
     /// this.
     pub thread_archive: Option<std::sync::Arc<dyn crate::tools::thread_archive::ThreadArchive>>,
 
+    /// The scheduled jobs, for `ScheduleJob`, and what the user said, which it
+    /// is checked against; `None` where no scheduler runs, and in a sub-agent.
+    /// Other tools ignore this.
+    pub jobs: Option<(
+        std::sync::Arc<dyn crate::tools::jobs::JobKeeper>,
+        crate::auto_review::Reviews,
+    )>,
+
     /// Skill registry for `ListSkills` / `ActivateSkill`. Other
     /// tools ignore this. Added in PR-8 of #1265 item 5.
     pub skill_registry: &'a crate::skills::SkillRegistry,
@@ -497,6 +505,7 @@ impl<'a> ToolExecCtx<'a> {
             socks5_port: None,
             thread: None,
             thread_archive: None,
+            jobs: None,
             skill_registry,
             web_searcher: None,
             page_reader: None,
@@ -641,6 +650,7 @@ mod tests {
             socks5_port: None,
             thread: None,
             thread_archive: None,
+            jobs: None,
             skill_registry: skills,
             takes_images: false,
             takes_pdfs: false,

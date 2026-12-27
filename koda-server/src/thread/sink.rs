@@ -712,6 +712,11 @@ impl HostSink {
         self.lock().settings = Some(settings);
     }
 
+    /// What the thread's turns run with now.
+    pub(crate) fn settings(&self) -> Option<koda_protocol::thread::ThreadSettings> {
+        self.lock().settings.clone()
+    }
+
     /// Answer a join: put `thread`, with its latest turn as it stands, on
     /// the message queue under `token`. With the lock held, so it sits
     /// between the messages it accounts for and the ones that follow.

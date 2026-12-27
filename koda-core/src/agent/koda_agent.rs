@@ -275,6 +275,9 @@ impl KodaAgent {
             // model can't mark it, as in Claude Code. The user pauses it.
             defs.retain(|d| d.name != "UpdateGoal");
         }
+        if self.tools.job_keeper().is_none() {
+            defs.retain(|d| d.name != crate::tools::jobs::NAME);
+        }
         defs.extend(mcp);
         defs
     }

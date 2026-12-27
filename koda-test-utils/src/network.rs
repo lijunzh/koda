@@ -62,6 +62,22 @@ use wiremock::{Mock, MockServer};
 
 pub use wiremock::{Request, ResponseTemplate};
 
+/// One reply of the working model of [`FakeLlmServer::claude`].
+#[derive(Debug, Clone)]
+pub enum ClaudeReply {
+    /// It says this.
+    Text(String),
+    /// It calls a tool.
+    Tool {
+        /// The call's id.
+        id: String,
+        /// The tool.
+        name: String,
+        /// Its arguments.
+        args: Value,
+    },
+}
+
 /// In-process fake LLM server for HTTP-level provider tests.
 ///
 /// See module docs for usage and design notes.
@@ -181,9 +197,38 @@ impl FakeLlmServer {
 
     /// Claude's API, as far as a thread with a second model needs it: the
     /// working model asks to run `touch made.txt` outside the sandbox after each
-    /// prompt, and says "Done." after each result; the second model, whose
-    /// requests aren't streamed, holds everything back.
+    /// prompt, and says "Done." after each result; the second model holds
+    /// everything back.
     pub async fn claude_that_holds_back() -> Self {
+        let working = |body: &Value| {
+            let messages = body["messages"].as_array().unwrap();
+            let last = messages.last().unwrap();
+            if last["content"].to_string().contains("tool_result") {
+                return ClaudeReply::Text("Done.".into());
+            }
+            ClaudeReply::Tool {
+                id: format!("toolu_{}", messages.len()),
+                name: "Bash".into(),
+                args: json!({
+                    "command": "touch made.txt", "outside_sandbox": true,
+                    "question": "Make the file?", "reason": "test",
+                }),
+            }
+        };
+        Self::claude(
+            working,
+            |_| json!({"verdict": "block", "reason": "you asked for a look only"}),
+        )
+        .await
+    }
+
+    /// Claude's API: `working` answers the working model's requests, by the
+    /// request's body, and `review` the second model's, which aren't streamed,
+    /// with its verdict.
+    pub async fn claude(
+        working: impl Fn(&Value) -> ClaudeReply + Send + Sync + 'static,
+        review: impl Fn(&Value) -> Value + Send + Sync + 'static,
+    ) -> Self {
         let sse = |events: Vec<Value>| {
             let body: String = events
                 .iter()
@@ -198,34 +243,24 @@ impl FakeLlmServer {
             .mount_fn("POST", ".*/messages$", move |request| {
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
                 if body["stream"] != json!(true) {
-                    let verdict =
-                        json!({"verdict": "block", "reason": "you asked for a look only"});
                     return ResponseTemplate::new(200).set_body_json(json!({
                         "id": "r", "type": "message", "role": "assistant", "model": "claude",
-                        "content": [{"type": "text", "text": verdict.to_string()}],
+                        "content": [{"type": "text", "text": review(&body).to_string()}],
                         "stop_reason": "end_turn", "stop_sequence": null,
                         "usage": {"input_tokens": 1, "output_tokens": 1},
                     }));
                 }
-                let last = body["messages"].as_array().unwrap().last().unwrap();
-                let after_result = last["content"].to_string().contains("tool_result");
-                let (block, delta, stop) = if after_result {
-                    (
+                let (block, delta, stop) = match working(&body) {
+                    ClaudeReply::Text(text) => (
                         json!({"type": "text", "text": ""}),
-                        json!({"type": "text_delta", "text": "Done."}),
+                        json!({"type": "text_delta", "text": text}),
                         "end_turn",
-                    )
-                } else {
-                    let id = format!("toolu_{}", body["messages"].as_array().unwrap().len());
-                    let args = json!({
-                        "command": "touch made.txt", "outside_sandbox": true,
-                        "question": "Make the file?", "reason": "test",
-                    });
-                    (
-                        json!({"type": "tool_use", "id": id, "name": "Bash", "input": {}}),
+                    ),
+                    ClaudeReply::Tool { id, name, args } => (
+                        json!({"type": "tool_use", "id": id, "name": name, "input": {}}),
                         json!({"type": "input_json_delta", "partial_json": args.to_string()}),
                         "tool_use",
-                    )
+                    ),
                 };
                 let usage = json!({"input_tokens": 1, "output_tokens": 1});
                 sse(vec![

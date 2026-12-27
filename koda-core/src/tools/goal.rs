@@ -112,6 +112,10 @@ impl Tool for CreateGoalTool {
         let Some((db, thread_id)) = ctx.thread else {
             return failed(NO_THREAD);
         };
+        // Koda goes on with a goal by itself, as the user's own work.
+        if ctx.jobs.as_ref().is_some_and(|(_, said)| said.in_run()) {
+            return failed("a scheduled run can't set a goal: nobody is here to ask for one");
+        }
         let objective = args["objective"].as_str().unwrap_or_default().trim();
         if let Err(why) = goals::validate_objective(objective) {
             return failed(why);

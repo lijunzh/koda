@@ -63,7 +63,9 @@
 # protocol only carries the runs (turn/start.toolOutput.kind "automation").
 "job/list" = "Koda's scheduled jobs"
 "job/read" = "Koda's scheduled jobs"
+"job/create" = "Koda's scheduled jobs"
 "job/update" = "Koda's scheduled jobs"
+"job/undo" = "Koda's scheduled jobs"
 "job/delete" = "Koda's scheduled jobs"
 "job/run" = "Koda's scheduled jobs"
 "job/runs/list" = "Koda's scheduled jobs"

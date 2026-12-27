@@ -17,6 +17,14 @@ describe('relay', () => {
     expect(refusal('thread/context/read', { threadId: 's' })).toBeNull();
   });
 
+  it('lets the page list the scheduled jobs and take a change back, not make one', () => {
+    expect(refusal('job/list', {})).toBeNull();
+    expect(refusal('job/undo', { threadId: 's', itemId: 'i' })).toBeNull();
+    // A job made from here could run in Auto without anyone having said so.
+    expect(refusal('job/create', {})).toMatch(/isn't open to the page/);
+    expect(refusal('job/update', { jobId: 'j', prompt: 'x' })).toMatch(/isn't open to the page/);
+  });
+
   it('lets the page archive a thread and bring it back: both are undone by the other', () => {
     expect(refusal('thread/archive', { threadId: 's' })).toBeNull();
     // Discarding a worktree's changes is the main process's to confirm.

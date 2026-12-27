@@ -82,6 +82,26 @@ impl Schedule {
     }
 }
 
+/// The time that `text` says, on the computer's own clock unless it names its
+/// offset: `2026-12-29T15:00`. One that the clocks skip is as much later, one
+/// that comes twice is the first.
+pub(crate) fn local_time(text: &str, tz: &TimeZone) -> Result<Timestamp, String> {
+    let text = text.trim();
+    if let Ok(at) = text.parse::<Timestamp>() {
+        return Ok(at);
+    }
+    text.parse::<DateTime>()
+        .and_then(|at| tz.to_ambiguous_timestamp(at).compatible())
+        .map_err(|_| format!("{text:?} isn't a time like 2026-12-29T15:00"))
+}
+
+/// `at`, in Unix seconds, as a day and a time for the model.
+pub(crate) fn moment(at: i64, tz: &TimeZone) -> String {
+    let at = Timestamp::from_second(at).unwrap_or_default();
+    let at = tz.to_datetime(at);
+    at.strftime("%A, %B %-d, %Y at %-I:%M %p").to_string()
+}
+
 /// `at`'s day as seen on `now`'s: `today`, a weekday in the days ahead, else
 /// its date.
 fn day_words(at: DateTime, now: DateTime) -> String {

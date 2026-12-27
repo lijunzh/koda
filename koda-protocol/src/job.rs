@@ -38,7 +38,7 @@ pub enum JobStatus {
     Active,
     /// It doesn't run until it is resumed.
     Paused,
-    /// It was to run once, and has.
+    /// It was to run once, and has, or a run of it found that it is done.
     Finished,
 }
 
@@ -52,6 +52,13 @@ pub struct Job {
     pub name: String,
     /// What each run is told to do.
     pub prompt: String,
+    /// What it does, in a few words for a list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What it goes on until, as in "until the build passes". A run that finds
+    /// it so ends the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// The user's own words that asked for it, when they did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
@@ -127,12 +134,17 @@ pub struct JobRun {
     /// deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
-    /// How it ended: the beginning of the model's closing message.
+    /// How it ended: what the model reported, or the beginning of its closing
+    /// message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// It waits for the user: for an answer, or with a command that was held
-    /// back and that they can still allow.
+    /// It waits for the user: for an answer, with a command that was held back
+    /// and that they can still allow, or with something it said only they can
+    /// do.
     pub needs_user: bool,
+    /// It said that there is nothing for the user to look at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// The tokens it used: input not read from the cache, plus output.
     pub tokens: i64,
     /// When it started, in Unix seconds.
@@ -222,6 +234,88 @@ pub struct JobReadResponse {
     pub job: Job,
 }
 
+/// `job/create`: make a job. The client is the user's, so this asks nothing.
+/// `job/updated` follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobCreateParams {
+    /// What it is called: not empty, at most 100 characters.
+    pub name: String,
+    /// What each run is told to do: not empty, at most 20,000 characters.
+    pub prompt: String,
+    /// What it does, in a few words for a list: at most 200 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What it goes on until: at most 200 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// The user's own words that ask for it, which its runs' commands are
+    /// checked against: the instructions, where the user wrote those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// When it runs.
+    pub schedule: JobSchedule,
+    /// The thread each run comes back to; without one, each run is a new
+    /// thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The folder its runs work in, in full.
+    pub cwd: String,
+    /// The mode they run in.
+    pub mode: TrustMode,
+    /// The provider's id.
+    pub model_provider: String,
+    /// The model, by its alias or its id.
+    pub model: String,
+    /// The reasoning effort, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// The answer to `job/create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobCreateResponse {
+    /// The new job.
+    pub job: Job,
+}
+
+/// What a `ScheduleJob` call did to a job, on its tool-call item, for a card.
+/// `job/undo` takes it back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobChange {
+    /// The job before; absent when the call made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Job>,
+    /// The job after; absent when the call removed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Job>,
+}
+
+/// `job/undo`: take back what a `ScheduleJob` call did to a job. A new job is
+/// removed, whatever was changed about it since. A changed one is as it was
+/// before, unless it was changed again: then this is refused. A removed one is
+/// made again, without its runs. Refused, too, once it was taken back.
+/// `job/updated` or `job/deleted` follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobUndoParams {
+    /// The thread of the call.
+    pub thread_id: String,
+    /// The call's item.
+    pub item_id: String,
+}
+
+/// The answer to `job/undo`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobUndoResponse {
+    /// The job as it is now; absent when it is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<Job>,
+}
+
 /// `job/update`: change a job. Only what is given changes. A new schedule
 /// makes a finished job active again; a paused one stays paused until
 /// `status` says otherwise. `job/updated` follows.
@@ -236,6 +330,15 @@ pub struct JobUpdateParams {
     /// New instructions: not empty, at most 20,000 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// A new description, at most 200 characters; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Another end, at most 200 characters; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Other words of the user's that ask for it; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
     /// A new schedule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<JobSchedule>,

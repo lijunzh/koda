@@ -34,6 +34,13 @@ export const SearchIcon = () => (
     <path d="M10.2 10.2 13.5 13.5" />
   </Icon>
 );
+/** A clock: scheduled jobs. */
+export const ClockIcon = () => (
+  <Icon>
+    <circle cx="8" cy="8" r="5.7" />
+    <path d="M8 4.8V8l2.2 1.5" />
+  </Icon>
+);
 export const GearIcon = () => (
   <Icon>
     <circle cx="8" cy="8" r="2.1" />

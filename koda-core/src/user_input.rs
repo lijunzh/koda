@@ -79,7 +79,8 @@ fn scheduled_run(name: &str, timing: &str) -> String {
     format!(
         "[Koda started this by itself: the scheduled job \"{}\" is due.{timing} Nobody typed this now, \
          and the user may not be here to answer. Do what the job says, as far as you can without \
-         them. End with what they need to know, or say in one line that there is nothing.]",
+         them. End with what they need to know, or say in one line that there is nothing; before \
+          that, call `ScheduleJob` with `report`.]",
         name.replace(['\n', '\r'], " ")
     )
 }

@@ -71,6 +71,7 @@ pub mod glob_tool;
 pub mod goal;
 /// Recursive text search tool (`Grep`).
 pub mod grep;
+pub mod jobs;
 /// The web addresses that open without asking.
 pub mod known_addresses;
 /// Images sent from files: scaled and recompressed to the model's limits.
@@ -303,6 +304,9 @@ pub struct ToolRegistry {
     /// The other threads, as this one may see them
     /// ([`Self::set_thread_archive`]).
     thread_archive: std::sync::RwLock<Option<Arc<dyn thread_archive::ThreadArchive>>>,
+
+    /// The scheduled jobs, for `ScheduleJob` ([`Self::set_job_keeper`]).
+    job_keeper: std::sync::RwLock<Option<Arc<dyn jobs::JobKeeper>>>,
     /// The model provider's own web search, set each turn from the
     /// provider and model ([`Self::set_web_searcher`]).
     web_searcher: std::sync::RwLock<Option<Arc<dyn crate::providers::WebSearcher>>>,
@@ -473,6 +477,7 @@ impl ToolRegistry {
             db: std::sync::RwLock::new(None),
             thread_id: std::sync::RwLock::new(None),
             thread_archive: std::sync::RwLock::new(None),
+            job_keeper: std::sync::RwLock::new(None),
             web_searcher: std::sync::RwLock::new(None),
             page_reader: std::sync::RwLock::new(None),
             approver: std::sync::RwLock::new(None),
@@ -638,6 +643,19 @@ impl ToolRegistry {
     pub fn with_known_addresses(mut self, known: known_addresses::KnownAddresses) -> Self {
         self.known_addresses = known;
         self
+    }
+
+    /// Let the model keep scheduled jobs, through `keeper`. Without one it isn't
+    /// offered `ScheduleJob`.
+    pub fn set_job_keeper(&self, keeper: Arc<dyn jobs::JobKeeper>) {
+        if let Ok(mut guard) = self.job_keeper.write() {
+            *guard = Some(keeper);
+        }
+    }
+
+    /// What keeps the scheduled jobs, where a scheduler runs.
+    pub(crate) fn job_keeper(&self) -> Option<Arc<dyn jobs::JobKeeper>> {
+        self.job_keeper.read().ok().and_then(|g| g.clone())
     }
 
     /// Share `reviews`, the parent's, with a sub-agent's registry.
@@ -1122,6 +1140,9 @@ impl ToolRegistry {
             socks5_port,
             thread,
             thread_archive: self.thread_archive.read().ok().and_then(|g| g.clone()),
+            jobs: self
+                .job_keeper()
+                .map(|keeper| (keeper, self.reviews.clone())),
             skill_registry: &self.skill_registry,
             web_searcher: self.web_searcher.read().ok().and_then(|g| g.clone()),
             page_reader: self.page_reader.read().ok().and_then(|g| g.clone()),
@@ -2787,6 +2808,11 @@ pub fn describe_action(tool_name: &str, args: &serde_json::Value) -> String {
             }
         }
         "WriteStdin" => write_stdin::describe(args),
+        // In full it is said by what keeps the jobs ([`jobs::JobKeeper`]).
+        jobs::NAME => format!(
+            "Scheduled jobs: {}",
+            args["action"].as_str().unwrap_or("change")
+        ),
         "Monitor" => {
             let what = args
                 .get("description")

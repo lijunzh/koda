@@ -764,13 +764,17 @@ impl ThreadStore for Database {
         sqlx::query(
             "INSERT INTO session_metadata (session_id, key, value, updated_at) \
              SELECT ?, key, value, updated_at FROM session_metadata \
-             WHERE session_id = ? AND key != ? AND key != ? AND key != ?",
+             WHERE session_id = ? AND key != ? AND key != ? AND key != ? \
+               AND substr(key, 1, length(?)) != ?",
         )
         .bind(&id)
         .bind(source)
         .bind(crate::thread_store::PARENT_THREAD_KEY)
         .bind(crate::thread_store::INTERRUPTED_BACKGROUND_KEY)
         .bind(crate::thread_store::HELD_BACK_KEY)
+        // Taken back in the thread that did it: in both, it would be twice.
+        .bind(crate::thread_store::JOB_CHANGE_KEYS)
+        .bind(crate::thread_store::JOB_CHANGE_KEYS)
         .execute(&mut *tx)
         .await?;
         sqlx::query(

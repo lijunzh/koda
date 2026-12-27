@@ -1888,6 +1888,7 @@ mod tests {
             exit_code: None,
             duration_ms: None,
             receiver_thread_ids: Vec::new(),
+            job_change: None,
         }
     }
 
@@ -1918,6 +1919,7 @@ mod tests {
                 exit_code: None,
                 duration_ms: None,
                 receiver_thread_ids: Vec::new(),
+                job_change: None,
             },
             other => other,
         }
@@ -2276,6 +2278,7 @@ mod tests {
                 command_actions: Vec::new(),
                 progress: Vec::new(),
                 receiver_thread_ids: Vec::new(),
+                job_change: None,
             };
             renderer.render(&completed(done), &mut buffer);
             let added: Vec<String> = text(&buffer).split_off(before);
@@ -2354,6 +2357,7 @@ mod tests {
             command_actions: Vec::new(),
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
+            job_change: None,
         };
         renderer.render(&started(blocked.clone()), &mut buffer);
         renderer.render(&completed(blocked), &mut buffer);
@@ -2493,6 +2497,7 @@ mod tests {
                 exit_code,
                 duration_ms,
                 receiver_thread_ids: Vec::new(),
+                job_change: None,
             },
             other => other,
         }
@@ -2857,6 +2862,7 @@ mod tests {
                 exit_code,
                 duration_ms,
                 receiver_thread_ids: Vec::new(),
+                job_change: None,
             },
             other => other,
         };
@@ -2942,6 +2948,7 @@ mod tests {
                 exit_code,
                 duration_ms,
                 receiver_thread_ids: Vec::new(),
+                job_change: None,
             },
             other => other,
         };
@@ -2977,6 +2984,7 @@ mod tests {
                     exit_code,
                     duration_ms,
                     receiver_thread_ids: Vec::new(),
+                    job_change: None,
                 },
                 other => other,
             };
@@ -3395,6 +3403,7 @@ mod tests {
             command_actions: Vec::new(),
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
+            job_change: None,
         };
         let mut failed = turn(vec![stored(refused, None)], TurnStatus::Failed, None);
         failed.error = Some(koda_client::protocol::turn::TurnError {

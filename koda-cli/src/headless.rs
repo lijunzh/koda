@@ -1461,6 +1461,7 @@ mod tests {
                 exit_code: None,
                 duration_ms: None,
                 receiver_thread_ids: Vec::new(),
+                job_change: None,
             },
             started_at_ms: 0,
         }))

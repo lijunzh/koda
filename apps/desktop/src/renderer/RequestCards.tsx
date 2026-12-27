@@ -213,7 +213,7 @@ function CommandCard({ agent, onViewAgent, question, why, reading, where, change
       )}
       <div className="approval-head">
         <strong>{question}</strong>
-        {why && <span className="meta">{why}</span>}
+        {why && <span className="meta approval-why">{why}</span>}
       </div>
       {reading && (
         <div className={danger ? 'approval-reading danger' : 'approval-reading'} data-testid="approval-reading">
