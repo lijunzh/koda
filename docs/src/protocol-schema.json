@@ -1764,7 +1764,7 @@
         },
         {
           "const": "ask",
-          "description": "Closed. The user can let a thread read in it now and then.",
+          "description": "Closed, but another project can open it.",
           "type": "string"
         },
         {
