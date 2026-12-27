@@ -23,7 +23,7 @@ describe.skipIf(!koda)('split view', () => {
   it('opens a thread beside another, each pane running its own; the list searches and renames', async () => {
     const home = scratch();
     homes.push(home);
-    model = await scriptedModel([{ text: 'First answer.' }, { text: 'Second answer.' }, { text: 'Third answer.' }]);
+    model = await scriptedModel([{ text: 'Gamma answer.' }, { text: 'First answer.' }, { text: 'Second answer.' }, { text: 'Third answer.' }]);
     useModel(home, model);
     const project = path.join(home, 'project');
     mkdirSync(project);
@@ -43,6 +43,7 @@ describe.skipIf(!koda)('split view', () => {
       await box.press('Enter');
       await page.getByTestId('agent-message').filter({ hasText: reply }).waitFor({ timeout: 30_000 });
     };
+    await ask('Gamma question', 'Gamma answer.');
     await ask('Alpha question', 'First answer.');
     await ask('Beta question', 'Second answer.');
     const panes = page.getByTestId('pane');
@@ -59,6 +60,17 @@ describe.skipIf(!koda)('split view', () => {
     // Clicking a thread already open goes to its pane rather than opening it twice.
     await list.getByRole('button', { name: /Beta question/ }).click();
     expect(await panes.count()).toBe(2);
+
+    // A thread that goes, shown in no pane, leaves the focus where it is.
+    const row = (name: RegExp) => list.getByRole('listitem').filter({ hasText: name });
+    const focused = () => panes.evaluateAll((all) => all.findIndex((pane) => pane.classList.contains('focused')));
+    await panes.nth(1).getByRole('textbox', { name: 'Prompt' }).click();
+    expect(await focused()).toBe(1);
+    await row(/Gamma question/).hover();
+    await row(/Gamma question/).getByRole('button', { name: 'Thread actions' }).click();
+    await page.getByRole('menuitem', { name: 'Archive' }).click();
+    await expect.poll(() => row(/Gamma question/).count(), { timeout: 30_000 }).toBe(0);
+    expect(await focused()).toBe(1);
 
     // A prompt in the second pane runs in its thread only.
     const second = panes.nth(1).getByRole('textbox', { name: 'Prompt' });
@@ -104,9 +116,8 @@ describe.skipIf(!koda)('split view', () => {
     await expect.poll(() => list.getByRole('button', { name: /Beta question/ }).count()).toBe(1);
 
     // A row's menu renames the thread where it is.
-    const row = list.getByRole('listitem').filter({ hasText: 'Alpha question' });
-    await row.hover();
-    await row.getByRole('button', { name: 'Thread actions' }).click();
+    await row(/Alpha question/).hover();
+    await row(/Alpha question/).getByRole('button', { name: 'Thread actions' }).click();
     await page.getByRole('menuitem', { name: 'Rename' }).click();
     const name = list.getByRole('textbox', { name: 'Thread name' });
     await name.fill('Alpha renamed');

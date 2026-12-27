@@ -17,8 +17,8 @@
 import { folderFor, type FolderDeps } from './folders';
 
 export interface TerminalDeps extends FolderDeps {
-  /** Whether the user confirmed a terminal outside the sandbox, in `folder`. */
-  confirmUnsandboxed(folder: string): Promise<boolean>;
+  /** Whether the user confirmed a terminal outside the sandbox, in `folder`; `none` where Koda has no sandbox. */
+  confirmUnsandboxed(folder: string, none: boolean): Promise<boolean>;
   /** The user's login shell. */
   shell: string;
   /** Tell the page a terminal ended. */
@@ -51,8 +51,11 @@ export class Terminals {
   async start(deps: TerminalDeps, sent: unknown): Promise<OpenedTerminal | null> {
     const s = sent as { threadId?: unknown; unsandboxed?: unknown; size?: unknown } | null;
     const folder = await folderFor(deps, { threadId: s?.threadId, folder: 'project' });
-    const unsandboxed = s?.unsandboxed === true;
-    if (unsandboxed && !(await deps.confirmUnsandboxed(folder))) return null;
+    // Where Koda has no sandbox a shell runs outside one, whatever was asked.
+    const state = await deps.request('state/read', {}).catch(() => null);
+    const none = (state as { sandbox?: { available?: boolean } } | null)?.sandbox?.available === false;
+    const unsandboxed = none || s?.unsandboxed === true;
+    if (unsandboxed && !(await deps.confirmUnsandboxed(folder, none))) return null;
     const processId = `terminal-${this.next++}`;
     this.open.set(processId, String(s?.threadId));
     void deps

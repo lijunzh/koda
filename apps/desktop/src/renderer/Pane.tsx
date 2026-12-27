@@ -8,12 +8,23 @@ import type { Place, Selected } from './App';
 import { call, type RpcMessage } from './bridge';
 import { type ControlsState, controlsFor, withControls } from './controls';
 import { type TurnDiffs, withDiffs } from './diffs';
+import { editDraft, type Held, withBack } from './drafts';
 import { useReconnects } from './reconnects';
 import { forThread, type Pending } from './requests';
+import { join } from './joining';
 import type { ListedThread } from './threads';
 import { ThreadView } from './ThreadView';
 import { useSideChat } from './sideChat';
 import { fromThread, rewoundText, type TranscriptState, type View, withEvents } from './transcript';
+
+/** A new thread's first prompt: what goes, and what the box had, which gets it back if it can't. */
+export interface FirstPrompt {
+  input: UserInput[];
+  held: Held;
+}
+
+/** The first prompts that a pane has sent, or given back: one drawn again leaves them. */
+const taken = new WeakSet<FirstPrompt>();
 
 export type Listener = (batch: readonly RpcMessage[]) => void;
 
@@ -22,7 +33,7 @@ interface Props {
   /** The thread, when the server just made it (a fork). */
   initial?: Thread;
   /** A new thread's first prompt, sent once the pane follows the thread. */
-  firstPrompt?: UserInput[];
+  firstPrompt?: FirstPrompt;
   /** An archived thread: read, not opened, until it is unarchived. */
   archived?: boolean;
   /** The item a search result opened the thread at. */
@@ -34,6 +45,8 @@ interface Props {
   /** Everything the server waits on the user for: the side chat's requests are among them. */
   pending: readonly Pending[];
   onAnswer(id: number | string, result: unknown): Promise<void>;
+  /** Thread `id` isn't followed any more. */
+  onLeft(id: string): void;
   view: View;
   onView(view: View): void;
   planShown: boolean;
@@ -47,7 +60,7 @@ interface Props {
   onClose?(): void;
 }
 
-export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed, requests, pending, onAnswer, view, onView, planShown, detailsShown, onDetails, onOpen, onResume, onClose }: Props) {
+export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed, requests, pending, onAnswer, onLeft, view, onView, planShown, detailsShown, onDetails, onOpen, onResume, onClose }: Props) {
   // The thread's side chat (Cmd+;), kept while another thread is shown (`sideChat.ts`).
   const side = useSideChat(id);
   const [selected, setSelected] = useState<Selected>({ id });
@@ -98,14 +111,23 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
   useEffect(
     () => () => {
       void call('thread/unsubscribe', { threadId: id }).catch(() => {});
+      onLeft(id);
     },
-    [id],
+    [id, onLeft],
   );
   useEffect(() => {
     let open = true;
     // The pane's first state and prompt are for its first opening only.
     const isFirst = first.current;
     first.current = false;
+    // The first prompt until it has gone; what stops it gives it back to the box.
+    let unsent = firstPrompt && !taken.has(firstPrompt) ? firstPrompt : undefined;
+    if (unsent) taken.add(unsent);
+    const giveBack = () => {
+      const { held } = unsent ?? {};
+      unsent = undefined;
+      if (held) editDraft(id, (draft) => withBack(draft, [held]));
+    };
     const opened = (thread: Thread) => {
       if (!open) return;
       setSelected({ id, thread });
@@ -120,10 +142,14 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
       setTranscript(withEvents(fromThread(thread), early.current));
       early.current = [];
       // Only now, so the pane sees the turn from its start.
-      if (firstPrompt && isFirst) {
-        call('turn/start', { threadId: id, input: firstPrompt }).catch(
-          (error: Error) => open && setSelected({ id, thread, error: error.message }),
-        );
+      const prompt = unsent;
+      unsent = undefined;
+      if (prompt) {
+        call('turn/start', { threadId: id, input: prompt.input }).catch((error: Error) => {
+          unsent = prompt;
+          giveBack();
+          if (open) setSelected({ id, thread, error: error.message });
+        });
       }
     };
     if (archived) {
@@ -139,13 +165,14 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
     }
     if (initial && isFirst) opened(initial);
     else {
-      call('thread/resume', { threadId: id }).then(
-        (answer) => opened(answer.thread),
-        (error: Error) => open && setSelected({ id, error: error.message }),
-      );
+      join(id, () => open).then(opened, (error: Error) => {
+        giveBack();
+        if (open) setSelected({ id, error: error.message });
+      });
     }
     return () => {
       open = false;
+      giveBack();
     };
     // `initial` and `firstPrompt` are only the thread's first state.
     // eslint-disable-next-line react-hooks/exhaustive-deps

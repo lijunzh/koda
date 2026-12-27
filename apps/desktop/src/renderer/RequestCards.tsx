@@ -7,6 +7,7 @@ import { call } from './bridge';
 import { DiffText } from './Markdown';
 import { approvalQuestion, elicitationEscape, formContent, formFields, type Pending, recommendation } from './requests';
 import { pauseActiveGoal } from './stop';
+import { useSandbox } from './sandboxed';
 
 interface Props {
   requests: Pending[];
@@ -297,9 +298,14 @@ function CommandCard({ agent, onViewAgent, question, why, reading, where, change
 
 /** Where a command runs, under its text. */
 function Where({ outside, background, cwd }: { outside: boolean; background: boolean; cwd?: string | null }) {
+  const sandbox = useSandbox();
   return (
     <>
-      {outside ? 'Outside the sandbox it can reach all your files and the network.' : 'It runs inside the sandbox.'}
+      {!sandbox
+        ? 'Koda has no sandbox here: it can reach all your files and the network.'
+        : outside
+          ? 'Outside the sandbox it can reach all your files and the network.'
+          : 'It runs inside the sandbox.'}
       {background && ' It runs in the background.'}
       {cwd && (
         <>

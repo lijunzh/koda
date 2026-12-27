@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Project, Thread, UserInput } from '../protocol/types.gen';
+import type { Project, Thread } from '../protocol/types.gen';
 import { onAppAction } from './appActions';
 import type { Section } from './Settings';
 import { call, type RpcMessage, type ServerStatus } from './bridge';
-import { textIn } from './comments';
 import { editDraft, hearForDrafts, type QueueDeps, queuedId } from './drafts';
 import { fileText } from './FilesPane';
 import type { Entry } from './Menu';
-import { type Listener, Pane } from './Pane';
+import { type FirstPrompt, type Listener, Pane } from './Pane';
 import { PoppedPanes } from './PoppedPanes';
 import { ProjectDialog } from './ProjectDialog';
 import { PROJECT_THREADS, ProjectPage, type ProjectTab, removeProject } from './ProjectPage';
 import { besidePage, useProjects } from './projects';
-import { forThread, type Pending, withRequests, without } from './requests';
+import { forThread, type Pending, unasked, withRequests, without, withoutThread } from './requests';
 import { Logo } from './Logo';
 import { Reconnects } from './reconnects';
 import { ServerLine, UpdateBanner } from './ServerLine';
@@ -48,7 +47,7 @@ interface PaneState {
   /** The thread as the server just made it, for a fork. */
   initial?: Thread;
   /** A new thread's first prompt. */
-  firstPrompt?: UserInput[];
+  firstPrompt?: FirstPrompt;
   /** An archived thread, shown to read. */
   archived?: boolean;
   /** Where a search result opened it: the conversation shows that item. */
@@ -153,6 +152,13 @@ export function App() {
   const archivedIds = useRef(new Set<string>());
   // Goes up when the archive changes, for the Archived list to ask again.
   const [archiveTick, setArchiveTick] = useState(0);
+  /** The server's events, waiting for the next batch. */
+  const queued = useRef<RpcMessage[]>([]);
+  // A pane left thread `id`: who answers its requests now isn't told here.
+  const left = useCallback((id: string) => {
+    queued.current = unasked(queued.current, id);
+    setPending((state) => withoutThread(state, id));
+  }, []);
   const listeners = useRef(new Set<Listener>());
   const subscribe = useCallback((listener: Listener) => {
     listeners.current.add(listener);
@@ -195,12 +201,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    let queued: RpcMessage[] = [];
     let timer: ReturnType<typeof setTimeout> | null = null;
     const flush = () => {
       timer = null;
-      const batch = queued;
-      queued = [];
+      const batch = queued.current;
+      queued.current = [];
       setThreads((state) => withMessages(state, batch));
       setPending((state) => withRequests(state, batch));
       setNotes((state) => withServerNotes(state, batch));
@@ -242,7 +247,7 @@ export function App() {
       }
     };
     const stop = window.koda.onMessages((batch) => {
-      queued.push(...batch);
+      queued.current.push(...batch);
       timer ??= setTimeout(flush, FLUSH_MS);
     });
     return () => {
@@ -314,12 +319,21 @@ export function App() {
   /** A deleted thread's panes close; the last one is left empty. */
   const closeThread = (id: string) => {
     setHistory((h) => forget(h, id));
-    setPanes((all) => {
+    // Every client is told of each thread that goes, shown here or not: the focus
+    // stays on its pane, or goes to the one before if that pane went, as with ✕.
+    const without = (all: PaneState[]) => {
       const left = all.filter((p) => p.id !== id);
-      if (left.length === all.length) return all;
-      return left.length ? left : [{ key: nextKey++, id: null }];
-    });
-    setFocused(0);
+      return left.length === all.length ? all : left.length ? left : [empty];
+    };
+    const empty: PaneState = { key: nextKey++, id: null };
+    setPanes(without);
+    const { panes, focused } = current.current;
+    const at = panes.findIndex((p) => p.id === id);
+    if (at < 0) return;
+    const next = Math.max(0, focused >= at ? focused - 1 : focused);
+    // Another may go before the window is drawn again.
+    current.current = { ...current.current, panes: without(panes), focused: next };
+    setFocused(next);
   };
 
   /**
@@ -329,7 +343,7 @@ export function App() {
   const open = useCallback(
     (
       id: string,
-      options: { thread?: Thread; beside?: boolean; pane?: number; firstPrompt?: UserInput[]; archived?: boolean; item?: string | null } = {},
+      options: { thread?: Thread; beside?: boolean; pane?: number; firstPrompt?: FirstPrompt; archived?: boolean; item?: string | null } = {},
     ) => {
       const { panes, focused } = current.current;
       const place = options.item ? { item: options.item, n: nextPlace++ } : undefined;
@@ -383,13 +397,13 @@ export function App() {
   };
 
   /**
-   * A thread that started from the project's page in the pane of key `page`: send `input`, and open it.
+   * A thread that started from the project's page in the pane of key `page`: send `firstPrompt`, and open it.
    * It goes to work whether or not its pane stays; with the page gone, it gets none.
    */
-  const startedInProject = (page: number, thread: Thread, input: UserInput[]) => {
+  const startedInProject = (page: number, thread: Thread, { input, held }: FirstPrompt) => {
     call('turn/start', { threadId: thread.id, input }).catch((e: unknown) =>
       // Kept with why, as a queued one that fails off screen is.
-      editDraft(thread.id, (draft) => ({ ...draft, queued: [{ id: queuedId(), text: textIn(input), input }, ...draft.queued], error: reason(e) })),
+      editDraft(thread.id, (draft) => ({ ...draft, queued: [{ ...held, id: queuedId(), input }, ...draft.queued], error: reason(e) })),
     );
     openFromProject(page, thread.id);
   };
@@ -648,6 +662,7 @@ export function App() {
                   listed={threads.byId.get(pane.id)}
                   requests={forThread([...pending], pane.id)}
                   pending={pending}
+                  onLeft={left}
                   onAnswer={answer}
                   view={view}
                   onView={setView}
@@ -693,7 +708,7 @@ export function App() {
                     pane={pane.key}
                     fresh={listed}
                     onOpen={(id, archived) => openFromProject(pane.key, id, { archived })}
-                    onStarted={(thread, input) => startedInProject(pane.key, thread, input)}
+                    onStarted={(thread, firstPrompt) => startedInProject(pane.key, thread, firstPrompt)}
                     promptAt={prompting?.id === pane.page.id ? prompting.n : 0}
                     onThreads={addThreads}
                     onClose={panes.length > 1 ? () => closePane(i) : undefined}
@@ -703,7 +718,7 @@ export function App() {
                 <NewThread
                   pane={pane.key}
                   threads={threads}
-                  onStarted={(thread, input) => open(thread.id, { pane: i, firstPrompt: input })}
+                  onStarted={(thread, firstPrompt) => open(thread.id, { pane: i, firstPrompt })}
                   onResume={(id, archived) => open(id, { archived, pane: i })}
                   onClose={panes.length > 1 ? () => closePane(i) : undefined}
                 />

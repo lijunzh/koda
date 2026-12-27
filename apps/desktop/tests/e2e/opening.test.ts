@@ -168,4 +168,25 @@ describe.skipIf(!koda)('a prompt entered while the thread opens', () => {
     await pending.waitFor({ state: 'detached', timeout: 30_000 });
     expect(await box.inputValue()).toBe('Alpha again');
   });
+
+  it('gives a first prompt back when its turn is refused, and tries again while Koda opens a thread by itself', async () => {
+    const { app: electron, page, ask } = await app([{ text: 'First answer.' }]);
+    await ask('Alpha question', 'First answer.');
+    await page.getByRole('button', { name: 'New thread' }).click();
+    await page.getByTestId('new-thread').waitFor({ timeout: 30_000 });
+    const turn = await holdRequests(electron, 'turn/start');
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    await box.fill('Beta question');
+    await box.press('Enter');
+    await expect.poll(() => turn.waiting(), { timeout: 30_000 }).toBe(1);
+    await turn.fail('Koda is making way for an update');
+    await page.getByTestId('thread-view').getByText(/making way for an update/).waitFor({ timeout: 30_000 });
+    await expect.poll(() => box.inputValue(), { timeout: 30_000 }).toBe('Beta question');
+
+    const resume = await holdRequests(electron, 'thread/resume');
+    await page.getByRole('navigation').getByRole('button', { name: /Alpha question/ }).click();
+    await expect.poll(() => resume.waiting(), { timeout: 30_000 }).toBe(1);
+    await resume.fail('Koda is opening this thread to go on with its background agents, try again in a moment.');
+    await page.getByTestId('agent-message').filter({ hasText: 'First answer.' }).waitFor({ timeout: 30_000 });
+  });
 });

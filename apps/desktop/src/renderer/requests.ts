@@ -52,6 +52,16 @@ export function without(pending: readonly Pending[], id: number | string): reado
   return pending.filter((p) => p.id !== id);
 }
 
+/** Without those of thread `threadId`, which the window left: joining it again brings the ones that still wait. */
+export function withoutThread(pending: readonly Pending[], threadId: string): readonly Pending[] {
+  return pending.some((p) => p.params.threadId === threadId) ? pending.filter((p) => p.params.threadId !== threadId) : pending;
+}
+
+/** `batch` without what the server asked in thread `threadId`. */
+export function unasked(batch: readonly RpcMessage[], threadId: string): RpcMessage[] {
+  return batch.filter((m) => m.id === undefined || (m.params as { threadId?: string } | undefined)?.threadId !== threadId);
+}
+
 /** Whether `request` is asked before its call runs; a host is asked about while the command that reaches for it runs. */
 export function asksBeforeCall(request: Pending): boolean {
   return request.method === 'item/toolCall/requestApproval' && !request.params.networkApprovalContext;

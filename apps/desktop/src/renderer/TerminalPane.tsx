@@ -148,7 +148,7 @@ function startShell(threadId: string, unsandboxed: boolean, size: { rows: number
   void window.koda.terminalStart({ threadId, unsandboxed, size }).then(
     (opened) => {
       if (!opened) {
-        say('\x1b[2mNot opened: the shell stays in the sandbox. ⋯ › Restart opens one there.\x1b[0m\r\n');
+        say('\x1b[2mNot opened. ⋯ › Restart starts another.\x1b[0m\r\n');
         return;
       }
       shell.processId = opened.processId;

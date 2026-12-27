@@ -10,6 +10,7 @@ import {
   editComment,
   fileQuote,
   follow,
+  withoutFiles,
   followAll,
   type FileLines,
   locate,
@@ -63,6 +64,30 @@ describe('the comments a prompt box holds', () => {
     const draft: Draft = { ...EMPTY_DRAFT, text: 'typed', queued: [{ id: 1, text: '', input: [], comments: [later] }] };
     expect(withQueuedBack(draft)).toMatchObject({ text: 'typed', comments: [later], queued: [] });
     expect(draftOf('never').comments).toEqual([]);
+  });
+});
+
+describe('a comment from before the app was closed', () => {
+  /** A comment on `lines` of `text`, as the next start has it: with its quote alone. */
+  const kept = (text: string, lines: [number, number]) => {
+    const quoted = text.split('\n').slice(lines[0] - 1, lines[1]).join('\n');
+    return withoutFiles({ id: 'c', note: 'Why?', path: 'a.ts', before: text, lines, now: lines, quote: fileQuote(quoted, quoted) });
+  };
+  const now = (text: string, lines: [number, number], after: string) => (follow(kept(text, lines), after) as { now: unknown }).now;
+
+  it('finds its lines when they moved, those of a quote that was cut too', () => {
+    const wide = Array.from({ length: 50 }, (_, i) => `${i} ${'x'.repeat(100)}`).join('\n');
+    expect(now(wide, [1, 50], `new\n${wide}`)).toEqual([2, 51]);
+    const long = Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n');
+    expect(now(long, [1, 80], `new\n${long}`)).toEqual([2, 81]);
+    // Lines that the quote leaves out went, or came: there is no telling where it ends.
+    expect(now(long, [1, 80], long.replace('line 70\n', ''))).toBeNull();
+    expect(now(long, [1, 80], long.replace('line 70\n', 'line 70\nnew\n'))).toBeNull();
+  });
+
+  it('takes a … that is in the file for text', () => {
+    expect(now('a\nwait…', [1, 2], 'new\na\nwait…')).toEqual([2, 3]);
+    expect(now('a\nwait…', [1, 2], 'new\na\nwait for it')).toBeNull();
   });
 });
 

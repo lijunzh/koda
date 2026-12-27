@@ -20,6 +20,7 @@ import { call, type RpcMessage } from './bridge';
 import { promptParts } from './comments';
 import { renameDictation } from './dictation';
 import { draftOf, dropDraft, editDraft, neverStore } from './drafts';
+import { join } from './joining';
 import { fromThread, type TranscriptState, withEvents } from './transcript';
 
 export interface SideChatState {
@@ -190,8 +191,8 @@ export function rejoinSideChats(): void {
   for (const [threadId, h] of chats) {
     const id = h.state.id;
     if (!id) continue;
-    call('thread/resume', { threadId: id }).then(
-      (answer) => setChat(threadId, (s) => (s.id === id ? { ...s, transcript: fromThread(answer.thread), error: null } : s)),
+    join(id, () => sideChatOf(threadId).id === id).then(
+      (thread) => setChat(threadId, (s) => (s.id === id ? { ...s, transcript: fromThread(thread), error: null } : s)),
       (e: Error) => setChat(threadId, (s) => (s.id === id ? { ...s, error: e.message } : s)),
     );
   }
