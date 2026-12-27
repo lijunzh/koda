@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-27
+
 ### Added
 
 - **Private folders in the desktop app's settings.** **Settings > Private folders** lists what is closed to every thread, and a project's settings what its own threads may read of it.
