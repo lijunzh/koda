@@ -5,7 +5,7 @@
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
 import { HeldBack, Requests } from './RequestCards';
-import { asksBeforeCall, type Pending } from './requests';
+import { answeredByUserOnly, asksBeforeCall, type Pending } from './requests';
 import type { SideChat } from './sideChat';
 import { runningTurn, type TurnView, type View } from './transcript';
 
@@ -44,7 +44,7 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
           ready={Boolean(chat.id)}
           failed={Boolean(chat.error) && !chat.id}
           waiting={requests[0]?.method ?? null}
-          messageWaits={requests[0]?.method === 'item/toolCall/requestApproval' && requests[0].params.threadMessage != null}
+          messageWaits={answeredByUserOnly(requests[0])}
           beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
           cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
           label="Side chat prompt"

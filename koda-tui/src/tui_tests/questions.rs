@@ -208,3 +208,66 @@ async fn esc_on_the_list_stops_the_turn_in_vim() {
     })
     .await;
 }
+
+/// What the model reads after the person pressed `key` on the question whether
+/// the thread may read a closed file.
+async fn asked_for_a_closed_file(key: KeyCode) -> String {
+    let project = tempfile::tempdir().unwrap();
+    let family = project.path().join("family");
+    std::fs::create_dir(&family).unwrap();
+    std::fs::write(family.join("trip.md"), "May 4").unwrap();
+    let config = format!("[folder_access]\n{family:?} = \"ask\"\n");
+    let ask = json!({"paths": ["family/trip.md"], "reason": "It should have the date."});
+    let replies = vec![
+        tool_calls(&[("call_1", "RequestFolderAccess", ask)]),
+        text("All done."),
+    ];
+    let server = koda_test_utils::openai::model(replies).await;
+    let tui = TestTui::start_with(server, project, &config).await;
+    let read = std::sync::Mutex::new(String::new());
+    tui.run(async |driver: Driver| {
+        driver.submit("when is the trip?").await;
+        driver.wait_for_screen("Keep it closed").await;
+        let screen = driver.screen();
+        for row in [
+            "  Let this thread read a closed file?",
+            "  It should have the date.",
+            "/family/trip.md",
+            "    Goes to ",
+            "  \u{276f} 1. Open it once, until this answer is done",
+            "    2. Open it for this thread, until you close it",
+            "    3. Keep it closed",
+            "Only you can answer this",
+        ] {
+            assert!(screen.contains(row), "no {row:?}:\n{screen}");
+        }
+        assert!(!screen.contains("Type something else"), "{screen}");
+        // A key that answers nothing.
+        driver.press(KeyCode::Char('y'));
+        driver.press(key);
+        let sent: serde_json::Value = serde_json::from_str(&driver.model_call(2).await).unwrap();
+        let answer = sent["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        *read.lock().unwrap() = answer;
+        driver.wait_for_screen("All done.").await;
+        assert!(!driver.screen().contains("Keep it closed"));
+        driver
+    })
+    .await;
+    read.into_inner().unwrap()
+}
+
+/// The person opens a closed file to the thread, or keeps it closed: Esc does,
+/// and the turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_closed_file_is_opened_by_the_person_alone() {
+    for (key, told) in [
+        (KeyCode::Enter, "until this turn ends"),
+        (KeyCode::Char('2'), "until the thread closes"),
+        (KeyCode::Char('3'), "keeps it closed"),
+        (KeyCode::Esc, "keeps it closed"),
+    ] {
+        let answer = asked_for_a_closed_file(key).await;
+        assert!(answer.contains(told), "{key:?}: {answer}");
+    }
+}

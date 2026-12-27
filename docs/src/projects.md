@@ -84,6 +84,8 @@ without a project can be read from every thread, and can't read a project's.
 A thread that could read a [private folder](./private-folders.md) is read only by threads
 that can read it too, whatever their projects.
 
+What its threads may read of your [private folders](./private-folders.md) is in its settings, too.
+
 To open a project to all other threads, turn on **Let other projects read this one** in its
 settings. Only you can; the model can't. Turned off again, it is closed at once, but what a
 thread has read stays in that thread.

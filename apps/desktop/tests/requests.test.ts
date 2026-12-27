@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
 import type { ThreadMessageRequest } from '../src/protocol/types.gen';
 import { readAllowedCommands, removeAllowedCommand } from '../src/main/allowed-commands';
-import { approvalQuestion, elicitationEscape, formContent, formFields, forThread, messageQuestion, recommendation, withRequests, without } from '../src/renderer/requests';
+import { approvalQuestion, elicitationEscape, formContent, folderQuestion, formFields, forThread, messageQuestion, recommendation, withRequests, without } from '../src/renderer/requests';
 
 const ask = (id: number, threadId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
@@ -263,6 +263,26 @@ describe('a message to another thread', () => {
     for (const [change, question, where, stays] of cases) {
       expect(messageQuestion({ ...message, ...change }, 'Opus 5.6')).toEqual({ question, where, stays });
     }
+  });
+});
+
+describe('Something private', () => {
+  it('is asked about with what it is, what reads it, and how long a yes lasts', () => {
+    const file = { path: '/Users/x/notes/Family/Trip letter.pdf', kind: 'file' as const };
+    const request = { paths: [file], reason: 'It has the date.', model: 'claude-opus-5-6', modelProvider: 'anthropic', localModel: false };
+    const one = folderQuestion(request, 'Opus 5.6');
+    expect(one.question).toBe('Let this thread read a closed file?');
+    expect(one.goes).toBe('Goes to Opus 5.6, on Anthropic’s servers');
+    expect(one.answers.map((a) => [a.label, a.lasts, a.decision])).toEqual([
+      ['Open it once', 'until this answer is done', 'accept'],
+      ['Open it for this thread', 'until you close it', 'acceptForSession'],
+      ['Keep it closed', null, 'decline'],
+    ]);
+    const two = folderQuestion({ ...request, paths: [file, { ...file, path: '/b' }], localModel: true }, 'Qwen');
+    expect(two.question).toBe('Let this thread read 2 closed files?');
+    expect(two.goes).toBe('Goes to Qwen, a local model');
+    expect(two.answers[2].label).toBe('Keep them closed');
+    expect(folderQuestion({ ...request, paths: [{ ...file, kind: 'folder' }] }, 'Opus').question).toBe('Let this thread read a closed folder?');
   });
 });
 

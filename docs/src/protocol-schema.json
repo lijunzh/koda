@@ -1774,6 +1774,42 @@
         }
       ]
     },
+    "FolderAccessRequest": {
+      "description": "What the user is asked to let one thread read, though it is closed to it: on\n`item/toolCall/requestApproval`. `accept` opens it until the turn ends, and\n`acceptForSession` until the thread closes. Only the user answers it.",
+      "properties": {
+        "localModel": {
+          "description": "Whether that model runs on the user's own computer or network.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "The model that will read it, by its id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "That model's provider, by its id.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "The files, or the one folder.",
+          "items": {
+            "$ref": "#/$defs/PrivatePath"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "description": "Why, in the model's words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paths",
+        "reason",
+        "model",
+        "modelProvider",
+        "localModel"
+      ],
+      "type": "object"
+    },
     "FsChangedNotification": {
       "description": "`fs/changed`: what changed under a watch, gathered over a moment (200 ms).",
       "properties": {
@@ -4917,6 +4953,44 @@
         }
       ]
     },
+    "PrivatePath": {
+      "description": "A closed file or folder.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PrivatePathKind",
+          "description": "What is there."
+        },
+        "path": {
+          "description": "Where it is: absolute, links resolved.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PrivatePathKind": {
+      "description": "What a [`PrivatePath`] is.",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "A file.",
+          "type": "string"
+        },
+        {
+          "const": "folder",
+          "description": "A folder, with all that is in it but what is closed by itself.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Nothing.",
+          "type": "string"
+        }
+      ]
+    },
     "Project": {
       "description": "A project. Codex's `Project`.",
       "properties": {
@@ -8040,6 +8114,17 @@
         "effect": {
           "$ref": "#/$defs/ToolEffect",
           "description": "Why it needs a yes."
+        },
+        "folderAccess": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderAccessRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The closed files or folder a `RequestFolderAccess` call would have opened\nto the thread. `detail` says the same in lines. Only the user answers it."
         },
         "grantRoot": {
           "description": "What `acceptForSession` covers for an edit in the user's notes vault:\nthe vault's folder, every later Write and Edit under which (outside\nits `.git`) runs without asking for the rest of the thread. Codex's\n`grantRoot` on a file change's approval.",

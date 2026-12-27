@@ -560,6 +560,15 @@ pub(crate) fn write(
                 koda_config::resolve_notes_vault(text).map_err(invalid)?;
             }
             value
+        } else if key_path == koda_protocol::config::FOLDER_ACCESS_KEY {
+            // One that can't be told apart would stop every thread.
+            if !edit.value.is_null() {
+                let list = serde_json::from_value(edit.value.clone())
+                    .map_err(|e| invalid(format!("{key_path}: {e}")))?;
+                koda_core::closed_folders::FolderRules::new(&list, &Default::default())
+                    .map_err(|e| invalid(format!("{e:#}")))?;
+            }
+            edit.value
         } else if KEYS.contains(&key_path.as_str())
             || key_path.starts_with("tui.")
             || key_path.starts_with("sandbox.")
@@ -1147,6 +1156,32 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    /// The private folders are written whole, and only a list that threads can be
+    /// held to.
+    #[tokio::test]
+    async fn private_folders_are_checked_before_they_are_saved() {
+        let (_dir, _db, file) = scratch().await;
+        let list = json!({"~/notes/family": "ask", "/keys.md": "deny"});
+        write(&file, batch(&[("folder_access", list)], None)).unwrap();
+        let listed = || load(&file).unwrap().config.folder_access;
+        let before = listed();
+        assert_eq!(before.len(), 2);
+        for wrong in [
+            json!({"/": "ask"}),
+            json!({"/what?": "ask"}),
+            json!({"notes": "ask"}),
+            json!({"/notes": "closed"}),
+            json!(["/notes"]),
+        ] {
+            let refused = write(&file, batch(&[("folder_access", wrong.clone())], None));
+            let refused = refused.unwrap_err();
+            assert_eq!(code(&refused), "configValidationError", "{wrong}");
+        }
+        assert_eq!(listed(), before);
+        write(&file, batch(&[("folder_access", Value::Null)], None)).unwrap();
+        assert!(listed().is_empty());
     }
 
     #[tokio::test]

@@ -177,6 +177,14 @@ contextBridge.exposeInMainWorld('koda', {
   networkHosts: () => ipcRenderer.invoke('koda:networkHosts'),
   /** Forget a host; resolves with the hosts left. */
   removeNetworkHost: (host: string) => ipcRenderer.invoke('koda:removeNetworkHost', host),
+  /** The folders closed to every thread (config.toml's `[folder_access]`); add one, picked in the system's dialog; change one, or with null stop closing it, once the user confirms. Each resolves with the list now. */
+  privateFolders: () => ipcRenderer.invoke('koda:privateFolders'),
+  addPrivateFolder: () => ipcRenderer.invoke('koda:addPrivateFolder'),
+  setPrivateFolder: (change: { path: string; access: string | null }) => ipcRenderer.invoke('koda:setPrivateFolder', change),
+  /** The same for one project's threads: what it opens of them, and closes more. */
+  projectFolders: (projectId: string) => ipcRenderer.invoke('koda:projectFolders', projectId),
+  addProjectFolder: (projectId: string) => ipcRenderer.invoke('koda:addProjectFolder', projectId),
+  setProjectFolder: (change: { projectId: string; path: string; access: string }) => ipcRenderer.invoke('koda:setProjectFolder', change),
   // Whether a second model answers approvals about commands in Auto.
   autoReview: () => ipcRenderer.invoke('koda:autoReview'),
   setAutoReview: (on: boolean) => ipcRenderer.invoke('koda:setAutoReview', on),

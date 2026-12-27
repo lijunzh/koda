@@ -468,6 +468,10 @@ pub struct ToolCallApprovalParams {
     /// that covers the next one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_message: Option<Box<crate::message::ThreadMessageRequest>>,
+    /// The closed files or folder a `RequestFolderAccess` call would have opened
+    /// to the thread. `detail` says the same in lines. Only the user answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_access: Option<Box<crate::folders::FolderAccessRequest>>,
     /// The command a `Bash` call would run, as Codex's command
     /// approval's `command`. `detail` says the same in a line; this is for
     /// a client that lays the dialog out itself.
@@ -727,7 +731,7 @@ impl ToolKind {
             "Edit" | "Write" => Self::Edit,
             "Grep" | "Glob" | "RecallContext" | "SearchThreads" | "WebSearch" => Self::Search,
             "Bash" | "WriteStdin" | "Monitor" => Self::Execute,
-            "TodoWrite" | "AskUser" | "WrapUp" => Self::Think,
+            "TodoWrite" | "AskUser" | "WrapUp" | "RequestFolderAccess" => Self::Think,
             "WebFetch" => Self::Fetch,
             _ => Self::Other,
         }
