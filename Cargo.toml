@@ -42,7 +42,7 @@ authors = ["Lijun Zhu"]
 # that it's premature DRY (YAGNI).
 [workspace.dependencies]
 # Koda's own crates, pinned exactly, so every koda-cli builds against the
-# crates it shipped with, whatever later 0.7.x versions exist.
+# crates it shipped with, whatever later versions exist.
 koda-config = { path = "koda-config", version = "=0.10.3" }
 koda-protocol = { path = "koda-protocol", version = "=0.10.3" }
 koda-state = { path = "koda-state", version = "=0.10.3" }

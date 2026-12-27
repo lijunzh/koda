@@ -209,15 +209,17 @@ impl Courier {
                 .map_err(|e| format!("couldn't note what the thread may quote: {e:#}")),
             None => Ok(()),
         };
-        let named = ThreadNameSetParams {
-            thread_id: thread_id.clone(),
-            name,
-        };
-        if let Err(e) = router.handle.request::<methods::ThreadNameSet>(named).await {
-            tracing::warn!("couldn't name thread {thread_id}: {e}");
-        }
         let begun = match noted {
-            Ok(()) => begin(&router, &thread_id, input).await.map_err(told),
+            Ok(()) => {
+                let named = ThreadNameSetParams {
+                    thread_id: thread_id.clone(),
+                    name,
+                };
+                if let Err(e) = router.handle.request::<methods::ThreadNameSet>(named).await {
+                    tracing::warn!("couldn't name thread {thread_id}: {e}");
+                }
+                begin(&router, &thread_id, input).await.map_err(told)
+            }
             Err(why) => Err(why),
         };
         if let Err(why) = begun {

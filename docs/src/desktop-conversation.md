@@ -170,7 +170,8 @@ written, to edit it or comment on its lines.
 
 - **Links between notes** work as in Obsidian: `[[Note]]`, `[[Note#Heading]]` and
   `[[Note|other words]]` find the note by its name, anywhere in the vault the file is
-  in. Without a vault, Koda looks in the file's repository, or else in the thread's folder.
+  in. Without a vault, Koda looks in the file's repository, or else in the thread's folder. It
+  never looks outside the thread's folder.
   A link to a note that isn't there is dashed; a click says so and makes no file.
 - **Back** (⌥⌘←) and **Forward** (⌥⌘→) go over the files you opened, to where you were on
   the page.
