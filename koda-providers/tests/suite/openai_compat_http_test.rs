@@ -393,3 +393,24 @@ async fn a_host_in_no_proxy_is_reached_without_the_proxy() {
     runtime_env::remove("HTTPS_PROXY");
     runtime_env::remove("NO_PROXY");
 }
+
+/// An empty `NO_PROXY` is not set, so `no_proxy` still applies.
+#[tokio::test]
+async fn an_empty_no_proxy_does_not_hide_no_proxy() {
+    use koda_config::runtime_env;
+    let proxy = FakeLlmServer::spawn().await;
+    proxy.mount_chat_ok(ok_chat_body()).await;
+    runtime_env::set("HTTPS_PROXY", proxy.url());
+    runtime_env::set("NO_PROXY", "");
+    runtime_env::set("no_proxy", "llm.invalid");
+    // No such host: only a proxy would answer for it, and the host is listed.
+    let provider = OpenAiCompatProvider::new("http://llm.invalid", None);
+    provider
+        .chat(&[user_msg("hi")], &[], &settings())
+        .await
+        .unwrap_err();
+    assert_eq!(proxy.received_requests().await.len(), 0);
+    runtime_env::remove("HTTPS_PROXY");
+    runtime_env::remove("NO_PROXY");
+    runtime_env::remove("no_proxy");
+}
