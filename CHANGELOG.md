@@ -6,14 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Pictures and files in notes.** The desktop app draws a picture from the thread's folder where a Markdown file has it, larger on a click, and shows one picked in the file tree. A PDF, a Word, Excel or PowerPoint file, or a video is a card that opens it in its own app. A picture on the web isn't loaded; it is a link.
+
 ## [0.10.3] - 2026-12-27
 
 ### Added
 
 - **Private folders.** List a folder under `[folder_access]` in `config.toml`, and no thread can read or change what is in it: not with a file tool, a command in the sandbox or out of it, git, a sub-agent or a scheduled job. A project can open it for its own threads (`folderAccess` in `project/create` and `project/update`; the app has no switch for it yet), and other threads then can't read those. MCP servers aren't held to it. See [Private folders](https://lijunzh.github.io/koda/private-folders.html).
 - **Read Markdown files as pages in the desktop app.** Files opens one rendered, and **Source** shows it as it is written. Obsidian's links between notes work, with Back and Forward, and so do its callouts and properties. See [Reading notes](https://lijunzh.github.io/koda/desktop-conversation.html#reading-notes).
-
-- **Pictures and files in notes.** The desktop app draws a picture from the thread's folder where a Markdown file has it, larger on a click, and shows one picked in the file tree. A PDF, a Word, Excel or PowerPoint file, or a video is a card that opens it in its own app. A picture on the web isn't loaded; it is a link.
 
 ### Fixed
 
