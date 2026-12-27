@@ -1122,6 +1122,8 @@ async fn exec_fork_worktree_runs_the_copy_in_a_checkout_of_the_threads_repositor
         fork
     };
     let (run, other) = tokio::join!(finish(fork("Go on")), finish(fork("Or this")));
+    // `koda exec` runs without the shared server: none was started.
+    assert!(!config.join("koda/serve/koda.sock").exists());
     assert!(
         other.output.status.success(),
         "{}",
@@ -1155,6 +1157,46 @@ async fn exec_fork_worktree_runs_the_copy_in_a_checkout_of_the_threads_repositor
         koda_git::worktree::owner(&checkout).unwrap().as_deref(),
         Some(copy)
     );
+
+    // Stopped once the copy is stored and before it has opened: it keeps its
+    // folder, without which it couldn't be resumed.
+    use koda_state::thread_store::ThreadStore as _;
+    let slow = FakeLlmServer::spawn().await;
+    slow.mount_fn("GET", ".*", |_| {
+        ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(120))
+    })
+    .await;
+    let mut third = tokio::process::Command::new(koda_bin());
+    third
+        .args(["exec", "fork", &source, "Go on", "--worktree", "--json"])
+        .args(["--provider", "lmstudio", "--model", "other"])
+        .args(["--base-url", &slow.url()])
+        .current_dir(&elsewhere)
+        .env("XDG_CONFIG_HOME", &config)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let third = third.spawn().unwrap();
+    let db = koda_state::db::Database::init(&config.join("koda"))
+        .await
+        .unwrap();
+    let all = config.join("koda/worktrees").canonicalize().unwrap();
+    let stored = loop {
+        let stored = db.threads_in_folder(&all.to_string_lossy()).await.unwrap();
+        if stored.len() == 3 {
+            break stored;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
+    // SAFETY: sending a signal to koda.
+    unsafe { libc::kill(third.id().unwrap() as i32, libc::SIGTERM) };
+    let stopped = third.wait_with_output().await.unwrap();
+    let stderr = String::from_utf8_lossy(&stopped.stderr);
+    assert_eq!(stopped.status.code(), Some(143), "{stderr}");
+    assert!(stderr.contains("The worktree stays at"), "{stderr}");
+    for thread in stored {
+        assert!(std::path::Path::new(&thread.project_root.unwrap()).exists());
+    }
 }
 
 // ── turn_token_budget ────────────────────────────────────────────────────
@@ -1631,6 +1673,86 @@ async fn worktree_runs_the_thread_in_a_new_checkout_outside_the_repository() {
             .map(std::path::Path::new),
         Some(checkout.canonicalize().unwrap().as_path())
     );
+}
+
+/// A run that is refused leaves no worktree behind, on disk or in the
+/// repository's list.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_run_takes_its_worktree_away_again() {
+    let server = stub(vec![], no_other_calls).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("proj");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let ran = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "git {args:?}: {ran:?}");
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let config = tmp.path().join("config");
+    for wrong in [&["--agent", "nope"][..], &["--provider", "nope"]] {
+        let run = tokio::process::Command::new(koda_bin())
+            .args(["exec", "--worktree", "hello"])
+            .args(["--base-url", &server.url()])
+            .args(wrong)
+            .current_dir(&repo)
+            .env("XDG_CONFIG_HOME", &config)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains("nope"), "{stderr}");
+        assert!(!stderr.contains("The worktree stays"), "{stderr}");
+        assert_eq!(git(&["worktree", "list"]).lines().count(), 1, "{stderr}");
+        let left = std::fs::read_dir(config.join("koda/worktrees"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .count();
+        assert_eq!(left, 0, "{stderr}");
+    }
+}
+
+/// A goal is only its text: an image or a schema given with one is refused
+/// before a thread opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_refuses_what_it_cant_take() {
+    let server = stub(vec![], no_other_calls).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let image = tmp.path().join("a.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+    let schema = tmp.path().join("schema.json");
+    std::fs::write(&schema, r#"{"type": "object"}"#).unwrap();
+    for (flag, file, says) in [
+        ("--image", &image, "takes no image"),
+        ("--output-schema", &schema, "--output-schema"),
+    ] {
+        let run = tokio::process::Command::new(koda_bin())
+            .args(["exec", "/goal describe the image", "--json"])
+            .arg(flag)
+            .arg(file)
+            .args(["--provider", "lmstudio", "--model", "stub"])
+            .args(["--base-url", &server.url()])
+            .current_dir(tmp.path())
+            .env("XDG_CONFIG_HOME", tmp.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains(says), "{stderr}");
+        assert!(run.stdout.is_empty(), "a thread opened");
+    }
 }
 
 #[tokio::test]

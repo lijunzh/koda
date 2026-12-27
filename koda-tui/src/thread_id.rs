@@ -54,8 +54,31 @@ pub(crate) async fn resolve(client: &InProcessClient, typed: &str) -> anyhow::Re
     if is_full_id(typed) {
         return Ok(typed.to_string());
     }
-    let threads = all_threads(client).await?;
-    pick(typed, threads.iter().map(|s| s.id.as_str())).map(str::to_string)
+    let open = all_threads(client).await?;
+    if !open.iter().any(|s| s.id.starts_with(typed)) {
+        let archived = threads(client, true).await?;
+        let archived: Vec<&str> = archived.iter().map(|s| s.id.as_str()).collect();
+        return Err(not_found(typed, &archived));
+    }
+    pick(typed, open.iter().map(|s| s.id.as_str())).map(str::to_string)
+}
+
+/// Why no thread of this folder that `typed` starts can be opened: it is one of
+/// the `archived`, or there is none.
+fn not_found(typed: &str, archived: &[&str]) -> anyhow::Error {
+    let mut matches = archived.iter().filter(|id| id.starts_with(typed));
+    match (matches.next(), matches.next()) {
+        (Some(id), None) => anyhow::anyhow!(
+            "thread {id} is archived. Run `koda unarchive {id}` to unarchive it first."
+        ),
+        (Some(_), Some(_)) => {
+            anyhow::anyhow!("'{typed}' matches more than one archived thread; give more of the id.")
+        }
+        (None, _) => anyhow::anyhow!(
+            "no thread of this folder matches '{typed}'. Run `koda resume` to pick one. A thread \
+             of another folder needs its full id."
+        ),
+    }
 }
 
 /// The full id `typed` names for `koda archive` or, with `archived`, for
@@ -82,7 +105,10 @@ pub async fn resolve_for_archive(
         [only] => Ok(only.to_string()),
         [] => {
             let scope = if archived { "archived" } else { "active" };
-            anyhow::bail!("No {scope} thread found matching '{typed}'.")
+            anyhow::bail!(
+                "No {scope} thread found matching '{typed}'. Only this folder's were searched: a \
+                 thread of another one needs its full id."
+            )
         }
         _ => anyhow::bail!("'{typed}' matches more than one thread; give more of the id."),
     }
@@ -149,7 +175,7 @@ pub fn pick<'a>(typed: &str, ids: impl Iterator<Item = &'a str>) -> anyhow::Resu
     }
     match matches[..] {
         [only] => Ok(only),
-        [] => anyhow::bail!("no thread matches '{typed}'. Run `koda resume` to pick one."),
+        [] => Err(not_found(typed, &[])),
         _ => anyhow::bail!("'{typed}' matches more than one thread; give more of the id."),
     }
 }
@@ -200,6 +226,15 @@ mod tests {
         assert!(both.contains("more than one thread"), "{both}");
         // A pid or a typo isn't a thread: say so instead of running without one.
         let none = pick("9999", ids.into_iter()).unwrap_err().to_string();
-        assert!(none.contains("no thread matches '9999'"), "{none}");
+        assert!(
+            none.contains("no thread of this folder matches '9999'"),
+            "{none}"
+        );
+        assert!(none.contains("needs its full id"), "{none}");
+        let archived = not_found("28545a", &[B, A]).to_string();
+        assert!(
+            archived.contains(&format!("koda unarchive {A}")),
+            "{archived}"
+        );
     }
 }

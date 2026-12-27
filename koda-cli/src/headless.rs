@@ -8,8 +8,9 @@
 //! comes back. Koda approves what the mode allows, refuses destructive
 //! actions and anything outside the sandbox, answers a question with nothing
 //! and keeps going at the loop cap. Ctrl+C, SIGTERM and SIGHUP send
-//! `turn/interrupt`. Exit code 0 is success, 1 failure, 143 and 129 a run
-//! ended by SIGTERM and SIGHUP.
+//! `turn/interrupt`, and so does a reader of stdout that is gone, as in `koda
+//! exec … | head`. Exit code 0 is success, 1 failure, 143, 129 and 141 a run
+//! ended by SIGTERM, SIGHUP and a closed pipe.
 //!
 //! ## Output
 //!
@@ -45,11 +46,12 @@ use koda_config::TrustMode;
 use koda_tui::input;
 use koda_tui::protocol_text::{self, Tone};
 
+use crate::pipes::{eprint, eprintln, print, println};
 use crate::signals::{Signals, Stop, Terminal};
 
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashSet};
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -127,6 +129,17 @@ pub async fn run_headless(
         Ok(())
     };
     refuse_goal(run.named.mode)?;
+    // A goal is its text: these would be dropped, or fail the run at its end.
+    if goal.is_some() {
+        anyhow::ensure!(
+            run.images.is_empty(),
+            "A goal takes no image: send it with a plain prompt, or name the file in the goal."
+        );
+        anyhow::ensure!(
+            run.output_schema.is_none(),
+            "A goal doesn't go with --output-schema: its turns don't take one. Send a plain prompt."
+        );
+    }
     // Before the thread is opened: setting a goal clears the one it has, and
     // piped input is easily longer than a goal may be.
     if let Some(objective) = goal {
@@ -175,6 +188,7 @@ pub async fn run_headless(
     // the server as it returns.
     koda_oss::signals_taken();
     let terminal = Terminal::now();
+    crate::pipes::watch();
     let opened = tokio::select! {
         biased;
         stop = signals.recv() => {
@@ -200,7 +214,7 @@ pub async fn run_headless(
             println!("{thread_id}");
         }
         client.shutdown().await;
-        return Ok(0);
+        return Ok(written(0));
     }
     // An open thread always says what it runs.
     let model = opened.model.unwrap_or_default();
@@ -231,6 +245,7 @@ pub async fn run_headless(
         None => Some(start_turn(&client, &thread_id, &run, input).await?),
     };
     let mut stopped_by = None;
+    let mut interrupted_by_person = false;
     let completed = TurnLoop {
         requests: client.request_handle(),
         client: &mut client,
@@ -241,6 +256,7 @@ pub async fn run_headless(
         terminal,
         interrupted: false,
         stopped_by: &mut stopped_by,
+        interrupted_by_person: &mut interrupted_by_person,
         prompt_turn: first_turn.as_ref().map(|turn| turn.id.clone()),
         // The turn a Ctrl+C stops: this run's, then each one the thread
         // starts for its goal or its background commands. `None` while
@@ -274,7 +290,20 @@ pub async fn run_headless(
     // Ctrl+C ends the turn, and the run with it; SIGTERM and SIGHUP end the
     // process, which says so, as `claude -p` does: `timeout 60 koda exec …`
     // isn't a run that finished.
+    let code = match interrupted_by_person {
+        true => code,
+        false => written(code),
+    };
     Ok(stopped_by.map_or(code, Stop::exit_code))
+}
+
+/// The exit code of a run that ended with `code`: not success when its output
+/// didn't get out.
+fn written(code: i32) -> i32 {
+    match crate::pipes::lost() {
+        Some(lost) if code == 0 => Stop::Output(lost).exit_code(),
+        _ => code,
+    }
 }
 
 /// The prompt's parts: its text, then the paths it mentions, then its
@@ -505,6 +534,9 @@ struct TurnLoop<'a> {
     interrupted: bool,
     /// The signal that ends Koda once the turn has stopped, if one did.
     stopped_by: &'a mut Option<Stop>,
+    /// Whether that was Ctrl+C, which ends the turn and not Koda. A `| tee` ends
+    /// with the same Ctrl+C, so what is lost to it doesn't count.
+    interrupted_by_person: &'a mut bool,
     /// The turn that has the run's prompt, until it completes. The goal of a
     /// resumed thread may have had one that ended before this one started.
     prompt_turn: Option<String>,
@@ -525,6 +557,17 @@ impl TurnLoop<'_> {
     /// Wait until the turn that ends the run completes.
     async fn run(mut self) -> Result<Turn> {
         loop {
+            // Nobody reads what the run would go on to say. A turn that has said
+            // it all is let end, and then a goal say whether it is done: another
+            // turn for it would be for nobody.
+            if let Some(lost) = crate::pipes::left()
+                && !self.interrupted
+                && !(self.view.said_all
+                    && (self.running.is_some() || self.next_goal_turn.is_some()))
+                && let Some(done) = self.on_signal(Stop::Output(lost))?
+            {
+                return Ok(done);
+            }
             tokio::select! {
                 // A signal wins over a turn that ends as it comes, so the exit
                 // code says it, and a hangup lets go of the terminal before
@@ -543,6 +586,8 @@ impl TurnLoop<'_> {
                     }
                     None => anyhow::bail!("Koda's host stopped during the turn"),
                 },
+                // To the check above.
+                () = crate::pipes::gone(), if !self.interrupted => {}
                 // A failure, as `codex exec`'s: the goal isn't done.
                 () = sleep_until(self.next_goal_turn), if self.next_goal_turn.is_some() => {
                     anyhow::bail!("timed out waiting for the goal's next turn to start");
@@ -665,21 +710,30 @@ impl TurnLoop<'_> {
         Ok(None)
     }
 
-    /// Ctrl+C, SIGTERM or SIGHUP: stop the running turn, or the wait between
-    /// turns. The turn's commands stop with it, those in the background with
+    /// Ctrl+C, SIGTERM, SIGHUP or a lost stdout: stop the running turn, or the
+    /// wait between turns. The turn's commands stop with it, those in the background with
     /// the thread.
     fn on_signal(&mut self, stop: Stop) -> Result<Option<Turn>> {
         if stop == Stop::Hangup {
             self.terminal.let_go();
         }
-        if stop != Stop::CtrlC {
-            *self.stopped_by = Some(stop);
+        match stop {
+            Stop::CtrlC => {
+                *self.interrupted_by_person = true;
+                // The `| tee` that ends with the same Ctrl+C may have been first.
+                if matches!(self.stopped_by, Some(Stop::Output(_))) {
+                    *self.stopped_by = None;
+                }
+            }
+            _ => *self.stopped_by = Some(stop),
         }
         // Stopping already: a second signal only changes the exit code.
         if self.interrupted {
             return Ok(None);
         }
-        eprintln!("\n\x1b[33m\u{26a0} Interrupted\x1b[0m");
+        if !matches!(stop, Stop::Output(_)) {
+            eprintln!("\n\x1b[33m\u{26a0} Interrupted\x1b[0m");
+        }
         // Waiting between turns: stop waiting. The background
         // commands stop with the thread.
         let Some(turn_id) = self.running.clone() else {
@@ -973,6 +1027,8 @@ struct View {
     /// Whether an error that ends the turn was printed, so a failed turn's
     /// own error isn't printed twice (the TUI's `error_shown`).
     error_shown: bool,
+    /// Whether the thread's last item was a whole reply: nothing has begun since.
+    said_all: bool,
     /// With `--output-schema`, stdout carries the last reply alone, once the
     /// run ends, as `codex exec` prints it: a reply before it, or one that
     /// didn't match the schema, would break the script reading the JSON.
@@ -993,6 +1049,7 @@ impl View {
             reply_chars: 0,
             agents: std::collections::HashMap::new(),
             error_shown: false,
+            said_all: false,
             last_reply_only: false,
             thread: String::new(),
         }
@@ -1003,8 +1060,7 @@ impl View {
         self.thread.is_empty() || thread == self.thread
     }
 
-    /// Write one protocol message to stdout. `println!` goes through Rust's
-    /// line-buffered stdout, so it reaches a piped reader as soon as it ends.
+    /// Write one protocol message to stdout.
     fn print(&self, message: &ServerEvent) {
         if let Output::Events { deltas: false } = self.output
             && message.is_delta()
@@ -1067,7 +1123,15 @@ impl View {
 
     fn record(&mut self, message: &ServerEvent) {
         match message {
+            ServerEvent::Notification(ServerNotification::TurnStarted(started))
+                if self.own(&started.thread_id) =>
+            {
+                self.said_all = false;
+            }
             ServerEvent::Notification(ServerNotification::ItemStarted(started)) => {
+                if self.own(&started.thread_id) {
+                    self.said_all = false;
+                }
                 if let Item::ToolCall { tool, .. } = &started.item {
                     let counts = if !self.own(&started.thread_id) {
                         &mut self.stats.sub_agent_tool_calls
@@ -1085,8 +1149,11 @@ impl View {
             ServerEvent::Notification(ServerNotification::ItemCompleted(done))
                 if self.own(&done.thread_id) =>
             {
-                if let Item::AgentMessage { text, .. } = &done.item {
+                if let Item::AgentMessage { text, phase, .. } = &done.item {
                     self.stats.last_reply = Some(text.clone());
+                    // Not one that was cut off, which starts over.
+                    self.said_all =
+                        *phase == Some(koda_client::protocol::item::MessagePhase::FinalAnswer);
                 }
             }
             ServerEvent::Notification(ServerNotification::TurnCompleted(done))
@@ -1152,7 +1219,6 @@ impl View {
                     eprint!("{}", delta.delta);
                 } else {
                     print!("{}", delta.delta);
-                    let _ = std::io::stdout().flush();
                 }
             }
             // A sub-agent's turn, in its own thread: its calls only, under

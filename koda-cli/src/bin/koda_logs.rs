@@ -128,7 +128,9 @@ async fn run() -> anyhow::Result<()> {
             .await?;
         rows.reverse();
         for row in &rows {
-            println!("{}", row.render());
+            if !print(&row.render())? {
+                return Ok(());
+            }
         }
         last = rows.last().map_or(0, |row| row.id);
     }
@@ -150,10 +152,23 @@ async fn run() -> anyhow::Result<()> {
     loop {
         query.after_id = Some(last);
         for row in store.query(&query).await? {
-            println!("{}", row.render());
+            if !print(&row.render())? {
+                return Ok(());
+            }
             last = row.id;
         }
         tokio::time::sleep(Duration::from_millis(args.poll_ms)).await;
+    }
+}
+
+/// Print a line. `false` once nobody reads them any more, as after `| head`,
+/// where `println!` panics.
+fn print(line: &str) -> anyhow::Result<bool> {
+    use std::io::Write as _;
+    match writeln!(std::io::stdout(), "{line}") {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        Err(e) => Err(anyhow::anyhow!("couldn't write to stdout: {e}")),
     }
 }
 

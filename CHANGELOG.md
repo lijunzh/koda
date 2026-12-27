@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.
+- **`koda exec … | head` ends quietly,** and stops the turn and its commands, once `head` has read enough. It ended in a crash message. The exit code is 141, or 0 when the whole reply was read. `koda-logs | head` ends quietly too.
+- **A `koda exec --worktree` run that is refused leaves no worktree behind,** and neither does `koda --worktree`.
+- **`koda exec fork <id> --worktree` starts no background server.** One stayed for ten minutes.
+- **`koda exec` refuses a `/goal` with `--image` or `--output-schema`.** The image was dropped without a word, and the schema failed the run at its end.
+- **The start of an archived thread's ID names `koda unarchive`,** and one that isn't found says that only this folder's threads were searched.
 - **Gemini: a limit per minute is waited out,** for as long as Google says. It ended the turn, as only a limit per day should.
 - **DeepSeek's default model is `deepseek-flash`,** since `deepseek-chat` was to be discontinued, and its current models have their window of 1M tokens on DeepSeek's own API.
 - **Koda inside another macOS sandbox asks before each command,** as on a machine without a sandbox. It took its own for working, and every command failed.
