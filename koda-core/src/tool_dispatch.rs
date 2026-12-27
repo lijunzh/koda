@@ -924,6 +924,7 @@ async fn admit(
         && tc.function_name == "Bash"
         && let Some(hint) = tools::shell::own_kill_in_longer_command(
             parsed_args,
+            project_root,
             &tools.bg_registry,
             caller_spawner,
         )

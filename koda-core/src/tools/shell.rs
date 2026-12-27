@@ -38,14 +38,14 @@
 use crate::engine::{EngineEvent, EngineSink};
 use crate::providers::ToolDefinition;
 use crate::tools::bg_output::BgOutput;
-use crate::tools::bg_process::{BgRegistry, MAX_BACKGROUND_LIMIT};
+use crate::tools::bg_process::{BgRegistry, MAX_BACKGROUND_LIMIT, STOP_WAIT, ends_a_command};
 use crate::tools::terminal::Terminal;
 use anyhow::Result;
 use koda_sandbox::process_group::{self, ProcessGroup};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt as _, BufReader};
 
 /// Claude Code's defaults: two minutes, and at most ten for a foreground command.
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -325,7 +325,7 @@ pub async fn run_shell_command(
     // the sandbox can't signal a process an earlier Bash call started.
     if !outside_sandbox
         && let Some(kill) = kill_command(command)
-        && let Some(done) = signal_own_background(bg, &kill, caller_spawner)
+        && let Some(done) = signal_own_background(bg, &kill, caller_spawner).await
     {
         return Ok(done);
     }
@@ -461,19 +461,15 @@ fn move_to_background(
         ));
     }
     let mut full = msg.clone();
-    if captured.stdout_lines.is_empty() && captured.stderr_lines.is_empty() {
+    if captured.stdout.lines.is_empty() && captured.stderr.lines.is_empty() {
         msg.push_str("\n\nIt has printed no whole line so far.");
     } else {
         msg.push_str("\n\nIts output so far:");
-        msg.push_str(&output_sections(
-            &captured.stdout_lines,
-            &captured.stderr_lines,
-            captured.uncaptured,
-        ));
+        msg.push_str(&output_sections(&captured.stdout, &captured.stderr));
     }
     full.push_str(&full_sections(
-        &captured.stdout_lines,
-        &captured.stderr_lines,
+        &captured.stdout.lines,
+        &captured.stderr.lines,
     ));
     ShellOutput {
         summary: msg,
@@ -623,9 +619,52 @@ fn spawn_foreground(
 /// What a foreground command wrote, as far as it was collected.
 #[derive(Default)]
 struct Captured {
-    stdout_lines: Vec<String>,
-    stderr_lines: Vec<String>,
-    uncaptured: usize,
+    stdout: Printed,
+    stderr: Printed,
+}
+
+/// What one stream printed: the lines that were kept, and how much there was.
+#[derive(Default)]
+struct Printed {
+    lines: Vec<String>,
+    /// Lines printed, kept or not.
+    total: usize,
+    /// Bytes printed, kept or not.
+    bytes: usize,
+    /// Lines left out of the middle.
+    dropped: usize,
+    /// Where in `lines` the marker for them stands.
+    gap: Option<usize>,
+}
+
+impl Printed {
+    /// Add a line of Koda's own.
+    fn push(&mut self, line: &str) {
+        self.total += 1;
+        self.bytes += line.len() + 1;
+        self.lines.push(line.to_string());
+    }
+
+    /// The number of the kept line `index` in what was printed, from 1.
+    fn number(&self, index: usize) -> usize {
+        match self.gap {
+            Some(gap) if index > gap => (self.total + index + 1).saturating_sub(self.lines.len()),
+            _ => index + 1,
+        }
+    }
+}
+
+impl From<Vec<String>> for Printed {
+    /// Lines of which none is missing.
+    fn from(lines: Vec<String>) -> Self {
+        Self {
+            total: lines.len(),
+            bytes: lines_cost(&lines),
+            lines,
+            dropped: 0,
+            gap: None,
+        }
+    }
 }
 
 /// Read the command's stdout and stderr until it exits: its status, or `None`
@@ -702,12 +741,8 @@ fn foreground_output(
     left_running: Option<u32>,
     policy: &koda_sandbox::SandboxPolicy,
 ) -> ShellOutput {
-    let Captured {
-        stdout_lines,
-        stderr_lines,
-        uncaptured,
-    } = captured;
-    let mut summary = format_summary(exit_code, stdout_lines, stderr_lines, *uncaptured);
+    let Captured { stdout, stderr } = captured;
+    let mut summary = format_summary(exit_code, stdout, stderr);
     if let Some(leader) = left_running {
         summary.push_str(&left_running_note(leader));
     }
@@ -717,8 +752,8 @@ fn foreground_output(
     // future PR populates `policy.limits.max_output_bytes`.
     let full = format_full_output(
         exit_code,
-        stdout_lines,
-        stderr_lines,
+        &stdout.lines,
+        &stderr.lines,
         max_full_output(policy),
     );
 
@@ -825,24 +860,41 @@ const CAPTURE_TAIL_LINES: usize = 100;
 /// Bytes those tail lines may hold, per stream.
 const CAPTURE_TAIL_BYTES: usize = MAX_COLLECT_BYTES / 10;
 
+/// The most of a line that is read at once: a longer one is taken in pieces.
+/// Without a limit, a line that never ends (`base64` of a large file on
+/// macOS) would grow in memory for as long as the command prints. Small
+/// enough that the tail always holds the last few.
+const LINE_PIECE_BYTES: usize = CAPTURE_TAIL_BYTES / 4;
+
 /// The last lines of a stream past the capture cap, kept in a rolling window.
 #[derive(Default)]
 struct Tail {
-    lines: std::collections::VecDeque<String>,
+    /// Each line, or piece of one, and whether it goes on where the one
+    /// before it ended.
+    pieces: std::collections::VecDeque<(String, bool)>,
     bytes: usize,
+    /// Lines of which something was dropped.
     dropped: usize,
 }
 
 impl Tail {
-    fn keep(&mut self, line: String) {
-        self.bytes += line.len();
-        self.lines.push_back(line);
-        while self.lines.len() > CAPTURE_TAIL_LINES || self.bytes > CAPTURE_TAIL_BYTES {
-            if let Some(old) = self.lines.pop_front() {
+    fn keep(&mut self, piece: String, continues: bool) {
+        self.bytes += piece.len();
+        self.pieces.push_back((piece, continues));
+        while self.pieces.len() > CAPTURE_TAIL_LINES || self.bytes > CAPTURE_TAIL_BYTES {
+            if let Some((old, continues)) = self.pieces.pop_front() {
                 self.bytes -= old.len();
-                self.dropped += 1;
+                // The rest of a line that is counted already isn't another.
+                if !continues || self.dropped == 0 {
+                    self.dropped += 1;
+                }
             }
         }
+    }
+
+    /// Whether a line past the cap has come yet.
+    fn is_empty(&self) -> bool {
+        self.pieces.is_empty() && self.dropped == 0
     }
 
     /// Append to `lines` what was kept: a marker for the lines dropped from
@@ -854,7 +906,13 @@ impl Tail {
                 self.dropped
             ));
         }
-        lines.extend(self.lines);
+        for (i, (piece, continues)) in self.pieces.into_iter().enumerate() {
+            match lines.last_mut() {
+                // What it continues is there, not dropped.
+                Some(line) if continues && (i > 0 || self.dropped == 0) => line.push_str(&piece),
+                _ => lines.push(piece),
+            }
+        }
         self.dropped
     }
 }
@@ -863,11 +921,17 @@ impl Tail {
 struct Stream {
     /// `None` once the command closed it.
     pipe: Option<BufReader<Box<dyn AsyncRead + Send + Unpin>>>,
-    /// The line being read. It is kept here, not in the read, so a read that
-    /// is cut off (by the other pipe, or the timeout) loses nothing.
+    /// The line being read, or the piece of a long one. It is kept here, not
+    /// in the read, so a read that is cut off (by the other pipe, or the
+    /// timeout) loses nothing.
     line: Vec<u8>,
+    /// `line` goes on where the piece taken before it ended.
+    continues: bool,
     lines: Vec<String>,
     tail: Tail,
+    /// Lines and bytes read, kept or not.
+    total: usize,
+    bytes: usize,
 }
 
 impl Stream {
@@ -875,18 +939,90 @@ impl Stream {
         Self {
             pipe: Some(BufReader::new(Box::new(pipe))),
             line: Vec::new(),
+            continues: false,
             lines: Vec::new(),
             tail: Tail::default(),
+            total: 0,
+            bytes: 0,
         }
     }
 
-    /// Read to the end of a line. Whether the pipe has more to give; never
-    /// returns once it is closed.
+    /// Read to the end of a line, or [`LINE_PIECE_BYTES`] of it. Whether the
+    /// pipe has more to give; never returns once it is closed.
     async fn next(&mut self) -> std::io::Result<bool> {
         match &mut self.pipe {
-            Some(pipe) => Ok(pipe.read_until(b'\n', &mut self.line).await? > 0),
+            Some(pipe) => {
+                let room = LINE_PIECE_BYTES.saturating_sub(self.line.len()).max(1);
+                let mut pipe = pipe.take(room as u64);
+                Ok(pipe.read_until(b'\n', &mut self.line).await? > 0)
+            }
             None => std::future::pending().await,
         }
+    }
+
+    /// The line just read as text, or the piece of one, and whether it goes
+    /// on where the last piece ended. `None` when there is nothing.
+    fn take_line(&mut self, seen: &BgOutput) -> Option<(String, bool)> {
+        if self.line.is_empty() {
+            return None;
+        }
+        let cut = self.line.len() >= LINE_PIECE_BYTES && !self.line.ends_with(b"\n");
+        // A character that the cut goes through belongs to the next piece.
+        let rest = if cut {
+            self.line.split_off(whole_characters(&self.line))
+        } else {
+            Vec::new()
+        };
+        seen.push_seen(&self.line);
+        self.bytes += self.line.len();
+        let raw = if cut {
+            &self.line[..]
+        } else {
+            let raw = self.line.strip_suffix(b"\n").unwrap_or(&self.line);
+            raw.strip_suffix(b"\r").unwrap_or(raw)
+        };
+        let text = String::from_utf8_lossy(raw).into_owned();
+        self.line = rest;
+        let continues = std::mem::replace(&mut self.continues, cut);
+        if !continues {
+            self.total += 1;
+        }
+        Some((text, continues))
+    }
+
+    /// What was collected, for the call's result.
+    fn printed(&mut self) -> Printed {
+        let mut lines = std::mem::take(&mut self.lines);
+        let gap = lines.len();
+        let dropped = std::mem::take(&mut self.tail).finish(&mut lines);
+        Printed {
+            lines,
+            total: self.total,
+            bytes: self.bytes,
+            dropped,
+            gap: (dropped > 0).then_some(gap),
+        }
+    }
+}
+
+/// How many of `bytes` to take so that no character is cut at the end, nor a
+/// `\r\n`.
+fn whole_characters(bytes: &[u8]) -> usize {
+    if let Some(before) = bytes.strip_suffix(b"\r")
+        && !before.is_empty()
+    {
+        return before.len();
+    }
+    // The last character starts within the last four bytes.
+    let from = bytes.len().saturating_sub(4);
+    let start = bytes[from..]
+        .iter()
+        .rposition(|b| b & 0b1100_0000 != 0b1000_0000)
+        .map_or(bytes.len(), |at| from + at);
+    match std::str::from_utf8(&bytes[start..]) {
+        // `None`: what is there is right, and more has to come.
+        Err(e) if e.error_len().is_none() && start > 0 => start,
+        _ => bytes.len(),
     }
 }
 
@@ -902,7 +1038,7 @@ impl Stream {
 /// Past either cap, each stream keeps its last [`CAPTURE_TAIL_LINES`] in a
 /// rolling window, appended after a marker once the call ends, so the end
 /// of a long output isn't lost along with its middle. The lines that fall
-/// out of the window are counted in `uncaptured` so the summary can say so.
+/// out of the window are counted ([`Printed::dropped`]) so the summary can say so.
 struct Streams {
     stdout: Stream,
     stderr: Stream,
@@ -953,14 +1089,9 @@ impl Streams {
         } else {
             &mut self.stdout
         };
-        if stream.line.is_empty() {
+        let Some((line, continues)) = stream.take_line(&self.output) else {
             return;
-        }
-        self.output.push_seen(&stream.line);
-        let raw = stream.line.strip_suffix(b"\n").unwrap_or(&stream.line);
-        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-        let line = String::from_utf8_lossy(raw).into_owned();
-        stream.line.clear();
+        };
         if let Some((sink, id)) = sink {
             sink.emit(EngineEvent::ToolOutputLine {
                 id: id.to_string(),
@@ -968,28 +1099,29 @@ impl Streams {
                 is_stderr,
             });
         }
-        if self.collected_lines < self.max_lines && self.collected_bytes < MAX_COLLECT_BYTES {
+        // The rest of a line that is collected isn't another line.
+        let same_line = continues && stream.tail.is_empty();
+        if (same_line || self.collected_lines < self.max_lines)
+            && self.collected_bytes < MAX_COLLECT_BYTES
+        {
             self.collected_bytes += line.len();
-            self.collected_lines += 1;
-            stream.lines.push(line);
+            match stream.lines.last_mut() {
+                Some(last) if same_line => last.push_str(&line),
+                _ => {
+                    self.collected_lines += 1;
+                    stream.lines.push(line);
+                }
+            }
         } else {
-            stream.tail.keep(line);
+            stream.tail.keep(line, continues);
         }
     }
 
     /// What was collected so far, for the call's result.
     fn captured(&mut self) -> Captured {
-        let take = |stream: &mut Stream| {
-            let mut lines = std::mem::take(&mut stream.lines);
-            let dropped = std::mem::take(&mut stream.tail).finish(&mut lines);
-            (lines, dropped)
-        };
-        let (stdout_lines, stdout_dropped) = take(&mut self.stdout);
-        let (stderr_lines, stderr_dropped) = take(&mut self.stderr);
         Captured {
-            stdout_lines,
-            stderr_lines,
-            uncaptured: stdout_dropped + stderr_dropped,
+            stdout: self.stdout.printed(),
+            stderr: self.stderr.printed(),
         }
     }
 
@@ -1368,7 +1500,7 @@ pub(crate) fn terminal_report(
         out.push_str("(no new output)");
     } else {
         out.push_str("Output:\n");
-        out.push_str(&head_and_tail(&lines, SUMMARY_MAX_BYTES));
+        out.push_str(&head_and_tail(&lines.into(), SUMMARY_MAX_BYTES));
     }
     if let Some(ending) = ending {
         return out + &format!("\n\n[{ending}]");
@@ -1392,8 +1524,8 @@ pub(crate) fn terminal_report(
 pub(crate) enum PlainKill {
     /// `kill -0`: are they running?
     Check(Vec<u32>),
-    /// Any other signal: stop them.
-    Stop(Vec<u32>),
+    /// Any other signal, by its number and name.
+    Send((i32, &'static str), Vec<u32>),
 }
 
 pub(crate) fn plain_kill(command: &str) -> Option<PlainKill> {
@@ -1402,10 +1534,10 @@ pub(crate) fn plain_kill(command: &str) -> Option<PlainKill> {
         return None;
     }
     words.remove(0);
-    let mut check = false;
+    let mut named = "TERM";
     match words.first().copied() {
         Some("-s" | "-n") => {
-            check = *words.get(1)? == "0";
+            named = words.get(1)?;
             words.drain(..2);
         }
         Some(flag) if flag.starts_with('-') => {
@@ -1414,10 +1546,7 @@ pub(crate) fn plain_kill(command: &str) -> Option<PlainKill> {
                 reason = "flag starts with ASCII '-', so byte 1 is a char boundary"
             )]
             let signal = &flag[1..];
-            if signal.is_empty() || !signal.chars().all(|c| c.is_ascii_alphanumeric()) {
-                return None;
-            }
-            check = signal == "0";
+            named = signal;
             words.remove(0);
         }
         _ => {}
@@ -1429,10 +1558,11 @@ pub(crate) fn plain_kill(command: &str) -> Option<PlainKill> {
         .iter()
         .map(|w| w.parse::<u32>().ok().filter(|pid| *pid > 0))
         .collect::<Option<Vec<_>>>()?;
-    Some(if check {
+    Some(if named == "0" {
         PlainKill::Check(pids)
     } else {
-        PlainKill::Stop(pids)
+        // One Koda doesn't know is the shell's to run, or to refuse.
+        PlainKill::Send(process_group::signal_named(named)?, pids)
     })
 }
 
@@ -1560,7 +1690,7 @@ pub(crate) fn signals_only_own_background(
     let Some(found) = args["command"].as_str().and_then(kill_command) else {
         return false;
     };
-    let (PlainKill::Check(pids) | PlainKill::Stop(pids)) = &found.kill;
+    let (PlainKill::Check(pids) | PlainKill::Send(_, pids)) = &found.kill;
     let own = bg.snapshot_for_caller(caller_spawner);
     pids.iter().all(|pid| owner_of(*pid, &own).is_some())
 }
@@ -1569,13 +1699,15 @@ pub(crate) fn signals_only_own_background(
 /// only Koda's own background processes among other commands, the message
 /// that sends the model to Koda's way: the sandbox can't signal a process an
 /// earlier call started, so run as written the kill fails even if approved.
-/// PIDs may be written out or read from a file (`kill $(cat app.pid)`).
+/// PIDs may be written out or read from a file (`kill $(cat app.pid)`), which
+/// is looked for in `folder`, where the command would run.
 /// `None` when there's no such kill, or one names a PID that isn't Koda's.
 ///
 /// Codex stops a running command through its harness too (Ctrl-C to the exec
 /// thread), and a shell `kill` there meets the sandbox like any command.
 pub(crate) fn own_kill_in_longer_command(
     args: &Value,
+    folder: &Path,
     bg: &BgRegistry,
     caller_spawner: Option<u32>,
 ) -> Option<String> {
@@ -1588,6 +1720,9 @@ pub(crate) fn own_kill_in_longer_command(
     }
     let own = bg.snapshot_for_caller(caller_spawner);
     let mut pids: Vec<u32> = Vec::new();
+    // The first signal it sends to each, and to which: a second one is often
+    // the way out should the first not do.
+    let mut sends: Vec<(&'static str, Vec<u32>)> = Vec::new();
     // `PID=$(cat app.pid)` (or `PID=123`) earlier in the command, for `kill $PID`.
     let mut vars: Vec<(String, String)> = Vec::new();
     for segment in command.split(['\n', ';', '|', '&']) {
@@ -1595,7 +1730,7 @@ pub(crate) fn own_kill_in_longer_command(
         if let Some((name, value)) = segment.split_once('=')
             && !name.is_empty()
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && let Some(value) = resolve_pid_files(value.trim_matches('"'))
+            && let Some(value) = resolve_pid_files(value.trim_matches('"'), folder)
             && value.parse::<u32>().is_ok()
         {
             vars.push((name.to_string(), value));
@@ -1604,7 +1739,7 @@ pub(crate) fn own_kill_in_longer_command(
         if !segment.starts_with("kill ") {
             continue;
         }
-        let mut segment = resolve_pid_files(segment)?;
+        let mut segment = resolve_pid_files(segment, folder)?;
         for (name, value) in &vars {
             for form in [
                 format!("\"${{{name}}}\""),
@@ -1615,8 +1750,19 @@ pub(crate) fn own_kill_in_longer_command(
                 segment = segment.replace(&form, value);
             }
         }
-        let (PlainKill::Check(found) | PlainKill::Stop(found)) =
-            plain_kill(segment.split("2>").next().unwrap_or(&segment).trim())?;
+        let kill = plain_kill(segment.split("2>").next().unwrap_or(&segment).trim())?;
+        if let PlainKill::Send((_, name), found) = &kill {
+            for pid in found {
+                if sends.iter().any(|(_, sent)| sent.contains(pid)) {
+                    continue;
+                }
+                match sends.iter_mut().find(|(sent, _)| sent == name) {
+                    Some((_, pids)) => pids.push(*pid),
+                    None => sends.push((name, vec![*pid])),
+                }
+            }
+        }
+        let (PlainKill::Check(found) | PlainKill::Send(_, found)) = kill;
         if !found.iter().all(|pid| owner_of(*pid, &own).is_some()) {
             return None;
         }
@@ -1627,15 +1773,31 @@ pub(crate) fn own_kill_in_longer_command(
     }
     pids.sort_unstable();
     pids.dedup();
-    let list = pids
+    let list = |pids: &[u32]| {
+        let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+        pids.join(" ")
+    };
+    // One that only checks is told how to stop them as well.
+    if sends.is_empty() {
+        sends.push(("SIGTERM", pids.clone()));
+    }
+    let send: Vec<String> = sends
         .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(" ");
+        .map(|(name, pids)| match name.strip_prefix("SIG") {
+            Some(signal) if signal != "TERM" => {
+                format!(
+                    "Bash{{command: \"kill -{signal} {}\"}} to send {name}",
+                    list(pids)
+                )
+            }
+            _ => format!("Bash{{command: \"kill {}\"}} to stop", list(pids)),
+        })
+        .collect();
+    let (send, list) = (send.join(", "), list(&pids));
     Some(format!(
         "Not run: {list} {is} Koda's background {process}, and the sandbox can't signal \
          {it} from inside a longer command. Send the kill on its own and Koda does it \
-         without asking: Bash{{command: \"kill {list}\"}} to stop, or \
+         without asking: {send}, or \
          Bash{{command: \"kill -0 {list}\"}} to check. Run the rest of the command \
          separately.",
         is = if pids.len() == 1 { "is" } else { "are" },
@@ -1649,9 +1811,9 @@ pub(crate) fn own_kill_in_longer_command(
 }
 
 /// `kill $(cat FILE)` and `` kill `cat FILE` `` with the PID read from FILE,
-/// as the shell would; the segment unchanged when there's no such read, and
-/// `None` when the file can't be read.
-fn resolve_pid_files(segment: &str) -> Option<String> {
+/// as the shell would in `folder`; the segment unchanged when there's no such
+/// read, and `None` when the file can't be read.
+fn resolve_pid_files(segment: &str, folder: &Path) -> Option<String> {
     let mut out = String::new();
     let mut rest = segment;
     loop {
@@ -1677,7 +1839,13 @@ fn resolve_pid_files(segment: &str) -> Option<String> {
             reason = "end is where an ASCII close marker was found, a char boundary"
         )]
         let path = after[..end].trim().trim_matches(['"', '\'']);
-        out.push_str(std::fs::read_to_string(path).ok()?.trim());
+        // Only a small, regular file: reading a pipe could wait for good.
+        let path = folder.join(path);
+        let found = std::fs::metadata(&path).ok()?;
+        if !found.is_file() || found.len() > 4096 {
+            return None;
+        }
+        out.push_str(std::fs::read_to_string(&path).ok()?.trim());
         #[expect(
             clippy::string_slice,
             reason = "end + close.len() is just past an ASCII marker, a char boundary"
@@ -1689,17 +1857,17 @@ fn resolve_pid_files(segment: &str) -> Option<String> {
     Some(out)
 }
 
-/// Check or stop background processes through the registry, when every PID
+/// Check or signal background processes through the registry, when every PID
 /// is one the caller started. `None` means at least one isn't, and the
 /// command runs as written.
-fn signal_own_background(
+async fn signal_own_background(
     bg: &BgRegistry,
     found: &KillCommand,
     caller_spawner: Option<u32>,
 ) -> Option<ShellOutput> {
     use crate::tools::bg_process::BgProcessStatus;
     let kill = &found.kill;
-    let (PlainKill::Check(pids) | PlainKill::Stop(pids)) = kill;
+    let (PlainKill::Check(pids) | PlainKill::Send(_, pids)) = kill;
     let own = bg.snapshot_for_caller(caller_spawner);
     // A PID is this caller's when it leads one of its groups, or is in a
     // group of its that's still running: the server a `server & echo $!`
@@ -1711,45 +1879,98 @@ fn signal_own_background(
     for (pid, entry) in &entries {
         bg.note_member(entry.pid, *pid);
     }
+    // How each one is before the signal: a member it ends would look as if it
+    // had ended by itself.
+    let gone: Vec<Option<String>> = entries
+        .iter()
+        .map(|(pid, entry)| {
+            // A member's own state for a check; the group's for its leader.
+            let member_gone =
+                *pid != entry.pid && !koda_sandbox::process_group::process_alive(*pid);
+            match entry.status {
+                BgProcessStatus::Running if member_gone => Some("exited".to_string()),
+                // A moved command that has exited, whatever it left running.
+                BgProcessStatus::Running
+                    if *pid == entry.pid && matches!(kill, PlainKill::Check(_)) =>
+                {
+                    bg.ending(*pid)
+                }
+                BgProcessStatus::Running => None,
+                BgProcessStatus::Exited { code: Some(code) } => {
+                    Some(format!("exited with code {code}"))
+                }
+                BgProcessStatus::Exited { code: None } => Some("exited".to_string()),
+                BgProcessStatus::Killed => Some("stopped".to_string()),
+            }
+        })
+        .collect();
+    // The signal goes to the command's whole group, as closing a Codex exec
+    // session does, and once, however many of its processes are named.
+    let (mut stopped, mut unsent) = (Vec::new(), Vec::new());
+    if let PlainKill::Send((signal, _), _) = kill {
+        let mut groups: Vec<u32> = entries
+            .iter()
+            .zip(&gone)
+            .filter(|(_, gone)| gone.is_none())
+            .map(|((_, entry), _)| entry.pid)
+            .collect();
+        groups.sort_unstable();
+        groups.dedup();
+        for group in &groups {
+            if !bg.signal(*group, *signal, caller_spawner) {
+                unsent.push(*group);
+            }
+        }
+        if ends_a_command(*signal) {
+            stopped = bg.stopped(&groups).await;
+        }
+    }
     let mut lines = Vec::new();
-    let mut all_running = true;
-    for (pid, entry) in entries {
+    let (mut all_running, mut all_sent) = (true, true);
+    for ((pid, entry), gone) in entries.into_iter().zip(gone) {
         let command = &entry.command;
-        // A member's own state for a check; the group's for its leader.
-        let member_gone = pid != entry.pid && !koda_sandbox::process_group::process_alive(pid);
-        let gone = match entry.status {
-            BgProcessStatus::Running if member_gone => Some("exited".to_string()),
-            // A moved command that has exited, whatever it left running.
-            BgProcessStatus::Running if pid == entry.pid && matches!(kill, PlainKill::Check(_)) => {
-                bg.ending(pid)
-            }
-            BgProcessStatus::Running => None,
-            BgProcessStatus::Exited { code: Some(code) } => {
-                Some(format!("exited with code {code}"))
-            }
-            BgProcessStatus::Exited { code: None } => Some("exited".to_string()),
-            BgProcessStatus::Killed => Some("stopped".to_string()),
-        };
         match (kill, gone) {
             (PlainKill::Check(_), None) => lines.push(format!("{pid} is running: {command}")),
             (PlainKill::Check(_), Some(how)) => {
                 all_running = false;
                 lines.push(format!("{pid} is not running ({how}): {command}"));
             }
-            (PlainKill::Stop(_), None) => {
-                // The snapshot was this caller's, so the kill is allowed. It
-                // stops the whole group, as closing a Codex exec session does.
-                let _ = bg.kill_as_caller(entry.pid, caller_spawner);
+            (PlainKill::Send(..), None) if stopped.contains(&entry.pid) => {
                 lines.push(format!("Stopped background process {pid}: {command}"));
             }
-            (PlainKill::Stop(_), Some(how)) => {
+            (PlainKill::Send(..), None)
+                if unsent.contains(&entry.pid)
+                    && bg.status(entry.pid) != Some(BgProcessStatus::Running) =>
+            {
+                lines.push(format!("{pid} had already exited: {command}"));
+            }
+            (PlainKill::Send((_, name), _), None) if unsent.contains(&entry.pid) => {
+                all_sent = false;
+                lines.push(format!(
+                    "{name} didn't reach background process {pid}, which may only be starting. \
+                     Try again in a moment: {command}"
+                ));
+            }
+            (PlainKill::Send((signal, name), _), None) => {
+                let sent = format!("Sent {name} to background process {pid}");
+                lines.push(if ends_a_command(*signal) {
+                    format!(
+                        "{sent}, which still runs after {}. Check it again with kill -0 \
+                         {pid}, or stop it at once with kill -9 {pid}: {command}",
+                        duration_words(STOP_WAIT)
+                    )
+                } else {
+                    format!("{sent}: {command}")
+                });
+            }
+            (PlainKill::Send(..), Some(how)) => {
                 lines.push(format!("{pid} had already {how}: {command}"));
             }
         }
     }
     // `kill -0` fails when a process is gone; stopping one that already
     // ended isn't a failure.
-    let killed = all_running || matches!(kill, PlainKill::Stop(_));
+    let killed = all_sent && (all_running || matches!(kill, PlainKill::Send(..)));
     // Then the echo the shell would run, and the status it would end with.
     let echo = if killed {
         &found.on_success
@@ -1761,7 +1982,7 @@ fn signal_own_background(
     }
     let success = killed || found.on_failure.is_some();
     Some(ShellOutput {
-        summary: format_summary(i32::from(!success), &lines, &[], 0),
+        summary: format_summary(i32::from(!success), &lines.into(), &Printed::default()),
         full_output: None,
         success,
         // As the summary reports it.
@@ -1778,29 +1999,24 @@ fn signal_own_background(
 /// mistakes a partial view for the full output. This is Codex's shape
 /// (`format_exec_output_for_model`): head + tail within a token budget, an
 /// explicit marker, and a header with the original size.
-fn format_summary(
-    exit_code: i32,
-    stdout_lines: &[String],
-    stderr_lines: &[String],
-    uncaptured: usize,
-) -> String {
+fn format_summary(exit_code: i32, stdout: &Printed, stderr: &Printed) -> String {
     format!(
         "Exit code: {exit_code} | stdout: {} lines | stderr: {} lines{}",
-        stdout_lines.len(),
-        stderr_lines.len(),
-        output_sections(stdout_lines, stderr_lines, uncaptured)
+        stdout.total,
+        stderr.total,
+        output_sections(stdout, stderr)
     )
 }
 
 /// What a command printed, within the model's budget: a warning when some is
 /// left out, then a section for each stream that has something.
-fn output_sections(stdout_lines: &[String], stderr_lines: &[String], uncaptured: usize) -> String {
+fn output_sections(stdout: &Printed, stderr: &Printed) -> String {
     let mut out = String::new();
 
-    let stdout_bytes = lines_cost(stdout_lines);
-    let stderr_bytes = lines_cost(stderr_lines);
-    let total_bytes = stdout_bytes + stderr_bytes;
-    let truncated = total_bytes > SUMMARY_MAX_BYTES;
+    let stdout_bytes = lines_cost(&stdout.lines);
+    let stderr_bytes = lines_cost(&stderr.lines);
+    let truncated = stdout_bytes + stderr_bytes > SUMMARY_MAX_BYTES;
+    let uncaptured = stdout.dropped + stderr.dropped;
 
     // Each stream may use up to half the budget; whatever one leaves unused
     // goes to the other.
@@ -1820,18 +2036,18 @@ fn output_sections(stdout_lines: &[String], stderr_lines: &[String], uncaptured:
     if truncated {
         out.push_str(&format!(
             "\nWarning: truncated output (original token count: {})\nTotal output lines: {}",
-            tokens_for_bytes(total_bytes),
-            stdout_lines.len() + stderr_lines.len(),
+            tokens_for_bytes(stdout.bytes + stderr.bytes),
+            stdout.total + stderr.total,
         ));
     }
 
-    for (name, lines, budget) in [
-        ("stderr", stderr_lines, stderr_budget),
-        ("stdout", stdout_lines, stdout_budget),
+    for (name, printed, budget) in [
+        ("stderr", stderr, stderr_budget),
+        ("stdout", stdout, stdout_budget),
     ] {
-        if !lines.is_empty() {
-            out.push_str(&format!("\n\n--- {name} ({} lines) ---\n", lines.len()));
-            out.push_str(&head_and_tail(lines, budget));
+        if !printed.lines.is_empty() {
+            out.push_str(&format!("\n\n--- {name} ({} lines) ---\n", printed.total));
+            out.push_str(&head_and_tail(printed, budget));
         }
     }
 
@@ -1854,13 +2070,14 @@ fn tokens_for_bytes(bytes: usize) -> usize {
     bytes.div_ceil(BYTES_PER_TOKEN)
 }
 
-/// Join `lines`, or, if they cost more than `budget` bytes, keep whole lines
+/// Join the lines, or, if they cost more than `budget` bytes, keep whole lines
 /// from the start and end (half the budget each) around a marker naming the
 /// omitted line range.
 ///
 /// A side that can't fit even one whole line (a minified blob on one line) keeps
 /// as much of that line as fits instead, so the model still sees something.
-fn head_and_tail(lines: &[String], budget: usize) -> String {
+fn head_and_tail(printed: &Printed, budget: usize) -> String {
+    let lines = &printed.lines[..];
     let total = lines.len();
     if lines_cost(lines) <= budget {
         return lines.join("\n");
@@ -1932,17 +2149,20 @@ fn head_and_tail(lines: &[String], budget: usize) -> String {
         tail_from = total - 1;
     }
 
-    let omitted: usize = lines[head_shown..tail_from]
-        .iter()
-        .map(|l| l.len() + 1)
-        .sum();
-    let marker = if head_shown < tail_from {
+    // Numbered as printed, so that `sed -n 'A,Bp'` finds them.
+    let (first, next) = (printed.number(head_shown), printed.number(tail_from));
+    let marker = if head_shown < tail_from && first < next {
+        let omitted = &lines[head_shown..tail_from];
+        // What the lines that weren't kept cost isn't known.
+        let tokens = match printed.gap {
+            Some(gap) if (head_shown..tail_from).contains(&gap) => String::new(),
+            _ => format!(", ~{} tokens", tokens_for_bytes(lines_cost(omitted))),
+        };
         format!(
-            "…{} lines truncated (lines {}-{} of {total}, ~{} tokens)…",
-            tail_from - head_shown,
-            head_shown + 1,
-            tail_from,
-            tokens_for_bytes(omitted),
+            "…{} lines truncated (lines {first}-{} of {}{tokens})…",
+            next - first,
+            next - 1,
+            printed.total,
         )
     } else {
         "…truncated…".to_string()
@@ -2040,12 +2260,12 @@ fn cap_full_output(mut out: String, max_bytes: usize) -> String {
 /// the hint offers that way out only then, so a headless run isn't sent toward
 /// a call it will be refused.
 fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
-    let output = [&captured.stdout_lines[..], &captured.stderr_lines[..]]
+    let output = [&captured.stdout.lines[..], &captured.stderr.lines[..]]
         .concat()
         .join("\n");
     // All it said, so that it isn't a command that ran and quotes the words.
     if exit_code == 1 && output.starts_with("bwrap: Can't ") && output.lines().count() == 1 {
-        captured.stderr_lines.push(NOT_STARTED_HINT.to_string());
+        captured.stderr.push(NOT_STARTED_HINT);
         return;
     }
     let refused = koda_sandbox::monitor::refused_lines(&output);
@@ -2058,18 +2278,17 @@ fn hint_at_refusal(exit_code: i32, captured: &mut Captured, approvable: bool) {
         line.split(|c: char| c.is_whitespace() || matches!(c, ':' | '\'' | '"'))
             .any(|word| word == "/dev/tty")
     };
-    captured.stderr_lines.push(
-        if !in_git && refused.iter().all(names_tty) {
+    captured
+        .stderr
+        .push(if !in_git && refused.iter().all(names_tty) {
             NO_TERMINAL_HINT
         } else if approvable {
             OUTSIDE_SANDBOX_HINT
         } else {
             NO_WAY_OUT_HINT
-        }
-        .to_string(),
-    );
+        });
     if approvable && in_git {
-        captured.stderr_lines.push(GIT_READ_ONLY_HINT.to_string());
+        captured.stderr.push(GIT_READ_ONLY_HINT);
     }
 }
 
@@ -2952,7 +3171,12 @@ mod tests {
         let pidfile = tmp.path().join("app.pid");
         std::fs::write(&pidfile, format!("{pid}\n")).unwrap();
         let hint = |command: String| {
-            own_kill_in_longer_command(&serde_json::json!({ "command": command }), &registry, None)
+            own_kill_in_longer_command(
+                &serde_json::json!({ "command": command }),
+                tmp.path(),
+                &registry,
+                None,
+            )
         };
 
         for command in [
@@ -2971,11 +3195,36 @@ mod tests {
             );
             assert!(text.contains(&format!("kill {pid}")), "{text}");
         }
+        // The signal it names is kept: one that reloads isn't a stop.
+        let reload = hint(format!("kill -USR1 {pid}; sleep 1")).unwrap();
+        assert!(
+            reload.contains(&format!("\"kill -USR1 {pid}\"}} to send SIGUSR1")),
+            "{reload}"
+        );
+        // With two for one process, it is the first.
+        let twice = hint(format!("kill {pid}; sleep 2; kill -9 {pid}")).unwrap();
+        assert!(
+            twice.contains(&format!(
+                "without asking: Bash{{command: \"kill {pid}\"}} to stop, or"
+            )),
+            "{twice}"
+        );
         // A plain kill is Koda's to run, not to explain.
         assert_eq!(hint(format!("kill {pid}")), None);
         // A PID that isn't Koda's, alone or beside one that is.
         assert_eq!(hint("kill 1; echo done".into()), None);
         assert_eq!(hint(format!("kill {pid} 1; echo done")), None);
+        // A name without a folder is in the thread's, wherever Koda started.
+        assert!(hint("echo stopping; kill $(cat app.pid)".into()).is_some());
+        // A pipe isn't read: that would wait for whoever writes to it.
+        #[cfg(unix)]
+        {
+            let made = std::process::Command::new("mkfifo")
+                .arg(tmp.path().join("pipe.pid"))
+                .status();
+            assert!(made.unwrap().success());
+            assert_eq!(hint("echo stopping; kill $(cat pipe.pid)".into()), None);
+        }
         // A PID file that can't be read, or a variable: nothing to go on.
         assert_eq!(hint("kill $(cat /nonexistent/app.pid); echo".into()), None);
         assert_eq!(hint("PID=1; kill $PID; echo".into()), None);
@@ -3276,7 +3525,7 @@ mod tests {
             .map(String::from)
             .collect();
         let stderr: Vec<String> = vec![];
-        let summary = format_summary(0, &stdout, &stderr, 0);
+        let summary = format_summary(0, &stdout.clone().into(), &stderr.clone().into());
         assert!(summary.contains("Exit code: 0"));
         assert!(summary.contains("stdout: 2 lines"));
         assert!(summary.contains("hello"));
@@ -3296,7 +3545,7 @@ mod tests {
     fn test_format_summary_moderate_output_is_whole() {
         // Far past the old 20-line tail, well inside the budget: nothing is cut.
         let stdout = numbered_lines(300);
-        let summary = format_summary(0, &stdout, &[], 0);
+        let summary = format_summary(0, &stdout.clone().into(), &Printed::default());
         assert!(summary.contains("--- stdout (300 lines) ---"));
         assert!(summary.contains("line 00001 "));
         assert!(summary.contains("line 00150 "));
@@ -3308,7 +3557,7 @@ mod tests {
     #[test]
     fn test_format_summary_long_stdout_keeps_head_and_tail() {
         let stdout = numbered_lines(2000);
-        let summary = format_summary(0, &stdout, &[], 0);
+        let summary = format_summary(0, &stdout.clone().into(), &Printed::default());
         // Header names the original size.
         assert!(summary.contains("Warning: truncated output (original token count:"));
         assert!(summary.contains("Total output lines: 2000"));
@@ -3331,7 +3580,7 @@ mod tests {
     #[test]
     fn test_format_summary_marker_range_matches_omitted_lines() {
         let stdout = numbered_lines(2000);
-        let summary = format_summary(0, &stdout, &[], 0);
+        let summary = format_summary(0, &stdout.clone().into(), &Printed::default());
         let marker = summary
             .lines()
             .find(|l| l.contains("lines truncated"))
@@ -3352,7 +3601,7 @@ mod tests {
     fn test_format_summary_stderr_first_with_long_stdout() {
         let stdout = numbered_lines(2000);
         let stderr: Vec<String> = vec!["warning: something".into(), "error: boom".into()];
-        let summary = format_summary(1, &stdout, &stderr, 0);
+        let summary = format_summary(1, &stdout.clone().into(), &stderr.clone().into());
         assert!(summary.starts_with("Exit code: 1 | stdout: 2000 lines | stderr: 2 lines"));
         let (err_at, out_at) = (
             summary.find("--- stderr (2 lines) ---").unwrap(),
@@ -3370,7 +3619,7 @@ mod tests {
     fn test_format_summary_long_stderr_cannot_starve_stdout() {
         let stdout = numbered_lines(10);
         let stderr = numbered_lines(2000);
-        let summary = format_summary(2, &stdout, &stderr, 0);
+        let summary = format_summary(2, &stdout.clone().into(), &stderr.clone().into());
         // Stdout fits whole; stderr keeps head and tail.
         assert!(summary.contains("--- stdout (10 lines) ---"));
         assert!(summary.contains("line 00010 "));
@@ -3380,7 +3629,11 @@ mod tests {
 
     #[test]
     fn test_format_summary_both_streams_long_share_budget() {
-        let summary = format_summary(1, &numbered_lines(2000), &numbered_lines(2000), 0);
+        let summary = format_summary(
+            1,
+            &numbered_lines(2000).into(),
+            &numbered_lines(2000).into(),
+        );
         assert_eq!(summary.matches("lines truncated").count(), 2);
         assert!(summary.len() < SUMMARY_MAX_BYTES + 800, "{}", summary.len());
     }
@@ -3415,11 +3668,114 @@ mod tests {
         assert!(!s.contains("\n2500\n"), "the middle is dropped: {s}");
     }
 
+    /// The header says how many lines a command printed, not how many of them
+    /// were kept, and the marker numbers the ones it leaves out as printed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_line_count_is_of_what_was_printed() {
+        // Lines so long that those that are kept don't all fit in the summary.
+        let command = format!(
+            "seq 1 5000 | sed 's/$/ {}/'; printf 'x\\ny\\nz'",
+            "-".repeat(200)
+        );
+        let out = run_with(
+            Path::new("/tmp"),
+            &bg(),
+            serde_json::json!({ "command": command }),
+        )
+        .await;
+        let s = &out.summary;
+        assert!(s.contains("stdout: 5003 lines | stderr: 0 lines"), "{s}");
+        assert!(s.contains("--- stdout (5003 lines) ---"), "{s}");
+        assert!(s.contains("Total output lines: 5003"), "{s}");
+        // The last line before the marker and the first one after it.
+        let marker = s
+            .lines()
+            .position(|l| l.contains("lines truncated"))
+            .unwrap();
+        let line = |at: usize| s.lines().nth(at).unwrap();
+        let number = |at: usize| {
+            line(at)
+                .split(' ')
+                .next()
+                .unwrap()
+                .parse::<usize>()
+                .unwrap()
+        };
+        let (last, next) = (number(marker - 1), number(marker + 1));
+        assert!(
+            line(marker).contains(&format!("(lines {}-{} of 5003", last + 1, next - 1)),
+            "{} after {last}, before {next}",
+            line(marker)
+        );
+    }
+
+    /// Everything `pipe` gives, as a command's stdout.
+    async fn read_all(pipe: impl AsyncRead + Send + Unpin + 'static) -> Printed {
+        let mut streams = Streams {
+            stdout: Stream::new(pipe),
+            stderr: Stream::new(tokio::io::empty()),
+            max_lines: 100,
+            collected_lines: 0,
+            collected_bytes: 0,
+            output: BgOutput::new(2),
+        };
+        streams.read(None).await.unwrap();
+        streams.captured().stdout
+    }
+
+    /// A line without an end is kept up to the limits, like many short ones:
+    /// its start and its end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_endless_line_stays_within_the_limits() {
+        let mut stream = Stream::new(tokio::io::repeat(b'a'));
+        assert!(stream.next().await.unwrap());
+        assert_eq!(stream.line.len(), LINE_PIECE_BYTES);
+
+        let most = MAX_COLLECT_BYTES + CAPTURE_TAIL_BYTES + LINE_PIECE_BYTES;
+        let printed = read_all(
+            tokio::io::repeat(b'a')
+                .take(3 * most as u64)
+                .chain(&b"the end\nlast"[..]),
+        )
+        .await;
+        assert_eq!(printed.total, 2);
+        assert_eq!(printed.bytes, 3 * most + 12);
+        assert!(lines_cost(&printed.lines) <= most + 100);
+        assert_eq!(
+            printed.lines.len(),
+            4,
+            "start, marker, end and the next line"
+        );
+        assert!(printed.lines[2].ends_with("aathe end"));
+        let summary = format_summary(0, &printed, &Printed::default());
+        assert!(
+            summary.contains("aa…[line cut]\n…truncated…\n"),
+            "{summary}"
+        );
+        assert!(
+            summary.ends_with("RecallContext can search it."),
+            "{summary}"
+        );
+    }
+
+    /// A long line read in pieces is one line, as it was printed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_read_in_pieces_is_whole() {
+        // Two and three bytes a character, so that some piece ends in one.
+        let line = "é€".repeat(LINE_PIECE_BYTES / 2);
+        // And one that ends between the two bytes of a line end.
+        let cut = "x".repeat(LINE_PIECE_BYTES - 1);
+        let text = format!("first\n{line}\r\n{cut}\r\nlast\n");
+        let printed = read_all(std::io::Cursor::new(text)).await;
+        assert_eq!(printed.total, 4);
+        assert!(printed.lines == ["first", &line, &cut, "last"]);
+    }
+
     #[test]
     fn a_tail_keeps_a_rolling_window_of_the_last_lines() {
         let mut tail = Tail::default();
         for i in 0..250 {
-            tail.keep(format!("l{i}"));
+            tail.keep(format!("l{i}"), false);
         }
         let mut lines = vec!["head".to_string()];
         assert_eq!(tail.finish(&mut lines), 150);
@@ -3429,7 +3785,7 @@ mod tests {
         assert_eq!(lines.len(), 2 + CAPTURE_TAIL_LINES);
         // Under the window: kept whole, no marker.
         let mut tail = Tail::default();
-        tail.keep("only".into());
+        tail.keep("only".into(), false);
         let mut lines = Vec::new();
         assert_eq!(tail.finish(&mut lines), 0);
         assert_eq!(lines, vec!["only"]);
@@ -3439,18 +3795,33 @@ mod tests {
     fn test_format_summary_says_when_capture_stopped_early() {
         // Few enough lines to fit the budget, but the collection cap dropped
         // 99,744 more: the model must not read this as the whole output.
-        let summary = format_summary(0, &numbered_lines(256), &[], 99_744);
+        let mut lines = numbered_lines(256);
+        lines.insert(156, "[… 99744 lines not kept …]".into());
+        let printed = Printed {
+            total: 100_000,
+            dropped: 99_744,
+            gap: Some(156),
+            ..lines.into()
+        };
+        let summary = format_summary(0, &printed, &Printed::default());
         assert!(summary.contains("99744 lines from the middle were not kept"));
-        assert!(summary.contains("stdout: 256 lines"));
+        assert!(summary.contains("stdout: 100000 lines"), "{summary}");
+        assert!(
+            summary.contains("--- stdout (100000 lines) ---"),
+            "{summary}"
+        );
         assert!(summary.contains("narrow the command"));
         // Nothing dropped, nothing cut: no warning at all.
-        assert!(!format_summary(0, &numbered_lines(256), &[], 0).contains("Warning"));
+        assert!(
+            !format_summary(0, &numbered_lines(256).into(), &Printed::default())
+                .contains("Warning")
+        );
     }
 
     #[test]
     fn test_format_summary_single_huge_line_is_clipped_in_the_middle() {
         let blob = format!("START{}END", "z".repeat(200_000));
-        let summary = format_summary(0, &[blob], &[], 0);
+        let summary = format_summary(0, &vec![blob].into(), &Printed::default());
         assert!(summary.contains("START"));
         assert!(summary.contains("END"));
         assert!(summary.contains("bytes of this line truncated"));
@@ -3461,7 +3832,7 @@ mod tests {
     fn test_format_summary_huge_lines_on_both_ends_still_show_something() {
         let big = |c: &str| c.repeat(100_000);
         let stdout = vec![big("a"), "middle".to_string(), big("b")];
-        let summary = format_summary(0, &stdout, &[], 0);
+        let summary = format_summary(0, &stdout.clone().into(), &Printed::default());
         assert!(summary.contains("[line cut]"));
         assert!(summary.contains("lines truncated (lines 2-2 of 3"));
         assert!(!summary.contains("middle"));
@@ -3474,10 +3845,13 @@ mod tests {
         let stdout: Vec<String> = (0..4000)
             .map(|i| format!("行{i} {}", "你".repeat(10)))
             .collect();
-        let summary = format_summary(0, &stdout, &[], 0);
+        let summary = format_summary(0, &stdout.clone().into(), &Printed::default());
         assert!(summary.contains("lines truncated"));
         let blob = vec!["你".repeat(50_000)];
-        assert!(format_summary(0, &blob, &[], 0).contains("bytes of this line truncated"));
+        assert!(
+            format_summary(0, &blob.clone().into(), &Printed::default())
+                .contains("bytes of this line truncated")
+        );
     }
 
     #[test]
@@ -3589,9 +3963,9 @@ mod tests {
         )
         .await
         .unwrap();
-        // 10 + the marker + 100.
+        // What it printed, not what was kept.
         assert!(
-            result.summary.contains("stdout: 111 lines"),
+            result.summary.contains("stdout: 500 lines"),
             "{}",
             result.summary
         );
@@ -3822,17 +4196,17 @@ mod tests {
     fn hints(exit_code: i32, output: &str, approvable: bool) -> Vec<String> {
         let lines: Vec<String> = output.lines().map(String::from).collect();
         let mut to_stdout = Captured {
-            stdout_lines: lines.clone(),
+            stdout: lines.clone().into(),
             ..Captured::default()
         };
         let mut to_stderr = Captured {
-            stderr_lines: lines.clone(),
+            stderr: lines.clone().into(),
             ..Captured::default()
         };
         hint_at_refusal(exit_code, &mut to_stdout, approvable);
         hint_at_refusal(exit_code, &mut to_stderr, approvable);
-        let added = to_stderr.stderr_lines.split_off(lines.len());
-        assert_eq!(to_stdout.stderr_lines, added, "{output}");
+        let added = to_stderr.stderr.lines.split_off(lines.len());
+        assert_eq!(to_stdout.stderr.lines, added, "{output}");
         added
     }
 
@@ -4190,11 +4564,16 @@ mod tests {
 
     #[test]
     fn plain_kill_reads_only_a_bare_kill_of_pids() {
-        use PlainKill::{Check, Stop};
-        assert_eq!(plain_kill("kill 42"), Some(Stop(vec![42])));
-        assert_eq!(plain_kill("  kill -9 42 43 "), Some(Stop(vec![42, 43])));
-        assert_eq!(plain_kill("kill -TERM 42"), Some(Stop(vec![42])));
-        assert_eq!(plain_kill("kill -s KILL 42"), Some(Stop(vec![42])));
+        use PlainKill::{Check, Send};
+        let send = |name: &str, pids: Vec<u32>| {
+            Some(Send(process_group::signal_named(name).unwrap(), pids))
+        };
+        assert_eq!(plain_kill("kill 42"), send("TERM", vec![42]));
+        assert_eq!(plain_kill("  kill -9 42 43 "), send("KILL", vec![42, 43]));
+        assert_eq!(plain_kill("kill -TERM 42"), send("SIGTERM", vec![42]));
+        assert_eq!(plain_kill("kill -s KILL 42"), send("KILL", vec![42]));
+        assert_eq!(plain_kill("kill -SIGUSR1 42"), send("USR1", vec![42]));
+        assert_eq!(plain_kill("kill -s hup 42"), send("HUP", vec![42]));
         assert_eq!(plain_kill("kill -0 42"), Some(Check(vec![42])));
         assert_eq!(plain_kill("kill -s 0 42"), Some(Check(vec![42])));
         // Anything more is an ordinary command.
@@ -4202,6 +4581,8 @@ mod tests {
             "kill",
             "kill -9",
             "kill -l",
+            "kill -l 9",
+            "kill -NOSUCH 42",
             "kill 0",
             "kill -- 42",
             "kill %1",
@@ -4300,6 +4681,195 @@ mod tests {
             "{}",
             again.summary
         );
+    }
+
+    /// A command gets the signal that was named: it can load its settings
+    /// again, and shut down cleanly. It used to be killed at any of them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_background_command_gets_the_signal_that_was_named() {
+        use crate::tools::bg_process::BgProcessStatus;
+        let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_secs(30));
+        start_in_background(
+            &registry,
+            "trap 'echo reloaded' USR1; trap 'echo closing; exit 0' TERM; \
+             echo ready; while :; do sleep 0.1; done",
+        )
+        .await;
+        let pid = started_group(&registry);
+        let printed = || registry.transcript(pid).unwrap_or_default();
+        until_or(
+            "it traps the signals",
+            || printed().contains("ready"),
+            printed,
+        )
+        .await;
+
+        let sent = bash(&registry, &format!("kill -USR1 {pid}")).await;
+        assert!(
+            sent.summary
+                .contains(&format!("Sent SIGUSR1 to background process {pid}: trap")),
+            "{}",
+            sent.summary
+        );
+        until_or("it reloads", || printed().contains("reloaded"), printed).await;
+        assert_eq!(registry.status(pid), Some(BgProcessStatus::Running));
+
+        let stop = bash(&registry, &format!("kill {pid}")).await;
+        assert!(
+            stop.summary
+                .contains(&format!("Stopped background process {pid}")),
+            "{}",
+            stop.summary
+        );
+        assert!(printed().contains("closing"), "{}", printed());
+        assert_eq!(registry.status(pid), Some(BgProcessStatus::Killed));
+        // The model stopped it: its end is no news.
+        assert!(registry.take_exits().is_empty());
+    }
+
+    /// A signal reaches the command, not the sandbox around it: on Linux bwrap
+    /// would end at this one and take the command's exit code with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_s_exit_code_is_known_after_a_signal() {
+        let registry = BgRegistry::new();
+        proxied(
+            &registry,
+            "trap 'told=1' USR1; echo ready; \
+             while [ -z \"$told\" ]; do sleep 0.1; done; sleep 0.3; exit 7",
+            true,
+        )
+        .await;
+        let pid = started_group(&registry);
+        let printed = || registry.transcript(pid).unwrap_or_default();
+        until_or(
+            "it traps the signal",
+            || printed().contains("ready"),
+            printed,
+        )
+        .await;
+        bash(&registry, &format!("kill -USR1 {pid}")).await;
+        assert_eq!(first_exit(&registry).await.code, Some(7), "{}", printed());
+    }
+
+    /// The shell that started a server isn't ended by a signal the server
+    /// waits for: on Linux its end would take the server's network along.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_signal_for_a_server_leaves_its_shell() {
+        let registry = BgRegistry::new();
+        // The inner shell is the server; the outer one and `cat` would die.
+        proxied(
+            &registry,
+            "sh -c 'trap \"echo reloaded\" USR1; echo ready; \
+             while :; do sleep 0.1; done' | cat; echo never",
+            true,
+        )
+        .await;
+        let pid = started_group(&registry);
+        let printed = || registry.transcript(pid).unwrap_or_default();
+        until_or(
+            "it traps the signal",
+            || printed().contains("ready"),
+            printed,
+        )
+        .await;
+        for round in 1..=2 {
+            bash(&registry, &format!("kill -USR1 {pid}")).await;
+            // The second comes through `cat` only if the first left it alive.
+            let reloads = || printed().matches("reloaded").count();
+            until_or("it reloads", || reloads() == round, printed).await;
+        }
+        assert!(!printed().contains("never"), "{}", printed());
+    }
+
+    /// What cleans up at TERM is given the time to, in a terminal too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_in_a_terminal_shuts_down_cleanly() {
+        let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_secs(30));
+        run_with(
+            project(),
+            &registry,
+            serde_json::json!({
+                "command": "trap 'echo closing; sleep 0.5; echo closed; exit 0' TERM; \
+                            echo ready; while :; do sleep 0.1; done",
+                "tty": true
+            }),
+        )
+        .await;
+        let pid = started_group(&registry);
+        let printed = || registry.transcript(pid).unwrap_or_default();
+        until_or(
+            "it traps the signal",
+            || printed().contains("ready"),
+            printed,
+        )
+        .await;
+        bash(&registry, &format!("kill {pid}")).await;
+        until_or("it shuts down", || printed().contains("closed"), printed).await;
+    }
+
+    /// An interactive shell ignores TERM, and ends as its terminal closes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plain_kill_ends_an_interactive_shell() {
+        let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_millis(100));
+        let started = run_with(
+            project(),
+            &registry,
+            serde_json::json!({"command": "bash --norc -i", "tty": true}),
+        )
+        .await;
+        let pid = started_group(&registry);
+        let stop = bash(&registry, &format!("kill {pid}")).await;
+        until_or(
+            "it ends",
+            || registry.status(pid) != Some(crate::tools::bg_process::BgProcessStatus::Running),
+            || format!("{}\n{}", stop.summary, started.summary),
+        )
+        .await;
+    }
+
+    /// One that doesn't stop when it is asked to isn't said to have stopped,
+    /// and `kill -9` ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_ignores_a_stop_runs_on() {
+        use crate::tools::bg_process::BgProcessStatus;
+        let registry = BgRegistry::new();
+        registry.set_stop_wait(std::time::Duration::from_millis(100));
+        let (pid, _) = start_in_background(
+            &registry,
+            "trap '' TERM; echo ready; while :; do sleep 0.1; done",
+        )
+        .await;
+        let printed = || registry.transcript(pid).unwrap_or_default();
+        until_or(
+            "it traps the signal",
+            || printed().contains("ready"),
+            printed,
+        )
+        .await;
+
+        let asked = bash(&registry, &format!("kill {pid}")).await;
+        assert!(asked.success, "{}", asked.summary);
+        assert!(
+            asked.summary.contains("which still runs after"),
+            "{}",
+            asked.summary
+        );
+        assert_eq!(registry.status(pid), Some(BgProcessStatus::Running));
+
+        let killed = bash(&registry, &format!("kill -9 {pid}")).await;
+        assert!(
+            killed.summary.contains("Stopped background process"),
+            "{}",
+            killed.summary
+        );
+        until("it is gone", || {
+            !koda_sandbox::process_group::group_alive(pid)
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
