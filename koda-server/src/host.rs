@@ -21,6 +21,7 @@ use koda_core::tools::thread_archive::MatchTier;
 use koda_protocol::ClientRequest;
 use koda_protocol::ServerNotification;
 use koda_protocol::initialize::{ClientInfo, InitializeResponse, ServerInfo};
+use koda_protocol::project as wire;
 use koda_protocol::rpc::{self, ErrorObject, RequestId, codes};
 use koda_protocol::state::{SandboxState, StateReadResponse};
 use koda_protocol::thread::{
@@ -465,7 +466,8 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 
 /// The thread a request must wait its turn in, if it is one that changes
 /// a thread or its turns, as Codex serializes `turn/*` and a thread's
-/// updates by thread. Reads run at once.
+/// updates by thread. Those that change projects wait for each other, as
+/// in Codex. Reads run at once.
 fn ordered_thread(request: &rpc::Request) -> Option<String> {
     const ORDERED: &[&str] = &[
         "thread/start",
@@ -475,6 +477,7 @@ fn ordered_thread(request: &rpc::Request) -> Option<String> {
         "thread/archive",
         "thread/unarchive",
         "thread/name/set",
+        "thread/metadata/update",
         "thread/settings/update",
         "thread/compact/start",
         "thread/revert",
@@ -487,6 +490,16 @@ fn ordered_thread(request: &rpc::Request) -> Option<String> {
         "turn/steer",
         "turn/interrupt",
     ];
+    const PROJECTS: &[&str] = &[
+        "project/create",
+        "project/update",
+        "project/move",
+        "project/delete",
+    ];
+    if PROJECTS.contains(&request.method.as_str()) {
+        // No thread's id.
+        return Some("project".into());
+    }
     if !ORDERED.contains(&request.method.as_str()) {
         return None;
     }
@@ -644,8 +657,7 @@ impl Host {
                     model,
                     cwd,
                     config,
-                    ephemeral: None,
-                    worktree: None,
+                    ..Default::default()
                 };
                 let resumed =
                     self.start_thread(Some(thread_id), start, origin)
@@ -949,6 +961,34 @@ impl Host {
                 )));
                 return;
             }
+            ClientRequest::ProjectList { .. } => {
+                let listed = crate::projects::list(&self.context.db).await;
+                let _ = reply.send(listed.and_then(to_json));
+                return;
+            }
+            ClientRequest::ProjectRead { params, .. } => {
+                let read = crate::projects::read(&self.context.db, &params.project_id).await;
+                let _ = reply
+                    .send(read.and_then(|project| to_json(wire::ProjectReadResponse { project })));
+                return;
+            }
+            ClientRequest::ProjectCreate { params, .. } => {
+                let _ = reply.send(self.create_project(params).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::ProjectUpdate { params, .. } => {
+                let _ = reply.send(self.update_project(params).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::ProjectMove { params, .. } => {
+                let _ = reply.send(self.move_project(params).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::ProjectDelete { params, .. } => {
+                let removed = self.delete_project(&params.project_id).await;
+                let _ = reply.send(removed.and_then(to_json));
+                return;
+            }
             ClientRequest::JobList { .. } => {
                 let _ = reply.send(crate::jobs::list(&self.context.db).await.and_then(to_json));
                 return;
@@ -1032,6 +1072,10 @@ impl Host {
             }
             ClientRequest::ThreadNameSet { params, .. } => {
                 let _ = reply.send(self.set_name(params).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::ThreadMetadataUpdate { params, .. } => {
+                let _ = reply.send(self.update_metadata(params).await.and_then(to_json));
                 return;
             }
             ClientRequest::ThreadFork { params, .. } => {
@@ -1372,6 +1416,7 @@ impl Host {
             after,
             limit: 0,
             parent_thread_id: None,
+            project_id: None,
         })
     }
 
@@ -1401,6 +1446,7 @@ impl Host {
                 listed.sources.clone()
             },
             parent_thread_id: params.parent_thread_id.clone(),
+            project_id: params.project_id,
             providers: params
                 .model_providers
                 .filter(|providers| !providers.is_empty()),
@@ -1898,8 +1944,7 @@ impl Host {
                     model: params.model,
                     cwd: Some(root.display().to_string()),
                     config: params.config,
-                    ephemeral: None,
-                    worktree: None,
+                    ..Default::default()
                 },
                 origin,
             )
@@ -1979,6 +2024,96 @@ impl Host {
             ),
         ));
         Ok(koda_protocol::thread::ThreadNameSetResponse {})
+    }
+
+    /// `thread/metadata/update`: put the thread in a project, or take it out.
+    async fn update_metadata(
+        &self,
+        params: koda_protocol::thread::ThreadMetadataUpdateParams,
+    ) -> Result<koda_protocol::thread::ThreadMetadataUpdateResponse, ErrorObject> {
+        let id = params.thread_id;
+        self.stored(&id).await?;
+        if let Some(project) = params.project_id {
+            let project = Some(project).filter(|project| !project.is_empty());
+            if let Some(project) = &project {
+                crate::projects::read(&self.context.db, project).await?;
+            }
+            let changed = self
+                .context
+                .db
+                .set_thread_project(&id, project.as_deref())
+                .await
+                .map_err(|e| internal(format!("couldn't change the thread's project: {e:#}")))?;
+            if changed {
+                self.tell_of_threads(vec![id.clone()], project);
+            }
+        }
+        let stored = self.stored(&id).await?;
+        Ok(koda_protocol::thread::ThreadMetadataUpdateResponse {
+            thread: self.with_status(thread::describe(&stored)),
+        })
+    }
+
+    /// `project/create`, and tell every client.
+    async fn create_project(
+        &self,
+        params: wire::ProjectCreateParams,
+    ) -> Result<wire::ProjectCreateResponse, ErrorObject> {
+        let project = crate::projects::create(&self.context.db, params).await?;
+        self.tell_of_project(&project.id, wire::ProjectChangeType::Created);
+        Ok(wire::ProjectCreateResponse { project })
+    }
+
+    /// `project/update`, and tell every client of a change.
+    async fn update_project(
+        &self,
+        params: wire::ProjectUpdateParams,
+    ) -> Result<wire::ProjectUpdateResponse, ErrorObject> {
+        let (project, changed) = crate::projects::update(&self.context.db, params).await?;
+        if changed {
+            self.tell_of_project(&project.id, wire::ProjectChangeType::Updated);
+        }
+        Ok(wire::ProjectUpdateResponse { project })
+    }
+
+    /// `project/move`, and tell every client of a change.
+    async fn move_project(
+        &self,
+        params: wire::ProjectMoveParams,
+    ) -> Result<wire::ProjectMoveResponse, ErrorObject> {
+        let before = params.before_project_id.as_deref();
+        if crate::projects::reorder(&self.context.db, &params.project_id, before).await? {
+            self.tell_of_project(&params.project_id, wire::ProjectChangeType::Updated);
+        }
+        Ok(wire::ProjectMoveResponse {})
+    }
+
+    /// `project/delete`, and tell every client, of its threads too.
+    async fn delete_project(&self, id: &str) -> Result<wire::ProjectDeleteResponse, ErrorObject> {
+        let threads = crate::projects::delete(&self.context.db, id).await?;
+        self.tell_of_project(id, wire::ProjectChangeType::Deleted);
+        self.tell_of_threads(threads, None);
+        Ok(wire::ProjectDeleteResponse {})
+    }
+
+    fn tell_of_project(&self, id: &str, change_type: wire::ProjectChangeType) {
+        let changed = ServerNotification::ProjectChanged(wire::ProjectChangedNotification {
+            project_id: id.to_string(),
+            change_type,
+        });
+        let _ = self.context.events.send(Outgoing::Notification(changed));
+    }
+
+    /// Tell every client that `threads` are in `project` now.
+    fn tell_of_threads(&self, threads: Vec<String>, project: Option<String>) {
+        for thread_id in threads {
+            let moved =
+                ServerNotification::ThreadProjectUpdated(wire::ThreadProjectUpdatedNotification {
+                    thread_id,
+                    project_id: project.clone(),
+                });
+            let _ = self.context.events.send(Outgoing::Notification(moved));
+        }
     }
 
     /// Close thread `id` if it is open here, before it is deleted or
@@ -2703,6 +2838,7 @@ impl Host {
             source: source.map(str::to_string),
             originator,
             parent_thread_id: None,
+            project_id: None,
             ephemeral,
         }
     }
@@ -2772,12 +2908,18 @@ impl Host {
         &self,
         resume: Option<String>,
         params: ThreadStartParams,
-        origin: koda_state::thread_store::ThreadOrigin,
+        mut origin: koda_state::thread_store::ThreadOrigin,
     ) -> Result<ThreadStartResponse, ErrorObject> {
         if let Some(id) = &resume
             && self.threads.lock().await.contains_key(id)
         {
             return Err(invalid(format!("thread {id} is already open")));
+        }
+        if resume.is_none()
+            && let Some(project) = params.project_id
+        {
+            crate::projects::read(&self.context.db, &project).await?;
+            origin.project_id = Some(project);
         }
         let policy = params.approval_policy.unwrap_or_default();
         let choice = crate::settings::ModelChoice {
@@ -3050,15 +3192,20 @@ fn recorded_folder(id: &str, folder: Option<String>) -> Result<Option<String>, E
 /// A thread's folder as a client names it: absolute, an existing folder,
 /// without symlinks, as the host's own is.
 fn thread_folder(cwd: &str) -> Result<PathBuf, ErrorObject> {
-    let path = std::path::Path::new(cwd);
-    if !path.is_absolute() {
-        return Err(invalid(format!("cwd {cwd:?} must be an absolute path")));
+    folder_named("cwd", cwd)
+}
+
+/// The folder `path` names, for a refusal that calls it `what`.
+pub(crate) fn folder_named(what: &str, path: &str) -> Result<PathBuf, ErrorObject> {
+    let named = std::path::Path::new(path);
+    if !named.is_absolute() {
+        return Err(invalid(format!("{what} {path:?} must be an absolute path")));
     }
-    let folder = path
+    let folder = named
         .canonicalize()
-        .map_err(|e| invalid(format!("cwd {cwd:?}: {e}")))?;
+        .map_err(|e| invalid(format!("{what} {path:?}: {e}")))?;
     if !folder.is_dir() {
-        return Err(invalid(format!("cwd {cwd:?} isn't a folder")));
+        return Err(invalid(format!("{what} {path:?} isn't a folder")));
     }
     Ok(folder)
 }

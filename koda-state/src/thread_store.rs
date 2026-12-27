@@ -230,6 +230,9 @@ pub struct ThreadListQuery {
     /// Only the sub-agents' threads this thread started, as Codex's
     /// `thread/list` takes `parentThreadId`.
     pub parent_thread_id: Option<String>,
+    /// Only the threads of this project, or with `Some(None)` those in none,
+    /// as Codex's `thread/list` takes `projectId`.
+    pub project_id: Option<Option<String>>,
 }
 
 /// How many terms at most narrow a search's candidates
@@ -282,6 +285,9 @@ pub struct ThreadOrigin {
     pub originator: Option<String>,
     /// The thread whose sub-agent this is.
     pub parent_thread_id: Option<String>,
+    /// The project it starts in ([`crate::db::projects`]); one that is gone
+    /// by then counts as none.
+    pub project_id: Option<String>,
     /// Not meant to be kept or listed: a side conversation or a review,
     /// which its client deletes, as Codex marks a thread ephemeral.
     pub ephemeral: bool,
@@ -486,6 +492,8 @@ pub struct ThreadInfo {
     pub ephemeral: bool,
     /// When it was archived, in Unix seconds; `None` for one that isn't.
     pub archived_unix: Option<i64>,
+    /// The project it is in ([`crate::db::projects`]).
+    pub project_id: Option<String>,
     /// Its place in the order threads were made, which orders the
     /// threads of one second in a list.
     pub sequence: i64,

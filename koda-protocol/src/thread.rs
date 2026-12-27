@@ -78,6 +78,10 @@ pub struct Thread {
     /// The thread whose sub-agent it is, as Codex's `parentThreadId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_thread_id: Option<String>,
+    /// The project it is in, as Codex's `projectId`; absent when it is in
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// Which agent a sub-agent's thread runs (`explore`, `task`, ...), as
     /// Codex's `agentRole`. Absent for any other thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +186,10 @@ pub struct ThreadStartParams {
     /// Ignored when resuming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<bool>,
+    /// The project it starts in, as Codex's `projectId`. It doesn't choose the
+    /// folder: a client gives the project's as `cwd`. Ignored when resuming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// `thread/settings/update`: what the thread's next turns run with, as
@@ -416,6 +424,22 @@ pub struct ThreadListParams {
     /// `parentThreadId`. They are listed whatever `sourceKinds` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_thread_id: Option<String>,
+    /// Only the threads of this project, or, given as `null`, those in none.
+    /// Codex's `projectId`.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub project_id: Option<Option<String>>,
+}
+
+/// Tell a field given as `null` (`Some(None)`) from one left out (`None`).
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 /// `thread/list`'s `cwd`: one folder or several. Codex's
@@ -898,6 +922,28 @@ pub struct ThreadNameSetParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadNameSetResponse {}
+
+/// `thread/metadata/update`: change what is kept with a stored thread, open or
+/// not. Codex's, of which Koda has the project.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadMetadataUpdateParams {
+    /// The thread.
+    pub thread_id: String,
+    /// The project to put it in; empty takes it out of the one it is in, and
+    /// without one it stays. An open thread gets its project's instructions
+    /// when it is next opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+}
+
+/// The answer to `thread/metadata/update`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMetadataUpdateResponse {
+    /// The thread, as `thread/list` gives it.
+    pub thread: Thread,
+}
 
 /// `thread/reverted`: turns were taken out of a thread's history
 /// (`thread/revert`), sent to every client of it after the answer, so each

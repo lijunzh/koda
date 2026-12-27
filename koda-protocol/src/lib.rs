@@ -44,6 +44,7 @@ pub mod job;
 pub mod mcp;
 pub mod model;
 pub mod pasted;
+pub mod project;
 mod request;
 pub mod review;
 pub mod rpc;

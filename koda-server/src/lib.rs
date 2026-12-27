@@ -40,6 +40,7 @@ pub mod in_process;
 mod jobs;
 mod live_turn;
 mod mcp;
+mod projects;
 #[cfg(unix)]
 pub mod scheduler;
 mod settings;

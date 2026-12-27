@@ -516,6 +516,7 @@ fn only_a_thread_a_person_attends_starts_a_pass() {
         parent_thread_id: origin.parent_thread_id.clone(),
         ephemeral: origin.ephemeral,
         archived_unix: None,
+        project_id: None,
         sequence: 0,
     };
     let sub_agent = ThreadOrigin {
