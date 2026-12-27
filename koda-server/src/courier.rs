@@ -182,14 +182,16 @@ impl Courier {
             .ok_or_else(|| "Koda is stopping; send it again later".into())
     }
 
-    /// Start a thread named `name` with `input`: its id.
+    /// Start a thread named `name` with `input`: its id. `maker` is the thread that
+    /// wrote the input, if that could read what others can't.
     pub(crate) async fn start_thread(
         &self,
         params: ThreadStartParams,
         name: String,
         input: UserInput,
+        maker: Option<&str>,
     ) -> Result<String, String> {
-        let (router, _) = self.up()?;
+        let (router, db) = self.up()?;
         if router.making_way() {
             return Err("Koda is about to restart for an update; send it again after that".into());
         }
@@ -207,7 +209,18 @@ impl Courier {
         if let Err(e) = router.handle.request::<methods::ThreadNameSet>(named).await {
             tracing::warn!("couldn't name thread {thread_id}: {e}");
         }
-        if let Err(why) = begin(&router, &thread_id, input).await {
+        // Before the first prompt is there to be read.
+        let noted = match maker {
+            Some(maker) => crate::host::folder_access::told_by(&db, &thread_id, maker)
+                .await
+                .map_err(|e| format!("couldn't note what the thread may quote: {e:#}")),
+            None => Ok(()),
+        };
+        let begun = match noted {
+            Ok(()) => begin(&router, &thread_id, input).await.map_err(told),
+            Err(why) => Err(why),
+        };
+        if let Err(why) = begun {
             // Nothing is in it, so nobody misses it.
             let archived = router
                 .handle
@@ -218,7 +231,7 @@ impl Courier {
             if let Err(e) = archived.await {
                 tracing::warn!("couldn't archive a thread that didn't start: {e}");
             }
-            return Err(told(why));
+            return Err(why);
         }
         Ok(thread_id)
     }

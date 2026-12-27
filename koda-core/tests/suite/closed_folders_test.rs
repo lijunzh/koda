@@ -686,6 +686,56 @@ async fn a_folder_that_comes_later_is_closed_to_a_search() {
     );
 }
 
+/// Where no sandbox can hold a command, none runs, in it or out of it, and the
+/// searches still leave out what is closed. macOS starts no sandbox within one
+/// of other rules, so this test runs itself again in one that forbids nothing here.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_sandbox_no_command_runs() {
+    const INSIDE: &str = "KODA_TEST_IN_A_SANDBOX";
+    if std::env::var_os(INSIDE).is_none() {
+        let rules = "(version 1)(allow default)(deny file-write* (literal \"/none\"))";
+        let name = "suite::closed_folders_test::without_a_sandbox_no_command_runs";
+        let again = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", rules])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&again.stdout);
+        let failed = String::from_utf8_lossy(&again.stderr);
+        assert!(
+            again.status.success() && said.contains("1 passed"),
+            "{said}{failed}"
+        );
+        return;
+    }
+    assert!(!koda_sandbox::is_available());
+    let vault = Vault::new();
+    for outside in [false, true] {
+        let args = json!({
+            "command": "touch ran", "outside_sandbox": outside, "reason": "test",
+        });
+        let said = vault.call("Bash", args).await;
+        assert!(
+            !said.success && said.output.contains("no sandbox"),
+            "{}",
+            said.output
+        );
+    }
+    assert!(!vault.root.join("ran").exists());
+    for (name, args) in [
+        ("Grep", json!({"pattern": ".", "output_mode": "content"})),
+        ("Glob", json!({"pattern": "**/*.md"})),
+        ("List", json!({"path": ".", "recursive": true})),
+    ] {
+        let found = vault.call(name, args).await.output;
+        let closed = found.contains("note.md") || found.contains(SECRET);
+        assert!(!closed && found.contains("open.md"), "{name}: {found}");
+    }
+}
+
 /// A list that can't be read closes everything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_that_cant_be_read_stops_every_call() {

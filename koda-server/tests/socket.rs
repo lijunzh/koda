@@ -7773,19 +7773,15 @@ fn closed_note(dir: &Path) -> PathBuf {
     note
 }
 
-/// A scheduled job's run, where nobody is there to ask, reads no closed folder,
-/// nor does the thread that made the job when the run comes back to it.
+/// A scheduled job's run, where nobody is there to ask, reads no closed folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_jobs_run_reads_no_closed_folder() {
     let dir = tempfile::tempdir().unwrap();
     let note = closed_note(dir.path());
     let read = |id: &str| tool_call(id, "Read", json!({"file_path": note}));
-    let cat = |id: &str, outside: bool| {
-        let command = format!("cat {}", note.display());
-        let args = json!({"command": command, "outside_sandbox": outside, "reason": "test"});
-        tool_call(id, "Bash", args)
-    };
-    let model = model(vec![read("r1"), cat("c1", false), text("I couldn't.")]).await;
+    let cat = json!({"command": format!("cat {}", note.display())});
+    let cat = tool_call("c1", "Bash", cat);
+    let model = model(vec![read("r1"), cat, text("I couldn't.")]).await;
     let clock = TestClock::at("2026-12-26T08:59:00-06:00");
     let config = config(&model);
     let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;

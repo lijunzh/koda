@@ -2228,4 +2228,44 @@ mod tests {
         let own_checkout = linked_folder_rules(&configs, &koda.join("worktrees/w"));
         assert!(!runs(&own_checkout, &koda, "echo x > agent.json"));
     }
+
+    /// A closed folder with an open one in it: the rules of the sandbox, and of
+    /// what a command let out of it runs in, which has them last.
+    #[test]
+    fn closed_folders_are_closed_in_both_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut policy = SandboxPolicy::default();
+        let fs = &mut policy.fs;
+        fs.deny_read = vec![root.join("private").into()];
+        fs.allow_read_within_deny = vec![root.join("private/work").into()];
+        fs.held = vec![root.join("settings").into()];
+        let rules = closed_folder_rules(&policy.fs);
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for rule in [
+            format!(
+                "(deny file-read* file-write* (require-all (subpath \"{}\") (require-not (subpath \"{}\"))))",
+                at("private"),
+                at("private/work")
+            ),
+            format!(
+                "(deny file-write-unlink (literal \"{}\"))",
+                at("private/work")
+            ),
+            format!("(deny file-write* (subpath \"{}\"))", at("settings")),
+            format!("(deny file-clone (literal \"{}\"))", root.display()),
+        ] {
+            assert!(rules.contains(&rule), "{rule}\n{rules}");
+        }
+        let profile = |command: Command| {
+            let mut args = command.as_std().get_args();
+            args.nth(1).unwrap().to_string_lossy().into_owned()
+        };
+        let inside = profile(build_command("true", &root, &policy).unwrap());
+        assert!(inside.contains(&rules), "{inside}");
+        let outside = profile(build_outside("true", &root, &policy).unwrap());
+        let anywhere = outside.find("(allow file-write*)").unwrap();
+        assert!(anywhere < outside.find(&rules).unwrap(), "{outside}");
+        assert_eq!(closed_folder_rules(&crate::FsPolicy::default()), "");
+    }
 }

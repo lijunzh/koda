@@ -377,7 +377,7 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
         }
     }
     let borders = named.borders();
-    let before = mounts_of(cmd);
+    let before = mounts_of(cmd)?;
     let shown_read_only = |path: &Path| {
         let above = before
             .iter()
@@ -405,7 +405,7 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
             held.display()
         );
     }
-    let mounts = mounts_of(cmd);
+    let mounts = mounts_of(cmd)?;
     let mut covered = Vec::new();
     for (path, closed) in &borders {
         let Ok(real) = path.canonicalize() else {
@@ -465,8 +465,9 @@ struct Mount {
 }
 
 /// The mounts `cmd` has so far, in order. A `--perms` belongs to the mount
-/// after it, a `--remount-ro` to the one before.
-fn mounts_of(cmd: &Command) -> Vec<Mount> {
+/// after it, a `--remount-ro` to the one before. An option it doesn't know is an
+/// error: taken for one without a value, it would hide what comes after it.
+fn mounts_of(cmd: &Command) -> Result<Vec<Mount>> {
     let mut mounts: Vec<Mount> = Vec::new();
     let mut args = cmd.as_std().get_args().map(std::ffi::OsStr::to_os_string);
     let mut before = Vec::new();
@@ -475,7 +476,8 @@ fn mounts_of(cmd: &Command) -> Vec<Mount> {
         let takes = match name.as_str() {
             "--bind" | "--ro-bind" | "--ro-bind-try" | "--dev-bind" => 2,
             "--tmpfs" | "--proc" | "--dev" | "--remount-ro" | "--perms" | "--cap-drop" => 1,
-            _ => 0,
+            "--unshare-user" | "--unshare-pid" | "--unshare-ipc" | "--unshare-net" => 0,
+            _ => anyhow::bail!("bwrap's {name} isn't known here, so no folder can be closed"),
         };
         let mut given = vec![option];
         given.extend(args.by_ref().take(takes));
@@ -500,7 +502,7 @@ fn mounts_of(cmd: &Command) -> Vec<Mount> {
             _ => {}
         }
     }
-    mounts
+    Ok(mounts)
 }
 
 /// The user's credentials, and Koda's own folders with what their
@@ -1684,5 +1686,79 @@ mod tests {
             b"[core]\nexisting=yes\n",
             "contents must be unchanged"
         );
+    }
+
+    /// A closed folder with an open one in it, as bwrap is told: covered, then
+    /// what is open mounted into it, then read-only. What a command could move
+    /// is a mount of its own.
+    #[test]
+    fn closed_folders_are_covered_and_what_is_open_comes_back() {
+        if !is_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("private/work")).unwrap();
+        std::fs::write(root.join("secret.md"), "x").unwrap();
+        std::fs::write(root.join("settings"), "x").unwrap();
+        let mut policy = SandboxPolicy::default();
+        let fs = &mut policy.fs;
+        fs.deny_read = ["private", "secret.md", "gone"]
+            .map(|p| root.join(p).into())
+            .into();
+        fs.allow_read_within_deny = vec![root.join("private/work").into()];
+        fs.held = vec![root.join("settings").into()];
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for cmd in [
+            build_command("true", &root, &policy).unwrap(),
+            build_outside("true", &root, &policy).unwrap(),
+        ] {
+            let args: Vec<_> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy())
+                .collect();
+            let place = |wanted: &[&str]| {
+                let found = args.windows(wanted.len()).rposition(|part| part == wanted);
+                found.unwrap_or_else(|| panic!("{wanted:?} in {args:?}"))
+            };
+            let covered = place(&["--tmpfs", &at("private")]);
+            let work = at("private/work");
+            let opened = place(&[&work, &work]);
+            let closed = place(&["--remount-ro", &at("private")]);
+            assert!(covered < opened && opened < closed, "{args:?}");
+            place(&["--ro-bind", "/dev/null", &at("secret.md")]);
+            place(&["--ro-bind", &at("settings"), &at("settings")]);
+            assert!(!args.iter().any(|arg| *arg == at("gone")), "{args:?}");
+        }
+    }
+
+    /// Nothing holds a link on Linux, so one that leads to a closed folder stops
+    /// the command, and the message names it.
+    #[test]
+    fn a_link_that_could_be_replaced_stops_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("real")).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
+        let mut policy = SandboxPolicy::default();
+        policy.fs.deny_read = vec![root.join("real").into()];
+        policy.fs.held = vec![link.clone().into()];
+        let refused = build_outside("true", &root, &policy)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(&format!("The link {}", link.display())),
+            "{refused}"
+        );
+    }
+
+    /// An option whose values aren't known would hide a mount.
+    #[test]
+    fn an_unknown_option_closes_nothing_quietly() {
+        let mut cmd = Command::new("bwrap");
+        cmd.args(["--symlink", "a", "b"]);
+        assert!(mounts_of(&cmd).is_err());
     }
 }

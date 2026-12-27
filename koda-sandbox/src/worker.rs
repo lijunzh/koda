@@ -259,6 +259,54 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"written");
     }
 
+    /// `Glob`, `Grep` and `List`, which the worker does in a thread with closed
+    /// folders; and a pattern that is none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_searches_and_lists() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(root.join("b.md"), "two\n").unwrap();
+        let (mut host, _join) = spawn_worker();
+        let glob = Request::Glob {
+            pattern: "*.txt".into(),
+            root: root.clone(),
+        };
+        let grep = |pattern: &str| Request::Grep {
+            pattern: pattern.into(),
+            root: root.clone(),
+            include: Some("*.txt".into()),
+        };
+        let list = Request::List {
+            path: root.clone(),
+            recursive: false,
+            most: 10,
+        };
+        let mut answers = Vec::new();
+        for request in [glob, grep("two"), list, grep("(")] {
+            write_message(&mut host, &request).await.unwrap();
+            let answer: Response = read_message(&mut host).await.unwrap().unwrap();
+            answers.push(answer);
+        }
+        let [found, matched, listed, refused] = answers.try_into().unwrap();
+        let a = root.join("a.txt");
+        let paths = vec![a.clone()];
+        assert_eq!(found, Response::Paths { paths });
+        let Response::Matches { matches } = matched else {
+            panic!("{matched:?}");
+        };
+        assert!(matches.len() == 1 && matches[0].path == a, "{matches:?}");
+        let Response::Entries { entries } = listed else {
+            panic!("{listed:?}");
+        };
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        let code = ErrorCode::InvalidPattern;
+        assert!(
+            matches!(&refused, Response::Error { code: found, .. } if *found == code),
+            "{refused:?}"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_system_path_is_refused() {
         let (mut host, _join) = spawn_worker();

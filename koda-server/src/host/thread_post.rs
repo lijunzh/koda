@@ -490,12 +490,7 @@ impl ThreadPost for HostPost {
             let name = message.to_thread_name;
             // The user let this one read it, not every thread that has the same
             // folders closed.
-            let note = async |id: &str| match message.from_open_folders {
-                true => folder_access::told_by(&host.context.db, id, &sender)
-                    .await
-                    .map_err(|e| format!("couldn't note what the thread may quote: {e:#}")),
-                false => Ok(()),
-            };
+            let maker = message.from_open_folders.then_some(sender.as_str());
             let place = match &message.to_project_name {
                 Some(project) => format!(" in the project {project:?}"),
                 None => String::new(),
@@ -509,7 +504,13 @@ impl ThreadPost for HostPost {
                         local_model: message.local_model,
                     };
                     // Before it is there to be read.
-                    note(&id).await?;
+                    if let Some(maker) = maker {
+                        folder_access::told_by(&host.context.db, &id, maker)
+                            .await
+                            .map_err(|e| {
+                                format!("couldn't note what the thread may quote: {e:#}")
+                            })?;
+                    }
                     let taken = courier.give(&id, input, Some(to)).await?;
                     // Not by its name, which the user saw and this thread
                     // may not have.
@@ -541,8 +542,9 @@ impl ThreadPost for HostPost {
                         config: Some(config),
                         ..Default::default()
                     };
-                    let id = courier.start_thread(params, name.clone(), input).await?;
-                    note(&id).await?;
+                    let id = courier
+                        .start_thread(params, name.clone(), input, maker)
+                        .await?;
                     let told = format!(
                         "Started the thread {name:?}{place}, id {id}. It works by itself, and \
                          answers the user there."

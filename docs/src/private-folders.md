@@ -19,8 +19,9 @@ reads or changes what is in one, unless its [project](./projects.md) opens it.
 
 A path is a folder or a file, from `/` or `~/`, without patterns. The nearest one above a file
 decides. An open folder counts only by its real path: one that is a link, or behind a link, stays
-closed unless the closed folder is behind the same one. A change holds from the next thing a thread does. Only your own config file counts,
-and no tool of the model's can change it while something is closed.
+closed unless the closed folder is behind the same one, and only Koda's log says so. A change
+holds from the next thing a thread does. Only your own config file counts, and no tool of the
+model's can change it while something is closed.
 
 **A project's own list** goes over yours: it can open what you marked `"ask"`, and close more.
 Programs that speak to [`koda serve`](./serve.md) set it, as `folderAccess` in `project/create`
@@ -29,8 +30,8 @@ and `project/update`. The desktop app has no switch for it yet.
 ## What is closed
 
 - **The file tools** (`Read`, `Write`, `Edit`, `Grep`, `Glob`, `List`) and files you mention
-  with `@`. A search leaves out what is closed. That includes an open folder inside a closed
-  one, which the model finds only by its path.
+  with `@`. A search leaves out what is closed. On macOS that includes an open folder inside a
+  closed one, which the model finds only by its path.
 - **Commands,** in the [sandbox](./sandbox.md) and out of it. One you let out of the sandbox runs
   in another, which lets it write everywhere else and reach every host, but closes private
   folders and Koda's settings. With no sandbox on your machine, no command runs.
@@ -38,8 +39,9 @@ and `project/update`. The desktop app has no switch for it yet.
     Docker, `launchctl`, `systemd-run`, Apple events or `sudo`. On macOS it also can't run
     `ps`, `top` or `pgrep`, use the clipboard, start a sandbox of its own, as Homebrew and
     Swift do for a build, or connect to a Unix socket other than `ssh-agent`'s. So it can't
-    sign with `gpg`, or test with a database that listens on one. Run what needs those in a
-    terminal.
+    sign with `gpg`, or test with a database that listens on one. While an `ssh-agent` runs it
+    can't write to `/usr/local/lib` either, from where the agent would load a program, so
+    `npm install -g` may fail there. Run what needs those in a terminal.
   - **On Linux this holds in the sandbox too,** and closes your folder in `/run/user`, where
     programs keep their sockets. If your `TMPDIR` or project is in there, the rest is closed.
 - **Sub-agents and scheduled jobs.** They have what their thread or project has.
@@ -47,8 +49,9 @@ and `project/update`. The desktop app has no switch for it yet.
   thread that has a folder closed can't change them, also not with your yes.
 - **Git in that repository.** Its history holds every version of every file, so all of its
   `.git` is closed, also to `git status` and `git commit`. The same folder in the repository's
-  other worktrees is closed too, and so is every worktree Koda made for another thread or
-  sub-agent.
+  other worktrees is closed too.
+- **Every worktree Koda made for another thread or sub-agent,** of any repository, since it can
+  be a copy of a private folder.
 - **Most of Koda's own folder,** `~/.config/koda`: its logs, the prompts you typed and backups of
   its database can quote what is private.
 - **Threads that could read more.** A thread that had a folder open can quote it, so threads that
@@ -86,4 +89,5 @@ link that leads to a private folder, or a `.git` that is a link, in a folder you
 message names it. Put what it leads to in its place, or list the folder by its real path.
 
 If a path in the list is gone, Koda says so when it starts. If the list can't be read, as after a
-mistake in `config.toml`, no tool runs in any thread until it can.
+mistake in `config.toml`, no thread starts work until it can, and in one that works already only
+MCP tools run.
