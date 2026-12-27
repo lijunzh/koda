@@ -43,6 +43,7 @@ const CANONICAL: &[&str] = &[
     "ReadMcpResource",
     "ReadThread",
     "RecallContext",
+    "RequestFolderAccess",
     "ScheduleJob",
     "SearchThreads",
     "SpawnAgent",

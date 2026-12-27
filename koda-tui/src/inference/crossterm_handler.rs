@@ -209,6 +209,16 @@ async fn handle_inference_key_inline(
         handle_ask_user_key(key, menu, prompt_mode, textarea, cmd_tx, scroll_buffer).await;
         return false;
     }
+    // A closed file or folder: Esc keeps it closed, and the turn goes on.
+    if key.code == KeyCode::Esc
+        && let MenuContent::Question(question) = menu
+        && let Some(no) = question.escape()
+    {
+        let id = question.id.clone();
+        *menu = MenuContent::None;
+        let _ = cmd_tx.send(TurnCommand::answer(id, no)).await;
+        return false;
+    }
     let stops_turn = key.code == KeyCode::Esc
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
     // A background agent outlives the turn, and so does its request.
@@ -245,10 +255,9 @@ async fn handle_inference_key_inline(
     if let MenuContent::Question(question) = menu {
         if let Some(answer) = question.key(key) {
             let id = question.id.clone();
+            let response = question.response(answer);
             *menu = MenuContent::None;
-            let _ = cmd_tx
-                .send(TurnCommand::answer(id, UserInputResponse { answer }))
-                .await;
+            let _ = cmd_tx.send(TurnCommand::answer(id, response)).await;
         }
         return false;
     }

@@ -337,6 +337,10 @@ pub enum EngineEvent {
         /// The message it would send to another thread, for a call that does.
         #[serde(default)]
         message: Option<Box<koda_protocol::message::ThreadMessageRequest>>,
+        /// The closed files or folder it would open to the thread, for a call
+        /// that asks for one.
+        #[serde(default)]
+        folders: Option<Box<koda_protocol::folders::FolderAccessRequest>>,
         /// Structured diff preview (rendered by the client).
         preview: Option<crate::preview::DiffPreview>,
         /// The classified effect that triggered confirmation.
@@ -1134,6 +1138,7 @@ mod tests {
             detail: "rm -rf node_modules".into(),
             command: None,
             message: None,
+            folders: None,
             preview: None,
             effect: crate::tools::ToolEffect::Destructive,
             allow_for_session: false,

@@ -2049,14 +2049,13 @@ async fn a_deletion_beside_a_reader_is_quick() {
     assert!(db.delete_thread(&gone).await.unwrap());
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_secs(3), "{took:?}");
-    drop(reader);
-    // Nor does one that was given up on halfway.
-    let gone = db.create_thread("default", tmp.path()).await.unwrap();
-    for wait in 0..20 {
-        let wait = std::time::Duration::from_micros(wait * 300);
-        let _ = tokio::time::timeout(wait, crate::sqlite::erase_deleted(&db.pool)).await;
+    // Given up on halfway, while it waits for the reader.
+    for _ in 0..5 {
+        let wait = std::time::Duration::from_millis(100);
+        let erased = tokio::time::timeout(wait, crate::sqlite::erase_deleted(&db.pool)).await;
+        assert!(erased.is_err(), "it was still waiting");
     }
-    assert!(db.delete_thread(&gone).await.unwrap());
+    drop(reader);
     for _ in 0..5 {
         let wait: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
             .fetch_one(&db.pool)

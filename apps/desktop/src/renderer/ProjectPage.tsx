@@ -3,6 +3,7 @@
 // and its settings. A thread picked here opens beside the page (`App.tsx`).
 import { useEffect, useState } from 'react';
 import type { Project, Thread } from '../protocol/types.gen';
+import { ProjectFolders } from './PrivateFolders';
 import { homeShort } from './BackgroundTasks';
 import { call } from './bridge';
 import { dropDraft } from './drafts';
@@ -339,6 +340,7 @@ function Settings({ project, editing, setEditing, onDelete }: SettingsProps) {
             <span className="folder-path">{folder ? homeShort(folder) : 'None'}</span>
           </div>
         </section>
+        <ProjectFolders id={project.id} />
         <section className="setting-row">
           <div>
             <h2>Let other projects read this one</h2>

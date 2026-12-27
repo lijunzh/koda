@@ -243,7 +243,7 @@ impl<'a> Parent<'a> {
             approver: turn.tools.approver(),
             network: Inherited::of(turn.tools),
             notes_vault: turn.tools.notes_vault(),
-            folder_access: turn.tools.folder_access(),
+            folder_access: turn.tools.folder_access_for_agent(),
             mcp: turn.tools.mcp_manager(),
         }
     }
@@ -1026,6 +1026,9 @@ fn withheld_tools() -> Vec<String> {
     // Other threads are reached through the main agent, whose
     // registry the host gave the way to them; a sub-agent's has none.
     names.extend(["SearchThreads", "ReadThread"]);
+    // The user opens a closed folder to the thread they talk to; a sub-agent
+    // has what that has.
+    names.push(crate::tools::folder_request::NAME);
     // The user's jobs are kept where they talk to Koda.
     names.push(crate::tools::jobs::NAME);
     // So is what goes to their other threads.
@@ -1623,7 +1626,7 @@ pub(crate) async fn run_reviewer(
         None,
         None,
         notes_vault,
-        parent_tools.folder_access(),
+        parent_tools.folder_access_for_agent(),
         sink,
         sub_agent_cache,
         &policy,
@@ -2053,7 +2056,7 @@ fn spawn_run(
     let approver = turn.tools.approver();
     let network = Inherited::of(turn.tools);
     let notes_vault = turn.tools.notes_vault();
-    let folder_access = turn.tools.folder_access();
+    let folder_access = turn.tools.folder_access_for_agent();
     let mcp = turn.tools.mcp_manager();
     let thread_sink = turn.tools.thread_sink();
     // The thread's "allow for thread" set, shared.

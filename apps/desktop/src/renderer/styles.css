@@ -43,6 +43,7 @@
   /* The orange of words: dark enough to read on its own tint */
   --rust: #c2410c;
   --orange: #e0622d;
+  --private: #b0500c;
   --shadow: 0 8px 28px rgb(0 0 0 / 0.14);
   /* Words with a comment, waiting and being written */
   --comment: color-mix(in srgb, var(--accent) 18%, transparent);
@@ -76,6 +77,7 @@
     --teal: #4fc3c7;
     --rust: #f0834f;
     --orange: #f0834f;
+    --private: #f0a060;
     --shadow: 0 8px 28px rgb(0 0 0 / 0.5);
   }
 }
@@ -106,6 +108,7 @@
   --teal: #4fc3c7;
   --rust: #f0834f;
   --orange: #f0834f;
+  --private: #f0a060;
   --shadow: 0 8px 28px rgb(0 0 0 / 0.5);
 }
 :root[data-theme='light'] {
@@ -4769,6 +4772,36 @@ button.link {
   max-height: 12em;
   overflow-y: auto;
 }
+/* What is private, on the card that asks for it: the paths and what reads them */
+.private-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 10px;
+  padding: 10px 12px;
+  max-height: 40vh;
+  overflow-y: auto;
+  list-style: none;
+  border-radius: 8px;
+  background: var(--hover);
+  overflow-wrap: anywhere;
+}
+.private-paths li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.private-paths svg {
+  flex: none;
+  margin-top: 2px;
+}
+.private-goes,
+.approval-private {
+  color: var(--private);
+}
+.approval-private {
+  margin: 8px 10px;
+}
 .approval-head {
   display: flex;
   flex-direction: column;
@@ -5531,6 +5564,56 @@ button.link {
 .instructions-text {
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+/* Settings and a project's page: a private folder a row, with what threads may do */
+.setting-head > div {
+  flex: 1;
+}
+.setting-head button {
+  flex: none;
+}
+.private-folders {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.private-folders li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+}
+.private-folders li + li {
+  border-top: 1px solid var(--border);
+}
+.private-folders svg {
+  flex: none;
+}
+.private-path {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.private-folders ~ .meta {
+  margin-top: 10px;
+}
+.private-legend {
+  margin: 0;
+}
+.private-legend dt,
+.private-legend dd {
+  display: inline;
+  margin: 0;
+}
+.private-legend dt {
+  color: var(--text);
+  font-weight: 500;
 }
 .folder-row {
   display: flex;

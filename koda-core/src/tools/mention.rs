@@ -14,6 +14,7 @@
 use serde_json::json;
 
 use super::{ToolRegistry, file_tools};
+use crate::closed_folders::Reader;
 use crate::providers::ImageData;
 use koda_sandbox::fs::FileSystem as _;
 
@@ -51,7 +52,9 @@ impl ToolRegistry {
             return Mentioned::Unread(refused);
         }
         let policy = self.sandbox_policy();
-        let closing = closed.as_ref().map(|closed| closed.close_in(policy));
+        let closing = closed
+            .as_ref()
+            .map(|closed| closed.close_in(policy, Reader::Tool));
         let fs = super::write_sandbox::CallFileSystem {
             base: &*self.fs,
             sandbox: &self.write_sandbox,

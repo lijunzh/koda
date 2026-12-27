@@ -19,14 +19,17 @@ afterEach(async () => {
   model = undefined;
 });
 
-/** A new thread in a project with `notes.txt`, its model scripted with `replies`, and `prompt` sent. */
-async function turn(replies: Reply[], prompt: string) {
+/**
+ * A new thread in a project with `notes.txt`, its model scripted with `replies`, and `prompt` sent. `prepare` puts more in
+ * the project and gives what goes in the config file.
+ */
+async function turn(replies: Reply[], prompt: string, prepare?: (project: string) => string) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
-  useModel(home, model);
   const project = path.join(home, 'project');
   mkdirSync(project);
+  useModel(home, model, prepare?.(realpathSync(project)));
   writeFileSync(path.join(project, 'notes.txt'), 'keep me\n');
   open = await openApp(home);
   const { app, page } = open;
@@ -63,6 +66,24 @@ describe.skipIf(!koda)('requests', () => {
     await page.getByTestId('agent-message').filter({ hasText: 'Removed it.' }).waitFor({ timeout: 30_000 });
     expect(existsSync(notes)).toBe(false);
     expect(await page.getByTestId('request').count()).toBe(0);
+  });
+
+  it('asks before a closed file is read, and opens it for the thread', async () => {
+    const asks = { tool: 'RequestFolderAccess', args: { paths: ['family/trip.md'], reason: 'It should have the date.' } };
+    const { page } = await turn([asks, { text: 'Read it.' }], 'When is the trip?', (project) => {
+      const family = path.join(project, 'family');
+      mkdirSync(family);
+      writeFileSync(path.join(family, 'trip.md'), 'May 4');
+      return `\n[folder_access]\n${JSON.stringify(family)} = "ask"\n`;
+    });
+    const card = page.getByTestId('folder-approval');
+    await card.waitFor({ timeout: 30_000 });
+    const text = await card.textContent();
+    for (const said of ['Let this thread read a closed file?', 'It should have the date.', 'family/trip.md', 'Goes to ']) expect(text).toContain(said);
+    await card.getByRole('button', { name: /Open it for this thread/ }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Read it.' }).waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId('request').count()).toBe(0);
+    expect(model!.bodies().at(-1)).toContain('until the thread closes');
   });
 
   it('shows a waiting approval again after the connection drops, and the pane goes on', async () => {

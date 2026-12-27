@@ -171,6 +171,9 @@ const COMPACTED: i64 = 512 * 1024 * 1024;
 ///
 /// A failure is logged: the deletion itself stands.
 pub(crate) async fn erase_deleted(pool: &SqlitePool) {
+    // First, too: a log that somebody read keeps its length after they are gone, and
+    // a long one keeps the file from being written anew.
+    let _ = empty_write_ahead_log(pool).await;
     if let Err(e) = crate::busy_retry::retry_sqlx(|| compact(pool)).await {
         tracing::warn!("couldn't write the database anew after a deletion: {e:#}");
     }

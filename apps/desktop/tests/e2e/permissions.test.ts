@@ -1,7 +1,7 @@
 // Settings > Permissions lists the commands and hosts config.toml allows or
 // refuses for good, as an approval's lasting answers save them, and Remove
 // takes one out of the file.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -50,5 +50,34 @@ describe.skipIf(!koda)('Settings > Permissions', () => {
     await settings.getByRole('button', { name: 'Remove git push in app' }).click();
     await expect.poll(() => commands.locator('li').allTextContents()).toEqual(['git commit *appRemove']);
     expect(readFileSync(config, 'utf8')).toMatch(/"\/r\/app" = \["git commit \*"\]/);
+  });
+
+  it('closes a folder to every thread, for good, and opens it again', async () => {
+    const home = scratch();
+    homes.push(home);
+    const family = path.join(realpathSync(home), 'family');
+    mkdirSync(family);
+    model = await scriptedModel([]);
+    useModel(home, model);
+    const config = () => readFileSync(path.join(home, 'koda', 'config.toml'), 'utf8');
+    open = await openApp(home);
+    const { app, page } = open;
+    // The folder picked, and yes to opening it to every thread.
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+      dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox;
+    }, family);
+    await page.getByRole('button', { name: 'Settings' }).waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const settings = page.getByTestId('settings');
+    await settings.getByRole('button', { name: 'Private folders' }).click();
+    await settings.getByRole('button', { name: 'Add folder…' }).click();
+    const row = settings.getByTestId('private-folders').locator('li');
+    await row.waitFor({ timeout: 15_000 });
+    expect(config()).toContain(`${JSON.stringify(family)} = "ask"`);
+    await row.getByRole('button', { name: 'Never' }).click();
+    await expect.poll(config).toContain(`${JSON.stringify(family)} = "deny"`);
+    await row.getByRole('button', { name: /^Remove/ }).click();
+    await expect.poll(config).not.toContain('family');
   });
 });
