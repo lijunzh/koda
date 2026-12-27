@@ -3,7 +3,9 @@
 // name of another app (the attribute `com.apple.LaunchServices.OpenWith`), and
 // a command in the sandbox can write that, Terminal for a `.pdf`, before the
 // user clicks. So macOS is asked by the ending alone, and that app is given
-// the file, whatever the file says or has become since.
+// the file, whatever the file says or has become since. And only an app from
+// where apps are installed: one that a command left in a project, and macOS
+// came to know of, isn't started.
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 
@@ -23,10 +25,13 @@ export type Run = (program: string, args: string[]) => Promise<string>;
 const run: Run = (program, args) =>
   new Promise((resolve, reject) => execFile(program, args, { timeout: 15_000 }, (error, out) => (error ? reject(error) : resolve(out))));
 
+/** Where a command in the sandbox can't put one. */
+const INSTALLED = /^\/(?:Applications|System)\/.+\.app$/;
+
 /** The app for files that end in `ending`: null when there is none. */
 export async function appFor(ending: string, runs: Run = run): Promise<string | null> {
   const app = (await runs('/usr/bin/osascript', ['-l', 'JavaScript', '-e', APP_FOR, ending])).trim();
-  return app.startsWith('/') ? app : null;
+  return INSTALLED.test(app) && !app.includes('/../') ? app : null;
 }
 
 /** Open `file`, an absolute path, in the app for its ending; false when there is none. */

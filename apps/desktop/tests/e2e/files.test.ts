@@ -2,7 +2,7 @@
 // the thread's folder as a tree; a file picked opens beside it, code in
 // colour, and what is typed is saved to it; "?" searches the folder.
 import type { Locator } from 'playwright-core';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -104,6 +104,17 @@ describe.skipIf(!koda)('the files pane', () => {
     expect(await note.getByRole('link', { name: /map example\.com/ }).getAttribute('href')).toBe('https://example.com/map.png');
     await note.getByRole('button', { name: /Report\.pdf/ }).waitFor();
     await note.getByText("Gone.png isn't there").waitFor();
+    // Larger, as a dialog the approvals under it know of; Esc puts only it away.
+    await note.getByRole('button', { name: 'Beds.png, larger' }).click();
+    const large = page.locator('[role="dialog"]', { has: page.getByRole('img', { name: 'Beds.png' }) });
+    await large.waitFor();
+    await page.keyboard.press('Escape');
+    await large.waitFor({ state: 'detached' });
+    // Made after the note, and changed: both show, with no click.
+    copyFileSync(path.join(project, 'Home', 'Lists', 'Beds.png'), path.join(project, 'Home', 'Gone.png'));
+    await expect.poll(drawn, { timeout: 20_000 }).toEqual([['Beds.png', 2], ['Gone.png', 2]]);
+    writeFileSync(path.join(project, 'Home', 'Lists', 'Beds.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAADUlEQVR4nGOwsTkBQQARJgPBONCwNgAAAABJRU5ErkJggg==', 'base64'));
+    await expect.poll(drawn, { timeout: 20_000 }).toEqual([['Beds.png', 3], ['Gone.png', 2]]);
 
     // No such note: said so, and nothing is opened or made.
     await note.locator('a.missing', { hasText: 'Autumn Plan' }).click();

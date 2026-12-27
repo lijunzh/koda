@@ -4,21 +4,21 @@
 // card that opens it in its own app. The window asks the main process for a
 // picture's bytes by an address of the app's own (`/picture`), which reads
 // inside the thread's folder; the content policy lets it ask nobody else.
-import { type ReactNode, type SyntheticEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, type SyntheticEvent, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Picture as Answer } from '../main/files';
 import { opensOutside } from '../openedFiles';
 import { FileIcon, ImageIcon } from './Icons';
 import { fileKind } from './noteText';
-import { Watch } from './Watch';
+import { WatchFile, Watches } from './Watch';
 
 /** Every picture's size as last seen, by thread and path: its room is there before it is, and a page comes back to its place. */
 const sizes = new Map<string, { width: number; height: number }>();
 
-type Problem = Extract<Answer, { problem: string }>['problem'] | 'notPicture';
+type Problem = NonNullable<Answer['problem']>;
 const PROBLEMS: Record<Problem, string> = {
   missing: "isn't there",
   tooLarge: 'is too large to show',
-  unread: "couldn't be read",
+  unread: "couldn't be shown",
   notPicture: "isn't a picture Koda can show",
 };
 
@@ -26,31 +26,47 @@ const FIRST_LOOK_MS = 2_000;
 const LAST_LOOK_MS = 60_000;
 /**
  * Calls `look` again while `on`: soon, then ever later, and when the window
- * comes back. For a file that isn't there yet, which can't be watched: a model
+ * that `at` is in comes back. For a file that isn't there yet, which can't be watched: a model
  * often writes a note before its picture.
  */
-export function useLookAgain(on: boolean, look: () => void): void {
+export function useLookAgain(on: boolean, look: () => void, at: RefObject<Element | null>): void {
   const latest = useRef(look);
   latest.current = look;
   useEffect(() => {
-    if (!on) return;
+    // A pane of its own window is drawn from the app's.
+    const doc = at.current?.ownerDocument;
+    const win = doc?.defaultView;
+    if (!on || !doc || !win) return;
     let wait = FIRST_LOOK_MS;
     let timer: ReturnType<typeof setTimeout>;
     const next = () => {
       timer = setTimeout(() => {
-        if (document.visibilityState === 'visible') latest.current();
+        if (doc.visibilityState === 'visible') latest.current();
         wait = Math.min(wait * 2, LAST_LOOK_MS);
         next();
       }, wait);
     };
     next();
     const back = () => latest.current();
-    window.addEventListener('focus', back);
+    win.addEventListener('focus', back);
     return () => {
       clearTimeout(timer);
-      window.removeEventListener('focus', back);
+      win.removeEventListener('focus', back);
     };
-  }, [on]);
+  }, [on, at]);
+}
+
+/** What there is at each path now: asked once for a picture shown many times. */
+const asked = new Map<string, Promise<Answer>>();
+function ask(threadId: string, path: string): Promise<Answer> {
+  const key = `${threadId}\n${path}`;
+  let answer = asked.get(key);
+  if (!answer) {
+    answer = window.koda.picture({ threadId, path }).catch((): Answer => ({ version: null, problem: 'unread' }));
+    asked.set(key, answer);
+    void answer.then(() => asked.delete(key));
+  }
+  return answer;
 }
 
 interface PictureProps {
@@ -69,25 +85,23 @@ interface PictureProps {
 /** A picture of the thread's folder. A click shows it as large as the window has room for. */
 export function Picture({ threadId, path, label, width, height, inLink, instead }: PictureProps) {
   const key = `${threadId}\n${path}`;
-  const [found, setFound] = useState<{ key: string; version?: string; problem?: Problem } | null>(null);
+  const [found, setFound] = useState<{ key: string; answer: Answer } | null>(null);
+  const [failed, setFailed] = useState<{ version: string; times: number } | null>(null);
   const [, resized] = useState(0);
   // Only near the part on screen is it held: a note can have many, and large ones.
   const [near, setNear] = useState(false);
   const [large, setLarge] = useState(false);
   const place = useRef<HTMLSpanElement>(null);
-  const now = found?.key === key ? found : null;
-  const { problem } = now ?? {};
+  const watchFile = useContext(WatchFile);
+  const { version, problem: said } = found?.key === key ? found.answer : ({ version: null } as Answer);
+  // It is a picture, and didn't come or couldn't be drawn: asked for again.
+  const [again, setAgain] = useState(0);
+  const problem: Problem | undefined = said ?? (failed && failed.version === version && failed.times > again ? 'unread' : undefined);
 
   const look = useCallback(() => {
-    window.koda.picture({ threadId, path }).then(
-      (answer) =>
-        setFound((was) => {
-          const next: { key: string; version?: string; problem?: Problem } = { key, ...answer };
-          // Not a picture as it was: tried again once it has changed.
-          if (was?.key === key && was.problem === 'notPicture' && was.version === next.version) return was;
-          return was?.key === key && was.version === next.version && was.problem === next.problem ? was : next;
-        }),
-      () => setFound({ key, problem: 'unread' }),
+    setAgain((n) => n + 1);
+    ask(threadId, path).then((answer) =>
+      setFound((was) => (was?.key === key && was.answer.version === answer.version && was.answer.problem === answer.problem ? was : { key, answer })),
     );
   }, [threadId, path, key]);
   useEffect(() => {
@@ -100,7 +114,9 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
   useEffect(() => {
     if (near) look();
   }, [near, look]);
-  useLookAgain(near && (problem === 'missing' || problem === 'unread'), look);
+  const there = version !== null;
+  useEffect(() => (near && there ? watchFile(path, look) : undefined), [near, there, watchFile, path, look]);
+  useLookAgain(near && (problem === 'missing' || problem === 'unread'), look, place);
 
   const size = sizes.get(key);
   const loaded = (e: SyntheticEvent<HTMLImageElement>) => {
@@ -109,7 +125,14 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
     sizes.set(key, { width: naturalWidth, height: naturalHeight });
     resized((n) => n + 1);
   };
-  const src = now?.version && !problem ? new URL(`/picture?${new URLSearchParams({ thread: threadId, path, v: now.version })}`, location.href).href : null;
+  const src =
+    version !== null && !problem
+      ? new URL(`/picture?${new URLSearchParams({ thread: threadId, path, v: version, ...(failed?.version === version ? { again: String(failed.times) } : {}) })}`, location.href).href
+      : null;
+  // Gone while it was shown large: not shown again by itself when it is back.
+  useEffect(() => {
+    if (!src) setLarge(false);
+  }, [src]);
   const image = src && near && (
     <img
       // A new one for a changed picture, whose size is its own.
@@ -118,15 +141,15 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
       alt={label}
       width={width ?? size?.width}
       height={height ?? (width ? undefined : size?.height)}
-      style={height ? { height } : undefined}
+      // The shape asked for, also where the text is narrower.
+      style={width && height ? { aspectRatio: `${width} / ${height}` } : undefined}
       onLoad={loaded}
-      onError={() => setFound((was) => (was?.key === key ? { ...was, problem: 'notPicture' } : was))}
+      onError={() => setFailed({ version: version!, times: again + 1 })}
     />
   );
   const room = <span className="picture-room" style={size && { width: width ?? size.width, aspectRatio: `${size.width} / ${size.height}` }} />;
   return (
     <span ref={place} className="picture">
-      {near && now?.version && <Watch threadId={threadId} path={path} onChange={look} />}
       {problem ? (
         <>
           <span className="note-embed missing" title={path}>
@@ -154,6 +177,8 @@ function Large({ src, label, onClose }: { src: string; label: string; onClose():
   return (
     <dialog
       ref={dialog}
+      // In so many words: what is under it gives up Esc and Enter by them.
+      role="dialog"
       className="picture-large"
       aria-label={label}
       onClose={onClose}
@@ -211,7 +236,9 @@ export function OtherFile({ threadId, path, tooLarge }: { threadId: string; path
   if (fileKind(path).picture) {
     return (
       <div className="other-file">
-        <Picture threadId={threadId} path={path} label={name} instead={outside} />
+        <Watches threadId={threadId}>
+          <Picture threadId={threadId} path={path} label={name} instead={outside} />
+        </Watches>
       </div>
     );
   }

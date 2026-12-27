@@ -4,7 +4,7 @@
 // thread and a path inside its folder, which it checks after following
 // links, so the page can't reach a file outside the folder the thread
 // works in.
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, open, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { opensOutside } from '../openedFiles';
 import { folderFor, type FolderDeps } from './folders';
@@ -125,36 +125,62 @@ function pictureType(bytes: Buffer): string | null {
   return null;
 }
 
-/** Which state of a picture in the thread's folder the page can ask for, or why there is none. */
-export type Picture = { version: string } | { problem: 'missing' | 'tooLarge' | 'unread' };
+/** A picture in the thread's folder: which state of it there is, and why it can't be drawn if it can't. */
+export type Picture = { version: string | null; problem?: 'missing' | 'tooLarge' | 'unread' | 'notPicture' };
+
+/** The first `most` bytes of the file at `full`, checked by the caller. */
+async function firstBytes(full: string, most: number): Promise<Buffer> {
+  const file = await open(full, 'r');
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(most), 0, most, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await file.close();
+  }
+}
 
 /** What is at a path in the thread's folder, for the page to draw as a picture (`pictureBytes`). */
 export async function pictureAt(deps: FilesDeps, sent: unknown): Promise<Picture> {
   try {
     const { full } = await inside(deps, sent, 'path', true);
     const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number; modifiedAtMs?: number };
-    if (!meta.isFile) return { problem: 'missing' };
-    if ((meta.sizeBytes ?? 0) > MAX_PICTURE_BYTES) return { problem: 'tooLarge' };
-    return { version: `${meta.modifiedAtMs ?? 0}-${meta.sizeBytes ?? 0}` };
+    if (!meta.isFile) return { version: null, problem: 'missing' };
+    const version = `${meta.modifiedAtMs ?? 0}-${meta.sizeBytes ?? 0}`;
+    if ((meta.sizeBytes ?? 0) > MAX_PICTURE_BYTES) return { version, problem: 'tooLarge' };
+    return pictureType(await firstBytes(full, 32)) ? { version } : { version, problem: 'notPicture' };
   } catch (e) {
     // Any other: the server is away for a moment, or the file can't be read.
-    return { problem: /ENOENT|ENOTDIR|refused/.test((e as Error).message) ? 'missing' : 'unread' };
+    return { version: null, problem: /ENOENT|ENOTDIR|refused/.test((e as Error).message) ? 'missing' : 'unread' };
   }
 }
+
+/** Reads one after another, two at a time: a note can have many large pictures. */
+const PICTURES_AT_ONCE = 2;
+let reading = 0;
+const waiting: Array<() => void> = [];
 
 /**
  * The picture that the page's address `/picture?thread=…&path=…` names, which
  * the window asks for as it draws; null when there is none. It goes to the
- * window only, never to the model.
+ * window only, never to the model. Read here and not by Koda's server, whose
+ * one connection the replies and approvals share.
  */
 export async function pictureBytes(deps: FilesDeps, query: URLSearchParams): Promise<{ type: string; bytes: Buffer } | null> {
-  const sent = { threadId: query.get('thread'), path: query.get('path') };
-  if (!('version' in (await pictureAt(deps, sent)))) return null;
-  const { full } = await inside(deps, sent, 'path', true);
-  const { dataBase64 } = (await deps.request('fs/readFile', { path: full })) as { dataBase64: string };
-  const bytes = Buffer.from(dataBase64, 'base64');
-  const type = pictureType(bytes);
-  return type === null ? null : { type, bytes };
+  if (reading >= PICTURES_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve));
+  else reading++;
+  try {
+    const sent = { threadId: query.get('thread'), path: query.get('path') };
+    if ((await pictureAt(deps, sent)).problem) return null;
+    const { full } = await inside(deps, sent, 'path', true);
+    const bytes = await readFile(full);
+    const type = pictureType(bytes);
+    return type === null ? null : { type, bytes };
+  } finally {
+    const next = waiting.shift();
+    // Its place goes to the next one.
+    if (next) next();
+    else reading--;
+  }
 }
 
 /** Open a file of the thread's folder in its own app, or show it in Finder: which of the two it was. */

@@ -533,7 +533,7 @@ async function main() {
   ipcMain.handle('koda:removeAllowedCommand', guarded((sent: unknown) => removeAllowedCommand(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
   const folderDeps: FilesDeps = {
-    // Elsewhere than on macOS the system goes by the file's ending itself.
+    // Elsewhere files don't name their app.
     openFile: async (file) => (process.platform === 'darwin' ? openByKind(file) : !(await shell.openPath(file))),
     showFile: (file) => shell.showItemInFolder(file),
     request: (method, params) => conn.request(method, params),

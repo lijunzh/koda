@@ -1,5 +1,5 @@
 // Hearing of changes on disk in the thread's folder, as Codex's `fs/watch`.
-import { useEffect, useRef } from 'react';
+import { createContext, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useReconnects } from './reconnects';
 
 /**
@@ -37,4 +37,39 @@ export function Watch({ threadId, path, onChange }: { threadId: string; path: st
     };
   }, [threadId, path, reconnects]);
   return null;
+}
+
+/** Hear of changes to a file near the part on screen, until the answer is called. */
+export const WatchFile = createContext<(path: string, onChange: () => void) => () => void>(() => () => {});
+
+/** So many files at once: the system has a limit for all programs together. */
+const MAX_WATCHED = 64;
+
+/** Watches the files that `children` ask for through [`WatchFile`]: each once, however often it is shown. */
+export function Watches({ threadId, children }: { threadId: string; children: ReactNode }) {
+  const [paths, setPaths] = useState<readonly string[]>([]);
+  const heard = useRef(new Map<string, Set<() => void>>());
+  const add = useMemo(
+    () => (path: string, onChange: () => void) => {
+      const all = heard.current;
+      if (!all.has(path)) all.set(path, new Set());
+      all.get(path)!.add(onChange);
+      setPaths([...all.keys()]);
+      return () => {
+        const those = all.get(path);
+        those?.delete(onChange);
+        if (those?.size === 0) all.delete(path);
+        setPaths([...all.keys()]);
+      };
+    },
+    [],
+  );
+  return (
+    <WatchFile.Provider value={add}>
+      {paths.slice(0, MAX_WATCHED).map((path) => (
+        <Watch key={path} threadId={threadId} path={path} onChange={() => heard.current.get(path)?.forEach((tell) => tell())} />
+      ))}
+      {children}
+    </WatchFile.Provider>
+  );
 }

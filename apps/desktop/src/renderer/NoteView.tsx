@@ -10,6 +10,7 @@ import remarkGfm from 'remark-gfm';
 import type { NoteNames } from '../main/files';
 import { CalloutIcon, ChevronRightIcon, FileIcon, ImageIcon } from './Icons';
 import { FileCard, Picture, useLookAgain } from './Picture';
+import { Watches } from './Watch';
 import { codeBlock } from './Markdown';
 import { belowRoot, besideNote, fileKind, findNote, headingKey, isMarkdown, noteName, noteParts, remarkNote, sizedWords, splitAddress, splitTarget } from './noteText';
 
@@ -25,8 +26,10 @@ interface Links {
   threadId: string;
   /** The file an embed names: null when there is none, undefined until the files are listed. */
   file(target: string): string | null | undefined;
-  /** List the files again: an embed's may be there by now. */
-  look(): void;
+  /** An embed whose file isn't there is shown, until the answer is called: the page looks again for all of them together. */
+  lost(kind: 'name' | 'address'): () => void;
+  /** Counts the times it has. */
+  looks: number;
   /** The file a Markdown picture's address names; null when there is none. */
   beside(href: string): Promise<string | null>;
   /** Whether no file has the name: known once the files are listed. */
@@ -81,9 +84,9 @@ function Embedded({ path, label, width, height }: { path: string; label: string;
 }
 
 /** A file set into a note that can't be shown: its name, and why when that is known. */
-function Named({ name, title, look }: { name: ReactNode; title?: string; look?: () => void }) {
-  const missing = look !== undefined;
-  useLookAgain(missing, () => look?.());
+function Named({ name, title, missing }: { name: ReactNode; title?: string; missing?: 'name' | 'address' }) {
+  const lost = useContext(NoteLinks)?.lost;
+  useEffect(() => (missing ? lost?.(missing) : undefined), [missing, lost]);
   return (
     <span className={missing ? 'note-embed missing' : 'note-embed'} title={title}>
       {fileKind(title ?? '').picture ? <ImageIcon size={16} /> : <FileIcon size={16} />}
@@ -101,7 +104,6 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
   const [words, size] = sizedWords(alt ?? '');
   const web = src && URL.canParse(src) && new URL(src).host ? new URL(src) : null;
   const local = web || !src ? null : src;
-  const [looks, setLooks] = useState(0);
   useEffect(() => {
     if (!local || !links) return;
     let current = true;
@@ -112,7 +114,9 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
     return () => {
       current = false;
     };
-  }, [local, links, looks]);
+    // What it asks changes with the files listed, and is worth asking again with each look.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [local, links?.beside, links?.looks]);
   if (web && !inLink) {
     return (
       <a className="note-embed web" href={src} target="_blank" rel="noreferrer" title={`Open the image in your browser: ${src}`}>
@@ -123,7 +127,7 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
   }
   const name = words || src?.split('/').pop() || 'Image';
   if (!local || found?.src !== local) return <Named name={name} title={src} />;
-  return found.path ? <Embedded path={found.path} label={name} {...size} /> : <Named name={name} title={local} look={() => setLooks((n) => n + 1)} />;
+  return found.path ? <Embedded path={found.path} label={name} {...size} /> : <Named name={name} title={local} missing="address" />;
 }
 
 /** `[[Note]]`, or `![[file]]`: a file is set in, a note's a link to it. */
@@ -131,10 +135,11 @@ function NoteLink({ to = '', embed, width, height, children }: { to?: string; em
   const links = useContext(NoteLinks);
   const missing = links?.missing(to) ?? false;
   const { note } = splitTarget(to);
-  const file = /\.[A-Za-z0-9]{1,5}$/.test(note) && !isMarkdown(note);
+  const path = embed ? links?.file(note) : undefined;
+  // `Release 1.5` may be a note: what it leads to says so, and its ending only when that isn't there.
+  const file = path ? !isMarkdown(path) : /\.[A-Za-z0-9]{1,5}$/.test(note) && !isMarkdown(note);
   if (embed && file) {
-    const path = links?.file(note);
-    return path ? <Embedded path={path} label={note.split('/').pop()!} width={width} height={height} /> : <Named name={children} title={note} look={path === null ? links?.look : undefined} />;
+    return path ? <Embedded path={path} label={note.split('/').pop()!} width={width} height={height} /> : <Named name={children} title={note} missing={path === null ? 'name' : undefined} />;
   }
   return (
     <InnerLink className={missing ? 'missing' : undefined} title={missing ? 'No note has this name' : to} onFollow={(at) => links?.follow(to, at)}>
@@ -223,11 +228,32 @@ const FRESH_MS = 5_000;
 const listed = new Map<string, { at: number; folder: string; names: NoteNames }>();
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
-const list = async (threadId: string, path: string): Promise<NoteNames> => {
-  const names = await window.koda.noteNames({ threadId, path });
-  listed.set(threadId, { at: Date.now(), folder: folderOf(path), names });
-  return names;
-};
+/** The lists being made, by thread and folder: who asks meanwhile gets the same. */
+const listing = new Map<string, Promise<NoteNames>>();
+
+function list(threadId: string, path: string): Promise<NoteNames> {
+  const folder = folderOf(path);
+  const key = `${threadId}\n${folder}`;
+  const under = listing.get(key);
+  if (under) return under;
+  const made = (async () => {
+    try {
+      let names = await window.koda.noteNames({ threadId, path });
+      const before = listed.get(threadId);
+      // The same files are the same list, and the page isn't drawn again for it.
+      if (before?.folder === folder && sameNames(before.names, names)) names = before.names;
+      listed.set(threadId, { at: Date.now(), folder, names });
+      return names;
+    } finally {
+      listing.delete(key);
+    }
+  })();
+  listing.set(key, made);
+  return made;
+}
+
+const sameNames = (a: NoteNames, b: NoteNames) =>
+  a.root === b.root && a.all === b.all && a.files.length === b.files.length && a.files.every((file, i) => file === b.files[i]);
 
 /** The files' names around the note at `path`, once they are listed, and a way to list them now. */
 function useNoteNames(threadId: string, path: string, wanted: boolean): [NoteNames | null, () => Promise<NoteNames>] {
@@ -239,7 +265,7 @@ function useNoteNames(threadId: string, path: string, wanted: boolean): [NoteNam
   current.current = folder;
   const relist = useCallback(async () => {
     const names = await list(threadId, path);
-    if (current.current === folder) setHeld({ folder, names });
+    if (current.current === folder) setHeld((was) => (was?.folder === folder && was.names === names ? was : { folder, names }));
     return names;
   }, [threadId, path, folder]);
   useEffect(() => {
@@ -372,6 +398,24 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, place.visit]);
 
+  // One look for every embed whose file isn't there yet.
+  const [lostNames, setLostNames] = useState(0);
+  const [lostAddresses, setLostAddresses] = useState(0);
+  const [looks, setLooks] = useState(0);
+  const lost = useCallback((kind: 'name' | 'address') => {
+    const count = kind === 'name' ? setLostNames : setLostAddresses;
+    count((n) => n + 1);
+    return () => count((n) => n - 1);
+  }, []);
+  useLookAgain(
+    lostNames + lostAddresses > 0,
+    () => {
+      if (lostNames) relist().catch(() => {});
+      if (lostAddresses) setLooks((n) => n + 1);
+    },
+    page,
+  );
+
   const links = useMemo<Links>(() => {
     const say = (words: string, at: HTMLElement) => {
       const el = page.current;
@@ -400,7 +444,8 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
     return {
       threadId,
       file: (target) => (names ? (findNote(names, path, target) ?? (names.all ? null : undefined)) : undefined),
-      look: () => void relist().catch(() => {}),
+      lost,
+      looks: 0,
       beside: (href) => beside(splitAddress(href).note),
       missing: (target) => Boolean(names?.all) && findNote(names!, path, splitTarget(target).note) === null,
       follow(target, at) {
@@ -432,7 +477,8 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
         })().catch(() => say("Koda couldn't look for this file.", at));
       },
     };
-  }, [names, relist, path, onOpen, threadId]);
+  }, [names, relist, path, onOpen, threadId, lost]);
+  const shownLinks = useMemo(() => ({ ...links, looks }), [links, looks]);
 
   // A note with a title of its own shows that one.
   const titled = /^\s*#\s/.test(body);
@@ -451,10 +497,12 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
             ))}
           </dl>
         )}
-        <NoteLinks.Provider value={links}>
-          {/* Each file's own: what was unfolded in one isn't in the next. */}
-          <Body key={path} text={body} />
-        </NoteLinks.Provider>
+        <Watches threadId={threadId}>
+          <NoteLinks.Provider value={shownLinks}>
+            {/* Each file's own: what was unfolded in one isn't in the next. */}
+            <Body key={path} text={body} />
+          </NoteLinks.Provider>
+        </Watches>
       </article>
       {said && (
         <div className="note-said" role="status" style={{ left: said.left, top: said.top }}>

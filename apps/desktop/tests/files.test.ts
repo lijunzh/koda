@@ -167,22 +167,27 @@ describe('pictures and other files in a note', () => {
     add('photo.png', Buffer.from('ffd8ffe000', 'hex'));
     add('drawing.png', '<svg xmlns="http://www.w3.org/2000/svg"/>');
     add('page.png', '<html></html>');
+    add('empty.png', '');
     writeFileSync(path.join(folder, '..', 'secret.png'), PNG);
     symlinkSync(path.join(folder, '..', 'secret.png'), path.join(folder, 'out.png'));
     const at = (p: string) => pictureAt(deps, { threadId: 's', path: p });
     const bytes = (p: string) => pictureBytes(deps, new URLSearchParams({ thread: 's', path: p, v: '1' }));
     expect(await bytes('a.png')).toEqual({ type: 'image/png', bytes: PNG });
     expect((await bytes('photo.png'))?.type).toBe('image/jpeg');
-    for (const p of ['drawing.png', 'page.png']) expect(await bytes(p), p).toBeNull();
+    for (const p of ['drawing.png', 'page.png', 'empty.png']) {
+      expect(await at(p), p).toMatchObject({ version: expect.any(String), problem: 'notPicture' });
+      expect(await bytes(p), p).toBeNull();
+    }
     for (const p of ['gone.png', 'src', '../secret.png', 'out.png']) {
-      expect(await at(p), p).toEqual({ problem: 'missing' });
+      expect(await at(p), p).toEqual({ version: null, problem: 'missing' });
       expect(await bytes(p), p).toBeNull();
     }
     expect(await pictureBytes(deps, new URLSearchParams())).toBeNull();
   });
 
   it('tells a changed picture from the one before, and one too large or not read just now from one that is gone', async () => {
-    const { deps } = setup();
+    const { deps, folder } = setup();
+    writeFileSync(path.join(folder, 'a.png'), PNG);
     let meta: unknown = { isFile: true, sizeBytes: 10, modifiedAtMs: 1 };
     const asked: string[] = [];
     const told: FilesDeps = {
@@ -194,18 +199,42 @@ describe('pictures and other files in a note', () => {
         return meta;
       },
     };
-    const at = () => pictureAt(told, { threadId: 's', path: 'a.txt' });
+    const at = () => pictureAt(told, { threadId: 's', path: 'a.png' });
     const before = await at();
     meta = { isFile: true, sizeBytes: 10, modifiedAtMs: 2 };
     const after = await at();
-    expect([before, after].every((a) => 'version' in a)).toBe(true);
-    expect(after).not.toEqual(before);
+    expect([before.problem, after.problem]).toEqual([undefined, undefined]);
+    expect(after.version).not.toBe(before.version);
     meta = new Error('Koda is not connected');
-    expect(await at()).toEqual({ problem: 'unread' });
+    expect(await at()).toEqual({ version: null, problem: 'unread' });
     meta = { isFile: true, sizeBytes: MAX_PICTURE_BYTES + 1 };
-    expect(await at()).toEqual({ problem: 'tooLarge' });
-    expect(await pictureBytes(told, new URLSearchParams({ thread: 's', path: 'a.txt' }))).toBeNull();
+    // Its state too, to see it change.
+    expect(await at()).toMatchObject({ version: expect.any(String), problem: 'tooLarge' });
+    expect(await pictureBytes(told, new URLSearchParams({ thread: 's', path: 'a.png' }))).toBeNull();
+    // The server's connection carries no picture: replies and approvals wait behind what it carries.
+    meta = { isFile: true, sizeBytes: 10 };
+    expect(await pictureBytes(told, new URLSearchParams({ thread: 's', path: 'a.png' }))).not.toBeNull();
     expect(asked).not.toContain('fs/readFile');
+  });
+
+  it('reads two pictures at a time, and goes on after one that fails', async () => {
+    const { deps, folder } = setup();
+    writeFileSync(path.join(folder, 'a.png'), PNG);
+    let now = 0;
+    let most = 0;
+    const counted: FilesDeps = {
+      ...deps,
+      request: async (method, params) => {
+        if (method !== 'fs/getMetadata') return deps.request(method, params);
+        most = Math.max(most, ++now);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        now--;
+        return deps.request(method, params);
+      },
+    };
+    const all = await Promise.all(['a.png', 'gone.png', 'a.png', 'gone.png', 'a.png', 'a.png'].map((p) => pictureBytes(counted, new URLSearchParams({ thread: 's', path: p }))));
+    expect(all.map((p) => p?.type ?? null)).toEqual(['image/png', null, 'image/png', null, 'image/png', 'image/png']);
+    expect(most).toBeLessThanOrEqual(2);
   });
 
   it('opens a document in its app, and shows in Finder what may be a program, also behind a link', async () => {
@@ -234,9 +263,12 @@ describe('pictures and other files in a note', () => {
     expect(calls[0][1].at(-1)).toBe('pdf');
     expect(calls[0][1].join(' ')).not.toContain('Report');
     expect(calls[1]).toEqual(['/usr/bin/open', ['-a', '/System/Applications/Preview.app', '/p/-Report.PDF']]);
-    calls.length = 0;
-    expect(await openByKind('/p/a.odt', runs(''))).toBe(false);
-    expect(calls).toHaveLength(1);
+    // None, or one that isn't where apps are installed: not opened.
+    for (const app of ['', '/p/Evil.app', '/Applications/../p/Evil.app', '/Users/me/Applications/x.app']) {
+      calls.length = 0;
+      expect(await openByKind('/p/a.odt', runs(app)), app).toBe(false);
+      expect(calls).toHaveLength(1);
+    }
   });
 
   it.runIf(process.platform === 'darwin')('finds the app for a PDF on this Mac, and none for an ending nobody has', async () => {
