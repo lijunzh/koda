@@ -175,15 +175,20 @@ const quotes = (line: string) => /^[ \t>]*/.exec(line)![0].split('>').length;
  * The `$$` in `line`, whose words begin at `begin`; null with none, or with a
  * formula of its own. Only at an edge of the words can it be a longer one's:
  * in the middle it says how dear a place is. Code and a table's row have none.
+ * `alone`: there are no other words.
  */
-function formulaSign(line: string, begin: number): { index: number; edge: boolean } | null {
+function formulaSign(line: string, begin: number): { index: number; edge: boolean; alone: boolean } | null {
   if (!line.includes('$$') || line[begin] === '|') return null;
-  const words = line.replace(/(`+)[^`]*\1/g, (code) => '`'.repeat(code.length));
+  const words = line.replace(/(?<!`)(`{1,9})(?!`)[^`]*\1/g, (code) => '`'.repeat(code.length));
   const index = words.indexOf('$$');
-  const behind = words.slice(index).replace(/^\$+/, '');
-  if (index < 0 || behind.includes('$$')) return null;
-  return { index, edge: index === begin || !behind.trim() };
+  const before = words.slice(begin, index).trim();
+  const behind = words.slice(index).replace(/^\$+/, '').trim();
+  if (index < 0 || behind.includes('$$') || before.endsWith('|')) return null;
+  return { index, edge: !before || !behind, alone: !before && !behind };
 }
+
+const HEADING = /^#{1,6}(?:\s|$)/;
+const RULE = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 
 /**
  * A note's text, for what the parser can't see from where it is: whether a
@@ -203,6 +208,7 @@ export class NoteLines {
     /** Behind the `$$` that waits for another, or -1; and how far in the words of its line begin. */
     let open = -1;
     let column = 0;
+    let alone = false;
     let code: string | null = null;
     for (const [i, line] of this.lines.entries()) {
       if (line.includes('%%')) this.lastComment = i + 1;
@@ -213,9 +219,12 @@ export class NoteLines {
       const fence = /^(?:(```)[^`]*|(~~~).*)$/.exec(words);
       const sign = fence && (fence[1] ?? fence[2]);
       if (sign && (!code || code === sign)) code = code ? null : sign;
-      // An empty line ends the wait, as it would the formula in LaTeX; so do a comment's own line and the next list item.
-      if (code || sign || !words || /^%%[ \t]*$/.test(words) || (marker && marker.index < column)) open = -1;
-      const at = code || sign ? null : formulaSign(line, begin);
+      // An empty line ends the wait, as it would the formula in LaTeX; so do a
+      // comment's own line, a heading, a rule and the next list item, one in it
+      // too when the `$$` stands behind or before words.
+      const other = code || sign || !words || HEADING.test(words) || RULE.test(unquoted(line));
+      if (other || /^%%[ \t]*$/.test(words) || (marker && (!alone || marker.index < column))) open = -1;
+      const at = other ? null : formulaSign(line, begin);
       if (at) {
         if (open >= 0 && at.edge) {
           this.begins.push(open);
@@ -223,6 +232,7 @@ export class NoteLines {
           open = -1;
         } else {
           open = at.edge ? offset + at.index + 2 : -1;
+          ({ alone } = at);
           column = begin;
         }
       }
@@ -248,7 +258,8 @@ export class NoteLines {
    */
   goesOn(from: number, line: number): boolean {
     const [first, before, now] = [this.lines[from - 1], this.lines[line - 2], this.lines[line - 1]];
-    return quotes(first) === quotes(now) && Boolean(unquoted(before)) && !/^(?:#{1,6}(?:\s|$)|```|~~~|([-*_])(?:[ \t]*\1){2,}[ \t]*$)/.test(unquoted(now));
+    const words = unquoted(now);
+    return quotes(first) === quotes(now) && Boolean(unquoted(before)) && !HEADING.test(words) && !RULE.test(words) && !/^(?:```|~~~)/.test(words);
   }
 }
 

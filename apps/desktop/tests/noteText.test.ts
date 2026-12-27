@@ -207,7 +207,7 @@ describe('what keeps the marks as written', () => {
       }
     }
     // Nor does a `$$` that is no formula's keep a comment from being one.
-    for (const text of ['Use `$$` for one.\n%%\nold: `$$`\n%%', 'For $x$ we have $$ y\n= 2 $$\n\n%%\nold:\n$$\ny\n$$\n%%', 'Thai $$\n%%\nold $$ last\n%%', '- Thai $$ good\n- Pizza %%old $$ in May%% fine', '- Thai $$\n- Pizza %%old%% $$', '| a $$ |\n|---|\n| %%old%% b $$ |']) {
+    for (const text of ['Use `$$` for one.\n%%\nold: `$$`\n%%', 'For $x$ we have $$ y\n= 2 $$\n\n%%\nold:\n$$\ny\n$$\n%%', 'Thai $$\n%%\nold $$ last\n%%', '- Thai $$ good\n- Pizza %%old $$ in May%% fine', '- Thai $$\n- Pizza %%old%% $$', '| a $$ |\n|---|\n| %%old%% b $$ |', '### Thai $$\nGood %%old%% food\n### Pizza $$', '- Thai $$\n  - good %%old%%\n  - mains $$', 'Thai | $$\n---|---\nPizza %%old%% | $$', 'Thai $$\n***\n%%old%% b $$']) {
       const drawn = html(`${text}\n\nafter %%c%% d`);
       expect(drawn, text).not.toContain('old');
       expect(drawn, text).toContain('<p>after d</p>');
