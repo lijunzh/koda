@@ -1494,6 +1494,7 @@ impl ThreadStore for Database {
         sqlx::query("PRAGMA incremental_vacuum")
             .execute_write(&self.pool)
             .await?;
+        crate::sqlite::empty_write_ahead_log(&self.pool).await;
 
         Ok(existed)
     }
@@ -1764,6 +1765,7 @@ impl ThreadStore for Database {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        crate::sqlite::empty_write_ahead_log(&self.pool).await;
         // Rows the cache returned are gone: it assumes an append-only log.
         self.context_cache.invalidate(thread_id);
         // A summary made before describes turns that are gone: it goes

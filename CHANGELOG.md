@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **A deleted thread's text is erased from Koda's files.** Its messages no longer came up anywhere, but parts of them stayed in the database file and in the log beside it until something else was written there.
 - **A scheduled job keeps all you said when you asked for it,** also what you wrote after a quote (`>`) in the same prompt. A limit there, such as "only look", was lost.
 - **An approval too long for the terminal says that there is more,** and `c` shows all of it. A scheduled job's instructions were cut off at the bottom, with the keys.
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.

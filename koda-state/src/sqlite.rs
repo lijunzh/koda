@@ -97,6 +97,11 @@ impl DbSpec {
             // commits, never corrupt the file; a crash of Koda loses nothing.
             .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
             .foreign_keys(true)
+            // What is deleted is overwritten with zeros. SQLite otherwise
+            // leaves the bytes where they were until something else is
+            // written there, so the file went on holding the text of a
+            // deleted thread.
+            .pragma("secure_delete", "ON")
             .create_if_missing(true)
             // Wait up to 5 s when another connection holds the write lock,
             // as Codex does; writes then retry twice more
@@ -143,6 +148,22 @@ async fn initialize_file(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .await?;
     }
     Ok(())
+}
+
+/// Empty `pool`'s write-ahead log into its file. The log keeps earlier
+/// versions of the pages that changed, so what was just deleted is in it until
+/// something else is written over it. Another connection that is reading can
+/// keep that from happening; it is then left to the next time, and to the last
+/// connection that closes, which removes the log.
+pub(crate) async fn empty_write_ahead_log(pool: &SqlitePool) {
+    let emptied = sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(pool)
+        .await;
+    match emptied {
+        Ok((0, ..)) => {}
+        Ok(_) => tracing::info!("the write-ahead log is in use, so it wasn't emptied"),
+        Err(e) => tracing::warn!("couldn't empty the write-ahead log: {e:#}"),
+    }
 }
 
 /// Make `path` readable and writable by its owner only (#693).

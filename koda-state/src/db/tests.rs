@@ -1992,6 +1992,48 @@ async fn taking_the_writer_lock_drops_the_cached_context() {
 
 /// A thread with event rows (every one that used a sub-agent or logged a
 /// notice) deletes, its events with it: they hold a foreign key to it.
+/// The files hold nothing of a deleted thread, neither the database nor its
+/// write-ahead log: not a short message that shared its page with another
+/// thread's, nor a long one that had pages of its own, nor the title.
+#[tokio::test]
+async fn a_deleted_thread_leaves_no_text_in_the_files() {
+    const MARK: &str = "Dentist-on-Tuesday-731";
+    let (db, tmp) = setup().await;
+    let holding = || {
+        let files = std::fs::read_dir(tmp.path()).unwrap().flatten();
+        let holds = |file: &std::fs::DirEntry| {
+            let bytes = std::fs::read(file.path()).unwrap();
+            bytes.windows(MARK.len()).any(|w| w == MARK.as_bytes())
+        };
+        files
+            .filter(holds)
+            .map(|file| file.file_name())
+            .collect::<Vec<_>>()
+    };
+    let (kept, gone) = (
+        db.create_thread("default", tmp.path()).await.unwrap(),
+        db.create_thread("default", tmp.path()).await.unwrap(),
+    );
+    db.set_thread_title(&gone, MARK).await.unwrap();
+    for i in 0..40 {
+        let long = format!("{MARK} {}", "x".repeat(300 * i));
+        db.insert_message(&kept, &Role::User, Some("stays"), None, None, None)
+            .await
+            .unwrap();
+        db.insert_message(&gone, &Role::User, Some(&long), None, None, None)
+            .await
+            .unwrap();
+    }
+    assert!(
+        !holding().is_empty(),
+        "the test sees the text while it is there"
+    );
+
+    assert!(db.delete_thread(&gone).await.unwrap());
+    assert_eq!(holding(), Vec::<std::ffi::OsString>::new());
+    assert_eq!(db.load_context(&kept).await.unwrap().len(), 40);
+}
+
 #[tokio::test]
 async fn delete_thread_removes_its_events() {
     let (db, tmp) = setup().await;
