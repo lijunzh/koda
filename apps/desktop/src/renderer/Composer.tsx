@@ -40,6 +40,8 @@ interface Props {
   failed?: boolean;
   /** What the server waits on the user for, if anything: the status line says so. */
   waiting: string | null;
+  /** Whether that is a message to another thread, to send or not. */
+  messageWaits?: boolean;
   /** What it waits for is asked before a call runs, not by one that runs. */
   beforeCall: boolean;
   /** A card above that nothing waits for, and that takes Esc first. */
@@ -115,6 +117,7 @@ export function Composer({
   ready,
   failed,
   waiting,
+  messageWaits,
   beforeCall,
   cardAbove = false,
   foot,
@@ -582,6 +585,9 @@ export function Composer({
             // While the model's question waits, ⌘↩ is the question card's
             // Submit (RequestCards), not the box's.
             if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && waiting === 'item/tool/requestUserInput') return;
+            // So it is the Send of a message to another thread, but not where
+            // something is typed here: that is queued, and the message waits.
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && messageWaits && !text.trim()) return;
             // ⌘↩ while a turn runs queues the prompt for after it.
             if (e.key === 'Enter' && e.metaKey && !e.nativeEvent.isComposing && running) {
               e.preventDefault();

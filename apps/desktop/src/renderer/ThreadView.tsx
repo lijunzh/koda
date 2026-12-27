@@ -855,7 +855,9 @@ export function ThreadView({
             {rewinding > 0 && (
               <RewindPicker key={rewinding} turns={transcript?.turns ?? NO_TURNS} onRewind={rewind} onClose={() => setRewinding(0)} />
             )}
-            <Requests requests={requests} onAnswer={onAnswer} viewAgent={viewAgent} />
+            <OpenFile.Provider value={openFile}>
+              <Requests requests={requests} onAnswer={onAnswer} viewAgent={viewAgent} />
+            </OpenFile.Provider>
             {/* What the turn waits for comes first. */}
             {requests.length === 0 && <HeldBack threadId={selected.id} commands={transcript?.heldBack ?? NONE_HELD} runningTurn={running?.id} />}
             <Composer
@@ -865,6 +867,7 @@ export function ThreadView({
               ready={Boolean(thread)}
               failed={Boolean(selected.error) && !thread}
               waiting={requests[0]?.method ?? null}
+              messageWaits={requests[0]?.method === 'item/toolCall/requestApproval' && requests[0].params.threadMessage != null}
               beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
               cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
               folder={folder}

@@ -1,8 +1,9 @@
 // What the server waits on the user for, and the answers the main process lets through.
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
+import type { ThreadMessageRequest } from '../src/protocol/types.gen';
 import { readAllowedCommands, removeAllowedCommand } from '../src/main/allowed-commands';
-import { approvalQuestion, elicitationEscape, formContent, formFields, forThread, recommendation, withRequests, without } from '../src/renderer/requests';
+import { approvalQuestion, elicitationEscape, formContent, formFields, forThread, messageQuestion, recommendation, withRequests, without } from '../src/renderer/requests';
 
 const ask = (id: number, threadId = 's1', method = 'item/toolCall/requestApproval') => ({
   jsonrpc: '2.0' as const,
@@ -196,6 +197,15 @@ describe('answers', () => {
     expect(answerRefusal(approval(true), rule('github.com', 'allow'))).toMatch(/doesn't offer/);
   });
 
+  it('lets a changed message through only where one is asked about', () => {
+    const message = { method: 'item/toolCall/requestApproval', params: { threadMessage: {} } };
+    const changed = (text: unknown, request?: unknown) => ({ decision: { acceptWithMessage: { text, request } } });
+    expect(answerRefusal(message, changed('Shorter.', 'pass it on'))).toBeNull();
+    expect(answerRefusal(message, changed('Shorter.'))).toBeNull();
+    expect(answerRefusal(message, changed(5))).toMatch(/text/);
+    expect(answerRefusal(approval(true), changed('Shorter.'))).toMatch(/no message/);
+  });
+
   it('checks questions, the loop cap and MCP requests too', () => {
     expect(answerRefusal({ method: 'item/tool/requestUserInput', params: {} }, { answer: 'yes' })).toBeNull();
     expect(answerRefusal({ method: 'item/tool/requestUserInput', params: {} }, { answer: 3 })).not.toBeNull();
@@ -205,6 +215,54 @@ describe('answers', () => {
     expect(answerRefusal(elicit, { action: 'accept', content: { a: 1 } })).toBeNull();
     expect(answerRefusal(elicit, { action: 'accept', content: 'x' })).not.toBeNull();
     expect(answerRefusal({ method: 'something/else', params: {} }, {})).not.toBeNull();
+  });
+});
+
+describe('a message to another thread', () => {
+  const message: ThreadMessageRequest = {
+    fromThreadName: 'Paper',
+    toThreadName: 'Earlier rain alerts',
+    toProjectId: 'p',
+    toProjectName: 'Weather app',
+    toOtherProject: true,
+    canReadSender: false,
+    model: 'claude-opus-5-6',
+    modelProvider: 'anthropic',
+    localModel: false,
+    mode: 'auto',
+    text: 'Phones warn earlier.',
+  };
+
+  it('is asked about with where it goes and what reads it there', () => {
+    const cases: Array<[Partial<ThreadMessageRequest>, string, string, string]> = [
+      [
+        {},
+        'Send this to Weather app?',
+        'Starts a new thread there, “Earlier rain alerts”, on Opus 5.6 (Anthropic’s servers), in Auto',
+        'The rest of this conversation. Weather app can’t open it.',
+      ],
+      [
+        { toThreadId: 't', localModel: true, mode: 'plan', canReadSender: true },
+        'Send this to Weather app?',
+        'Goes to the thread “Earlier rain alerts”, on Opus 5.6 (a local model), in Plan',
+        'The rest of this conversation. Weather app can open it.',
+      ],
+      [
+        { toThreadId: 't', toProjectName: null },
+        'Send this to a thread outside this project?',
+        'Goes to the thread “Earlier rain alerts”, on Opus 5.6 (Anthropic’s servers), in Auto',
+        'The rest of this conversation. That thread can’t open it.',
+      ],
+      [
+        { toOtherProject: false, canReadSender: true },
+        'Start the thread “Earlier rain alerts”?',
+        'Starts a new thread, on Opus 5.6 (Anthropic’s servers), in Auto',
+        'The rest of this conversation. That thread can open it.',
+      ],
+    ];
+    for (const [change, question, where, stays] of cases) {
+      expect(messageQuestion({ ...message, ...change }, 'Opus 5.6')).toEqual({ question, where, stays });
+    }
   });
 });
 

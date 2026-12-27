@@ -29,10 +29,16 @@ export function answerRefusal(request: OpenRequest | undefined, result: unknown)
       }
       const shaped = (d ?? {}) as {
         declineWithFeedback?: { feedback?: unknown };
+        acceptWithMessage?: { text?: unknown; request?: unknown };
         applyNetworkPolicyAmendment?: { networkPolicyAmendment?: { host?: unknown; action?: unknown } };
       };
       if (shaped.applyNetworkPolicyAmendment) {
         return amendmentRefusal(request.params, shaped.applyNetworkPolicyAmendment.networkPolicyAmendment);
+      }
+      if (shaped.acceptWithMessage) {
+        const { text, request: words } = shaped.acceptWithMessage;
+        if (!request.params.threadMessage) return 'this request has no message to change';
+        return typeof text === 'string' && (words === undefined || typeof words === 'string') ? null : 'a message is text';
       }
       return typeof shaped.declineWithFeedback?.feedback === 'string' ? null : 'not a decision';
     }

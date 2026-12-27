@@ -69,6 +69,24 @@ describe('rows', () => {
     expect(turnRows(turn([item]), 'normal')[0]).toMatchObject({ kind: 'user', text: 'Read this\n\nand run the tests', attached: [{ name: 'notes.md' }] });
   });
 
+  it('sets a message from another thread apart from a prompt, and says where one went', () => {
+    const message = {
+      type: 'threadMessage', fromThreadId: 'a', fromThreadName: 'Paper', fromProjectName: 'Reading club',
+      text: 'Phones warn earlier.', request: 'Pass it on.', files: ['/notes/Phones.md'], sentAt: 5,
+    };
+    const got = { type: 'userMessage', id: id(), content: [message] };
+    const sentMessage = { threadId: 'b', threadName: 'Alerts', projectName: 'Weather app', started: true };
+    const call = { type: 'toolCall', id: id(), tool: 'StartThread', arguments: {}, status: 'completed', output: '', sentMessage };
+    const answer = { type: 'agentMessage', id: id(), text: 'Passed on.' };
+    const rows = turnRows(turn([got, call, answer]), 'normal');
+    expect(rows).toMatchObject([
+      { kind: 'received', fromId: 'a', from: 'Paper', project: 'Reading club', request: 'Pass it on.', text: 'Phones warn earlier.', files: ['/notes/Phones.md'] },
+      { kind: 'message', text: 'Passed on.' },
+      { kind: 'sent', sent: sentMessage },
+    ]);
+    expect(turnRows(turn([got]), 'verbose')).toMatchObject([{ kind: 'received', text: 'Phones warn earlier.' }]);
+  });
+
   it('says what a compaction did, or why it changed nothing', () => {
     const compaction = (status: string, reason: string | null, summaryTokens: number | null = null) => ({
       type: 'contextCompaction', id: id(), trigger: 'auto', status, contextPercent: null,
