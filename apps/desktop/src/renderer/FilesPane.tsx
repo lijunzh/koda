@@ -38,7 +38,7 @@ import { FileFind } from './FileFind';
 import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, CodeIcon, CollapseAllIcon, EyeIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { NoteBoundary, NoteView, type Place } from './NoteView';
-import { isMarkdown } from './noteText';
+import { isMarkdown } from '../openedFiles';
 import { OtherFile } from './Picture';
 import { storedByThread } from './stored';
 import { Watch } from './Watch';
@@ -91,7 +91,7 @@ const inEditor = (file: OpenFile): OpenFile => ({ ...file, text: editorText(file
 /** How long typing rests before an auto save. */
 const SAVE_AFTER_MS = 800;
 
-type OpenFile = { path: string; text: string; readOnly: 'binary' | 'tooLarge' | null };
+type OpenFile = { path: string; text: string; readOnly: 'binary' | 'tooLarge' | null; breaks?: boolean };
 
 /** Text with its lines ended as the editor's are, by `\n` alone. */
 const editorText = (text: string) => text.replace(/\r\n?/g, '\n');
@@ -822,7 +822,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
           <>
             {page && !source && (
               <NoteBoundary file={file.path} instead={<p className="problem">Koda can't show this file as a page. Source has its text.</p>}>
-                <NoteView threadId={threadId} path={file.path} text={file.text} place={visit} onOpen={openLink} onLeave={leftAt} onContents={onContents} />
+                <NoteView threadId={threadId} path={file.path} text={file.text} breaks={file.breaks} place={visit} onOpen={openLink} onLeave={leftAt} onContents={onContents} />
               </NoteBoundary>
             )}
             {file.readOnly && <OtherFile key={file.path} threadId={threadId} path={file.path} tooLarge={file.readOnly === 'tooLarge'} />}

@@ -65,7 +65,7 @@ describe.skipIf(!koda)('the files pane', () => {
     mkdirSync(path.join(project, 'Home', 'Lists'), { recursive: true });
     writeFileSync(
       path.join(project, 'Home', 'Garden Plan (Spring).md'),
-      '---\nstatus: active\n---\n\nSee [[Seed List#Tomatoes|the seeds]] and [[Autumn Plan]].\n\n> [!warning]- Frost\n> Cover the beds.\n\n![[Beds.png]]\n\n![map](https://example.com/map.png) ![[Report.pdf]] ![[Gone.png]]\n',
+      '---\nstatus: active\n---\n\nSee [[Seed List#Tomatoes|the seeds]] and [[Autumn Plan]].\n\nThe ==frost== is late%%, says Ana%%,\nso wait.\n\n> [!warning]- Frost\n> Cover the beds.\n\n![[Beds.png]]\n\n![map](https://example.com/map.png) ![[Report.pdf]] ![[Gone.png]]\n',
     );
     // Two pixels by one.
     writeFileSync(path.join(project, 'Home', 'Lists', 'Beds.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGM4YWNk0+MGAAi9AkVjJw0wAAAAAElFTkSuQmCC', 'base64'));
@@ -92,9 +92,12 @@ describe.skipIf(!koda)('the files pane', () => {
     const note = pane.getByTestId('note-page');
     await note.getByRole('heading', { name: 'Garden Plan (Spring)' }).waitFor({ timeout: 15_000 });
     expect(await note.locator('dl').innerText()).toMatch(/status\s+active/);
+    // As in Obsidian, whose vault this is.
+    expect(await note.locator('mark').innerText()).toBe('frost');
+    expect(await note.getByText('is late').innerText()).toBe('The frost is late,\nso wait.');
     // Folded until it is clicked.
     expect(await note.getByText('Cover the beds.').isVisible()).toBe(false);
-    await note.getByText('Frost').click();
+    await note.getByText('Frost', { exact: true }).click();
     await note.getByText('Cover the beds.').waitFor();
 
     // A picture is drawn, under the page's content policy; one on the web is

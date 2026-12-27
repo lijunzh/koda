@@ -8,7 +8,7 @@
 import { constants } from 'node:fs';
 import { type FileHandle, lstat, open, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { opensOutside } from '../openedFiles';
+import { isMarkdown, opensOutside } from '../openedFiles';
 import { folderFor, type FolderDeps } from './folders';
 
 /** Files larger than this open read-only as "too large". */
@@ -26,6 +26,8 @@ export interface OpenedFile {
   text: string;
   /** Not text (it has a NUL byte), or larger than [`MAX_EDIT_BYTES`]: shown, not edited. */
   readOnly: 'binary' | 'tooLarge' | null;
+  /** A note in an Obsidian vault whose lines end on the page where they end in the file (`lineBreaks`). */
+  breaks?: boolean;
 }
 
 export interface FilesDeps extends FolderDeps {
@@ -315,8 +317,35 @@ export async function noteNames(deps: FilesDeps, sent: unknown): Promise<NoteNam
 
 /** A file in the thread's folder, as text when it is. */
 export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<OpenedFile> {
-  const { full, rel } = await inside(deps, sent, 'path', true);
-  return readText(deps, full, rel);
+  const { folder, full, rel } = await inside(deps, sent, 'path', true);
+  const file = await readText(deps, full, rel);
+  return isMarkdown(rel) && (await lineBreaks(deps, folder, rel)) ? { ...file, breaks: true } : file;
+}
+
+/** An Obsidian vault's settings are smaller than this. */
+const MAX_SETTINGS_BYTES = 1024 * 1024;
+
+/**
+ * Whether a line's end in the note `rel`, below the thread's folder `root`,
+ * is one on its page too: Obsidian has it so, unless its vault is set to
+ * "Strict line breaks". Markdown elsewhere joins the lines.
+ */
+async function lineBreaks(deps: FilesDeps, root: string, rel: string): Promise<boolean> {
+  for (let dir = rel; dir; ) {
+    dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '';
+    const settings = dir ? `${dir}/.obsidian` : '.obsidian';
+    // Itself it may lead anywhere, as to settings that vaults share; what is in it is then not read.
+    if (!(await stat(path.join(root, settings)).then((s) => s.isDirectory(), () => false))) continue;
+    try {
+      const { full } = await within(deps, root, `${settings}/app.json`, true);
+      const read = await readChecked(full, MAX_SETTINGS_BYTES, MAX_SETTINGS_BYTES);
+      return (JSON.parse(read!.bytes.toString('utf8')) as { strictLineBreaks?: unknown }).strictLineBreaks !== true;
+    } catch {
+      // None, or not to be read: Obsidian's default.
+      return true;
+    }
+  }
+  return false;
 }
 
 /** The file at `full`, checked by the caller, as the pane shows `rel`. */

@@ -1,8 +1,11 @@
 // What Obsidian adds to Markdown, for the Files pane's Preview (`NoteView.tsx`):
-// the properties at a note's top, `[[links]]` between notes and callouts. The
-// text is parsed as Markdown first; `remarkNote` then finds these in the
-// parsed tree, so what stands in code stays as written.
+// the properties at a note's top, `[[links]]` between notes, callouts,
+// highlights and comments. The text is parsed as Markdown, with the last two
+// (`noteSyntax.ts`); `remarkNote` then finds the others in the parsed tree,
+// so what stands in code stays as written.
 import type { NoteNames } from '../main/files';
+import { MARKDOWN } from '../openedFiles';
+import { noteSyntax, noteTree } from './noteSyntax';
 
 // --- Properties -----------------------------------------------------------
 
@@ -45,9 +48,6 @@ export function noteParts(text: string): NoteParts {
 /** A note's name, as Obsidian shows it: its file's, without the folder and `.md`. */
 export const noteName = (path: string) => (path.split('/').pop() ?? path).replace(MARKDOWN, '');
 
-const MARKDOWN = /\.(?:md|mdx|markdown)$/i;
-/** Whether `path` opens in Preview: the endings Claude Code's desktop app renders. */
-export const isMarkdown = (path: string) => MARKDOWN.test(path);
 
 // --- Links between notes --------------------------------------------------
 
@@ -304,16 +304,62 @@ function shortCells(table: MdNode) {
  */
 const MAX_DEPTH = 200;
 
-function walk(node: MdNode, linked: boolean, depth = 0) {
+/** The colours a highlight can begin with, as Obsidian has them. */
+const MARK_COLOURS: Record<string, string> = {
+  '🔴': 'red',
+  '🟥': 'red',
+  '🟠': 'orange',
+  '🟧': 'orange',
+  '🟡': 'yellow',
+  '🟨': 'yellow',
+  '🟢': 'green',
+  '🟩': 'green',
+  '🔵': 'blue',
+  '🟦': 'blue',
+  '🟣': 'purple',
+  '🟪': 'purple',
+};
+
+function mark(node: MdNode): MdNode {
+  const [first, ...rest] = node.children ?? [];
+  const sign = first?.type === 'text' ? String.fromCodePoint(first.value?.codePointAt(0) ?? 32) : '';
+  const colour = Object.hasOwn(MARK_COLOURS, sign) ? MARK_COLOURS[sign] : undefined;
+  return element('mark', 'mark', colour ? { 'data-colour': colour } : {}, colour ? [{ ...first, value: first.value!.slice(sign.length) }, ...rest] : (node.children ?? []));
+}
+
+const BREAK = /<br\s*\/?>/i;
+/** HTML that is only `<br>`s, and words between them, as line breaks; null for any other. */
+function lineBreaks(html: string): MdNode[] | null {
+  const parts = html.split(BREAK);
+  if (parts.length < 2 || parts.some((part) => part.includes('<'))) return null;
+  return parts.flatMap((words, i) => [...(i ? [{ type: 'break' }] : []), ...(words.trim() ? [{ type: 'text', value: words.trim() }] : [])]);
+}
+
+/** `text` with a line break at each line's end. */
+const broken = (text: MdNode): MdNode[] =>
+  text.type === 'text' && text.value!.includes('\n')
+    ? text.value!.split('\n').flatMap((line, i) => [...(i ? [{ type: 'break' }] : []), ...(line ? [{ type: 'text', value: line }] : [])])
+    : [text];
+
+function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
   if (!node.children) return;
   if (depth > MAX_DEPTH) throw new Error('nested too deep to show as a page');
   const inLink = linked || node.type === 'link' || node.type === 'linkReference';
   node.children = node.children.flatMap((child) => {
-    if (child.type === 'text') return inLink ? [child] : linksIn(child.value ?? '');
-    // A comment is for who writes the file.
+    if (child.type === 'text') {
+      const words = inLink ? [child] : linksIn(child.value ?? '');
+      return breaks ? words.flatMap(broken) : words;
+    }
+    // A comment is for who writes the file. What stands behind one of several lines is text.
+    if (child.type === 'noteComment') return child.value?.trim() ? [{ type: 'paragraph', children: linksIn(child.value.trim()) }] : [];
     if (child.type === 'html' && /^<!--[\s\S]*-->$/.test((child.value ?? '').trim())) return [];
-    const now = child.type === 'blockquote' ? (callout(child) ?? child) : child;
-    walk(now, inLink, depth + 1);
+    if (child.type === 'html') {
+      const lines = lineBreaks(child.value ?? '');
+      // By itself it is a block, else among words.
+      if (lines) return node.type === 'paragraph' || lines.every((line) => line.type === 'break') ? lines : [{ type: 'paragraph', children: lines }];
+    }
+    const now = child.type === 'blockquote' ? (callout(child) ?? child) : child.type === 'noteMark' ? mark(child) : child;
+    walk(now, breaks, inLink, depth + 1);
     if (now.type === 'table') shortCells(now);
     // A finished task's own words, without the list below it.
     const words = now.type === 'listItem' && now.checked ? now.children?.[0] : undefined;
@@ -322,5 +368,14 @@ function walk(node: MdNode, linked: boolean, depth = 0) {
   });
 }
 
-/** The remark plugin: links between notes, callouts, and what the look needs to know of tasks and tables. */
-export const remarkNote = () => (tree: unknown) => walk(tree as MdNode, false);
+/**
+ * The remark plugin: links between notes, callouts, highlights, comments, and
+ * what the look needs to know of tasks and tables. With `breaks`, a line's end
+ * is one on the page too, as in Obsidian; Markdown joins the lines.
+ */
+export function remarkNote(this: unknown, { breaks = false }: { breaks?: boolean } = {}) {
+  const data = (this as { data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } }).data();
+  (data.micromarkExtensions ??= []).push(noteSyntax);
+  (data.fromMarkdownExtensions ??= []).push(noteTree);
+  return (tree: unknown) => walk(tree as MdNode, breaks, false);
+}

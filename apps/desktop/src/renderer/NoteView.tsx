@@ -13,7 +13,8 @@ import { FileCard, Picture, useLookAgain } from './Picture';
 import { Watches } from './Watch';
 import { codeBlock } from './Markdown';
 import { NoteContents } from './NoteContents';
-import { belowRoot, besideNote, fileKind, findNote, headingKey, isMarkdown, noteName, noteParts, remarkNote, sizedWords, splitAddress, splitTarget } from './noteText';
+import { isMarkdown } from '../openedFiles';
+import { belowRoot, besideNote, fileKind, findNote, headingKey, noteName, noteParts, remarkNote, sizedWords, splitAddress, splitTarget } from './noteText';
 
 /** Where the page shows: at a heading, or as far down as it was left. */
 export interface Place {
@@ -223,13 +224,14 @@ const components = {
   'note-callout-title': CalloutTitle,
 } as Components;
 
-const remarkPlugins = [remarkGfm, remarkNote];
+const joined = [remarkGfm, remarkNote];
+const broken = [remarkGfm, [remarkNote, { breaks: true }]] as never[];
 const rehypePlugins = [[rehypeHighlight, { detect: false, plainText: ['diff'] }]] as never[];
 
 /** The note's text, drawn again only when it changes: its links ask what they need. */
-const Body = memo(function Body({ text }: { text: string }) {
+const Body = memo(function Body({ text, breaks }: { text: string; breaks?: boolean }) {
   return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
+    <ReactMarkdown remarkPlugins={breaks ? broken : joined} rehypePlugins={rehypePlugins} components={components}>
       {text}
     </ReactMarkdown>
   );
@@ -305,6 +307,8 @@ interface Props {
   /** The file, by its path in the thread's folder. */
   path: string;
   text: string;
+  /** Its lines end on the page where they end in it. */
+  breaks?: boolean;
   place: Place;
   /** Go to a file, at a heading of it; whether it opened. */
   onOpen(path: string, heading: string | null): Promise<boolean>;
@@ -358,7 +362,7 @@ export class NoteBoundary extends Component<{ file: string; instead: ReactNode; 
   }
 }
 
-export function NoteView({ threadId, path, text, place, onOpen, onLeave, onContents }: Props) {
+export function NoteView({ threadId, path, text, breaks, place, onOpen, onLeave, onContents }: Props) {
   const page = useRef<HTMLDivElement>(null);
   const { properties, body } = useMemo(() => noteParts(text), [text]);
   const [names, relist] = useNoteNames(threadId, path, body.includes('[['));
@@ -535,7 +539,7 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave, onConte
         <Watches threadId={threadId}>
           <NoteLinks.Provider value={shownLinks}>
             {/* Each file's own: what was unfolded in one isn't in the next. */}
-            <Body key={path} text={body} />
+            <Body key={path} text={body} breaks={breaks} />
           </NoteLinks.Provider>
         </Watches>
       </article>
