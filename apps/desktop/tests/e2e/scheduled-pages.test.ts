@@ -130,7 +130,6 @@ describe.skipIf(!koda)('the scheduled jobs', () => {
       prompt: 'Look at the last build.',
       schedule: { type: 'cron', expression: '30 8 * * 1-4' },
       cwd: realpathSync(path.join(home, 'weather-app')),
-      mode: 'auto',
       modelProvider: 'lm-studio',
       model: 'stub',
     });

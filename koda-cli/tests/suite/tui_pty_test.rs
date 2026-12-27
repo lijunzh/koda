@@ -3345,7 +3345,6 @@ async fn schedule_shows_and_removes_the_jobs() {
         thread_id: None,
         created_by: None,
         folder: project.to_string_lossy().into_owned(),
-        mode: "auto".into(),
         provider: "lm-studio".into(),
         base_url: Some(server.url()),
         model: "stub-model".into(),

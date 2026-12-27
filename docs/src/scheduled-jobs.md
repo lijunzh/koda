@@ -19,10 +19,11 @@ one goes the same way: "make it 8:30 and skip Fridays", "stop checking the build
 | **A new thread each time** | A standing job: a morning check, a weekly update |
 | **Back in this thread** | A follow-up, a reminder, a wait: the run knows what was said |
 
-A job works in the folder, mode and model of the thread it was made in. One made in a
-thread with a [worktree of its own](./threads.md) works in the repository's own folder.
-A run that comes back to a thread waits until that thread is at rest, and uses the
-thread's mode and model as they are then.
+A job works in the folder and with the model of the thread it was made in, always in
+[Auto](./approval.md): nobody is there to go on from a plan. One made in a thread with a
+[worktree of its own](./threads.md) works in the repository's own folder. A run that comes
+back to a thread waits until that thread is at rest, and uses the thread's mode and model
+as they are then. In a thread in Plan, it only looks.
 
 **The [background server](./background-server.md) runs the jobs,** so no window has to
 be open. While a job is active, the server doesn't stop for being idle. `koda exec`,
@@ -40,13 +41,13 @@ be open. While a job is active, the server doesn't stop for being idle. `koda ex
 
 ## What a run may do
 
-A run works in its mode, as you do in a thread, but **nobody has to be there**:
+A run works as you do in a thread, but **nobody has to be there**:
 
 - **Koda doesn't ask for a job you asked for.** On a Claude model over Anthropic's API, the
   [second model](./approval.md) checks that your words do ask for it. Koda asks first when
-  they don't, when a run wants to make or change a job, and whenever there is no second
-  model.
-- **In [Auto](./approval.md),** what you said when you asked for the job counts each time it
+  they don't, when a run wants to make or change a job, whenever there is no second model,
+  and in a thread in Plan, since the job runs in Auto.
+- **In Auto,** what you said when you asked for the job counts each time it
   runs. "Push the fix" allows a push, and what Koda wrote into the job's instructions allows
   nothing.
 - **A command that would ask is left out,** and the run goes on without it. You can still

@@ -20,7 +20,6 @@ function job(over: Partial<Job> = {}): Job {
     status: 'active',
     nextRunAt: at(2026, 11, 28, 9, 0),
     cwd: '/work/koda',
-    mode: 'auto',
     modelProvider: 'anthropic',
     model: 'claude-opus',
     createdAt: 1,
@@ -186,8 +185,8 @@ describe('a schedule in the form', () => {
 
 describe('the form', () => {
   const now = { name: 'Check my pull requests', prompt: 'Look.', until: '', schedule: { type: 'cron', expression: '30 8 * * 1,2,3,4' } as const };
-  const with_ = { cwd: '/work/koda', mode: 'auto' as const, modelProvider: 'anthropic', model: 'claude-opus', effort: undefined };
-  const stored = job({ name: now.name, prompt: now.prompt, cwd: '/work/koda', mode: 'auto', schedule: { type: 'cron', expression: '30 8 * * 1-4' } });
+  const with_ = { cwd: '/work/koda', modelProvider: 'anthropic', model: 'claude-opus', effort: undefined };
+  const stored = job({ name: now.name, prompt: now.prompt, cwd: '/work/koda', schedule: { type: 'cron', expression: '30 8 * * 1-4' } });
 
   it('sends only what was changed in it', () => {
     // The same days in other words are the same schedule.
@@ -195,7 +194,7 @@ describe('the form', () => {
     expect(changes(stored, { ...now, name: 'Look' })).toEqual({ id: stored.id, name: 'Look' });
     const daily = { type: 'cron', expression: '30 8 * * *' } as const;
     expect(changes(stored, { ...now, schedule: daily })).toEqual({ id: stored.id, schedule: daily });
-    expect(changes(stored, { ...now, runsWith: { ...with_, mode: 'plan' } })).toEqual({ id: stored.id, runsWith: { mode: 'plan' } });
+    expect(changes(stored, { ...now, runsWith: { ...with_, cwd: '/work/weather-app' } })).toEqual({ id: stored.id, runsWith: { cwd: '/work/weather-app' } });
     expect(changes(stored, { ...now, runsWith: { ...with_, effort: 'high' } })).toEqual({ id: stored.id, runsWith: { model: 'claude-opus', effort: 'high' } });
   });
 });

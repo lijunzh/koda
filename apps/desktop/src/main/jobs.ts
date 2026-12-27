@@ -1,31 +1,18 @@
 // What the page asks of the scheduled jobs that the main process carries out,
 // as it does for threads (`threads.ts`). A job runs by itself later, so what it
 // may do is settled here: its folder is one the user picked or one that has a
-// thread, and its provider one the server lists. Where threads start in Plan,
-// Auto in a folder is confirmed in the system's dialog, as it is for a thread:
-// when a job is made with it, turned to it, or moved to another folder. Its
-// instructions aren't, which a thread in Auto takes from the page, too: what a
-// job adds is that it goes on by itself, in sight under Scheduled.
-// Removing a job asks first.
+// thread, and its provider one the server lists. It works in Auto, which the
+// form says. Removing a job asks first.
 import type { Job, JobReadResponse, JobRunsWith, JobSchedule } from '../protocol/types.gen';
 import { allowedFolder, type PickedFolders, type ThreadActionDeps } from './threads';
 
-/** What the dialog about a job in Auto shows. */
-export interface AutoJob {
-  name: string;
-  folder: string;
-  prompt: string;
-}
-
 export interface JobActionDeps extends Pick<ThreadActionDeps, 'request'> {
-  /** Whether the user lets this job work in Auto. */
-  confirmAutoJob(job: AutoJob): Promise<boolean>;
   /** Whether the user confirmed removing the job called `name`. */
   confirmDeleteJob(name: string): Promise<boolean>;
 }
 
 const FIELDS = ['id', 'name', 'prompt', 'schedule', 'until', 'runsWith'];
-const RUNS_WITH = ['cwd', 'mode', 'modelProvider', 'model', 'effort'];
+const RUNS_WITH = ['cwd', 'modelProvider', 'model', 'effort'];
 
 const strings = (o: Record<string, unknown>, keys: readonly string[]) => keys.every((key) => typeof o[key] === 'string');
 
@@ -36,18 +23,10 @@ function schedule(sent: unknown): JobSchedule {
   throw new Error('refused: a schedule is a cron expression or a time');
 }
 
-/** `text` on one line, for a dialog the page mustn't lay out. */
-const oneLine = (text: string, most: number) => {
-  // Control characters, and those that turn or hide text.
-  const line = text.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
-  return line.length > most ? `${line.slice(0, most)}…` : line;
-};
-
 /** What the runs work with, checked against `before`, the job as it is, which has what isn't sent. */
 async function runsWith(deps: JobActionDeps, picked: PickedFolders, sent: unknown, before?: Job): Promise<JobRunsWith> {
   const kept = before && {
     cwd: before.cwd,
-    mode: before.mode,
     modelProvider: before.modelProvider,
     model: before.model,
     ...(before.effort ? { effort: before.effort } : {}),
@@ -57,9 +36,8 @@ async function runsWith(deps: JobActionDeps, picked: PickedFolders, sent: unknow
   if (given.model !== undefined && kept) delete kept.effort;
   const w: Record<string, unknown> = { ...kept, ...given };
   const extra = Object.keys(w).filter((key) => !RUNS_WITH.includes(key));
-  if (extra.length || !strings(w, ['cwd', 'mode', 'modelProvider', 'model'])) throw new Error('refused: a folder, a mode, a provider and a model');
+  if (extra.length || !strings(w, ['cwd', 'modelProvider', 'model'])) throw new Error('refused: a folder, a provider and a model');
   if (w.effort != null && typeof w.effort !== 'string') throw new Error('refused: an effort');
-  if (w.mode !== 'plan' && w.mode !== 'auto') throw new Error('refused: the mode is plan or auto');
   if (w.cwd !== before?.cwd) await allowedFolder(deps, picked, w.cwd);
   if (w.modelProvider !== before?.modelProvider) {
     const listed = (await deps.request('modelProvider/list', {})) as { data?: Array<{ id: string }> };
@@ -67,7 +45,6 @@ async function runsWith(deps: JobActionDeps, picked: PickedFolders, sent: unknow
   }
   return {
     cwd: w.cwd as string,
-    mode: w.mode,
     modelProvider: w.modelProvider as string,
     model: w.model as string,
     ...(w.effort ? { effort: w.effort } : {}),
@@ -95,16 +72,6 @@ export async function saveJob(deps: JobActionDeps, picked: PickedFolders, sent: 
   const before = isNew ? undefined : ((await deps.request('job/read', { jobId: o.id })) as JobReadResponse).job;
   if (before?.threadId && o.runsWith !== undefined) throw new Error('refused: it runs with its thread’s folder, mode and model');
   const works = isNew || o.runsWith !== undefined ? await runsWith(deps, picked, o.runsWith, before) : undefined;
-  const mode = before?.threadId ? null : (works ?? before)?.mode;
-  if (mode === 'auto' && (before?.mode !== 'auto' || (works && works.cwd !== before.cwd))) {
-    const start = (await deps.request('state/read', {})) as { mode?: string };
-    const job = {
-      name: oneLine(name ?? before?.name ?? '', 100),
-      folder: oneLine((works ?? before)?.cwd ?? '', 300),
-      prompt: oneLine(prompt ?? before?.prompt ?? '', 300),
-    };
-    if (start.mode !== 'auto' && !(await deps.confirmAutoJob(job))) throw new Error('Not saved: Auto wasn’t confirmed.');
-  }
   if (!before) {
     const params = { name, prompt, until, ...when, request: prompt, ...works };
     return ((await deps.request('job/create', params)) as { job: Job }).job;

@@ -48,8 +48,7 @@ export function cardState(change: JobChange, jobs: Jobs, now?: Date): CardState 
 function Place({ job, threadId }: { job: Job; threadId: string }) {
   const model = useModelName(job.modelProvider, job.model);
   if (job.threadId) return <>{job.threadId === threadId ? 'Comes back to this thread' : 'Comes back to one thread'}</>;
-  const mode = job.mode === 'plan' ? 'Plan' : 'Auto';
-  return <>{['New thread each run', folderName(job.cwd), mode, model].join(' · ')}</>;
+  return <>{['New thread each run', folderName(job.cwd), 'Auto', model].join(' · ')}</>;
 }
 
 export function JobCard({ threadId, itemId, change }: { threadId: string; itemId: string; change: JobChange }) {

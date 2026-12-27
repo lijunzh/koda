@@ -4829,7 +4829,6 @@ fn job(dir: &Path, config: &KodaConfig, schedule: JobSchedule, next: &str) -> Ne
         thread_id: None,
         created_by: None,
         folder: dir.join("project").to_string_lossy().into_owned(),
-        mode: "auto".into(),
         provider: "lm-studio".into(),
         base_url: Some(config.base_url.clone()),
         model: "stub".into(),
@@ -4862,10 +4861,13 @@ async fn a_due_job_runs_in_a_thread_of_its_own() {
     let model = model(vec![text("All green.\n\nNothing else to say.")]).await;
     let dir = tempfile::tempdir().unwrap();
     let clock = TestClock::at("2026-12-26T08:59:00-06:00");
-    let config = config(&model);
+    // Threads start in Plan here, and the job's runs in Auto all the same.
+    let config = KodaConfig {
+        trust: koda_core::trust::TrustMode::Plan,
+        ..config(&model)
+    };
     let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
     let new = NewJob {
-        mode: "plan".into(),
         ..job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00")
     };
     let job = db.create_job(new, 0).await.unwrap().id;
@@ -4891,7 +4893,8 @@ async fn a_due_job_runs_in_a_thread_of_its_own() {
     let read = read.unwrap()["thread"].clone();
     assert_eq!(read["source"], "scheduled");
     assert_eq!(read["name"], "Check the build");
-    assert_eq!(read["mode"], "plan");
+    // Nobody is there to go on from a plan.
+    assert_eq!(read["mode"], "auto");
     assert_eq!(
         listed_ids(&mut client, json!({})).await,
         Vec::<String>::new()
@@ -5445,7 +5448,6 @@ async fn a_job_the_user_asked_for_is_made() {
         ("scheduleText", json!("Weekdays at 9:00 AM")),
         ("description", json!("Says which need you")),
         ("cwd", json!(project)),
-        ("mode", json!("auto")),
         ("model", json!("claude-opus")),
         ("createdByThreadId", json!(thread)),
         ("threadId", Value::Null),
@@ -5510,9 +5512,7 @@ async fn a_change_the_user_asked_for_is_made_and_taken_back() {
     let removed = &removed["before"];
     assert_eq!(db.list_jobs().await.unwrap(), []);
     let back = client.request("job/undo", undo("c2")).await.unwrap()["job"].clone();
-    for field in [
-        "schedule", "request", "name", "prompt", "cwd", "mode", "model",
-    ] {
+    for field in ["schedule", "request", "name", "prompt", "cwd", "model"] {
         assert_eq!(back[field], removed[field], "{field}");
     }
     let stored = db.list_jobs().await.unwrap();
@@ -6346,16 +6346,33 @@ async fn the_question_says_all_that_changes() {
     koda.stop().await;
 }
 
-/// A new job takes the thread's mode: one made in Plan runs in Plan.
+/// A job runs in Auto, so a thread in Plan makes one, or has one run, only with
+/// the user's yes, though they asked for it: by it, Plan would be got around.
+/// Their words count in its runs all the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_job_made_in_plan_runs_in_plan() {
+async fn a_plan_thread_asks_before_anything_runs_in_auto() {
+    const ASKED: &str = "Look at it every day at 9, and run it now";
+    let dir = tempfile::tempdir().unwrap();
+    let (_db, id) = stored_job(dir.path(), far_job(dir.path())).await;
     let create = json!({
         "action": "create", "name": "Watch", "instructions": "Look.", "cron": "0 9 * * *",
-        "request": "look at it every day at 9",
+        "request": ASKED,
     });
-    let replies = vec![calls("c1", "ScheduleJob", create), says("Done.")];
+    let here = json!({
+        "action": "create", "name": "Here", "instructions": "Look.", "cron": "0 9 * * *",
+        "request": ASKED, "in_this_thread": true,
+    });
+    let on = |action: &str| json!({"action": action, "job": id, "request": ASKED});
+    let replies = vec![
+        calls("c1", "ScheduleJob", create.clone()),
+        calls("c2", "ScheduleJob", create),
+        calls("c3", "ScheduleJob", on("pause")),
+        calls("c4", "ScheduleJob", on("resume")),
+        calls("c5", "ScheduleJob", on("run")),
+        calls("c6", "ScheduleJob", here),
+        says("Done."),
+    ];
     let config = claude_config(&claude(replies, &[]).await);
-    let dir = tempfile::tempdir().unwrap();
     let clock = TestClock::at("2026-12-26T10:00:00-06:00");
     let (koda, db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
     let mut client = Client::ready(&koda).await;
@@ -6365,10 +6382,73 @@ async fn a_job_made_in_plan_runs_in_plan() {
         .request("thread/settings/update", plan)
         .await
         .unwrap();
-    typed(&mut client, &thread, "Look at it every day at 9").await;
+    let input = json!([{"type": "text", "text": ASKED, "typed": true}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    // Said yes to, so that no later one is asked about for a no.
+    for question in ["Schedule", "Schedule", "Resume", "Run now"] {
+        let asked = client.until(asks).await.pop().unwrap();
+        let detail = asked["params"]["detail"].as_str().unwrap();
+        assert!(detail.starts_with(question), "{detail}");
+        assert!(detail.contains("project, in Auto"), "{detail}");
+        let yes = json!({"decision": "accept"});
+        client.answer(&asked["id"].clone(), yes).await;
+    }
+    // Its own runs are in Plan, as it is.
+    let lines = client.until_method("turn/completed").await;
+    assert!(!lines.iter().any(asks), "{lines:#?}");
     let made = db.list_jobs().await.unwrap();
-    assert_eq!(made.len(), 1);
-    assert_eq!(made[0].job.mode, "plan");
+    let of = |name: &str| made.iter().find(|job| job.job.name == name).unwrap();
+    assert_eq!(of("Watch").job.request.as_deref(), Some(ASKED));
+    assert_eq!(of("Here").job.thread_id.as_ref(), Some(&thread));
+    koda.stop().await;
+}
+
+/// A job that comes back to the thread in Plan is in Plan, too, so having it
+/// changed or resumed needs no question; one that comes back to another thread,
+/// whose mode may be Auto, does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_thread_asks_about_another_threads_job() {
+    const ASKED: &str = "Pause both jobs and let them go on";
+    let replies = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    let queue = Arc::clone(&replies);
+    let next = move |_: &Value| queue.lock().unwrap().pop_front().unwrap();
+    let allow = |_: &Value| json!({"verdict": "allow", "reason": "test"});
+    let config = claude_config(&FakeLlmServer::claude(next, allow).await);
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let (koda, db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let (own, other) = (client.start_thread().await, client.start_thread().await);
+    let plan = json!({"threadId": own, "mode": "plan"});
+    client
+        .request("thread/settings/update", plan)
+        .await
+        .unwrap();
+    for thread in [&own, &other] {
+        let new = NewJob {
+            thread_id: Some(thread.clone()),
+            ..far_job(dir.path())
+        };
+        let id = db.create_job(new, 0).await.unwrap().id;
+        for action in ["pause", "resume"] {
+            let args = json!({"action": action, "job": id, "request": ASKED});
+            let call = calls(&format!("{action}-{id}"), "ScheduleJob", args);
+            replies.lock().unwrap().push_back(call);
+        }
+    }
+    replies.lock().unwrap().push_back(says("Done."));
+    let input = json!([{"type": "text", "text": ASKED, "typed": true}]);
+    let turn = json!({"threadId": own, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let asked = client.until(asks).await.pop().unwrap();
+    let detail = asked["params"]["detail"].as_str().unwrap();
+    assert!(detail.starts_with("Resume"), "{detail}");
+    assert!(detail.contains("another thread, in its mode"), "{detail}");
+    let yes = json!({"decision": "accept"});
+    client.answer(&asked["id"].clone(), yes).await;
+    let lines = client.until_method("turn/completed").await;
+    assert!(!lines.iter().any(asks), "{lines:#?}");
     koda.stop().await;
 }
 
@@ -6400,7 +6480,7 @@ async fn the_tool_and_the_job_have_their_places() {
     let create = json!({
         "name": "Watch", "prompt": "Look.", "threadId": thread, "cwd": dir.path().join("project"),
         "schedule": {"type": "cron", "expression": "0 9 * * *"},
-        "mode": "auto", "modelProvider": "lm-studio", "model": "stub",
+        "modelProvider": "lm-studio", "model": "stub",
     });
     let refused = client.request("job/create", create).await.unwrap_err();
     assert!(

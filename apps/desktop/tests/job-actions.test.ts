@@ -2,26 +2,24 @@
 // the user's words, and what is notified of a run.
 import { describe, expect, it } from 'vitest';
 import { JobNotices } from '../src/main/job-notices';
-import { type AutoJob, deleteJob, type JobActionDeps, saveJob } from '../src/main/jobs';
+import { deleteJob, type JobActionDeps, saveJob } from '../src/main/jobs';
 import { canStartAtLogin, startAtLogin } from '../src/main/login-start';
 import type { JobRun } from '../src/protocol/types.gen';
 
-const WITH = { cwd: '/work/koda', mode: 'auto', modelProvider: 'anthropic', model: 'claude-opus' };
+const WITH = { cwd: '/work/koda', modelProvider: 'anthropic', model: 'claude-opus' };
 const FORM = { name: 'Watch', prompt: 'Look at the build.', schedule: { type: 'cron', expression: '0 9 * * *' }, until: '', runsWith: WITH };
 
-function deps(stored: object = {}, over: { mode?: string; yes?: boolean } = {}) {
+function deps(stored: object = {}, over: { yes?: boolean } = {}) {
   const sent: Array<[string, unknown]> = [];
-  const asked: Array<string | AutoJob> = [];
+  const asked: string[] = [];
   const d: JobActionDeps = {
     request: async (method, params) => {
       sent.push([method, params]);
       if (method === 'job/read') return { job: stored };
       if (method === 'modelProvider/list') return { data: [{ id: 'anthropic' }, { id: 'openai' }] };
-      if (method === 'state/read') return { mode: over.mode ?? 'auto' };
       if (method === 'thread/list') return { data: (params as { cwd: string }).cwd === '/work/koda' ? [{}] : [] };
       return { job: { id: 'j' } };
     },
-    confirmAutoJob: async (job) => (asked.push(job), over.yes ?? true),
     confirmDeleteJob: async (label) => (asked.push(label), over.yes ?? true),
   };
   const last = (method: string) => sent.findLast(([m]) => m === method)?.[1];
@@ -37,53 +35,20 @@ describe('saving a job', () => {
     expect(asked).toEqual([]);
   });
 
-  it('asks before one may work in Auto where threads start in Plan', async () => {
-    const no = deps({}, { mode: 'plan', yes: false });
-    await expect(saveJob(no.d, new Set(), FORM)).rejects.toThrow(/Auto/);
-    expect(no.asked).toEqual([{ name: 'Watch', folder: '/work/koda', prompt: 'Look at the build.' }]);
-    expect(no.last('job/create')).toBeUndefined();
-    // Its name can't lay out the dialog.
-    const long = deps({}, { mode: 'plan' });
-    await saveJob(long.d, new Set(), { ...FORM, name: `Watch\n\n\u202eIt is safe${'!'.repeat(200)}` });
-    expect((long.asked[0] as AutoJob).name).toMatch(/^Watch It is safe!{84}…$/);
-  });
-
-  it('asks again when a job in Auto is to work in another folder, and only then', async () => {
-    const stored = { ...WITH, id: 'j', name: 'Watch', prompt: 'Look.', request: 'Look.', schedule: FORM.schedule };
-    for (const [change, asks] of [
-      [{ runsWith: { cwd: '/work/other' } }, true],
-      [{ prompt: 'Look twice.' }, false],
-      [{ schedule: { type: 'cron', expression: '0 8 * * *' } }, false],
-      [{ runsWith: { modelProvider: 'openai', model: 'gpt' } }, false],
-      [{ name: 'Look' }, false],
-      [{ runsWith: { mode: 'plan' } }, false],
-    ] as const) {
-      const { d, asked, last } = deps(stored, { mode: 'plan', yes: false });
-      const saved = saveJob(d, new Set(['/work/other']), { id: 'j', ...change });
-      if (asks) await expect(saved, JSON.stringify(change)).rejects.toThrow(/Auto/);
-      else await saved;
-      expect(asked.length > 0, JSON.stringify(change)).toBe(asks);
-      expect(last('job/update') === undefined).toBe(asks);
-    }
-    // From Plan to Auto, too.
-    const plan = deps({ ...stored, mode: 'plan' }, { mode: 'plan', yes: false });
-    await expect(saveJob(plan.d, new Set(), { id: 'j', runsWith: { mode: 'auto' } })).rejects.toThrow(/Auto/);
-  });
-
   it('changes only what was sent, and checks the folder and the provider of that', async () => {
     const stored = { ...WITH, id: 'j', name: 'Watch', prompt: 'Look.', effort: 'high' };
     const { d, last } = deps(stored);
     await saveJob(d, new Set(), { id: 'j', name: 'Look' });
     expect(last('job/update')).toEqual({ jobId: 'j', name: 'Look' });
-    await saveJob(d, new Set(), { id: 'j', runsWith: { mode: 'plan' } });
-    expect(last('job/update')).toEqual({ jobId: 'j', runsWith: { ...WITH, effort: 'high', mode: 'plan' } });
+    await saveJob(d, new Set(), { id: 'j', runsWith: { cwd: '/work/koda' } });
+    expect(last('job/update')).toEqual({ jobId: 'j', runsWith: { ...WITH, effort: 'high' } });
     // Another model doesn't take the effort of the one before.
     await saveJob(d, new Set(), { id: 'j', runsWith: { model: 'claude-haiku' } });
     expect(last('job/update')).toEqual({ jobId: 'j', runsWith: { ...WITH, model: 'claude-haiku' } });
     await expect(saveJob(d, new Set(), { id: 'j', runsWith: { cwd: '/etc' } })).rejects.toThrow(/folder/);
     await expect(saveJob(d, new Set(), { id: 'j', runsWith: { modelProvider: 'made-up' } })).rejects.toThrow(/provider/);
     const back = deps({ ...stored, threadId: 't' });
-    await expect(saveJob(back.d, new Set(), { id: 'j', runsWith: { mode: 'plan' } })).rejects.toThrow(/thread/);
+    await expect(saveJob(back.d, new Set(), { id: 'j', runsWith: { model: 'm' } })).rejects.toThrow(/thread/);
   });
 
   it('keeps what the user said when they asked, unless the instructions were theirs', async () => {
@@ -101,10 +66,11 @@ describe('saving a job', () => {
     await saveJob(deps().d, new Set(['/etc']), elsewhere);
     for (const [bad, why] of [
       [{ ...FORM, runsWith: { ...WITH, modelProvider: 'made-up' } }, /provider/],
-      [{ ...FORM, runsWith: { ...WITH, baseUrl: 'http://x' } }, /folder, a mode/],
+      [{ ...FORM, runsWith: { ...WITH, baseUrl: 'http://x' } }, /folder, a provider/],
       [{ ...FORM, request: 'push' }, /takes/],
       [{ ...FORM, schedule: { type: 'cron' } }, /schedule/],
-      [{ ...FORM, runsWith: { ...WITH, mode: 'yolo' } }, /mode/],
+      // Its runs are in Auto: there is no mode to choose.
+      [{ ...FORM, runsWith: { ...WITH, mode: 'plan' } }, /folder, a provider/],
     ] as const) {
       await expect(saveJob(deps().d, new Set(), bad)).rejects.toThrow(why);
     }

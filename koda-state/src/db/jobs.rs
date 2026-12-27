@@ -187,8 +187,6 @@ pub struct NewJob {
     pub created_by: Option<String>,
     /// The folder its runs work in.
     pub folder: String,
-    /// The mode they run in.
-    pub mode: String,
     /// The provider.
     pub provider: String,
     /// The provider's endpoint.
@@ -221,8 +219,6 @@ pub struct Job {
 pub struct RunsWith {
     /// The folder.
     pub folder: String,
-    /// The mode.
-    pub mode: String,
     /// The provider.
     pub provider: String,
     /// The provider's endpoint.
@@ -262,7 +258,7 @@ pub struct JobUpdate {
 macro_rules! job_columns {
     () => {
         "id, name, prompt, request, cron, run_at, status, next_run_at, thread_id, created_by, \
-         folder, mode, provider, base_url, model, effort, created_at, updated_at, \
+         folder, provider, base_url, model, effort, created_at, updated_at, \
          paused_because, description, until_text"
     };
 }
@@ -302,7 +298,6 @@ struct JobRow {
     thread_id: Option<String>,
     created_by: Option<String>,
     folder: String,
-    mode: String,
     provider: String,
     base_url: Option<String>,
     model: String,
@@ -376,7 +371,6 @@ impl TryFrom<JobRow> for Job {
                 thread_id: row.thread_id,
                 created_by: row.created_by,
                 folder: row.folder,
-                mode: row.mode,
                 provider: row.provider,
                 base_url: row.base_url,
                 model: row.model,
@@ -462,6 +456,21 @@ impl Database {
         Ok(())
     }
 
+    /// Every job with threads of its own runs in Auto. One made to run in Plan is
+    /// paused: that it may do more now is the user's to say. The column stays, for
+    /// an older server on the same file. Called by the schema migration.
+    pub(crate) async fn leave_job_mode(conn: &mut sqlx::SqliteConnection) -> Result<()> {
+        for sql in [
+            "UPDATE scheduled_jobs SET status = 'paused', next_run_at = NULL,
+                 paused_because = 'It was made in Plan, and jobs now run in Auto. Resume it if that is right.'
+             WHERE mode != 'auto' AND status = 'active' AND thread_id IS NULL",
+            "UPDATE scheduled_jobs SET mode = 'auto'",
+        ] {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        Ok(())
+    }
+
     /// Create the runs table, and what a job says of its pause. Called by the
     /// schema migration.
     pub(crate) async fn migrate_job_runs(conn: &mut sqlx::SqliteConnection) -> Result<()> {
@@ -511,7 +520,7 @@ impl Database {
             "INSERT INTO scheduled_jobs (id, name, prompt, request, cron, run_at, status,
                  next_run_at, thread_id, created_by, folder, mode, provider, base_url, model,
                  effort, created_at, updated_at, description, until_text)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'auto', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&new.name)
@@ -524,7 +533,6 @@ impl Database {
         .bind(&new.thread_id)
         .bind(&new.created_by)
         .bind(&new.folder)
-        .bind(&new.mode)
         .bind(&new.provider)
         .bind(&new.base_url)
         .bind(&new.model)
@@ -620,7 +628,6 @@ impl Database {
         }
         if let Some(with) = update.runs_with {
             stored.job.folder = with.folder;
-            stored.job.mode = with.mode;
             stored.job.provider = with.provider;
             stored.job.base_url = with.base_url;
             stored.job.model = with.model;
@@ -632,7 +639,7 @@ impl Database {
             "UPDATE scheduled_jobs
              SET name = ?, prompt = ?, cron = ?, run_at = ?, status = ?, next_run_at = ?,
                  updated_at = ?, paused_because = ?, description = ?, until_text = ?, request = ?,
-                 folder = ?, mode = ?, provider = ?, base_url = ?, model = ?, effort = ?
+                 folder = ?, provider = ?, base_url = ?, model = ?, effort = ?
              WHERE id = ?",
         )
         .bind(&stored.job.name)
@@ -647,7 +654,6 @@ impl Database {
         .bind(&stored.job.until)
         .bind(&stored.job.request)
         .bind(&stored.job.folder)
-        .bind(&stored.job.mode)
         .bind(&stored.job.provider)
         .bind(&stored.job.base_url)
         .bind(&stored.job.model)
@@ -955,7 +961,6 @@ mod tests {
             thread_id: None,
             created_by: Some("t1".into()),
             folder: "/work".into(),
-            mode: "auto".into(),
             provider: "anthropic".into(),
             base_url: None,
             model: "claude-opus".into(),
@@ -1005,7 +1010,6 @@ mod tests {
                 request: Some(Some("until it passes".into())),
                 runs_with: Some(RunsWith {
                     folder: "/other".into(),
-                    mode: "plan".into(),
                     provider: "openai".into(),
                     base_url: None,
                     model: "m".into(),
@@ -1025,7 +1029,7 @@ mod tests {
         assert_eq!(stored.job.prompt, "Look at it.");
         assert_eq!(stored.job.description, None);
         assert_eq!(stored.job.until.as_deref(), Some("it passes"));
-        assert_eq!((&*stored.job.folder, &*stored.job.mode), ("/other", "plan"));
+        assert_eq!(stored.job.folder, "/other");
         assert_eq!((&*stored.job.provider, &*stored.job.model), ("openai", "m"));
         assert_eq!(stored.job.effort, None);
         assert_eq!(stored.job.request.as_deref(), Some("until it passes"));

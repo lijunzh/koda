@@ -1055,10 +1055,6 @@ async fn admit(
 async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval>> {
     let Call { tc, ctx, .. } = call;
     match describe_job(call).await {
-        // One that works in Auto isn't steered from a thread in Plan unasked.
-        Ok((_, job)) if job.in_auto && ctx.mode == TrustMode::Plan => {
-            Ok(ControlFlow::Continue(ToolApproval::NeedsConfirmation))
-        }
         Ok((ask, job)) => {
             let asked = crate::auto_review::job_asked_for(
                 ctx.config,
@@ -1069,11 +1065,18 @@ async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval
                 ctx.sink,
                 &ctx.cancel,
             );
-            Ok(match asked.await {
-                true => ControlFlow::Continue(ToolApproval::AutoApprove),
-                false if ctx.cancel.is_cancelled() => ControlFlow::Break(Exit::Stopped),
-                false => ControlFlow::Continue(ToolApproval::NeedsConfirmation),
-            })
+            let asked = asked.await;
+            if ctx.cancel.is_cancelled() {
+                return Ok(ControlFlow::Break(Exit::Stopped));
+            }
+            // A thread in Plan gets nothing done in Auto by way of a job without
+            // the user's own yes. That they asked for it still gives its runs
+            // their words.
+            let from_plan = job.in_auto && ctx.mode == TrustMode::Plan;
+            Ok(ControlFlow::Continue(match asked && !from_plan {
+                true => ToolApproval::AutoApprove,
+                false => ToolApproval::NeedsConfirmation,
+            }))
         }
         Err(why) => {
             record_tool_result(tc, &why, false, None, &[], Ran::default(), ctx).await?;
@@ -1091,7 +1094,7 @@ async fn describe_job(
     let ask = tools::jobs::parse(&call.args)?;
     let ctx = call.ctx;
     let keeper = ctx.tools.job_keeper().ok_or(tools::jobs::NO_KEEPER)?;
-    let job = keeper.describe(&ask, ctx.mode, ctx.project_root).await?;
+    let job = keeper.describe(&ask, ctx.project_root).await?;
     Ok((ask, job))
 }
 
