@@ -711,15 +711,25 @@ impl KodaThread {
         // The global file is in the thread's folder (`koda_home`), as the
         // agent's startup copy was read.
         let koda_home = config.koda_home.as_deref();
-        let memory = match crate::memory::load_in(&self.agent.project_root, koda_home) {
+        // Without those in a folder that is closed to the thread; none at all
+        // when that can't be told.
+        let closed = self.agent.tools.closed_folders().await;
+        let open = |path: &std::path::Path| {
+            closed
+                .as_ref()
+                .is_ok_and(|closed| crate::closed_folders::opens(closed)(path))
+        };
+        let memory = match crate::memory::load_open(&self.agent.project_root, koda_home, &open) {
             Ok(memory) => memory,
-            Err(e) => {
+            Err(e) if matches!(closed, Ok(None)) => {
                 tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
                 self.agent.semantic_memory.clone()
             }
+            Err(_) => Default::default(),
         };
         parts.memory_files = crate::memory::loaded_files_in(&self.agent.project_root, koda_home)
             .into_iter()
+            .filter(|(path, _)| open(path))
             .map(|(path, chars)| (path.display().to_string(), chars))
             .collect();
         // The instructions' block and the notes vault's. The first user
@@ -759,7 +769,10 @@ impl KodaThread {
         config: &KodaConfig,
     ) -> Result<koda_protocol::context::ContextBreakdown> {
         let request = self.turn_request(config, false).await;
-        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let git_line = self
+            .git_snapshot
+            .open_line(&self.agent.project_root, &self.agent.tools)
+            .await;
         let system_prompt = format!("{}{git_line}", request.system_prompt);
         let history = self.db.load_context(&self.id).await?;
         let system = providers::ChatMessage::text("system", &system_prompt);
@@ -981,7 +994,10 @@ impl KodaThread {
         // automatic compactions do. A compaction turn records that context
         // too, as Codex's does.
         let request = self.turn_request(config, false).await;
-        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let git_line = self
+            .git_snapshot
+            .open_line(&self.agent.project_root, &self.agent.tools)
+            .await;
         let system =
             providers::ChatMessage::text("system", &format!("{}{git_line}", request.system_prompt));
         crate::turn_context::context_item(

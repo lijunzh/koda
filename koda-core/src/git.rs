@@ -60,6 +60,17 @@ impl GitSnapshot {
         }
     }
 
+    /// [`Self::line`], unless the repository's history is closed to the thread
+    /// of `tools` ([`crate::closed_folders`]): the names of changed files and
+    /// what commits say are part of it.
+    pub async fn open_line(&self, project_root: &Path, tools: &crate::tools::ToolRegistry) -> &str {
+        match tools.closed_folders().await {
+            Ok(None) => self.line(project_root),
+            Ok(Some(closed)) if !closed.closes_history_of(project_root) => self.line(project_root),
+            _ => "",
+        }
+    }
+
     /// The text to append to the system prompt; empty outside a git repo.
     pub fn line(&self, project_root: &Path) -> &str {
         self.text.get_or_init(|| {

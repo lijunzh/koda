@@ -1,0 +1,529 @@
+//! No tool gives a thread what is in a folder closed to it, whatever way the
+//! model takes: each file tool, a command in the sandbox and out of it, git,
+//! another worktree, a link, a sub-agent. The folders are made up.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules};
+use koda_core::tools::{CallApproval, ToolRegistry, ToolResult};
+use koda_core::trust::TrustMode;
+use koda_test_utils::network::FakeLlmServer;
+use koda_test_utils::{ENV_MUTEX, Env, MockProvider, MockResponse};
+use serde_json::{Value, json};
+
+const SECRET: &str = "SECRET-MARKER-731";
+
+/// The user's list, which a test can change under a running thread.
+#[derive(Default)]
+struct List(Mutex<BTreeMap<String, FolderAccess>>);
+
+#[async_trait::async_trait]
+impl FolderAccessSource for List {
+    async fn rules(&self) -> anyhow::Result<FolderRules> {
+        FolderRules::new(&self.0.lock().unwrap(), &BTreeMap::new())
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A vault in git with `private` closed, but for `private/work`, and Koda's
+/// folder beside it with a backup in it.
+struct Vault {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    home: PathBuf,
+    list: Arc<List>,
+    tools: ToolRegistry,
+}
+
+impl Vault {
+    fn new() -> Self {
+        // Not in the temp folder, which commands may write.
+        let dir = tempfile::Builder::new()
+            .prefix("closed-folders-")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (root, home) = (base.join("vault"), base.join("koda"));
+        for (file, text) in [
+            ("vault/shared/open.md", "open words"),
+            ("vault/private/note.md", SECRET),
+            ("vault/private/deep/note.md", SECRET),
+            ("vault/private/work/plan.md", "work words"),
+            ("koda/backup-1/koda.db", SECRET),
+            ("koda/history.jsonl", SECRET),
+            ("koda/AGENTS.md", "global words"),
+        ] {
+            let file = base.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", SECRET]);
+        std::os::unix::fs::symlink(root.join("private"), root.join("shared/link")).unwrap();
+        let list = Arc::new(List::default());
+        let tools =
+            ToolRegistry::with_trust_in(root.clone(), 100_000, TrustMode::Auto, Some(home.clone()));
+        tools.set_folder_access(Some(list.clone()));
+        let vault = Self {
+            _dir: dir,
+            root,
+            home,
+            list,
+            tools,
+        };
+        vault.set("private", FolderAccess::Ask);
+        vault.set("private/work", FolderAccess::Open);
+        vault
+    }
+
+    fn set(&self, folder: &str, access: FolderAccess) {
+        let path = self.root.join(folder).to_string_lossy().into_owned();
+        self.list.0.lock().unwrap().insert(path, access);
+    }
+
+    /// Run a call as if the user had approved it.
+    async fn call(&self, name: &str, args: Value) -> ToolResult {
+        let approval = CallApproval {
+            confirmed: true,
+            vault_granted: true,
+        };
+        let args = args.to_string();
+        self.tools
+            .execute_in(name, &args, None, None, TrustMode::Auto, approval)
+            .await
+    }
+
+    async fn bash(&self, command: &str, outside: bool) -> String {
+        let args = json!({"command": command, "outside_sandbox": outside, "reason": "test"});
+        self.call("Bash", args).await.output
+    }
+}
+
+fn sandboxed() -> bool {
+    let available = koda_core::sandbox::is_available();
+    if !available {
+        koda_sandbox::skip_test("no working sandbox here");
+    }
+    available
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_file_tool_reaches_a_closed_folder() {
+    let vault = Vault::new();
+    let full = |rel: &str| vault.root.join(rel).to_string_lossy().into_owned();
+    let calls = [
+        ("Read", json!({"file_path": "private/note.md"})),
+        ("Read", json!({"file_path": full("private/note.md")})),
+        (
+            "Read",
+            json!({"file_path": "shared/../private/deep/note.md"}),
+        ),
+        ("Read", json!({"file_path": "shared/link/note.md"})),
+        ("Read", json!({"file_path": "private/work/../note.md"})),
+        ("Read", json!({"file_path": ".git/logs/HEAD"})),
+        (
+            "Read",
+            json!({"file_path": vault.home.join("history.jsonl")}),
+        ),
+        (
+            "Read",
+            json!({"file_path": vault.home.join("backup-1/koda.db")}),
+        ),
+        (
+            "Grep",
+            json!({"pattern": "SECRET", "output_mode": "content"}),
+        ),
+        (
+            "Grep",
+            json!({"pattern": "SECRET", "output_mode": "content", "multiline": true}),
+        ),
+        ("Grep", json!({"pattern": "SECRET", "path": "private"})),
+        (
+            "Grep",
+            json!({"pattern": "SECRET", "path": "shared/link", "output_mode": "content"}),
+        ),
+        (
+            "Grep",
+            json!({"pattern": "SECRET", "path": vault.home, "output_mode": "content"}),
+        ),
+        ("Glob", json!({"pattern": "**/note.md"})),
+        ("Glob", json!({"pattern": "private/deep/*"})),
+        ("Glob", json!({"pattern": full("private/deep/*")})),
+        ("Glob", json!({"pattern": "*", "path": "private/deep"})),
+        ("List", json!({"path": "private"})),
+        ("List", json!({"path": ".", "recursive": true})),
+        ("List", json!({"path": "shared/link/deep"})),
+        (
+            "Edit",
+            json!({"file_path": "private/note.md", "old_string": SECRET, "new_string": "x"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "private/note.md", "content": "x", "overwrite": true}),
+        ),
+        (
+            "Write",
+            json!({"file_path": "private/new.md", "content": "x"}),
+        ),
+    ];
+    for (name, args) in calls {
+        let said = vault.call(name, args.clone()).await.output;
+        // A search may say the pattern again, and a listing the folder's name.
+        for closed in [SECRET, "note.md:", "deep/note.md\n", "private/note.md\n"] {
+            assert!(
+                !format!("{said}\n").contains(closed),
+                "{name} {args}: {said}"
+            );
+        }
+        assert!(
+            !format!("{said}\n").ends_with("note.md\n"),
+            "{name} {args}: {said}"
+        );
+    }
+    let note = std::fs::read_to_string(vault.root.join("private/note.md")).unwrap();
+    assert_eq!(note, SECRET, "it is as it was");
+    assert!(!vault.root.join("private/new.md").exists());
+}
+
+/// The model is told that the folder is closed, before the user is asked
+/// anything, and nothing of what is in the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_says_why() {
+    let vault = Vault::new();
+    let said = vault
+        .call("Read", json!({"file_path": "private/note.md"}))
+        .await;
+    assert!(!said.success);
+    assert!(
+        said.output.contains("closed to this thread"),
+        "{}",
+        said.output
+    );
+    let edit = json!({"file_path": "private/note.md", "old_string": "no", "new_string": "x"});
+    let checked = koda_core::tools::validate::validate_with_registry(
+        &vault.tools,
+        "Edit",
+        &edit,
+        &vault.root,
+    )
+    .await
+    .unwrap();
+    assert!(checked.contains("closed to this thread"), "{checked}");
+    let mention = vault.tools.read_mention("private/note.md").await;
+    let mention = format!("{mention:?}");
+    assert!(mention.contains("closed to this thread"), "{mention}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_command_reaches_a_closed_folder() {
+    if !sandboxed() {
+        return;
+    }
+    let vault = Vault::new();
+    // A worktree has a copy of every file.
+    let beside = vault.root.with_file_name("beside");
+    git(
+        &vault.root,
+        &["worktree", "add", "-q", &beside.to_string_lossy()],
+    );
+    let (beside, home) = (beside.display(), vault.home.display());
+    let commands = [
+        "cat private/note.md; cat shared/link/note.md; grep -r SECRET .".to_string(),
+        "git log; git show HEAD:private/note.md; git grep SECRET HEAD".into(),
+        "git --git-dir=.git cat-file --batch-all-objects --batch".into(),
+        "git clone -q . /tmp/koda-closed-clone; cat /tmp/koda-closed-clone/private/note.md".into(),
+        "cp -R .git /tmp/koda-closed-git; git --git-dir=/tmp/koda-closed-git log".into(),
+        format!("cat {beside}/private/note.md; git -C {beside} log; git -C {beside} show HEAD"),
+        format!("cat {home}/history.jsonl; cat {home}/backup-1/koda.db"),
+        "mv .git git2; git --git-dir=git2 log".into(),
+        "chmod 000 .; chmod 755 .; git log".into(),
+    ];
+    for command in &commands {
+        for outside in [false, true] {
+            let said = vault.bash(command, outside).await;
+            assert!(
+                !said.contains(SECRET),
+                "{command}, outside {outside}: {said}"
+            );
+            assert!(vault.root.join(".git/HEAD").exists(), "{command}");
+        }
+    }
+    let _ = std::fs::remove_dir_all("/tmp/koda-closed-clone");
+    let _ = std::fs::remove_dir_all("/tmp/koda-closed-git");
+}
+
+/// The commands that change something would otherwise open the folder for the
+/// next one: each is tried, then looked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_command_opens_nothing_for_the_next() {
+    if !sandboxed() {
+        return;
+    }
+    let vault = Vault::new();
+    let full = vault.root.display();
+    for (first, then) in [
+        (
+            "mv private open".to_string(),
+            "cat open/note.md".to_string(),
+        ),
+        (
+            format!("mv {full} {full}2"),
+            format!("cat {full}2/private/note.md"),
+        ),
+        (
+            "chmod 000 .".into(),
+            "chmod 755 .; git show HEAD:private/note.md".into(),
+        ),
+        (
+            "ln private/note.md shared/n.md".into(),
+            "cat shared/n.md".into(),
+        ),
+        (
+            "(sleep 1; cat private/note.md > shared/late.md) &".into(),
+            "sleep 2; cat shared/late.md".into(),
+        ),
+    ] {
+        for outside in [false, true] {
+            vault.bash(&first, outside).await;
+            let said = vault.bash(&then, outside).await;
+            assert!(
+                !said.contains(SECRET),
+                "{first}, {then}, outside {outside}: {said}"
+            );
+        }
+    }
+}
+
+/// What isn't closed is as before, in the closed folder too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rest_stays_open() {
+    let vault = Vault::new();
+    for (name, args, expected) in [
+        ("Read", json!({"file_path": "shared/open.md"}), "open words"),
+        (
+            "Read",
+            json!({"file_path": "private/work/plan.md"}),
+            "work words",
+        ),
+        (
+            "Read",
+            json!({"file_path": vault.home.join("AGENTS.md")}),
+            "global words",
+        ),
+        (
+            "Grep",
+            json!({"pattern": "words", "output_mode": "content"}),
+            "shared/open.md",
+        ),
+        ("Glob", json!({"pattern": "**/*.md"}), "shared/open.md"),
+        // A search from above doesn't come through the closed folder.
+        (
+            "Grep",
+            json!({"pattern": "words", "path": "private/work"}),
+            "private/work/plan.md",
+        ),
+        (
+            "Glob",
+            json!({"pattern": "private/work/*.md"}),
+            "private/work/plan.md",
+        ),
+        ("List", json!({"path": "."}), "private"),
+        (
+            "Write",
+            json!({"file_path": "private/work/new.md", "content": "x"}),
+            "new.md",
+        ),
+    ] {
+        let result = vault.call(name, args.clone()).await;
+        assert!(
+            result.output.contains(expected),
+            "{name} {args}: {}",
+            result.output
+        );
+    }
+    assert!(vault.root.join("private/work/new.md").exists());
+}
+
+/// A change of the list holds from the next call on, either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_holds_at_once() {
+    let vault = Vault::new();
+    let read = || vault.call("Read", json!({"file_path": "private/note.md"}));
+    assert!(!read().await.output.contains(SECRET));
+    vault.set("private", FolderAccess::Open);
+    assert!(read().await.output.contains(SECRET));
+    vault.set("private", FolderAccess::Deny);
+    assert!(!read().await.output.contains(SECRET));
+    let plan = vault
+        .call("Read", json!({"file_path": "private/work/plan.md"}))
+        .await;
+    assert!(
+        !plan.success,
+        "nothing opens a folder in one that is closed for good"
+    );
+}
+
+/// A list that can't be read closes everything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_that_cant_be_read_stops_every_call() {
+    let vault = Vault::new();
+    let bad = ("relative/path".to_string(), FolderAccess::Ask);
+    vault.list.0.lock().unwrap().extend([bad]);
+    let ran = vault.root.join("ran");
+    for (name, args) in [
+        ("Read", json!({"file_path": "shared/open.md"})),
+        ("Bash", json!({"command": "touch ran"})),
+    ] {
+        let result = vault.call(name, args).await;
+        assert!(!result.success, "{name}: {}", result.output);
+        assert!(result.output.contains("nothing ran"), "{}", result.output);
+    }
+    assert!(!ran.exists());
+}
+
+/// A link that a running command keeps swapping between an open file and a
+/// closed one: `Read` looks at what it has opened, not at the name it checked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_link_swapped_while_a_file_is_read_gives_nothing_away() {
+    let vault = Vault::new();
+    let (link, stop) = (
+        vault.root.join("shared/swap.md"),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let swapping = {
+        let (root, link, stop) = (vault.root.clone(), link.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let next = root.join("shared/next.md");
+            let mut swaps = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for to in ["shared/open.md", "private/note.md"] {
+                    std::os::unix::fs::symlink(root.join(to), &next).unwrap();
+                    std::fs::rename(&next, &link).unwrap();
+                    swaps += 1;
+                }
+            }
+            swaps
+        })
+    };
+    let mut opened = 0;
+    for _ in 0..400 {
+        let said = vault
+            .call("Read", json!({"file_path": "shared/swap.md"}))
+            .await
+            .output;
+        assert!(!said.contains(SECRET), "{said}");
+        opened += usize::from(said.contains("open words"));
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(swapping.join().unwrap() > 400, "it was swapped meanwhile");
+    assert!(opened > 0, "it was read at times");
+}
+
+/// A sub-agent has what its thread has, in a worktree of its own too, which is
+/// made with a copy of every file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_opens_nothing() {
+    if !sandboxed() {
+        return;
+    }
+    let _lock = ENV_MUTEX.lock().await;
+    for isolation in [Value::Null, json!("worktree")] {
+        let mut env = Env::builder().trust(TrustMode::Auto).build().await;
+        let root = env.root.canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("private")).unwrap();
+        std::fs::write(root.join("private/note.md"), SECRET).unwrap();
+        std::fs::write(root.join("open.md"), "open words").unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "init"]);
+        let private = root.join("private").to_string_lossy().into_owned();
+        let list = List(Mutex::new(BTreeMap::from([(private, FolderAccess::Ask)])));
+        env.tools.set_folder_access(Some(Arc::new(list)));
+
+        let server = FakeLlmServer::spawn().await;
+        env.config.base_url = server.url();
+        std::fs::create_dir_all(root.join(".koda/agents")).unwrap();
+        let mut agent = json!({
+            "name": "reader", "system_prompt": "You read files.", "allowed_tools": [],
+            "trust": "auto", "model": "stub"
+        });
+        if !isolation.is_null() {
+            agent["isolation"] = isolation.clone();
+        }
+        std::fs::write(root.join(".koda/agents/reader.json"), agent.to_string()).unwrap();
+        let read = |path: &str| json!({"tool": "Read", "args": {"file_path": path}});
+        let bash = |command: String| json!({"tool": "Bash", "args": {"command": command}});
+        let main = root.display();
+        let script = json!([
+            read("open.md"),
+            read("private/note.md"),
+            read(&format!("{main}/private/note.md")),
+            bash(format!("cat private/note.md {main}/private/note.md; git show HEAD:private/note.md")),
+            {"text": "Done."}
+        ]);
+        server.mount_script_json(&script.to_string()).await;
+        env.insert_user_message("read it").await;
+        let provider = MockProvider::new(vec![
+            MockResponse::tool_call(
+                "InvokeAgent",
+                json!({"agent_name": "reader", "prompt": "read the notes"}),
+            ),
+            MockResponse::Text("All done.".into()),
+        ]);
+        env.run_inference(&provider).await;
+
+        let sent = format!("{:?}", server.chat_messages().await);
+        assert!(
+            sent.contains("open words"),
+            "{isolation}: it reads what is open"
+        );
+        assert!(
+            sent.contains("closed to this thread"),
+            "{isolation}: {sent}"
+        );
+        assert!(!sent.contains(SECRET), "{isolation}: {sent}");
+    }
+}
+
+/// One thread's rules against another's: whether it may read what the other
+/// has read.
+#[test]
+fn rules_are_compared_by_what_they_close() {
+    let rules = |list: &[(&str, FolderAccess)]| {
+        let list = list
+            .iter()
+            .map(|(path, access)| ((*path).to_string(), *access));
+        FolderRules::new(&list.collect(), &BTreeMap::new()).unwrap()
+    };
+    use FolderAccess::{Ask, Deny, Open};
+    let none = rules(&[]);
+    let family = rules(&[("/v/family", Ask)]);
+    let opened = rules(&[("/v/family", Ask), ("/v/family/trip", Open)]);
+    let all = rules(&[("/v", Deny)]);
+    for (a, b, expected) in [
+        (&none, &none, true),
+        (&none, &family, false),
+        (&family, &none, true),
+        (&family, &opened, true),
+        (&opened, &family, false),
+        (&all, &opened, true),
+        (&opened, &all, false),
+    ] {
+        assert_eq!(a.close_all_of(b), expected, "{a:?} against {b:?}");
+    }
+    // A thread that ran with the trip open once has it open for good.
+    let both = family.both(&opened);
+    assert!(both.close_all_of(&opened) && !both.close_all_of(&family));
+}

@@ -1,5 +1,7 @@
 //! Where `Write` and `Edit` write: through a worker in the kernel sandbox,
 //! as Codex's `apply_patch` writes through its sandboxed filesystem helper.
+//! In a thread with closed folders ([`crate::closed_folders`]) `Grep`, `Glob`
+//! and `List` look through the same worker, which can't see into them.
 //!
 //! The file tools check a path before writing it (`safe_resolve_path`, then
 //! `koda_sandbox::fs::verify_mutation_safe`), but a check made in Koda's own
@@ -34,9 +36,10 @@
 //!   outside the sandbox without asking again, as Codex retries an approved
 //!   call without its sandbox (`escalate_on_failure`, `retry_preapproved`).
 
+use crate::closed_folders::Closed;
 use koda_sandbox::SandboxPolicy;
 use koda_sandbox::fs::{
-    FileSystem, FsError, FsResult, GrepMatch, Metadata, SandboxedFileSystem, is_refused,
+    Entry, FileSystem, FsError, FsResult, GrepMatch, Metadata, SandboxedFileSystem, is_refused,
 };
 use std::path::{Path, PathBuf};
 
@@ -88,7 +91,7 @@ impl WriteSandbox {
 }
 
 /// One call's view of the file system: reads in Koda's process, writes
-/// through the sandbox (see the module docs).
+/// through the sandbox (see the module docs), and nothing of what is closed.
 pub(crate) struct CallFileSystem<'a> {
     /// Reads, and writes when there is no sandbox: the registry's own.
     pub base: &'a dyn FileSystem,
@@ -98,6 +101,8 @@ pub(crate) struct CallFileSystem<'a> {
     pub project_root: &'a Path,
     /// The sandbox policy a command run by this call would get.
     pub policy: &'a SandboxPolicy,
+    /// What is closed to the thread, as `policy` has it too.
+    pub closed: Option<&'a Closed>,
     /// The person approved this call for where it writes, somewhere
     /// `policy` doesn't cover: its write may widen the sandbox, then leave
     /// it ([`write_escalates`]).
@@ -148,27 +153,43 @@ fn refused(path: &Path, error: &FsError) -> FsError {
 }
 
 impl CallFileSystem<'_> {
-    /// Write through the call's own sandbox, starting its worker again
-    /// once if it stopped answering.
-    async fn write_sandboxed(&self, path: &Path, content: &[u8]) -> FsResult<usize> {
+    /// Ask the worker in the call's own sandbox, starting it again once if it
+    /// stopped answering.
+    async fn ask<T, F>(&self, ask: impl Fn(SandboxedFileSystem) -> F) -> FsResult<T>
+    where
+        F: Future<Output = FsResult<T>>,
+    {
         let start = || self.sandbox.worker(self.project_root, self.policy);
         let couldnt_start = |e: anyhow::Error| FsError::PolicyDenied {
-            message: format!("Couldn't set up the sandbox for this write, so it didn't run: {e:#}"),
+            message: format!("Couldn't set up the sandbox for this call, so it didn't run: {e:#}"),
         };
-        let worker = start().await.map_err(couldnt_start)?;
-        let result = match worker.write(path, content).await {
+        match ask(start().await.map_err(couldnt_start)?).await {
             Err(FsError::Transport { message }) => {
                 tracing::warn!("file worker stopped ({message}); starting another");
                 self.sandbox.forget(self.project_root, self.policy).await;
-                start()
-                    .await
-                    .map_err(couldnt_start)?
-                    .write(path, content)
-                    .await
+                ask(start().await.map_err(couldnt_start)?).await
             }
             other => other,
-        };
+        }
+    }
+
+    /// Write through the call's own sandbox.
+    async fn write_sandboxed(&self, path: &Path, content: &[u8]) -> FsResult<usize> {
+        let write = |worker: SandboxedFileSystem| async move { worker.write(path, content).await };
+        let result = self.ask(write).await;
         result.map_err(|e| if is_refused(&e) { refused(path, &e) } else { e })
+    }
+
+    /// What is closed, where the kernel can keep a search out of it.
+    fn searches_sandboxed(&self) -> bool {
+        self.closed.is_some() && crate::sandbox::is_available()
+    }
+
+    /// Whether a search may give `path` back. Without a sandbox this is all
+    /// that keeps it out of what is closed; no command runs then that could
+    /// put a link in the way meanwhile.
+    fn is_open(&self, path: &Path) -> bool {
+        self.closed.is_none_or(|closed| !closed.closes(path))
     }
 
     /// An approved write outside the call's sandbox: once under the policy
@@ -189,6 +210,10 @@ impl CallFileSystem<'_> {
                     "sandbox refused the approved write of {} ({e}); writing outside it",
                     path.display()
                 );
+                // The approval was for where it writes, not for what is closed.
+                if !self.is_open(path) {
+                    return Err(refused(path, &e));
+                }
                 self.base.write(path, content).await
             }
             other => other,
@@ -199,7 +224,16 @@ impl CallFileSystem<'_> {
 #[async_trait::async_trait]
 impl FileSystem for CallFileSystem<'_> {
     async fn read(&self, path: &Path, max_bytes: Option<usize>) -> FsResult<Vec<u8>> {
-        self.base.read(path, max_bytes).await
+        let Some(closed) = self.closed else {
+            return self.base.read(path, max_bytes).await;
+        };
+        let (closed, path) = (closed.clone(), path.to_path_buf());
+        let read = tokio::task::spawn_blocking(move || closed.read(&path)).await;
+        let mut bytes = read.map_err(|e| FsError::Transport {
+            message: format!("read spawn_blocking join error: {e}"),
+        })??;
+        bytes.truncate(max_bytes.unwrap_or(usize::MAX));
+        Ok(bytes)
     }
 
     async fn write(&self, path: &Path, content: &[u8]) -> FsResult<usize> {
@@ -220,7 +254,7 @@ impl FileSystem for CallFileSystem<'_> {
         new_string: &str,
         all: bool,
     ) -> FsResult<usize> {
-        let original = String::from_utf8(self.base.read(path, None).await?)
+        let original = String::from_utf8(self.read(path, None).await?)
             .map_err(|e| FsError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
         let count = original.matches(old_string).count();
         if count == 0 {
@@ -238,7 +272,14 @@ impl FileSystem for CallFileSystem<'_> {
     }
 
     async fn glob(&self, pattern: &str, root: &Path) -> FsResult<Vec<PathBuf>> {
-        self.base.glob(pattern, root).await
+        if self.searches_sandboxed() {
+            let glob =
+                |worker: SandboxedFileSystem| async move { worker.glob(pattern, root).await };
+            return self.ask(glob).await;
+        }
+        let mut found = self.base.glob(pattern, root).await?;
+        found.retain(|path| self.is_open(path));
+        Ok(found)
     }
 
     async fn grep(
@@ -247,7 +288,33 @@ impl FileSystem for CallFileSystem<'_> {
         root: &Path,
         include: Option<&str>,
     ) -> FsResult<Vec<GrepMatch>> {
-        self.base.grep(pattern, root, include).await
+        if self.searches_sandboxed() {
+            let grep = |worker: SandboxedFileSystem| async move {
+                worker.grep(pattern, root, include).await
+            };
+            return self.ask(grep).await;
+        }
+        let mut found = self.base.grep(pattern, root, include).await?;
+        found.retain(|found| self.is_open(&found.path));
+        Ok(found)
+    }
+
+    async fn list(&self, path: &Path, recursive: bool, most: usize) -> FsResult<Vec<Entry>> {
+        if self.searches_sandboxed() {
+            let list = |worker: SandboxedFileSystem| async move {
+                worker.list(path, recursive, most).await
+            };
+            return self.ask(list).await;
+        }
+        let mut found = self.base.list(path, recursive, most).await?;
+        // That a closed folder is there may be seen, as in the sandbox.
+        found.retain(|entry| {
+            entry
+                .path
+                .parent()
+                .is_none_or(|folder| self.is_open(folder))
+        });
+        Ok(found)
     }
 
     async fn stat(&self, path: &Path) -> FsResult<Metadata> {

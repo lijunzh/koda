@@ -1,10 +1,12 @@
 //! The file worker: what `Write` and `Edit` write, it writes, inside the kernel
-//! sandbox.
+//! sandbox, and in a thread with closed folders it searches for `Grep`, `Glob`
+//! and `List`.
 //!
-//! It reads a [`Request`] from its stdin, writes with [`LocalFileSystem`] and
+//! It reads a [`Request`] from its stdin, does it with [`LocalFileSystem`] and
 //! answers with a [`Response`] on its stdout, until Koda closes the pipe.
 //! [`crate::worker_client::WorkerClient`] starts it and holds the other end.
-//! The kernel is what refuses a path outside the writable roots.
+//! The kernel is what refuses a path outside the writable roots, or in a closed
+//! folder.
 
 use crate::fs::{FileSystem, FsError, LocalFileSystem};
 use crate::ipc::{ErrorCode, Request, Response, read_message, write_message};
@@ -47,7 +49,17 @@ where
         };
 
         let resp = handle(&fs, req).await;
-        write_message(writer, &resp).await?;
+        match write_message(writer, &resp).await {
+            // Refused before any of it was written.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let too_large = Response::Error {
+                    code: ErrorCode::Io,
+                    message: "that matches too much to give back; search for less".into(),
+                };
+                write_message(writer, &too_large).await?;
+            }
+            written => written?,
+        }
     }
 }
 
@@ -69,18 +81,37 @@ fn check_write_path(path: &Path) -> Result<(), FsError> {
 }
 
 async fn handle(fs: &LocalFileSystem, req: Request) -> Response {
-    let (path, content) = match req {
-        Request::Ping => return Response::Pong,
-        Request::Write { path, content } => (path, content),
+    let done = match req {
+        Request::Ping => Ok(Response::Pong),
+        Request::Write { path, content } => match check_write_path(&path) {
+            Ok(()) => fs
+                .write(&path, &content)
+                .await
+                .map(|bytes_written| Response::Write { bytes_written }),
+            Err(refused) => Err(refused),
+        },
+        Request::Glob { pattern, root } => fs
+            .glob(&pattern, &root)
+            .await
+            .map(|paths| Response::Paths { paths }),
+        Request::Grep {
+            pattern,
+            root,
+            include,
+        } => fs
+            .grep(&pattern, &root, include.as_deref())
+            .await
+            .map(|matches| Response::Matches { matches }),
+        Request::List {
+            path,
+            recursive,
+            most,
+        } => fs
+            .list(&path, recursive, most)
+            .await
+            .map(|entries| Response::Entries { entries }),
     };
-    let written = match check_write_path(&path) {
-        Ok(()) => fs.write(&path, &content).await,
-        Err(refused) => Err(refused),
-    };
-    match written {
-        Ok(bytes_written) => Response::Write { bytes_written },
-        Err(e) => fs_err_to_resp(e),
-    }
+    done.unwrap_or_else(fs_err_to_resp)
 }
 
 fn fs_err_to_resp(e: FsError) -> Response {
@@ -101,6 +132,7 @@ fn fs_err_to_resp(e: FsError) -> Response {
         }
         FsError::Io(e) => (ErrorCode::Io, e.to_string()),
         FsError::PolicyDenied { message } => (ErrorCode::PolicyDenied, message),
+        FsError::InvalidPattern { message } => (ErrorCode::InvalidPattern, message),
         other => (ErrorCode::Io, other.to_string()),
     };
     Response::Error { code, message }

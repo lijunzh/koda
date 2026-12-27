@@ -972,7 +972,12 @@ pub async fn edit_file_in(
 /// within each group. This is stable across runs and across
 /// filesystems (pre-#1094 the order was whatever the OS returned
 /// from `read_dir`, which differs between APFS, ext4, and tmpfs).
-pub async fn list_files(project_root: &Path, args: &Value, max_entries: usize) -> Result<String> {
+pub async fn list_files(
+    project_root: &Path,
+    args: &Value,
+    max_entries: usize,
+    fs: &dyn FileSystem,
+) -> Result<String> {
     let path_str = super::path_arg(args).unwrap_or(".");
     let recursive = args["recursive"].as_bool().unwrap_or(false);
     let resolved = resolve_read_path(project_root, path_str)?;
@@ -981,59 +986,18 @@ pub async fn list_files(project_root: &Path, args: &Value, max_entries: usize) -
     // Sorting on the formatted strings would put files ("  foo")
     // before directories ("d foo") because space (0x20) < 'd' (0x64),
     // which is the opposite of what we want.
-    let mut entries: Vec<(bool, String)> = Vec::new();
-    let mut total_count: usize = 0;
-
-    if recursive {
-        // Use the `ignore` crate to respect .gitignore
-        let mut builder = ignore::WalkBuilder::new(&resolved);
-        builder
-            .hidden(true) // skip hidden files/dirs (dotfiles)
-            .git_ignore(true)
-            // Always ignore common build/dependency dirs even without .gitignore
-            .filter_entry(|entry| {
-                let name = entry.file_name().to_string_lossy();
-                !matches!(
-                    name.as_ref(),
-                    "target"
-                        | "node_modules"
-                        | "__pycache__"
-                        | ".git"
-                        | "dist"
-                        | "build"
-                        | ".next"
-                        | ".cache"
-                )
-            });
-        let walker = builder.build();
-
-        for entry in walker.flatten() {
-            let path = entry.path();
-            // Skip the root directory itself
-            if path == resolved {
-                continue;
-            }
-            let relative = path.strip_prefix(project_root).unwrap_or(path);
-            entries.push((path.is_dir(), relative.display().to_string()));
-            total_count += 1;
-            if entries.len() >= max_entries {
-                break;
-            }
-        }
-    } else {
-        let mut reader = tokio::fs::read_dir(&resolved).await?;
-        while let Some(entry) = reader.next_entry().await? {
-            let ft = entry.file_type().await?;
-            entries.push((
-                ft.is_dir(),
-                entry.file_name().to_string_lossy().into_owned(),
-            ));
-            total_count += 1;
-            if entries.len() >= max_entries {
-                break;
-            }
-        }
-    }
+    let listed = fs.list(&resolved, recursive, max_entries).await?;
+    let total_count = listed.len();
+    let mut entries: Vec<(bool, String)> = listed
+        .into_iter()
+        .map(|entry| {
+            let shown = match recursive {
+                true => entry.path.strip_prefix(project_root).unwrap_or(&entry.path),
+                false => entry.path.strip_prefix(&resolved).unwrap_or(&entry.path),
+            };
+            (entry.is_dir, shown.display().to_string())
+        })
+        .collect();
 
     // Sort: directories first (true > false reversed), then alphabetical.
     // Stable sort preserves insertion order for ties, which doesn't
@@ -1289,7 +1253,7 @@ impl Tool for ListTool {
         ToolEffect::ReadOnly
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
-        let r = list_files(ctx.project_root, args, ctx.caps.list_entries).await;
+        let r = list_files(ctx.project_root, args, ctx.caps.list_entries, ctx.fs).await;
         crate::tools::wrap_result(r)
     }
 }
@@ -1840,7 +1804,9 @@ mod tests {
         std::fs::create_dir(tmp.path().join("subdir")).unwrap();
 
         let args = json!({"directory": "."});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         assert!(result.contains("a.txt"));
         assert!(result.contains("b.txt"));
         assert!(result.contains("subdir"));
@@ -1854,7 +1820,9 @@ mod tests {
         }
 
         let args = json!({"file_path": "."});
-        let result = list_files(tmp.path(), &args, 5).await.unwrap();
+        let result = list_files(tmp.path(), &args, 5, &LocalFileSystem::new())
+            .await
+            .unwrap();
         assert!(result.contains("CAPPED"), "expected cap message: {result}");
     }
 
@@ -1870,7 +1838,9 @@ mod tests {
         std::fs::write(tmp.path().join("a.txt"), "").unwrap();
 
         let args = json!({"directory": "."});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let first_line = result.lines().next().unwrap();
         assert!(
             first_line.starts_with("Listing: "),
@@ -1892,7 +1862,9 @@ mod tests {
         std::fs::create_dir(&empty).unwrap();
 
         let args = json!({"file_path": "empty_subdir"});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let mut lines = result.lines();
         let header = lines.next().unwrap();
         assert!(
@@ -1923,7 +1895,9 @@ mod tests {
         std::fs::create_dir(tmp.path().join("alpha")).unwrap();
 
         let args = json!({"directory": "."});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let body: Vec<&str> = result.lines().skip(1).collect();
         assert_eq!(
             body,
@@ -1943,7 +1917,9 @@ mod tests {
         }
 
         let args = json!({"file_path": "."});
-        let result = list_files(tmp.path(), &args, 5).await.unwrap();
+        let result = list_files(tmp.path(), &args, 5, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let first_line = result.lines().next().unwrap();
         assert!(
             first_line.starts_with("Listing: "),

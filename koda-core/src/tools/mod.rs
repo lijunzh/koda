@@ -386,6 +386,9 @@ pub struct ToolRegistry {
     /// ([`CallApproval`]). Set per turn by the thread, and from the
     /// parent's for a sub-agent.
     notes_vault: std::sync::RwLock<Option<PathBuf>>,
+    /// Which folders are closed to the thread, asked before each call; a
+    /// sub-agent has its parent's. `None` where nothing keeps such a list.
+    folder_access: std::sync::RwLock<Option<crate::closed_folders::SharedSource>>,
 }
 
 /// What the person allowed a call beyond what its mode lets through,
@@ -512,6 +515,7 @@ impl ToolRegistry {
             takes_pdfs: std::sync::atomic::AtomicBool::new(false),
             socks5_port: std::sync::RwLock::new(None),
             notes_vault: std::sync::RwLock::new(None),
+            folder_access: std::sync::RwLock::new(None),
         }
     }
 
@@ -823,6 +827,39 @@ impl ToolRegistry {
         }
     }
 
+    /// Close folders to this thread as `source` says.
+    pub fn set_folder_access(&self, source: Option<crate::closed_folders::SharedSource>) {
+        if let Ok(mut slot) = self.folder_access.write() {
+            *slot = source;
+        }
+    }
+
+    /// What says which folders are closed, as last set.
+    pub fn folder_access(&self) -> Option<crate::closed_folders::SharedSource> {
+        self.folder_access.read().ok().and_then(|g| g.clone())
+    }
+
+    /// What is closed to this thread now; `None` for nothing.
+    ///
+    /// # Errors
+    ///
+    /// It can't be told. Nothing may run then.
+    pub async fn closed_folders(&self) -> Result<Option<crate::closed_folders::Closed>> {
+        crate::closed_folders::now(self.folder_access().as_ref(), self.koda_home()).await
+    }
+
+    /// Why the model may not use the file or folder that a call of a file tool
+    /// names: it is closed to this thread. `None` for any other call.
+    pub async fn refuses_path(&self, name: &str, args: &Value) -> Option<String> {
+        if !FILE_TOOLS.contains(&name) {
+            return None;
+        }
+        match self.closed_folders().await {
+            Ok(closed) => closed?.refuses(&self.project_root, path_arg(args).unwrap_or(".")),
+            Err(e) => Some(format!("{e:#}")),
+        }
+    }
+
     /// The notes vault, as last set.
     pub fn notes_vault(&self) -> Option<PathBuf> {
         self.notes_vault.read().ok().and_then(|g| g.clone())
@@ -1118,6 +1155,24 @@ impl ToolRegistry {
             .map(|vault| crate::sandbox::with_writable_vault(policy, vault));
         let vault_in_policy = vault_policy.is_some();
         let policy = vault_policy.as_ref().unwrap_or(policy);
+        // Last, so that nothing above opens what is closed to the thread.
+        let closed = match self.closed_folders().await {
+            Ok(closed) => closed,
+            Err(e) => return Some(failed(&format!("Error: {e:#}"))),
+        };
+        let path = path_arg(args).unwrap_or(".");
+        if let Some(closed) = &closed
+            && FILE_TOOLS.contains(&name)
+            && let Some(refused) = closed.refuses(&self.project_root, path)
+        {
+            return Some(failed(&format!("Error: {refused}")));
+        }
+        let closing = match closed.as_ref().map(|closed| closed.close_in(policy)) {
+            None => None,
+            Some(Ok(closing)) => Some(closing),
+            Some(Err(e)) => return Some(failed(&format!("Error: {e:#}"))),
+        };
+        let policy = closing.as_ref().unwrap_or(policy);
         // Write and Edit write inside this call's sandbox, or, once
         // approved for a place it keeps out, in one widened for the
         // file ([`write_sandbox`]).
@@ -1126,6 +1181,7 @@ impl ToolRegistry {
             sandbox: &self.write_sandbox,
             project_root: &self.project_root,
             policy,
+            closed: closed.as_ref(),
             escalate: write_sandbox::write_escalates(
                 name,
                 args,
@@ -1325,6 +1381,20 @@ impl ToolRegistry {
             images: Vec::new(),
             exit_code: None,
         }
+    }
+}
+
+/// The tools whose call names a file or folder ([`path_arg`]).
+const FILE_TOOLS: [&str; 6] = ["Read", "Write", "Edit", "Grep", "Glob", "List"];
+
+/// A call that failed, with what the model reads.
+fn failed(output: &str) -> ToolResult {
+    ToolResult {
+        output: output.to_string(),
+        success: false,
+        full_output: None,
+        images: Vec::new(),
+        exit_code: None,
     }
 }
 

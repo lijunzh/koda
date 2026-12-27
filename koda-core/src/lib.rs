@@ -72,6 +72,7 @@ pub mod approval_flow;
 pub mod budget;
 /// Registry of the sub-agents running inside the current turn, for live status.
 pub mod child_agent;
+pub mod closed_folders;
 /// Context compaction — summarise old messages to reclaim token budget.
 pub mod compact;
 /// Global configuration: provider, model, model settings, CLI flags.

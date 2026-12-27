@@ -189,6 +189,11 @@ pub fn build_with_loopback(
 ) -> Result<Command> {
     let runtime = current_runtime();
     warn_if_unavailable_once(runtime.as_ref());
+    anyhow::ensure!(
+        policy.fs.deny_read.is_empty() || is_available(),
+        "This thread has closed folders, and there is no sandbox here to keep a command out of \
+         them, so it didn't run."
+    );
 
     // No kernel sandbox here: the command runs without one, which is why
     // every command asks first on such a machine (`trust::check_tool`), as
@@ -282,10 +287,24 @@ pub fn build_with_loopback(
 /// command leaves the sandbox to use them: `SSH_AUTH_SOCK`, for git over SSH
 /// with keys an agent holds, and the user's proxy, with the login its address
 /// may hold.
-pub fn build_unsandboxed(command: &str, project_root: &Path, policy: &SandboxPolicy) -> Command {
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c").arg(command).current_dir(project_root);
-    koda_sandbox::env::scrub(&mut cmd, command);
+///
+/// # Errors
+///
+/// With closed folders in the policy the command runs in a sandbox that closes
+/// little else ([`koda_sandbox::outside`]), and not at all where there is none.
+pub fn build_unsandboxed(
+    command: &str,
+    project_root: &Path,
+    policy: &SandboxPolicy,
+) -> Result<Command> {
+    let mut cmd = if policy.fs.deny_read.is_empty() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(command).current_dir(project_root);
+        koda_sandbox::env::scrub(&mut cmd, command);
+        cmd
+    } else {
+        koda_sandbox::outside::build_command(command, project_root, policy)?
+    };
     let proxy = koda_sandbox::env::PROXY_VARS;
     for name in proxy.iter().chain(&["SSH_AUTH_SOCK"]) {
         if let Some(value) = std::env::var_os(name) {
@@ -293,7 +312,7 @@ pub fn build_unsandboxed(command: &str, project_root: &Path, policy: &SandboxPol
         }
     }
     koda_sandbox::rlimits::apply_to_command(&mut cmd, &policy.limits);
-    cmd
+    Ok(cmd)
 }
 
 /// Construct the [`SandboxPolicy`] that should govern a given agent's

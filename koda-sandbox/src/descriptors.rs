@@ -45,6 +45,50 @@ pub fn stdio_only(cmd: &mut Command) {
 #[cfg(not(unix))]
 pub fn stdio_only(_cmd: &mut Command) {}
 
+/// The path of an open file, as the kernel names it: where it is now, whatever
+/// name or link it was opened by.
+///
+/// # Errors
+///
+/// The system can't say, as for a file that was deleted.
+#[cfg(target_os = "macos")]
+pub fn path_of(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: the descriptor is open for the call, and the buffer has the size
+    // `F_GETPATH` fills at most.
+    let got = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buffer.as_mut_ptr()) };
+    if got == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+    buffer.truncate(end);
+    Ok(std::ffi::OsString::from_vec(buffer).into())
+}
+
+/// The path of an open file, as the kernel names it: where it is now, whatever
+/// name or link it was opened by.
+///
+/// # Errors
+///
+/// The system can't say.
+#[cfg(target_os = "linux")]
+pub fn path_of(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+/// No system to ask.
+///
+/// # Errors
+///
+/// Always.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn path_of(_file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// Close every descriptor above stderr that isn't marked close-on-exec, as
 /// Codex's `close_inherited_fds_except` does on macOS. The command starts
 /// even if that fails.

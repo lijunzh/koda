@@ -23,7 +23,7 @@
 //! offload them to the runtime's blocking pool. Same shape `tokio::fs`
 //! uses internally.
 
-use crate::fs::{FileSystem, FsError, FsResult, GrepMatch, Metadata};
+use crate::fs::{Entry, FileSystem, FsError, FsResult, GrepMatch, Metadata};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use tokio::fs;
@@ -368,6 +368,55 @@ impl FileSystem for LocalFileSystem {
         .map_err(|e| FsError::Transport {
             message: format!("grep spawn_blocking join error: {e}"),
         })?
+    }
+
+    async fn list(&self, path: &Path, recursive: bool, most: usize) -> FsResult<Vec<Entry>> {
+        let mut entries = Vec::new();
+        if !recursive {
+            let mut reader = fs::read_dir(path).await?;
+            while entries.len() < most
+                && let Some(entry) = reader.next_entry().await?
+            {
+                entries.push(Entry {
+                    is_dir: entry.file_type().await?.is_dir(),
+                    path: entry.path(),
+                });
+            }
+            return Ok(entries);
+        }
+        let root = path.to_path_buf();
+        let walked = tokio::task::spawn_blocking(move || {
+            ignore::WalkBuilder::new(&root)
+                .hidden(true) // skip hidden files/dirs (dotfiles)
+                .git_ignore(true)
+                // Common build and dependency folders, even without a .gitignore.
+                .filter_entry(|entry| {
+                    let name = entry.file_name().to_string_lossy();
+                    !matches!(
+                        name.as_ref(),
+                        "target"
+                            | "node_modules"
+                            | "__pycache__"
+                            | ".git"
+                            | "dist"
+                            | "build"
+                            | ".next"
+                            | ".cache"
+                    )
+                })
+                .build()
+                .flatten()
+                .filter(|entry| entry.path() != root)
+                .take(most)
+                .map(|entry| Entry {
+                    is_dir: entry.path().is_dir(),
+                    path: entry.into_path(),
+                })
+                .collect()
+        });
+        walked.await.map_err(|e| FsError::Transport {
+            message: format!("list spawn_blocking join error: {e}"),
+        })
     }
 
     async fn stat(&self, path: &Path) -> FsResult<Metadata> {

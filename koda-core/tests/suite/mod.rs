@@ -13,6 +13,7 @@ mod bash_env_test;
 mod builtin_agent_configs_test;
 mod builtin_proxy_e2e_test;
 mod cancel_test;
+mod closed_folders_test;
 mod compact_cancel_test;
 mod compact_reasoning_test;
 mod compact_request_test;

@@ -700,6 +700,20 @@ impl SandboxToml {
     }
 }
 
+/// What threads may do with a folder (`[folder_access]`, and a project's own
+/// list): `"open"`, `"ask"` or `"deny"`. Later ones are stricter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderAccess {
+    /// As any folder: for one inside a closed folder, or in a project that
+    /// works with one that is closed to the others.
+    Open,
+    /// Closed. The user can let a thread read in it now and then.
+    Ask,
+    /// Closed for good: no project opens it, and nobody is asked.
+    Deny,
+}
+
 /// One `-c key=value` from the command line: a dotted key and its value,
 /// as Codex's `CliConfigOverrides` takes them. They sit over the file for
 /// this run and are never written to it.

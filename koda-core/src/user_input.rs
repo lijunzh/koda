@@ -308,7 +308,8 @@ impl InputReader<'_> {
             message.push_str("\n\n");
             message.push_str(&resource);
         }
-        for instructions in self.folder_instructions_for(mentions) {
+        let closed = self.tools.closed_folders().await;
+        for instructions in self.folder_instructions_for(mentions, &closed) {
             message.push_str("\n\n");
             message.push_str(&instructions);
         }
@@ -319,7 +320,15 @@ impl InputReader<'_> {
     /// that this thread hasn't sent yet, as Claude Code adds the `CLAUDE.md`
     /// of an `@` file's folder and the folders above it: root first, each
     /// once.
-    fn folder_instructions_for(&self, mentions: &[String]) -> Vec<String> {
+    fn folder_instructions_for(
+        &self,
+        mentions: &[String],
+        closed: &anyhow::Result<Option<crate::closed_folders::Closed>>,
+    ) -> Vec<String> {
+        let Ok(closed) = closed else {
+            return Vec::new();
+        };
+        let open = crate::closed_folders::opens(closed);
         let root = self.project_root;
         let shown_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         let mut sent = self
@@ -330,7 +339,7 @@ impl InputReader<'_> {
         for mention in mentions {
             let path = std::path::Path::new(mention);
             for file in crate::memory::nested_instruction_files(root, path) {
-                if !sent.insert(file.clone()) {
+                if !open(&file) || !sent.insert(file.clone()) {
                     continue;
                 }
                 let Ok(content) = std::fs::read_to_string(&file) else {

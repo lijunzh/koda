@@ -13,7 +13,7 @@
 use async_trait::async_trait;
 use koda_core::tools::{CallApproval, ToolRegistry};
 use koda_core::trust::TrustMode;
-use koda_sandbox::fs::{FileSystem, FsResult, GrepMatch, LocalFileSystem, Metadata};
+use koda_sandbox::fs::{Entry, FileSystem, FsResult, GrepMatch, LocalFileSystem, Metadata};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -84,6 +84,9 @@ impl FileSystem for SwapsAFolder {
         include: Option<&str>,
     ) -> FsResult<Vec<GrepMatch>> {
         LocalFileSystem::new().grep(pattern, root, include).await
+    }
+    async fn list(&self, path: &Path, recursive: bool, most: usize) -> FsResult<Vec<Entry>> {
+        LocalFileSystem::new().list(path, recursive, most).await
     }
     async fn stat(&self, path: &Path) -> FsResult<Metadata> {
         self.swap_if(path, false);

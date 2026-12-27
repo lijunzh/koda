@@ -15,6 +15,7 @@ use serde_json::json;
 
 use super::{ToolRegistry, file_tools};
 use crate::providers::ImageData;
+use koda_sandbox::fs::FileSystem as _;
 
 /// What a mentioned path reads as.
 #[derive(Debug, Clone)]
@@ -39,6 +40,30 @@ impl ToolRegistry {
             Ok(resolved) => resolved,
             Err(e) => return Mentioned::Unread(e.to_string()),
         };
+        let closed = match self.closed_folders().await {
+            Ok(closed) => closed,
+            Err(e) => return Mentioned::Unread(format!("{e:#}")),
+        };
+        if let Some(refused) = closed
+            .as_ref()
+            .and_then(|closed| closed.refuses(&self.project_root, path))
+        {
+            return Mentioned::Unread(refused);
+        }
+        let policy = self.sandbox_policy();
+        let closing = closed.as_ref().map(|closed| closed.close_in(policy));
+        let closing = match closing.transpose() {
+            Ok(closing) => closing,
+            Err(e) => return Mentioned::Unread(format!("{e:#}")),
+        };
+        let fs = super::write_sandbox::CallFileSystem {
+            base: &*self.fs,
+            sandbox: &self.write_sandbox,
+            project_root: &self.project_root,
+            policy: closing.as_ref().unwrap_or(policy),
+            closed: closed.as_ref(),
+            escalate: false,
+        };
         let metadata = match tokio::fs::metadata(&resolved).await {
             Ok(metadata) => metadata,
             Err(e) => return Mentioned::Unread(format!("{path} can't be read: {e}")),
@@ -48,6 +73,7 @@ impl ToolRegistry {
                 &self.project_root,
                 &json!({"path": path}),
                 self.caps.list_entries,
+                &fs,
             )
             .await
             {
@@ -55,7 +81,7 @@ impl ToolRegistry {
                 Err(e) => Mentioned::Unread(e.to_string()),
             };
         }
-        if let Ok(bytes) = self.fs.read(&resolved, None).await
+        if let Ok(bytes) = fs.read(&resolved, None).await
             && let Some(media_type) = file_tools::image_media_type(&bytes)
         {
             // Scaled and recompressed to the model's limits, as Read does.
@@ -64,7 +90,7 @@ impl ToolRegistry {
                 Err(e) => Mentioned::Unread(format!("{path} can't be read as an image: {e}")),
             };
         }
-        if let Ok(bytes) = self.fs.read(&resolved, None).await
+        if let Ok(bytes) = fs.read(&resolved, None).await
             && bytes.starts_with(b"%PDF-")
         {
             return self.mention_pdf(path, bytes).await;
@@ -73,7 +99,7 @@ impl ToolRegistry {
             &self.project_root,
             &json!({"file_path": path}),
             &self.read_cache,
-            &*self.fs,
+            &fs,
             self.caps.tool_result_chars,
         )
         .await
