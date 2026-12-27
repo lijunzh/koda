@@ -1017,9 +1017,9 @@ dependencies = [
 
 [[package]]
 name = "error-code"
-version = "3.4.0"
+version = "3.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
+checksum = "95ed5e28ad74ffc073f621053b6e5e3e71a105add6990d4a060a455a52a53057"
 
 [[package]]
 name = "etcetera"
@@ -2122,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "koda-cli"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "koda-client"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "koda-config",
  "koda-core",
@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "koda-command"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "regex",
  "schemars",
@@ -2180,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "koda-config"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "koda-protocol",
  "serde",
@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "koda-core"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2245,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "koda-git"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "libc",
  "serde_json",
@@ -2256,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "koda-mcp"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "koda-memory"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "koda-config",
@@ -2295,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "koda-oss"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "libc",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "koda-protocol"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "schemars",
  "serde",
@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "koda-providers"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "koda-sandbox"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "koda-search"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "bzip2-sys",
  "cc",
@@ -2372,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "koda-server"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "koda-skills"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "koda-config",
  "saphyr",
@@ -2414,7 +2414,7 @@ dependencies = [
 
 [[package]]
 name = "koda-state"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "koda-tui"
-version = "0.10.1"
+version = "0.10.2"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
