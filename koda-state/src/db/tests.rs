@@ -1990,6 +1990,81 @@ async fn taking_the_writer_lock_drops_the_cached_context() {
     assert_eq!(context.len(), 1, "{context:?}");
 }
 
+/// The files hold nothing of a deleted thread, neither the database nor its
+/// write-ahead log, though its rows changed and moved while other threads' were
+/// written between them: not a short message that shared its page with others,
+/// nor a long one with pages of its own, nor the title. One round in ten leaves
+/// some if the file isn't written anew, so there are forty.
+#[tokio::test]
+async fn a_deleted_thread_leaves_no_text_in_the_files() {
+    let (db, tmp) = setup().await;
+    let holding = |mark: &str| {
+        let files = std::fs::read_dir(tmp.path()).unwrap().flatten();
+        let holds = |file: &std::fs::DirEntry| {
+            let bytes = std::fs::read(file.path()).unwrap();
+            bytes.windows(mark.len()).any(|w| w == mark.as_bytes())
+        };
+        let found = files.filter(holds).map(|file| file.file_name());
+        found.collect::<Vec<_>>()
+    };
+    let kept = db.create_thread("default", tmp.path()).await.unwrap();
+    for round in 0..40 {
+        let mark = format!("Dentist-on-Tuesday-{round:02}-731");
+        let gone = db.create_thread("default", tmp.path()).await.unwrap();
+        for i in 0..12 {
+            let long = format!("{mark} {}", "x".repeat((round * 7 + i * 131) % 3000));
+            for (thread, text) in [(&kept, "stays"), (&gone, long.as_str())] {
+                let id = db
+                    .insert_message(thread, &Role::Assistant, Some(text), None, None, None)
+                    .await
+                    .unwrap();
+                db.mark_message_complete(id).await.unwrap();
+                db.set_metadata(thread, "notes", &text.repeat(i % 3 + 1))
+                    .await
+                    .unwrap();
+            }
+            db.set_thread_title(&gone, &format!("{mark} {i}"))
+                .await
+                .unwrap();
+        }
+        assert!(!holding(&mark).is_empty(), "the test sees the text");
+        assert!(db.delete_thread(&gone).await.unwrap());
+        assert_eq!(holding(&mark), Vec::<std::ffi::OsString>::new(), "{round}");
+    }
+    assert_eq!(db.load_context(&kept).await.unwrap().len(), 480);
+}
+
+/// Another connection that reads keeps the log from being emptied, and holds
+/// nobody up for long. The pool's connections wait as before afterwards.
+#[tokio::test]
+async fn a_deletion_beside_a_reader_is_quick() {
+    let (db, tmp) = setup().await;
+    let gone = db.create_thread("default", tmp.path()).await.unwrap();
+    let mut reader = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT COUNT(*) FROM sessions")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(db.delete_thread(&gone).await.unwrap());
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    // Given up on halfway, while it waits for the reader.
+    for _ in 0..5 {
+        let wait = std::time::Duration::from_millis(100);
+        let erased = tokio::time::timeout(wait, crate::sqlite::erase_deleted(&db.pool)).await;
+        assert!(erased.is_err(), "it was still waiting");
+    }
+    drop(reader);
+    for _ in 0..5 {
+        let wait: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(wait, 5000);
+    }
+}
+
 /// A thread with event rows (every one that used a sub-agent or logged a
 /// notice) deletes, its events with it: they hold a foreign key to it.
 #[tokio::test]

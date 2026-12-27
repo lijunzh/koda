@@ -1490,10 +1490,7 @@ impl ThreadStore for Database {
         let ids: Vec<&str> = doomed.iter().map(|(id,)| id.as_str()).collect();
         self.memories.forget_after_write(&ids).await;
 
-        // Reclaim freed pages from the deletion.
-        sqlx::query("PRAGMA incremental_vacuum")
-            .execute_write(&self.pool)
-            .await?;
+        crate::sqlite::erase_deleted(&self.pool).await;
 
         Ok(existed)
     }

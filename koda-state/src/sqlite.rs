@@ -97,6 +97,11 @@ impl DbSpec {
             // commits, never corrupt the file; a crash of Koda loses nothing.
             .synchronous(sqlx::sqlite::SqliteSynchronous::Normal)
             .foreign_keys(true)
+            // What is deleted is overwritten with zeros. SQLite otherwise
+            // leaves the bytes where they were until something else is
+            // written there. Not all of it goes this way: see
+            // [`erase_deleted`].
+            .pragma("secure_delete", "ON")
             .create_if_missing(true)
             // Wait up to 5 s when another connection holds the write lock,
             // as Codex does; writes then retry twice more
@@ -143,6 +148,106 @@ async fn initialize_file(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .await?;
     }
     Ok(())
+}
+
+/// More than the write-ahead log grows to with nobody reading, in bytes: SQLite
+/// writes over it from the start again after some 4 MB.
+const USUAL_LOG: u64 = 16 * 1024 * 1024;
+
+/// The largest file that is written anew to erase what was deleted, in bytes:
+/// that takes a second or two then, and holds up every other write.
+const COMPACTED: i64 = 512 * 1024 * 1024;
+
+/// Erase from `pool`'s files what was just deleted.
+///
+/// `secure_delete` overwrites a row where it is, but SQLite moves rows within
+/// their pages and leaves what was there before: about one deleted thread in ten
+/// left a scrap of its text. So the file is written anew from what is in it.
+/// Then the write-ahead log, which keeps earlier versions of its pages, is emptied
+/// into it. Another connection that is reading can keep that from happening; it is
+/// then left to the next time, and to the last connection that closes, which
+/// removes the log. A larger file, or one on a disk without room for it, only gives
+/// back its free pages.
+///
+/// A failure is logged: the deletion itself stands.
+pub(crate) async fn erase_deleted(pool: &SqlitePool) {
+    // First, too: a log that somebody read keeps its length after they are gone, and
+    // a long one keeps the file from being written anew.
+    let _ = empty_write_ahead_log(pool).await;
+    if let Err(e) = crate::busy_retry::retry_sqlx(|| compact(pool)).await {
+        tracing::warn!("couldn't write the database anew after a deletion: {e:#}");
+    }
+    match empty_write_ahead_log(pool).await {
+        Ok(true) => {}
+        Ok(false) => tracing::info!("the write-ahead log is in use, so it wasn't emptied"),
+        Err(e) => tracing::warn!("couldn't empty the write-ahead log: {e:#}"),
+    }
+}
+
+async fn compact(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let (size, file): (i64, String) = sqlx::query_as(
+        "SELECT page_count * page_size, file
+         FROM pragma_page_count, pragma_page_size, pragma_database_list WHERE name = 'main'",
+    )
+    .fetch_one(pool)
+    .await?;
+    let compact = match size <= COMPACTED && has_room(Path::new(&file), size.unsigned_abs()) {
+        true => "VACUUM",
+        false => "PRAGMA incremental_vacuum",
+    };
+    sqlx::query(compact).execute(pool).await.map(|_| ())
+}
+
+/// Whether `file`, of `size` bytes, can be written anew beside itself: the whole
+/// of it goes to a temporary file and to its log, and a disk that fills up keeps
+/// Koda from opening it. A log that is longer than the file already, by more than
+/// it ever is in use ([`USUAL_LOG`]), has somebody reading it, and would grow by as
+/// much each time.
+fn has_room(file: &Path, size: u64) -> bool {
+    let log = file.with_file_name(match file.file_name() {
+        Some(name) => format!("{}-wal", name.to_string_lossy()),
+        None => return false,
+    });
+    let log = log.metadata().map_or(0, |log| log.len());
+    let free = file.parent().and_then(free_space);
+    log <= size + USUAL_LOG && free.is_some_and(|free| free / 3 >= size)
+}
+
+/// The bytes the user can still write in `folder`; `None` where that can't be told.
+#[cfg(unix)]
+fn free_space(folder: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a struct of integers, for which zeros are a value.
+    let mut disk: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a string that ends, and a struct to fill in, for the time of the call.
+    let told = unsafe { libc::statvfs(folder.as_ptr(), &raw mut disk) } == 0;
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "their types differ between systems"
+    )]
+    let free = (disk.f_bavail as u64).saturating_mul(disk.f_frsize as u64);
+    told.then_some(free)
+}
+
+#[cfg(not(unix))]
+fn free_space(_folder: &Path) -> Option<u64> {
+    None
+}
+
+/// Whether the log could be emptied. It waits for readers only a moment, as it
+/// holds the write lock meanwhile.
+async fn empty_write_ahead_log(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    // It never goes back to the pool, whose connections wait longer.
+    conn.close_on_drop();
+    sqlx::query("PRAGMA busy_timeout = 250")
+        .execute(&mut *conn)
+        .await?;
+    let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(busy == 0)
 }
 
 /// Make `path` readable and writable by its owner only (#693).
@@ -221,5 +326,21 @@ mod tests {
             started.elapsed()
         );
         held.rollback().await.unwrap();
+    }
+
+    /// A file is written anew only where there is room for it, and not on top of a
+    /// log that somebody is reading.
+    #[test]
+    fn a_file_is_written_anew_only_with_room_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("koda.db");
+        assert!(has_room(&file, 1000));
+        assert!(!has_room(&file, u64::MAX / 4), "no disk is that large");
+        let log = std::fs::File::create(dir.path().join("koda.db-wal")).unwrap();
+        for (length, room) in [(USUAL_LOG, true), (USUAL_LOG + 2000, false)] {
+            log.set_len(length).unwrap();
+            assert_eq!(has_room(&file, 1000), room, "{length}");
+        }
+        assert!(!has_room(Path::new("/no such folder/koda.db"), 1));
     }
 }
