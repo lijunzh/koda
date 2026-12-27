@@ -10,6 +10,10 @@ on:
       tag:
         description: "The release tag to publish, e.g. v0.7.6"
         required: true
+      stored-token:
+        description: "Use the environment's stored token: for a new crate, or if trusted publishing fails"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,14 +42,17 @@ jobs:
       - name: Package and build
         run: release-tools/scripts/publish-crates.sh --verify
 
-  # Has the crates.io token, so it builds nothing and runs no action but
-  # GitHub's checkout.
+  # Has a crates.io token, so it builds nothing and runs no actions but
+  # GitHub's checkout and crates.io's own.
   publish:
     name: Publish to crates.io
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: crates-io
+    permissions:
+      contents: read
+      id-token: write # proves to crates.io which workflow this is
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +66,15 @@ jobs:
           path: release-tools
           sparse-checkout: scripts/publish-crates.sh
           persist-credentials: false
+      # Trusted publishing: crates.io trades this job's identity for a token
+      # that lasts 30 minutes and is revoked when the job ends. Each crate's
+      # settings there name this workflow file and the `crates-io`
+      # environment; renaming either needs the same change there.
+      - name: Get a short-lived crates.io token
+        id: auth
+        if: ${{ !inputs.stored-token }}
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       - name: Publish to crates.io
         run: release-tools/scripts/publish-crates.sh
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ inputs.stored-token && secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}

@@ -241,14 +241,17 @@ jobs:
       - name: Package and build
         run: scripts/publish-crates.sh --verify
 
-  # Has the crates.io token, so it builds nothing and runs no action but
-  # GitHub's checkout.
+  # Has a crates.io token, so it builds nothing and runs no actions but
+  # GitHub's checkout and crates.io's own.
   publish:
     name: Publish to crates.io
     needs: github-release
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: crates-io
+    permissions:
+      contents: read
+      id-token: write # proves to crates.io which workflow this is
     # No continue-on-error: a crate that fails to publish fails the release,
     # so a missing koda-cli on crates.io can't pass unnoticed.
     steps:
@@ -257,13 +260,23 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain # rust-toolchain.toml
         run: rustup toolchain install
+      # Trusted publishing: crates.io trades this job's identity for a token
+      # that lasts 30 minutes and is revoked when the job ends. Each crate's
+      # settings there name this workflow file and the `crates-io`
+      # environment; renaming either needs the same change there.
+      - name: Get a short-lived crates.io token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
       # Every publishable crate not yet on crates.io, in dependency order,
       # trying again while the index lags; see the script. If this job
-      # still fails, run the "Publish crates" workflow for the tag.
+      # still fails, run the "Publish crates" workflow for the tag. That is
+      # also how a new crate's first version goes out, with `stored-token`:
+      # trusted publishing refuses a crate that isn't on crates.io yet. Then
+      # add this workflow and publish-crates.yml to the new crate's settings.
       - name: Publish to crates.io
         run: scripts/publish-crates.sh
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   github-release:
     name: GitHub Release
