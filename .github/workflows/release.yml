@@ -7,8 +7,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Only `github-release` writes to the repository.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Verify that the git tag matches the workspace version.
@@ -143,8 +144,9 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    # Builds run alongside the tests; nothing ships until both pass, since
-    # github-release (and Homebrew and crates.io after it) needs both.
+    # Builds run alongside the tests and `verify-crates`; nothing ships until
+    # all pass, since github-release (and Homebrew and crates.io after it)
+    # needs them.
     needs: verify-version
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -223,6 +225,24 @@ jobs:
           path: koda-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
+  # Builds the crates as crates.io will have them, without the token: building
+  # runs the dependencies' build scripts and macros.
+  verify-crates:
+    name: Verify crates
+    needs: verify-version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain # rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Package and build
+        run: scripts/publish-crates.sh --verify
+
+  # Has the crates.io token, so it builds nothing and runs no action but
+  # GitHub's checkout.
   publish:
     name: Publish to crates.io
     needs: github-release
@@ -235,12 +255,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Read the toolchain pin
-        id: pin
-        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
-        with:
-          toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
+      - name: Install the pinned toolchain # rust-toolchain.toml
+        run: rustup toolchain install
       # Every publishable crate not yet on crates.io, in dependency order,
       # trying again while the index lags; see the script. If this job
       # still fails, run the "Publish crates" workflow for the tag.
@@ -251,9 +267,11 @@ jobs:
 
   github-release:
     name: GitHub Release
-    needs: [build, test]  # fans out to update-homebrew and publish in parallel
+    needs: [build, test, verify-crates]  # fans out to update-homebrew and publish in parallel
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
