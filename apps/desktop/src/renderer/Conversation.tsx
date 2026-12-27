@@ -10,6 +10,7 @@ import { Thumbnail } from './Attachments';
 import { ClockIcon, FileIcon, ImageIcon } from './Icons';
 import { useOpenJob } from './jobs';
 import { JobCard } from './JobCard';
+import { Received, Sent } from './ThreadMessage';
 import { ReplyComments } from './CommentLayer';
 import { quotesIn, shownQuote } from './comments';
 import { ConversationFind } from './ConversationFind';
@@ -288,6 +289,10 @@ const RowView = memo(function RowView({ threadId, row, open, toggle, full }: Row
       );
     case 'scheduled':
       return <ScheduledPrompt row={row} />;
+    case 'received':
+      return <Received row={row} />;
+    case 'sent':
+      return <Sent sent={row.sent} />;
     case 'message':
       return (
         <div className={`row message${row.streaming ? ' streaming' : ''}`} data-testid="agent-message" data-item={row.key}>

@@ -20,6 +20,8 @@ import { back, canGoBack, canGoForward, forget, forward, here, type History, STA
 import { NewThread } from './NewThread';
 import { JobPage } from './JobPage';
 import { OpenJob, reason } from './jobs';
+import { OpenThread } from './ThreadMessage';
+import { resume } from './resume';
 import { ScheduledPage } from './ScheduledPage';
 import { onlyNewThreads } from './newThreadText';
 import { EMPTY, listedPage, type ThreadsState, title, withMessages, withPage, withThread, withThreads } from './threads';
@@ -481,6 +483,8 @@ export function App() {
   }, [threads, panes]);
   useEffect(() => onlyNewThreads(panes.flatMap((p) => (p.id ? [] : [p.key]))), [panes]);
   useEffect(() => window.koda.onOpenThread((id) => open(id)), [open]);
+  // From a message between threads: the other one may be archived since.
+  const openThread = useCallback((id: string) => resume(id, (id, archived) => open(id, { archived })), [open]);
   useEffect(() => window.koda.onOpenJob(openJob), [openJob]);
   // `search` is the sidebar's (`/resume` alone).
   useEffect(
@@ -555,6 +559,7 @@ export function App() {
   return (
     <Reconnects.Provider value={reconnects}>
     <OpenJob.Provider value={openJob}>
+    <OpenThread.Provider value={openThread}>
     <div className={prefs.sidebar ? 'layout' : 'layout no-sidebar'}>
       <div className="window-band" />
       {/* Popped-out panes kept open whichever thread is shown (`PoppedPanes.tsx`). */}
@@ -728,6 +733,7 @@ export function App() {
         </div>
       </div>
     </div>
+    </OpenThread.Provider>
     </OpenJob.Provider>
     </Reconnects.Provider>
   );

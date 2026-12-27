@@ -4250,6 +4250,85 @@ button.link {
   outline: none;
 }
 
+/* A message to another thread, on its card and where it arrives: the user's words, then Koda's */
+.passed-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 10px;
+  padding: 10px 12px;
+  max-height: 40vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.passed-text .meta {
+  font-size: 13px;
+}
+.passed-text blockquote,
+.passed-text p {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+}
+.passed-text p:last-child {
+  margin-bottom: 0;
+}
+.passed-text blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--muted);
+}
+/* Long words of the user's leave what Koda wrote in view */
+.approval .passed-text blockquote {
+  max-height: 7.5em;
+  overflow-y: auto;
+}
+.passed-text label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.passed-text textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+/* Answers of one line */
+.passed-answers .choice {
+  align-items: center;
+}
+.passed-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 20px;
+  margin: 8px 10px;
+  font-size: 14px;
+}
+.passed-facts dt {
+  color: var(--muted);
+}
+.passed-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.passed-actions {
+  padding: 4px 10px;
+}
+.received {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.received .passed-text {
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: none;
+  border: none;
+}
+.received .passed-facts {
+  margin: 8px 0 0;
+}
+
 /* An approval: the question, what Koda read in the command, the answers */
 /* A scheduled job's instructions keep their lines, and leave the answers in view */
 .approval-why {

@@ -21,6 +21,7 @@ import type {
   JobChange,
   LoopGuardAction,
   McpServerStartupState,
+  SentThreadMessage,
   Thread,
   Turn,
   HeldBackCommand,
@@ -646,6 +647,21 @@ export type Row =
   | { kind: 'compaction'; key: string; text: string }
   /** The prompt of a scheduled job, which Koda sent by itself. */
   | { kind: 'scheduled'; key: string; name: string; text: string; jobId: string }
+  /** Another thread's message, which Koda delivered. */
+  | {
+      kind: 'received';
+      key: string;
+      fromId: string;
+      from: string;
+      project: string | null;
+      /** The user's words there. */
+      request: string | null;
+      text: string;
+      files: readonly string[];
+      sentAt: number;
+    }
+  /** Where a message to another thread went. */
+  | { kind: 'sent'; key: string; sent: SentThreadMessage }
   /** What the model did to a scheduled job. */
   | { kind: 'job'; key: string; change: JobChange }
   /** A finished review, as Claude Code's Code review card: its text, and what was reviewed. */
@@ -679,6 +695,23 @@ const baseName = (p: string) => p.split('/').pop() || p;
 function scheduledRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'scheduled' }> | null {
   const job = item.content.find((part) => part.type === 'scheduledJob');
   return job ? { kind: 'scheduled', key: item.id, name: job.name, text: job.text, jobId: job.jobId } : null;
+}
+
+/** Another thread's message; null for any other prompt. */
+function receivedRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'received' }> | null {
+  const message = item.content.find((part) => part.type === 'threadMessage');
+  if (!message) return null;
+  return {
+    kind: 'received',
+    key: item.id,
+    fromId: message.fromThreadId,
+    from: message.fromThreadName,
+    project: message.fromProjectName ?? null,
+    request: message.request ?? null,
+    text: message.text,
+    files: message.files ?? [],
+    sentAt: message.sentAt,
+  };
 }
 
 function userRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'user' }> {
@@ -790,6 +823,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
       if (item.type === 'toolCall' && item.tool === WRAP_UP) continue;
       // Nor is what was done to a scheduled job: its card says it.
       if (item.type === 'toolCall' && item.jobChange) continue;
+      if (item.type === 'toolCall' && item.sentMessage) continue;
       if (item.type === 'toolCall') {
         if (!group) {
           // Its own key: its first call can be opened apart from it.
@@ -823,7 +857,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         continue;
       }
       closeGroup();
-      if (item.type === 'userMessage') rows.push(scheduledRow(item) ?? userRow(item));
+      if (item.type === 'userMessage') rows.push(scheduledRow(item) ?? receivedRow(item) ?? userRow(item));
       else if (item.type === 'agentMessage') {
         rows.push({ kind: 'message', key: item.id, text: item.text, streaming: running && !item.completedAtMs });
       } else if (item.type === 'contextCompaction') {
@@ -840,6 +874,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
   // Under what the model says of them, as the next-step box is.
   for (const item of top) {
     if (item.type === 'toolCall' && item.jobChange) rows.push({ kind: 'job', key: `job-${item.id}`, change: item.jobChange });
+    if (item.type === 'toolCall' && item.sentMessage) rows.push({ kind: 'sent', key: `sent-${item.id}`, sent: item.sentMessage });
   }
 
   if (turn.status === 'interrupted') rows.push({ kind: 'note', key: `${turn.id}-end`, text: 'Stopped', tone: 'stopped' });
@@ -872,7 +907,7 @@ function compactionText(item: Extract<ItemView, { type: 'contextCompaction' }>):
 function verboseRows(item: ItemView, children: (id: string) => ToolCall[], reviewHint: string | null): Row[] {
   switch (item.type) {
     case 'userMessage':
-      return [scheduledRow(item) ?? userRow(item)];
+      return [scheduledRow(item) ?? receivedRow(item) ?? userRow(item)];
     case 'reasoning':
       return [{ kind: 'thought', key: item.id, ms: itemMs(item), text: item.text, running: !item.completedAtMs }];
     case 'agentMessage':

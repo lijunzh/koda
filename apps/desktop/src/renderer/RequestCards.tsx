@@ -2,10 +2,13 @@
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
 import { createContext, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react';
-import type { CommandReading, FileUpdateChange, HeldBackCommand } from '../protocol/types.gen';
+import type { CommandReading, FileUpdateChange, HeldBackCommand, ThreadMessageRequest } from '../protocol/types.gen';
+import { homeShort } from './BackgroundTasks';
 import { call } from './bridge';
+import { useModelName } from './jobs';
 import { DiffText } from './Markdown';
-import { approvalQuestion, elicitationEscape, formContent, formFields, type Pending, recommendation } from './requests';
+import { FileLinks } from './ThreadMessage';
+import { approvalQuestion, elicitationEscape, formContent, formFields, messageQuestion, type Pending, recommendation } from './requests';
 import { pauseActiveGoal } from './stop';
 import { useSandbox } from './sandboxed';
 
@@ -39,6 +42,7 @@ function RequestCard({
   const card = (() => {
     switch (request.method) {
       case 'item/toolCall/requestApproval':
+        if (request.params.threadMessage) return <MessageApproval message={request.params.threadMessage} send={send} />;
         return <Approval params={request.params} send={send} viewAgent={viewAgent} />;
       case 'item/tool/requestUserInput':
         return <Question params={request.params} send={send} />;
@@ -354,6 +358,131 @@ function Approval({
         void pauseActiveGoal(call, params.threadId).then(() => send({ decision: 'cancel' }));
       }}
     />
+  );
+}
+
+/** The longest text and words that a message has, as the server takes them. */
+const MAX_MESSAGE = 2_000;
+const MAX_WORDS = 4_000;
+
+const MESSAGE_ANSWERS = ['Send', 'Change the text first', 'Don’t send'];
+
+/**
+ * A message to another thread, whole, before it goes: Claude Code shows one to
+ * another project the same way. There is no answer that covers the next one.
+ */
+function MessageApproval({ message, send }: { message: ThreadMessageRequest; send: Send }) {
+  const model = useModelName(message.modelProvider, message.model);
+  const { question, where, stays } = messageQuestion(message, model);
+  const [changing, setChanging] = useState(false);
+  const [marked, setMarked] = useState(0);
+  const [text, setText] = useState(message.text);
+  const [words, setWords] = useState(message.request ?? '');
+  const sendChanged = () => {
+    if (!text.trim()) return;
+    void send({ decision: { acceptWithMessage: { text: text.trim(), ...(words.trim() ? { request: words.trim() } : {}) } } });
+  };
+  const pick = (at: number) => {
+    if (at === 1) return setChanging(true);
+    void send({ decision: at === 0 ? 'accept' : 'decline' });
+  };
+  // As it was asked, with Send marked again: what is on screen is what goes.
+  const goBack = () => {
+    setChanging(false);
+    setMarked(0);
+  };
+  useEscape(() => (changing ? goBack() : pick(2)));
+  useCardKey(
+    (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
+    () => (changing ? sendChanged() : pick(marked)),
+  );
+  const pressed = useRef(-1);
+  useCardKey(
+    (e) => {
+      const typing = changing || e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element));
+      pressed.current = typing ? -1 : MESSAGE_ANSWERS.findIndex((_, i) => letter(i) === e.key.toUpperCase());
+      return pressed.current >= 0;
+    },
+    () => pick(pressed.current),
+  );
+  return (
+    <div className="approval" data-testid="message-approval">
+      <div className="approval-head">
+        <strong>{question}</strong>
+        <span className="meta">{where}</span>
+      </div>
+      <div className="passed-text">
+        {changing ? (
+          <>
+            <label>
+              <span className="meta">Your words</span>
+              <textarea rows={2} value={words} maxLength={MAX_WORDS} placeholder="None go along" onChange={(e) => setWords(e.target.value)} />
+            </label>
+            <label>
+              <span className="meta">Written by Koda</span>
+              <textarea autoFocus rows={5} value={text} maxLength={MAX_MESSAGE} onChange={(e) => setText(e.target.value)} />
+            </label>
+          </>
+        ) : (
+          <>
+            {message.request && (
+              <>
+                <span className="meta">Your words</span>
+                <blockquote>{message.request}</blockquote>
+              </>
+            )}
+            <span className="meta">Written by Koda</span>
+            <p>{message.text}</p>
+          </>
+        )}
+      </div>
+      <dl className="passed-facts">
+        {(message.files ?? []).length > 0 && (
+          <>
+            <dt>Goes along</dt>
+            <dd>
+              <FileLinks files={message.files ?? []} />
+            </dd>
+          </>
+        )}
+        <dt>From</dt>
+        <dd>{[message.fromThreadName, message.fromProjectName].filter(Boolean).join(' · ')}</dd>
+        {message.cwd && (
+          <>
+            <dt>Works in</dt>
+            <dd>{homeShort(message.cwd)}</dd>
+          </>
+        )}
+        <dt>Stays here</dt>
+        <dd>{stays}</dd>
+      </dl>
+      {changing ? (
+        <div className="actions passed-actions">
+          <button className="primary" disabled={!text.trim()} onClick={sendChanged}>
+            Send
+          </button>
+          <button onClick={goBack}>Back</button>
+        </div>
+      ) : (
+        <div className="passed-answers" role="group" aria-label={question}>
+          {MESSAGE_ANSWERS.map((answer, i) => (
+            <button
+              key={answer}
+              className="choice"
+              aria-current={marked === i ? 'true' : undefined}
+              onFocus={() => setMarked(i)}
+              onClick={(e) => e.detail <= 1 && pick(i)}
+            >
+              <span className="choice-letter" aria-hidden>
+                {letter(i)}
+              </span>
+              <span className="choice-text">{answer}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="meta approval-esc">{changing ? '⌘↵ sends · Esc goes back' : 'Only you can answer this, in Auto too · ⌘↵ sends · Esc doesn’t'}</div>
+    </div>
   );
 }
 

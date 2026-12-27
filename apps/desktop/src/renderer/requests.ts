@@ -6,6 +6,7 @@
 import type {
   LoopCapParams,
   McpServerElicitationRequestParams,
+  ThreadMessageRequest,
   ToolCallApprovalParams,
   ToolCallApprovalResponse,
   UserInputParams,
@@ -92,6 +93,42 @@ export function folderName(path: string): string {
 function listed(names: readonly string[]): string {
   const code = names.map((name) => `\`${name}\``);
   return code.length < 2 ? code.join('') : `${code.slice(0, -1).join(', ')} and ${code[code.length - 1]}`;
+}
+
+/** Who runs a provider's models, for a person. */
+const COMPANIES: Record<string, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  gemini: 'Google',
+  openrouter: 'OpenRouter',
+  together: 'Together',
+  fireworks: 'Fireworks',
+  groq: 'Groq',
+  mistral: 'Mistral',
+  deepseek: 'DeepSeek',
+  xai: 'xAI',
+};
+
+/**
+ * What a message to another thread asks (`threadMessage`): the question, where
+ * it goes and what reads it there (`model`, as the model menu calls it), and
+ * whether that thread could open this one.
+ */
+export function messageQuestion(message: ThreadMessageRequest, model: string): { question: string; where: string; stays: string } {
+  const name = `“${message.toThreadName}”`;
+  const project = message.toProjectName;
+  const starts = message.toThreadId == null;
+  const question = message.toOtherProject
+    ? `Send this to ${project ?? 'a thread outside this project'}?`
+    : starts
+      ? `Start the thread ${name}?`
+      : `Send this to ${name}?`;
+  const company = COMPANIES[message.modelProvider] ?? message.modelProvider;
+  const runs = message.localModel ? 'a local model' : `${company}’s servers`;
+  const thread = starts ? `Starts a new thread${message.toOtherProject ? ` there, ${name}` : ''}` : message.toOtherProject ? `Goes to the thread ${name}` : 'Goes to that thread';
+  const where = `${thread}, on ${model} (${runs}), in ${message.mode === 'plan' ? 'Plan' : 'Auto'}`;
+  const reader = message.toOtherProject && project ? project : 'That thread';
+  return { question, where, stays: `The rest of this conversation. ${reader} ${message.canReadSender ? 'can open it' : 'can’t open it'}.` };
 }
 
 /** An answer to an approval: what it is, and what it does. Names stand in backticks. */

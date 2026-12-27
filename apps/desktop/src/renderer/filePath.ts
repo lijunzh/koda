@@ -3,6 +3,13 @@
 // names a file in the thread's folder, relative to it or absolute inside it,
 // with an optional `:line` or `:line:column` after it.
 
+/** The absolute path `file` relative to `folder`, or null when it isn't in it. */
+export function insideFolder(file: string, folder: string | null): string | null {
+  if (!folder) return null;
+  const root = folder.endsWith('/') ? folder : `${folder}/`;
+  return file.startsWith(root) ? file.slice(root.length) || null : null;
+}
+
 /**
  * `text` as a path in `folder` the Files pane can open, relative to the
  * folder; or null when it isn't one: a command, a URL, a glob, a path
