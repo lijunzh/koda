@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filePathIn } from '../src/renderer/filePath';
+import { filePathIn, spacedPathIn, targetIn } from '../src/renderer/filePath';
 
 const folder = '/Users/me/project';
 
@@ -44,5 +44,29 @@ describe('a file path in the conversation', () => {
     ]) {
       expect(filePathIn(text, folder), text).toBeNull();
     }
+  });
+
+  it('may have a space in it, for the caller to look whether it is there', () => {
+    expect(spacedPathIn('Home/Garden Plan (Spring).md', folder)).toBe('Home/Garden Plan (Spring).md');
+    expect(spacedPathIn('/Users/me/project/Lijst één.md:4', folder)).toBe('Lijst één.md');
+    // Looks like one, and isn't there.
+    expect(spacedPathIn('cat notes.md', folder)).toBe('cat notes.md');
+    for (const text of ['notes.md', 'npm run build', 'ls *.md | head a.md', '../My notes.md', '/Users/me/My notes.md', '-f my notes.md']) {
+      expect(spacedPathIn(text, folder), text).toBeNull();
+    }
+  });
+
+  it("is what a link's address names, with its heading", () => {
+    const cases: Array<[string, ReturnType<typeof targetIn>]> = [
+      ['docs/guide.md', { path: 'docs/guide.md', heading: null }],
+      ['Home/Seed%20List.md#Early%20greens', { path: 'Home/Seed List.md', heading: 'Early greens' }],
+      ['src/main.ts:42', { path: 'src/main.ts', heading: null }],
+      ['100%.md', { path: '100%.md', heading: null }],
+      ['#below', null],
+      ['mailto:me@example.com', null],
+      ['..%2Fsecret.md', null],
+      ['v1.2', null],
+    ];
+    for (const [href, target] of cases) expect(targetIn(href, folder), href).toEqual(target);
   });
 });

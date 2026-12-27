@@ -144,7 +144,7 @@ export function ThreadView({
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   // A file the Files pane is asked to open, as the instruction file.
-  const [filesOpen, setFilesOpen] = useState<{ path: string; at: number } | null>(null);
+  const [filesOpen, setFilesOpen] = useState<{ path: string; heading?: string | null; at: number } | null>(null);
   /** Take `turn` and every later one out of the history, and put its prompt back in the box, as the TUI does. */
   const rewind = (turn: TurnView) =>
     call('thread/revert', { threadId: selected.id, beforeTurnId: turn.id }).then(() => {
@@ -357,14 +357,19 @@ export function ThreadView({
     };
   }, [selected.id, opened, running?.id, instructionsSaved]);
   const instructionFile = foundFile === undefined ? folderInstructionFile(thread?.instructionSources, folder) : foundFile;
-  const openInFiles = useCallback((file: string) => {
-    setFilesOpen({ path: file, at: Date.now() });
+  const openInFiles = useCallback((file: string, heading?: string | null) => {
+    setFilesOpen({ path: file, heading, at: Date.now() });
     setSideState((state) => withPane(state, 'files'));
     setSideShown(true);
   }, [setSideState, setSideShown]);
   // A file path clicked in the conversation opens in Files, as in Claude
   // Code's desktop app.
-  const openFile = useMemo(() => ({ open: openInFiles, folder }), [openInFiles, folder]);
+  const openFile = useMemo(
+    () => ({ open: openInFiles, folder, exists: (path: string) => window.koda.fileExists({ threadId: selected.id, path }) }),
+    // Asked again once a turn ends: a file named before it was made is there then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [openInFiles, folder, selected.id, running?.id],
+  );
   /** Files, where it is: it opens the file of the comment being edited itself. */
   const showCommented = () => {
     const popped = poppedWindow(selected.id, 'files');

@@ -39,6 +39,9 @@
   --purple: #7446c9;
   --amber: #b26a00;
   --blue: #2563eb;
+  --teal: #0f7f86;
+  /* The orange of words: dark enough to read on its own tint */
+  --rust: #c2410c;
   --orange: #e0622d;
   --shadow: 0 8px 28px rgb(0 0 0 / 0.14);
   /* Words with a comment, waiting and being written */
@@ -70,6 +73,8 @@
     --purple: #b08af2;
     --amber: #e0a84a;
     --blue: #6aa3f8;
+    --teal: #4fc3c7;
+    --rust: #f0834f;
     --orange: #f0834f;
     --shadow: 0 8px 28px rgb(0 0 0 / 0.5);
   }
@@ -98,6 +103,8 @@
   --purple: #b08af2;
   --amber: #e0a84a;
   --blue: #6aa3f8;
+  --teal: #4fc3c7;
+  --rust: #f0834f;
   --orange: #f0834f;
   --shadow: 0 8px 28px rgb(0 0 0 / 0.5);
 }
@@ -2528,6 +2535,7 @@ button.link {
 .files-pane {
   flex: 1;
   min-height: 0;
+  container: files / inline-size;
   display: flex;
   flex-direction: column;
 }
@@ -2569,6 +2577,18 @@ button.link {
   white-space: nowrap;
   font-weight: 500;
 }
+.files-pane:focus {
+  outline: none;
+}
+.files-source {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.files-source[hidden] {
+  display: none;
+}
 .files-text {
   /* Holds the editor, which draws itself (CodeEditor.tsx). */
   flex: 1;
@@ -2586,6 +2606,330 @@ button.link {
 }
 .files-empty p {
   margin: 0;
+}
+/* Preview and Source, Claude's switch for a file it can render */
+.files-view {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  margin-right: 4px;
+  padding: 2px;
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+.files-view button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+.files-view button[aria-pressed='true'] {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: 0 0 0 1px var(--border);
+}
+/* In a narrow pane the drawings are enough */
+@container files (max-width: 560px) {
+  .files-view button span {
+    display: none;
+  }
+}
+
+/* A Markdown file as a page to read (NoteView.tsx) */
+.note-page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+.note-page:focus-visible {
+  outline: none;
+}
+.note {
+  max-width: calc(var(--text-column) + 40px);
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 26px 20px 80px;
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+.note > :first-child {
+  margin-top: 0;
+}
+.note :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.3;
+  margin: 24px 0 8px;
+  font-size: 15px;
+  border-radius: 4px;
+}
+.note h1 {
+  font-size: 25px;
+  letter-spacing: -0.01em;
+  margin-bottom: 14px;
+}
+.note h2 {
+  font-size: 19px;
+  margin: 32px 0 10px;
+}
+.note h3 {
+  font-size: 16px;
+}
+.note .landed {
+  animation: note-landed 1.6s ease-out;
+}
+@keyframes note-landed {
+  0%,
+  40% {
+    background: var(--commenting);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .note .landed {
+    animation-timing-function: step-end;
+  }
+}
+.note :is(p, ul, ol) {
+  margin: 0 0 14px;
+}
+.note :is(ul, ol) {
+  padding-left: 24px;
+}
+.note li {
+  margin: 3px 0;
+}
+.note li > :is(ul, ol) {
+  margin: 3px 0;
+}
+.note li::marker {
+  color: var(--muted);
+}
+.note hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 28px 0;
+}
+.note del {
+  color: var(--muted);
+}
+.note blockquote {
+  margin: 0 0 14px;
+  padding: 1px 0 1px 14px;
+  border-left: 3px solid var(--selected);
+  color: var(--muted);
+}
+.note :is(blockquote, .callout-body) > :last-child {
+  margin-bottom: 0;
+}
+.note .code-block {
+  margin-bottom: 14px;
+}
+.note a {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
+}
+.note a:hover {
+  text-decoration-color: currentColor;
+}
+.note a:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: 1px;
+  border-radius: 2px;
+}
+/* A link to a note that isn't there */
+.note a.missing {
+  color: var(--muted);
+  text-decoration: underline dashed var(--muted);
+}
+/* A link that leaves the app */
+.note a.web::after {
+  content: '\2197';
+  margin-left: 2px;
+  font-size: 0.8em;
+  opacity: 0.7;
+}
+/* Properties: Claude's short list */
+.note-properties {
+  margin: 0 0 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  gap: 3px 18px;
+  font-size: 13px;
+}
+.note-properties > div {
+  display: contents;
+}
+.note-properties dt {
+  color: var(--muted);
+}
+.note-properties dd {
+  margin: 0;
+}
+/* A wide table scrolls sideways, and its short cells stay whole */
+.note-table {
+  overflow-x: auto;
+  margin: 0 0 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.note-table table {
+  width: 100%;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.note-table :is(th, td) {
+  border: none;
+  border-bottom: 1px solid var(--border);
+  padding: 6px 11px;
+  text-align: left;
+  vertical-align: top;
+}
+.note-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.note-table th {
+  background: var(--field);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.note-table td {
+  min-width: 250px;
+}
+.note-table td.short {
+  min-width: 0;
+  white-space: nowrap;
+}
+/* Tasks: the box in the bullet's place, as Obsidian's */
+.note .contains-task-list {
+  list-style: none;
+  padding-left: 2px;
+}
+.note .contains-task-list .contains-task-list {
+  padding-left: 0;
+}
+.note .task-list-item {
+  position: relative;
+  padding-left: 25px;
+}
+.note .task-list-item input {
+  appearance: none;
+  position: absolute;
+  left: 0;
+  top: 3px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1.5px solid var(--muted);
+  border-radius: 4px;
+}
+.note .task-list-item input:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.note .task-list-item input:checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 0.5px;
+  width: 3px;
+  height: 7px;
+  border: solid var(--bg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.note .task-done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+/* Callouts: Obsidian's kinds and families of colour, in the app's own */
+.callout {
+  --tone: var(--blue);
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+}
+.callout:is(.tip, .important, .abstract) {
+  --tone: var(--teal);
+}
+.callout.success {
+  --tone: var(--green);
+}
+.callout:is(.warning, .question) {
+  --tone: var(--rust);
+}
+.callout:is(.failure, .danger, .bug) {
+  --tone: var(--danger);
+}
+.callout.example {
+  --tone: var(--purple);
+}
+.callout.quote {
+  --tone: var(--muted);
+}
+.callout-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--tone);
+  font-weight: 600;
+  list-style: none;
+}
+.callout-title .icon {
+  flex: none;
+  margin-top: 2px;
+}
+summary.callout-title {
+  cursor: pointer;
+}
+summary.callout-title::-webkit-details-marker {
+  display: none;
+}
+.callout-fold {
+  display: inline-flex;
+  margin-top: 2px;
+}
+details[open] > .callout-title > .callout-fold {
+  transform: rotate(90deg);
+}
+.callout-body {
+  padding: 4px 0 0 26px;
+}
+/* An image or a file set into a note: its name, for now */
+.note-embed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 14px;
+}
+/* What a link that leads nowhere says, beside it */
+.note-said {
+  position: absolute;
+  z-index: 2;
+  max-width: 270px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--text);
+  color: var(--bg);
+  font-size: 13px;
+  line-height: 1.35;
+  pointer-events: none;
 }
 /* A file path in the conversation: opens it in Files */
 .file-link {

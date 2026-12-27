@@ -116,6 +116,10 @@ contextBridge.exposeInMainWorld('koda', {
   },
   /** A folder's entries in the thread's folder (`dir` relative to it). */
   filesList: (target: { threadId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
+  /** Whether a path is a file in the thread's folder. */
+  fileExists: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:fileExists', target),
+  /** The files that links in the note at `path` can name. */
+  noteNames: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:noteNames', target),
   /** A file in the thread's folder, as text when it is. */
   fileRead: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
   /** Save a file in the thread's folder; with `base`, only while the file still has it (false if not). */

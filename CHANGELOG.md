@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Read Markdown files as pages in the desktop app.** Files opens one rendered, and **Source** shows it as it is written. Obsidian's links between notes work, with Back and Forward, and so do its callouts and properties. See [Reading notes](https://lijunzh.github.io/koda/desktop-conversation.html#reading-notes).
+
+### Fixed
+
+- **A file with a space in its path opens from a reply in the desktop app.** Koda named it, and a click did nothing. A link to a heading of a file opens there.
+- **Files keeps what you type while another file is opening.** With a slow disk it was dropped, or saved without looking whether the file had changed.
+
 ## [0.10.2] - 2026-12-27
 
 ### Added
