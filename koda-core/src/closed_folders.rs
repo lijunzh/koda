@@ -230,6 +230,9 @@ fn place(path: &Path) -> Option<Place> {
 pub struct Closed {
     /// In the sandbox's words.
     fs: FsPolicy,
+    /// Koda's settings and what else decides what a thread may do, which stay as
+    /// they are: the list itself is among them.
+    settings: Vec<PathBuf>,
     /// Links that lead to a closed folder, which stay as they are: another in
     /// the place of one would have the next call close something else.
     links: Vec<PathBuf>,
@@ -274,8 +277,14 @@ impl Closed {
             git.extend(repository.git);
         }
         closed.extend(git);
+        let mut settings = Vec::new();
         if let Some(home) = koda_home {
             let home = resolved(home)?;
+            for name in USED_IN_KODA_HOME.iter().filter(|name| **name != WORKTREES) {
+                // By where it leads, too: `config.toml` may be a link.
+                settings.extend([home.join(name), resolved(&home.join(name))?]);
+            }
+            settings.dedup();
             open.extend(USED_IN_KODA_HOME.map(|name| home.join(name)));
             closed.push(home);
         }
@@ -295,6 +304,7 @@ impl Closed {
                 ..Default::default()
             },
             links: rules.links.clone(),
+            settings,
         }))
     }
 
@@ -328,6 +338,11 @@ impl Closed {
             let links = self.links.iter().cloned().map(Into::into);
             fs.deny_write_within_allow.extend(links);
         }
+        // Writable in a thread on the folder that holds them. A mount needs
+        // something to cover.
+        let there = |path: &&PathBuf| !cfg!(target_os = "linux") || path.exists();
+        let settings = self.settings.iter().filter(there).cloned();
+        fs.deny_write_within_allow.extend(settings.map(Into::into));
         Ok(policy)
     }
 
@@ -362,6 +377,29 @@ impl Closed {
         let path = crate::tools::resolve_path_unrestricted(project_root, path);
         self.closes(&path)
             .then(|| format!("{} {CLOSED}", path.display()))
+    }
+
+    /// Why the model may not change `path`: what is closed, and Koda's settings,
+    /// also with a yes. In Auto a second model may give that, which text the
+    /// model has read could talk into opening a folder.
+    pub fn refuses_change(&self, project_root: &Path, path: &str) -> Option<String> {
+        if let Some(refused) = self.refuses(project_root, path) {
+            return Some(refused);
+        }
+        let path = crate::tools::resolve_path_unrestricted(project_root, path);
+        let real = resolved(&path).ok();
+        let held = |path: &Path| {
+            self.settings
+                .iter()
+                .any(|setting| path.starts_with(setting))
+        };
+        (held(&path) || real.as_deref().is_none_or(held)).then(|| {
+            format!(
+                "{} is one of Koda's settings, which only the user changes while folders are \
+                 closed to this thread. Tell them what to change.",
+                path.display()
+            )
+        })
     }
 
     /// Whether the history of the repository `folder` is in is closed.
@@ -452,8 +490,9 @@ const USED_IN_KODA_HOME: [&str; 6] = [
     "agents",
     "config.toml",
     "skills",
-    koda_sandbox::defaults::KODA_WORKTREES_SUBDIR,
+    WORKTREES,
 ];
+const WORKTREES: &str = koda_sandbox::defaults::KODA_WORKTREES_SUBDIR;
 
 /// `rest` below `folder`; `folder` itself for an empty one, where `join` would
 /// add a slash.

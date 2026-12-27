@@ -289,6 +289,11 @@ pub fn build_outside(
         ));
     }
     profile.push_str(&koda_settings_rules(&home));
+    let configs = crate::protected_folders::linked_configs(&home);
+    for path in configs.iter().flat_map(|linked| &linked.closed) {
+        let path = quoted(&path.to_string_lossy());
+        profile.push_str(&format!("(deny file-write* (subpath \"{path}\"))\n"));
+    }
     profile.push_str(&secret_deny_rules(&home));
     profile.push_str(&server_socket_rules(&home)?);
     profile.push_str(&closed_folder_rules(&policy.fs));

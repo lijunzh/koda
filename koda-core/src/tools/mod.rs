@@ -855,7 +855,7 @@ impl ToolRegistry {
             return None;
         }
         match self.closed_folders().await {
-            Ok(closed) => closed?.refuses(&self.project_root, path_arg(args).unwrap_or(".")),
+            Ok(closed) => refused_by(&closed?, name, args, &self.project_root),
             Err(e) => Some(format!("{e:#}")),
         }
     }
@@ -1160,10 +1160,8 @@ impl ToolRegistry {
             Ok(closed) => closed,
             Err(e) => return Some(failed(&format!("Error: {e:#}"))),
         };
-        let path = path_arg(args).unwrap_or(".");
         if let Some(closed) = &closed
-            && FILE_TOOLS.contains(&name)
-            && let Some(refused) = closed.refuses(&self.project_root, path)
+            && let Some(refused) = refused_by(closed, name, args, &self.project_root)
         {
             return Some(failed(&format!("Error: {refused}")));
         }
@@ -1386,6 +1384,21 @@ impl ToolRegistry {
 
 /// The tools whose call names a file or folder ([`path_arg`]).
 const FILE_TOOLS: [&str; 6] = ["Read", "Write", "Edit", "Grep", "Glob", "List"];
+
+/// Why what is `closed` keeps a file tool's call from running.
+fn refused_by(
+    closed: &crate::closed_folders::Closed,
+    name: &str,
+    args: &Value,
+    project_root: &Path,
+) -> Option<String> {
+    let path = path_arg(args).unwrap_or(".");
+    match name {
+        "Write" | "Edit" => closed.refuses_change(project_root, path),
+        _ if FILE_TOOLS.contains(&name) => closed.refuses(project_root, path),
+        _ => None,
+    }
+}
 
 /// A call that failed, with what the model reads.
 fn failed(output: &str) -> ToolResult {

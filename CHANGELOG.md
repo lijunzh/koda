@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Private folders.** List a folder under `[folder_access]` in `config.toml`, and no thread can read or change what is in it: not with a file tool, a command in the sandbox or out of it, git, a sub-agent or a scheduled job. A project can open it for its own threads (`folderAccess` in `project/create` and `project/update`; the app has no switch for it yet), and other threads then can't read those. MCP servers aren't held to it. See [Private folders](https://lijunzh.github.io/koda/private-folders.html).
+
 ## [0.10.2] - 2026-12-27
 
 ### Added

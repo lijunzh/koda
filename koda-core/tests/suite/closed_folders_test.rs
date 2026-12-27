@@ -95,12 +95,16 @@ impl Vault {
 
     /// Run a call as if the user had approved it.
     async fn call(&self, name: &str, args: Value) -> ToolResult {
+        self.call_on(&self.tools, name, args).await
+    }
+
+    async fn call_on(&self, tools: &ToolRegistry, name: &str, args: Value) -> ToolResult {
         let approval = CallApproval {
             confirmed: true,
             vault_granted: true,
         };
         let args = args.to_string();
-        self.tools
+        tools
             .execute_in(name, &args, None, None, TrustMode::Auto, approval)
             .await
     }
@@ -239,6 +243,7 @@ async fn no_command_reaches_a_closed_folder() {
         &["worktree", "add", "-q", &beside.to_string_lossy()],
     );
     let (beside, home) = (beside.display(), vault.home.display());
+    let full = vault.root.display();
     let commands = [
         "cat private/note.md; cat shared/link/note.md; grep -r SECRET .".to_string(),
         "git log; git show HEAD:private/note.md; git grep SECRET HEAD".into(),
@@ -248,7 +253,7 @@ async fn no_command_reaches_a_closed_folder() {
         format!("cat {beside}/private/note.md; git -C {beside} log; git -C {beside} show HEAD"),
         format!("cat {home}/history.jsonl; cat {home}/backup-1/koda.db"),
         "mv .git git2; git --git-dir=git2 log".into(),
-        "chmod 000 .; chmod 755 .; git log".into(),
+        format!("chmod 000 {full}; chmod 755 {full}; git log"),
     ];
     for command in &commands {
         for outside in [false, true] {
@@ -373,6 +378,49 @@ async fn a_change_holds_at_once() {
         !plan.success,
         "nothing opens a folder in one that is closed for good"
     );
+}
+
+/// The list itself, and what else in Koda's folder decides what a thread may do,
+/// isn't changed by one that has folders closed, also with a yes and also
+/// where the thread works in that folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kodas_settings_stay_as_they_are() {
+    let vault = Vault::new();
+    let config = vault.home.join("config.toml");
+    std::fs::write(&config, "model = \"mine\"\n").unwrap();
+    let edit = json!({"file_path": config, "old_string": "mine", "new_string": "yours"});
+    let write = json!({"file_path": config, "content": "", "overwrite": true});
+    let mut tools = vec![&vault.tools];
+    let there = ToolRegistry::with_trust_in(
+        vault.home.clone(),
+        100_000,
+        TrustMode::Auto,
+        Some(vault.home.clone()),
+    );
+    there.set_folder_access(Some(vault.list.clone()));
+    tools.push(&there);
+    for tools in tools {
+        vault
+            .call_on(tools, "Read", json!({"file_path": config}))
+            .await;
+        for (name, args) in [("Edit", edit.clone()), ("Write", write.clone())] {
+            let said = vault.call_on(tools, name, args).await;
+            assert!(
+                said.output.contains("one of Koda's settings"),
+                "{}",
+                said.output
+            );
+        }
+        if sandboxed() {
+            let command = format!("echo > {0}; rm -f {0}; mv {0} {0}2", config.display());
+            let args = json!({"command": command});
+            vault.call_on(tools, "Bash", args).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "model = \"mine\"\n"
+        );
+    }
 }
 
 /// A list that can't be read closes everything.

@@ -244,6 +244,33 @@ mod tests {
         }
     }
 
+    /// What is wrong with the list is said as Koda starts: a folder that isn't
+    /// there closes nothing, and a path that can't be one closes everything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mistake_in_the_list_is_said() {
+        let folders = Folders::new().await;
+        let said = |file: &koda_config::ConfigFile| {
+            let loaded = crate::config_file::load(file).unwrap();
+            let warnings = crate::config_file::warnings(file, &loaded).into_iter();
+            warnings.map(|warning| warning.summary).collect::<Vec<_>>()
+        };
+        let file = &folders.bench.host.context.config_file;
+        assert_eq!(said(file), Vec::<String>::new());
+        folders.list(&[("family", "ask"), ("famly", "ask")]);
+        let missing = said(file);
+        assert!(
+            missing.len() == 1 && missing[0].contains("famly"),
+            "{missing:?}"
+        );
+        let config = folders.bench.root.join("config.toml");
+        std::fs::write(config, "[folder_access]\n\"family\" = \"ask\"\n").unwrap();
+        let broken = said(file);
+        assert!(
+            broken.len() == 1 && broken[0].contains("must start with"),
+            "{broken:?}"
+        );
+    }
+
     /// A thread that could read a folder isn't read by one that can't, wherever
     /// it is now; nor is one of which that isn't known. A copy is as its source.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
