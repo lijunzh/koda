@@ -13,8 +13,8 @@ use serde_json::Value;
 
 /// The top-level config keys that hold a single value. Besides these,
 /// Koda takes `model_providers.<id>.<key>` ([`PROVIDERS_KEY`]),
-/// `mcp_servers.<name>`, `tui.<key>` and `sandbox.<key>`; any other is
-/// refused.
+/// `mcp_servers.<name>`, `tui.<key>`, `sandbox.<key>` and, whole,
+/// [`FOLDER_ACCESS_KEY`]; any other is refused.
 pub const KEYS: [&str; 16] = [
     "model",
     "model_provider",
@@ -37,6 +37,9 @@ pub const KEYS: [&str; 16] = [
 /// The config key that holds per-provider settings:
 /// `model_providers.<id>.base_url`.
 pub const PROVIDERS_KEY: &str = "model_providers";
+
+/// The config key that lists the private folders. Written whole: a path has dots.
+pub const FOLDER_ACCESS_KEY: &str = "folder_access";
 
 /// `config/read`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

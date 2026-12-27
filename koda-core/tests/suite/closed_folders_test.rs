@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules, Opened};
+use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules, Opened, Opening};
 use koda_core::tools::{CallApproval, ToolRegistry, ToolResult};
 use koda_core::trust::TrustMode;
 use koda_test_utils::network::FakeLlmServer;
@@ -101,7 +101,7 @@ impl Vault {
     async fn open(&self, path: &str, once: bool) {
         let closed = self.tools.closed_folders().await.unwrap().unwrap();
         let asked = closed.ask_for(&self.root, path).unwrap();
-        self.list.opened().open(&[asked], once);
+        self.list.opened().open(vec![Opening::of(&asked, once)]);
     }
 
     /// Run a call as if the user had approved it.
@@ -817,7 +817,8 @@ async fn a_yes_opens_what_was_asked_for_and_no_more() {
             .output;
         assert_eq!(found.contains(SECRET), !once, "{found}");
     }
-    // Closed for good since, or listed by itself.
+    // Closed for good since, or listed by itself. Listed as before, it stays closed
+    // until it is asked for again.
     for (folder, access) in [
         ("private", FolderAccess::Deny),
         ("private/deep", FolderAccess::Ask),
@@ -826,6 +827,8 @@ async fn a_yes_opens_what_was_asked_for_and_no_more() {
         vault.set(folder, access);
         assert!(!read("private/deep/note.md").await.success, "{folder}");
         vault.set("private", FolderAccess::Ask);
+        assert!(!read("private/deep/note.md").await.success, "{folder}");
+        vault.open("private/deep/note.md", false).await;
     }
 }
 
@@ -840,7 +843,8 @@ async fn an_opened_folder_keeps_what_is_closed_in_it() {
     let private = vault.root.join("private");
     let below = private.join("team");
     std::fs::create_dir(&below).unwrap();
-    for repository in [&private, &below] {
+    let work = private.join("work");
+    for repository in [&private, &below, &work] {
         git(repository, &["init", "-q"]);
         std::fs::write(repository.join(".git/SECRET"), SECRET).unwrap();
     }
@@ -861,6 +865,8 @@ async fn an_opened_folder_keeps_what_is_closed_in_it() {
         ("private/deep/note.md", false),
         ("private/.git/SECRET", false),
         ("private/team/.git/SECRET", false),
+        // The list opens that folder itself.
+        ("private/work/.git/SECRET", true),
     ] {
         let read = vault.call("Read", json!({"file_path": path})).await;
         assert_eq!(read.success, open, "{path}: {}", read.output);
@@ -992,11 +998,8 @@ async fn a_sub_agent_opens_nothing() {
         // Not what the user opened to its thread either.
         let closed = env.tools.closed_folders().await.unwrap().unwrap();
         let note = closed.ask_for(&root, "private/note.md").unwrap();
-        env.tools
-            .folder_access()
-            .unwrap()
-            .opened()
-            .open(&[note], false);
+        let opening = vec![Opening::of(&note, false)];
+        env.tools.folder_access().unwrap().opened().open(opening);
 
         let server = FakeLlmServer::spawn().await;
         env.config.base_url = server.url();

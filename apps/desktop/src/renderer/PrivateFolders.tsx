@@ -1,7 +1,7 @@
 // The folders closed to threads: in Settings to every thread, and on a
 // project's page what its own may read of them. A change holds from a thread's
 // next step on.
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import type { FolderAccess } from '../protocol/types.gen';
 import type { PrivateFolder, ProjectFolder, ProjectFolders as Folders } from '../main/private-folders';
 import { homeShort } from './BackgroundTasks';
@@ -16,9 +16,15 @@ const OPEN = { value: 'open', label: 'Open' } as const;
 function useAnswer<T>(load: () => Promise<T>, key: string): [T | null, string | null, (action: () => Promise<T>) => void] {
   const [answer, setAnswer] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const asked = useRef(0);
   const run = (action: () => Promise<T>) => {
     setError(null);
-    action().then(setAnswer, (e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    const at = ++asked.current;
+    action().then(
+      // A later action's answer is newer.
+      (answer) => at === asked.current && setAnswer(answer),
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
   };
   // Again only for another `key`.
   useEffect(() => run(load), [key]);
@@ -46,10 +52,10 @@ export function openedBy(projects: readonly string[]): string | undefined {
 }
 
 /** Why a folder is what it is to a project's threads. */
-export function projectNote({ access, usual }: ProjectFolder): string {
-  if (usual === 'deny') return 'Closed for good in Settings, so no project opens it';
+export function projectNote({ access, usual, forGood }: ProjectFolder): string {
+  if (forGood) return 'Closed for good in Settings, so no project opens it';
   if (access === usual) return 'As in Settings';
-  return access === 'open' ? 'Open here only' : usual === null || usual === 'open' ? 'Closed here only' : 'Closed for good here';
+  return access === 'open' ? 'Open here only' : usual === 'open' ? 'Closed here only' : 'Closed for good here';
 }
 
 /** Settings › Private folders. */
@@ -66,10 +72,10 @@ export function PrivateFolders() {
       </div>
       {folders && folders.length > 0 && (
         <ul className="private-folders" data-testid="private-folders">
-          {folders.map(({ path, file, access, openedBy: projects }) => (
+          {folders.map(({ path, file, access, within, openedBy: projects }) => (
             <Row key={path} path={path} file={file} note={openedBy(projects)}>
-              {access === 'open' ? (
-                <span className="meta">Open, inside a closed one</span>
+              {within || access === 'open' ? (
+                <span className="meta">{within ? 'Never, as the folder it is in' : 'Open, inside a closed one'}</span>
               ) : (
                 <Choice label={homeShort(path)} value={access} choices={[ASK, NEVER]} onPick={(to: FolderAccess) => run(() => window.koda.setPrivateFolder({ path, access: to }))} />
               )}
@@ -116,7 +122,7 @@ export function ProjectFolders({ id }: { id: string }) {
         <ul className="private-folders" data-testid="project-folders">
           {folders.map((folder) => (
             <Row key={folder.path} path={folder.path} file={folder.file} note={projectNote(folder)}>
-              {folder.usual === 'deny' ? (
+              {folder.forGood ? (
                 <span className="meta">Never</span>
               ) : (
                 <Choice

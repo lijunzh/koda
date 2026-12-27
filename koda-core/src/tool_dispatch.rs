@@ -1284,8 +1284,14 @@ async fn answer_folder_request(
         "the user opened to thread {}, once: {once}: {asked:?}",
         ctx.thread_id
     );
-    let opening = asked.clone();
-    tokio::task::spawn_blocking(move || source.opened().open(&opening, once)).await?;
+    // Opened here and not on the other thread, which a stopped turn doesn't wait for.
+    let looked = asked.clone();
+    let look = move || {
+        let opening = |one| crate::closed_folders::Opening::of(one, once);
+        looked.iter().map(opening).collect()
+    };
+    let openings = tokio::task::spawn_blocking(look).await?;
+    source.opened().open(openings);
     let closed = ctx.tools.closed_folders().await;
     let told = match closed {
         Ok(closed) => {

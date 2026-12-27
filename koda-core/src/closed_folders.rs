@@ -61,7 +61,7 @@ pub struct FolderRules {
 
 /// A closed file or folder that the user opened to one thread, to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Opening {
+pub struct Opening {
     path: PathBuf,
     /// The entry of the list that closed it. Another one closes it anew.
     rule: PathBuf,
@@ -81,21 +81,13 @@ impl Opened {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Open what was `asked` for ([`Closed::ask_for`]) until the turn ends or,
-    /// without `once`, the thread closes. Each call checks again that it may be
-    /// ([`FolderRules::opening`]). Looks through a folder for repositories.
-    pub fn open(&self, asked: &[AskedFor], once: bool) {
-        for AskedFor { path, rule, .. } in asked {
-            let mut histories = Vec::new();
-            histories_in(path, &mut histories);
-            let opening = Opening {
-                path: path.clone(),
-                rule: rule.clone(),
-                histories,
-                once,
-            };
-            let mut opened = self.lock();
-            opened.retain(|was| was.path != *path || !was.once);
+    /// Open these until the turn ends or, where they aren't for it alone, the
+    /// thread closes. Each call checks again that they may be
+    /// ([`FolderRules::opening`]).
+    pub fn open(&self, openings: Vec<Opening>) {
+        let mut opened = self.lock();
+        for opening in openings {
+            opened.retain(|was| was.path != opening.path || !was.once);
             opened.push(opening);
         }
     }
@@ -103,6 +95,21 @@ impl Opened {
     /// The turn is over, and with it what was open for it alone.
     pub fn end_turn(&self) {
         self.lock().retain(|opening| !opening.once);
+    }
+}
+
+impl Opening {
+    /// What opens what was `asked` for ([`Closed::ask_for`]): for the turn alone,
+    /// with `once`. Looks through a folder for repositories, which can take long.
+    pub fn of(asked: &AskedFor, once: bool) -> Self {
+        let mut histories = Vec::new();
+        histories_in(&asked.path, &mut histories);
+        Self {
+            path: asked.path.clone(),
+            rule: asked.rule.clone(),
+            histories,
+            once,
+        }
     }
 }
 
@@ -196,12 +203,13 @@ impl FolderRules {
         })
     }
 
-    /// These rules with what the user `opened`, as far as it may be: not what
-    /// they have closed for good since.
+    /// These rules with what the user `opened`, as far as it may be. What the list
+    /// has closed anew since is opened no more, whatever becomes of the list.
     pub fn opening(mut self, opened: &Opened) -> Self {
-        let opened = opened.lock().clone();
-        let may = |o: &Opening| self.nearest(&o.path) == Some((&o.rule, FolderAccess::Ask));
-        self.opened = opened.into_iter().filter(may).collect();
+        let mut opened = opened.lock();
+        opened.retain(|o| self.nearest(&o.path) == Some((&o.rule, FolderAccess::Ask)));
+        self.opened = opened.clone();
+        drop(opened);
         self
     }
 
@@ -502,7 +510,9 @@ impl Closed {
             }
             closed.push(home);
         }
-        closed.extend(rules.opened.iter().flat_map(|o| o.histories.clone()));
+        // Git goes on working in a folder that the list itself opens.
+        let histories = rules.opened.iter().flat_map(|opening| &opening.histories);
+        closed.extend(histories.filter(|git| rules.closes(git)).cloned());
         // On Linux a folder can be mounted under a second name, with what is open in it.
         let names = |path: &Path| {
             let names = koda_sandbox::outside::names_now(path);
@@ -642,6 +652,7 @@ impl Closed {
         let below = |opening: &Opening| {
             let below = real.strip_prefix(&opening.path);
             below.is_ok_and(|below| below.iter().any(|part| part == ".git"))
+                && self.rules.closes(real)
         };
         self.opened.iter().any(below)
     }

@@ -26,12 +26,14 @@ function server(list: List, own: List = {}, picked: string | null = null, confir
     inRepository: (path) => path === '/Users/me/notes',
     request: async (method, params) => {
       const project = () => ({ id: 'h', name: 'Household', roots: [], folderAccess: state.own });
-      const p = params as { edits: Array<{ keyPath: string; value: List | null }>; folderAccess: List };
+      const p = params as { edits: Array<{ keyPath: string; value: List | null }>; expectedVersion?: string; folderAccess: List };
+      await new Promise((resolve) => setTimeout(resolve, 1));
       switch (method) {
         case 'config/read':
-          return { config: { folder_access: { ...state.list } } };
+          return { config: { folder_access: { ...state.list } }, layers: [{ name: { type: 'user' }, version: `v${state.writes}` }] };
         case 'config/batchWrite':
           expect(p.edits.map((e) => e.keyPath)).toEqual(['folder_access']);
+          expect(p.expectedVersion).toBe(`v${state.writes}`);
           state.list = p.edits[0].value ?? {};
           state.writes++;
           return {};
@@ -55,8 +57,8 @@ describe('the folders closed to every thread', () => {
   it('are listed with the projects that open them, however the path is written', async () => {
     const { deps } = server({ '~/notes/People': 'deny', '~/notes/Family': 'ask' }, { '/Users/me/notes/Family/': 'open', '/Users/me/notes/People': 'open' });
     expect(await readPrivateFolders(deps)).toEqual([
-      { path: '~/notes/Family', file: false, access: 'ask', openedBy: ['Household'] },
-      { path: '~/notes/People', file: false, access: 'deny', openedBy: [] },
+      { path: '~/notes/Family', file: false, access: 'ask', within: false, openedBy: ['Household'] },
+      { path: '~/notes/People', file: false, access: 'deny', within: false, openedBy: [] },
     ]);
     expect(openedBy(['A', 'B', 'C'])).toBe('A, B and C open it');
     expect(openedBy([])).toBeUndefined();
@@ -88,6 +90,42 @@ describe('the folders closed to every thread', () => {
   });
 });
 
+describe('changes to the list', () => {
+  it('keep each other when they come at once', async () => {
+    const { deps, state } = server({ '~/a': 'ask', '~/b': 'ask', '~/c': 'ask' }, {}, '/Users/me/d');
+    await Promise.all([
+      setPrivateFolder(deps, { path: '~/a', access: 'deny' }),
+      setPrivateFolder(deps, { path: '~/b', access: 'deny' }),
+      addPrivateFolder(deps),
+      setProjectFolder(deps, { projectId: 'h', path: '~/c', access: 'open' }),
+    ]);
+    expect(state.list).toEqual({ '~/a': 'deny', '~/b': 'deny', '~/c': 'ask', '/Users/me/d': 'ask' });
+    expect(state.own).toEqual({ '~/c': 'open' });
+  });
+
+  it('ask only where every thread can read the folder then', async () => {
+    const list: List = { '~/notes': 'ask', '~/notes/open': 'open', '~/notes/more': 'deny' };
+    for (const path of ['~/notes/open', '~/notes/more']) {
+      const { deps, state } = server(list, {}, null, false);
+      await setPrivateFolder(deps, { path, access: null });
+      expect(state.list).not.toHaveProperty([path]);
+    }
+    const { deps } = server(list);
+    await expect(setPrivateFolder(deps, { path: 'constructor', access: 'ask' })).rejects.toThrow('refused');
+  });
+
+  it('close one that was listed as open, and show what is in one closed for good as that', async () => {
+    const { deps, state } = server({ '~/notes': 'ask', '~/notes/open': 'open' }, {}, '/Users/me/notes/open');
+    await addPrivateFolder(deps);
+    expect(state.list['~/notes/open']).toBe('ask');
+    const shown = await readPrivateFolders(server({ '~/notes': 'deny', '~/notes/a': 'ask' }).deps);
+    expect(shown.map((f) => [f.access, f.within])).toEqual([
+      ['deny', false],
+      ['deny', true],
+    ]);
+  });
+});
+
 describe('the folders of a project', () => {
   const list: List = { '~/notes/Family': 'ask', '~/notes/Passwords': 'deny', '~/notes/People': 'ask' };
 
@@ -101,7 +139,7 @@ describe('the folders of a project', () => {
       ['~/work', 'ask', 'Closed here only'],
     ]);
     expect(repositories).toEqual(['/Users/me/notes']);
-    expect(projectNote({ path: 'x', file: true, usual: 'ask', access: 'deny' })).toBe('Closed for good here');
+    expect(projectNote({ path: 'x', file: true, usual: 'ask', access: 'deny', forGood: false })).toBe('Closed for good here');
   });
 
   it('are kept with the project only where it differs from Settings', async () => {
@@ -127,5 +165,20 @@ describe('the folders of a project', () => {
     expect(state.own).toEqual({ '/Users/me/work': 'ask' });
     const { folders } = await setProjectFolder(deps, { projectId: 'h', path: '/Users/me/work', access: 'open' });
     expect(folders).toHaveLength(3);
+  });
+
+  it('open one inside a private folder, which stays open when it is picked again', async () => {
+    const { deps, state } = server({ '~/notes': 'ask' }, {}, '/Users/me/notes/work');
+    const added = await addProjectFolder(deps, 'h');
+    expect(added.folders.map((f) => [f.path, f.access])).toEqual([
+      ['/Users/me/notes/work', 'ask'],
+      ['~/notes', 'ask'],
+    ]);
+    for (let i = 0; i < 2; i++) {
+      const { folders } = await setProjectFolder(deps, { projectId: 'h', path: '/Users/me/notes/work', access: 'open' });
+      expect(state.own).toEqual({ '/Users/me/notes/work': 'open' });
+      expect(folders[0].access).toBe('open');
+      expect(projectNote(folders[0])).toBe('Open here only');
+    }
   });
 });

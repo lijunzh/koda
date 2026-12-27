@@ -7923,6 +7923,33 @@ async fn the_user_opens_a_closed_file_to_one_thread() {
     }
 }
 
+/// The list is saved over the protocol as the app sends it, and holds for a thread
+/// that is open from its next step on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_closed_in_settings_is_closed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = closed_note(dir.path());
+    std::fs::write(dir.path().join("config/config.toml"), "").unwrap();
+    let read = |id: &str| tool_call(id, "Read", json!({"file_path": note}));
+    let model = model(vec![read("r1"), text("One."), read("r2"), text("Two.")]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    for closed in [false, true] {
+        let lines = typed(&mut client, &thread, "Read it").await;
+        let read = json!(lines).to_string();
+        assert_eq!(read.contains(SECRET), !closed, "{read}");
+        let layers = json!({"includeLayers": true});
+        let now = client.request("config/read", layers).await.unwrap();
+        let list = json!({dir.path().join("family").to_str().unwrap(): "ask"});
+        let edit = json!({"keyPath": "folder_access", "value": list, "mergeStrategy": "replace"});
+        let write = json!({"edits": [edit], "expectedVersion": now["layers"][0]["version"]});
+        client.request("config/batchWrite", write).await.unwrap();
+    }
+    koda.stop().await;
+}
+
 /// What is open for a turn closes with it when the user stops it, too. And the tool
 /// is there only where something can be asked for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
