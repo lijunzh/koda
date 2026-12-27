@@ -37,8 +37,9 @@ import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, CodeI
 import { type Entry, MenuButton } from './Menu';
 import { NoteBoundary, NoteView, type Place } from './NoteView';
 import { isMarkdown } from './noteText';
-import { useReconnects } from './reconnects';
+import { OtherFile } from './Picture';
 import { storedByThread } from './stored';
+import { Watch } from './Watch';
 
 type Item = { name: string; path: string; kind: 'dir' | 'file' };
 
@@ -80,43 +81,6 @@ export function filterTree(children: ReadonlyMap<string, Item[]>, text: string):
     }
   }
   return keep;
-}
-
-/**
- * Calls `onChange` when `path` ('' is the thread's folder) changes on disk:
- * a folder's entries, or the file. One per path watched; renders nothing.
- */
-export function Watch({ threadId, path, onChange }: { threadId: string; path: string; onChange(): void }) {
-  const latest = useRef(onChange);
-  latest.current = onChange;
-  // The server ends a connection's watches with it: watch again after a
-  // reconnect, and read again what may have changed meanwhile.
-  const reconnects = useReconnects();
-  useEffect(() => {
-    let watchId: string | null = null;
-    let gone = false;
-    if (reconnects > 0) latest.current();
-    const stop = window.koda.onMessages((batch) => {
-      if (!watchId) return;
-      const ours = batch.some(
-        (m) => m.method === 'fs/changed' && (m.params as { watchId?: unknown } | undefined)?.watchId === watchId,
-      );
-      if (ours) latest.current();
-    });
-    window.koda.filesWatch({ threadId, path }).then(
-      (id) => {
-        if (gone) void window.koda.filesUnwatch(id).catch(() => {});
-        else watchId = id;
-      },
-      () => {},
-    );
-    return () => {
-      gone = true;
-      stop();
-      if (watchId) void window.koda.filesUnwatch(watchId).catch(() => {});
-    };
-  }, [threadId, path, reconnects]);
-  return null;
 }
 
 /** A file read, as the editor holds it. */
@@ -779,22 +743,20 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
               </span>
             )}
             <span className="meta" data-testid="file-status">
-                {file.readOnly === 'binary'
-                  ? 'Not a text file'
-                  : file.readOnly === 'tooLarge'
-                    ? 'Too large to open here'
-                    : saved === 'saved'
-                      ? 'Saved'
-                      : saved === 'unsaved'
-                        ? stale
-                          ? 'Unsaved'
-                          : prefs.autoSave
-                            ? 'Saving soon…'
-                            : 'Unsaved (⌘S)'
-                        : saved === 'saving'
-                          ? 'Saving…'
-                          : saved}
-              </span>
+              {file.readOnly
+                ? ''
+                : saved === 'saved'
+                  ? 'Saved'
+                  : saved === 'unsaved'
+                    ? stale
+                      ? 'Unsaved'
+                      : prefs.autoSave
+                        ? 'Saving soon…'
+                        : 'Unsaved (⌘S)'
+                    : saved === 'saving'
+                      ? 'Saving…'
+                      : saved}
+            </span>
           </>
         ) : (
           <span className="files-path" />
@@ -842,6 +804,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
                 <NoteView threadId={threadId} path={file.path} text={file.text} place={visit} onOpen={openLink} onLeave={leftAt} />
               </NoteBoundary>
             )}
+            {file.readOnly && <OtherFile key={file.path} threadId={threadId} path={file.path} tooLarge={file.readOnly === 'tooLarge'} />}
             {/* Behind the page once it was opened, so that what was typed can still be undone. */}
             {!file.readOnly && (!page || source || edited.current === file.path) && (
               <div className="files-source" hidden={page && !source}>
