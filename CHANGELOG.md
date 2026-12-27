@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A command that the second model held back can still be allowed after the thread was closed,** for a day. The offer was lost a minute after the thread's last window closed.
 - **An offer to allow a held-back command ends once that command runs** or you answer a question of Koda's. It could stay, and a yes to it ran the command a second time.
 - **Opening a thread just as its turn starts no longer freezes it for a quarter of a minute.** What the turn had said until then could also be missing when the thread was opened again.
+- **A command that prints one very long line no longer fills Koda's memory.** It grew by about 30 MB a second, with `base64` of a large file on macOS for example.
+- **`kill` on a background command sends the signal it names.** Any of them ended the command at once; now `kill -USR1` lets a server load its settings again, and a plain `kill` lets a database shut down cleanly. A command that still runs three seconds after it was asked to stop is said to.
+- **The model is told how many lines a command printed,** not how many of them were kept, when the output is shortened.
+- **`kill $(cat app.pid)` finds the file in the thread's folder,** also when Koda was started in another one.
 
 ## [0.10.0] - 2026-12-26
 

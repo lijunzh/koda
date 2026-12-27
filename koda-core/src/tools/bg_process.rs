@@ -150,6 +150,9 @@ struct BgEntry {
     /// Its watch, when `Monitor` started it: its stdout reaches the model as
     /// events, and its end as a monitor notice instead of an exit notice.
     monitor: Option<crate::tools::monitor::MonitorWatch>,
+    /// The model has asked it to stop ([`BgRegistry::signal`]): should it end
+    /// by then, it was stopped, and didn't exit by itself.
+    stopping_until: Option<Instant>,
     /// The time limit stopped it. Unlike a stop by the user or Koda, the
     /// model is told, so it can start the command again with more time.
     timed_out: bool,
@@ -483,7 +486,10 @@ impl BgRegistry {
             // The leader is gone; the group lives on while anything in it does.
             if !koda_sandbox::process_group::group_alive(*group) {
                 let code = entry.leader_code.filter(|c| *c >= 0);
-                entry.status = BgProcessStatus::Exited { code };
+                entry.status = match entry.stopping_until {
+                    Some(until) if Instant::now() < until => BgProcessStatus::Killed,
+                    _ => BgProcessStatus::Exited { code },
+                };
                 entry.exited_at = Some(Instant::now());
                 changed = true;
             }
@@ -539,6 +545,71 @@ impl BgRegistry {
         CancelOutcome::Cancelled
     }
 
+    /// Send the command `pid` leads the signal its caller's `kill` named, as
+    /// the shell would, so that a server can load its settings again or shut
+    /// down cleanly. [`Self::stopped`] says whether it ended.
+    ///
+    /// `SIGKILL` goes the way of every other stop ([`Self::kill_as_caller`]).
+    pub fn signal(&self, pid: u32, signal: i32, caller_spawner: Option<u32>) {
+        if koda_sandbox::process_group::signal_named("KILL").is_some_and(|(n, _)| n == signal) {
+            let _ = self.kill_as_caller(pid, caller_spawner);
+            return;
+        }
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(entry) = guard.get_mut(&pid)
+            && entry.spawner == caller_spawner
+            && entry.status == BgProcessStatus::Running
+        {
+            let in_terminal = entry.terminal.is_some();
+            let sent = koda_sandbox::process_group::signal_command(pid, signal, in_terminal);
+            if ends_a_command(signal) {
+                // Longer than `stopped` waits, which takes it back.
+                entry.stopping_until = Some(Instant::now() + 2 * STOP_WAIT);
+                // It hasn't begun, so it has nothing to finish either.
+                if !sent && let Err(e) = kill_command(pid, entry.child.as_mut(), in_terminal) {
+                    tracing::warn!("BgRegistry::signal: stopping PID {pid}: {e}");
+                }
+            }
+        }
+    }
+
+    /// Wait up to [`STOP_WAIT`] for the commands `pids` lead, which were asked
+    /// to stop, to end: those that did. One that didn't runs on, and its end
+    /// is reported like any other.
+    pub async fn stopped(&self, pids: &[u32]) -> Vec<u32> {
+        let deadline = Instant::now() + STOP_WAIT;
+        loop {
+            self.reap();
+            let late = Instant::now() >= deadline;
+            {
+                let mut guard = self.inner.lock().unwrap();
+                let ended: Vec<u32> = pids
+                    .iter()
+                    .copied()
+                    .filter(|pid| {
+                        guard
+                            .get(pid)
+                            .is_none_or(|e| e.status != BgProcessStatus::Running)
+                    })
+                    .collect();
+                if late || ended.len() == pids.len() {
+                    for pid in pids {
+                        let Some(entry) = guard.get_mut(pid) else {
+                            continue;
+                        };
+                        entry.stopping_until = None;
+                        // Its jobs may have groups of their own.
+                        if entry.terminal.is_some() && ended.contains(pid) {
+                            koda_sandbox::process_group::kill_session(*pid);
+                        }
+                    }
+                    return ended;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Kill every process still running, and whatever each started; how
     /// many there were. For a thread that is closing, as Codex terminates
     /// a thread's background terminals when it shuts down: the registry's
@@ -592,6 +663,18 @@ impl BgRegistry {
         }
         count
     }
+}
+
+/// How long a command the model asked to stop may take before the model is
+/// told that it still runs.
+pub const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether a command that ends after `signal` was stopped by it: `TERM`,
+/// `INT`, `QUIT` and `KILL` ask for that, and others, such as `HUP`, may not.
+pub fn ends_a_command(signal: i32) -> bool {
+    ["TERM", "INT", "QUIT", "KILL"].iter().any(|name| {
+        koda_sandbox::process_group::signal_named(name).is_some_and(|(n, _)| n == signal)
+    })
 }
 
 /// SIGKILL a background command and whatever it started. `spawn_background`
@@ -661,6 +744,7 @@ impl BgEntry {
             reported: false,
             limit: None,
             monitor: None,
+            stopping_until: None,
             timed_out: false,
             moved: false,
             leader_exited_at: None,

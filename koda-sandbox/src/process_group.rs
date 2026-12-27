@@ -119,6 +119,105 @@ pub fn interrupt_group(_leader: u32) -> bool {
     false
 }
 
+/// The number of a signal by its name (`TERM`, `SIGTERM`, `term`) or number,
+/// with its name, as `kill` takes them. Only those a command may reasonably
+/// be sent; a name `kill` knows and this doesn't is `None`.
+#[cfg(unix)]
+pub fn signal_named(signal: &str) -> Option<(i32, &'static str)> {
+    const SIGNALS: [(&str, i32); 14] = [
+        ("SIGHUP", libc::SIGHUP),
+        ("SIGINT", libc::SIGINT),
+        ("SIGQUIT", libc::SIGQUIT),
+        ("SIGABRT", libc::SIGABRT),
+        ("SIGKILL", libc::SIGKILL),
+        ("SIGUSR1", libc::SIGUSR1),
+        ("SIGUSR2", libc::SIGUSR2),
+        ("SIGALRM", libc::SIGALRM),
+        ("SIGTERM", libc::SIGTERM),
+        ("SIGSTOP", libc::SIGSTOP),
+        ("SIGTSTP", libc::SIGTSTP),
+        ("SIGCONT", libc::SIGCONT),
+        ("SIGWINCH", libc::SIGWINCH),
+        ("SIGPIPE", libc::SIGPIPE),
+    ];
+    let upper = signal.to_ascii_uppercase();
+    let number = upper.parse::<i32>().ok();
+    SIGNALS
+        .into_iter()
+        .find(|(name, n)| {
+            number.map_or_else(
+                || *name == upper || name.strip_prefix("SIG") == Some(upper.as_str()),
+                |number| *n == number,
+            )
+        })
+        .map(|(name, n)| (n, name))
+}
+
+#[cfg(not(unix))]
+pub fn signal_named(_signal: &str) -> Option<(i32, &'static str)> {
+    None
+}
+
+/// Send `signal` once to every process of the command whose group `leader`
+/// led, or to its whole session for one in a terminal (`in_terminal`; see
+/// [`kill_session`] for why that is more than the group).
+///
+/// On Linux the command's group also holds what Koda put around it: bwrap,
+/// and stage 2's bridge to the proxy. They are left out. bwrap would end at a
+/// `SIGUSR1` that the command waits for, and the command's exit code would be
+/// lost with it; the bridge's end would cut the command off from the network.
+///
+/// Whether there was a process to send it to: there is none while bwrap is
+/// still setting the sandbox up.
+#[cfg(unix)]
+pub fn signal_command(leader: u32, signal: i32, in_terminal: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    let pids: Vec<libc::pid_t> = processes()
+        .into_iter()
+        .filter(|p| !p.dead && !is_sandbox_s_own(p.pid))
+        .filter(|p| match in_terminal {
+            true => p.session == leader,
+            false => p.group == leader as libc::pid_t,
+        })
+        .map(|p| p.pid)
+        .collect();
+    #[cfg(not(target_os = "linux"))]
+    let pids: Vec<libc::pid_t> = if in_terminal {
+        session_members(leader).into_iter().map(|m| m.0).collect()
+    } else {
+        // SAFETY: `killpg` takes plain integers and touches no memory. It
+        // fails harmlessly when the group is already gone.
+        return unsafe { libc::killpg(leader as libc::pid_t, signal) == 0 };
+    };
+    let mut sent = false;
+    for pid in pids {
+        // SAFETY: `kill` takes plain integers and touches no memory.
+        sent |= unsafe { libc::kill(pid, signal) == 0 };
+    }
+    sent
+}
+
+#[cfg(not(unix))]
+pub fn signal_command(_leader: u32, _signal: i32, _in_terminal: bool) -> bool {
+    false
+}
+
+/// Whether `pid` is bwrap or stage 2, not something the command started. The
+/// bridge is a fork of stage 2 and keeps its arguments; the command itself
+/// has replaced them.
+#[cfg(target_os = "linux")]
+fn is_sandbox_s_own(pid: libc::pid_t) -> bool {
+    let Ok(args) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let mut args = args.split(|b| *b == 0);
+    let program = args.next().unwrap_or_default();
+    let name = program.rsplit(|b| *b == b'/').next().unwrap_or_default();
+    name == b"bwrap"
+        || name == b"koda-sandbox-stage2"
+        || args.next() == Some(crate::stage2::STAGE2_ARG1.as_bytes())
+}
+
 /// Whether any process is left in the group `leader` led, the leader itself
 /// included. On macOS a leader that has exited but not been reaped still
 /// counts, so reap it first.
