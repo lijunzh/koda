@@ -226,9 +226,16 @@ export function JobPage({ id, threads, onList, onOpenThread, onClose }: Props) {
                       Created {maker.name && job.createdByThreadId && (
                         <>
                           in{' '}
-                          <button className="link inline" onClick={() => onOpenThread(job.createdByThreadId!)}>
+                          {/* A link, not a button: a long name wraps with the line. */}
+                          <a
+                            href="#"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              onOpenThread(job.createdByThreadId!);
+                            }}
+                          >
                             {maker.name}
-                          </button>
+                          </a>
                           ,{' '}
                         </>
                       )}
