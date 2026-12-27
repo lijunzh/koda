@@ -108,13 +108,19 @@ describe.skipIf(!koda)('what was written', () => {
     await expect.poll(() => pane.locator('.files-path').textContent()).toBe('b.txt');
     expect(readFileSync(path.join(beta, 'a.txt'), 'utf8')).toContain('mine ');
 
-    // Quit with a draft: it is there when the app opens again.
+    // Quit with a draft, and an edit not saved: both are there when the app opens again.
+    await pane.getByRole('textbox', { name: 'File text' }).click();
+    await page.keyboard.type('later ');
     await prompt().fill('Half a thought');
     await closeApp(open);
     open = await openApp(home);
     page = open.page;
     await page.getByRole('navigation').getByRole('button', { name: /Beta question/ }).click({ timeout: 30_000 });
     await expect.poll(() => prompt().inputValue(), { timeout: 30_000 }).toBe('Half a thought');
+    await page.keyboard.press('Meta+Shift+f');
+    const again = page.getByTestId('files-pane');
+    await expect.poll(() => again.getByRole('textbox', { name: 'File text' }).textContent(), { timeout: 30_000 }).toContain('later ');
+    expect(readFileSync(path.join(beta, 'b.txt'), 'utf8')).toBe('other\n');
     // So is a first prompt not sent.
     await page.keyboard.press('Meta+n');
     await prompt().fill('A new idea');

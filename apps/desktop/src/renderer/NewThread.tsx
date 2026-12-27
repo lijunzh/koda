@@ -6,10 +6,11 @@
 // `/` and `$` list the folder's skills, and `/` the commands that work without
 // a thread; another says that it needs one, and never goes to the model.
 import { keepNewThreadText, newThreadText } from './newThreadText';
+import { reason } from './jobs';
 import { Logo } from './Logo';
 import { useEffect, useId, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { Thread, UserInput } from '../protocol/types.gen';
+import type { Thread } from '../protocol/types.gen';
 import { AttachButton, AttachmentChips, MentionList, useAttachments } from './Attachments';
 import type { FoundFile } from './attach';
 import { appAction } from './appActions';
@@ -23,6 +24,7 @@ import { usePromptHistory } from './HistoryRecall';
 import { type Command, commandOf, COMMANDS, type MenuItem, notYet, skillParts, START_COMMANDS, takesNothing } from './commands';
 import { BranchIcon, ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
+import type { FirstPrompt } from './Pane';
 import { resume } from './resume';
 import { type Mode, ModeMenu, ModelMenu, modelsOf } from './ThreadControls';
 import { byFolder, folderName, type ThreadsState } from './threads';
@@ -30,8 +32,8 @@ import { windowOpen } from './useDialog';
 
 interface Props {
   threads: ThreadsState;
-  /** The thread is started: open it, and send `input` as its first turn. */
-  onStarted(thread: Thread, input: UserInput[]): void;
+  /** The thread is started: open it, and send `firstPrompt` as its first turn. */
+  onStarted(thread: Thread, firstPrompt: FirstPrompt): void;
   /** The pane the page is in, by its key: what is typed is kept by it. */
   pane: number;
   /**
@@ -185,10 +187,12 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
     setCursorAt(next.cursor);
   };
 
+  // What was picked is this thread's all the same.
+  const unsaved = (e: unknown) => setError(`Koda couldn't save this for new threads: ${reason(e)}`);
   const pickModel = (provider: string, model: string) => {
     // What else was picked while the models were listed stays.
     setChoice((now) => now && { ...now, provider, model, effort: null });
-    void window.koda.saveDefaultModel({ provider, model }).catch(() => {});
+    void window.koda.saveDefaultModel({ provider, model }).catch(unsaved);
   };
 
   /**
@@ -324,7 +328,8 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
         editDraft(thread.id, (draft) => ({ ...draft, text: later }));
         carriedOver.add(thread.id);
       }
-      onStarted(thread, seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt)));
+      const input = seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt));
+      onStarted(thread, { input, held: { text: prompt, ...(project ? { attachments, mentions } : attach.clear()) } });
       if (project) {
         setWorktree(false);
         setStarted((n) => n + 1);
@@ -467,11 +472,11 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
                     onModel={(model) => pickModel(choice.provider, model)}
                     onEffort={(effort) => {
                       setChoice({ ...choice, effort });
-                      void window.koda.saveDefaultEffort(effort).catch(() => {});
+                      void window.koda.saveDefaultEffort(effort).catch(unsaved);
                     }}
                     onOther={pickModel}
                   />
-                  <ModeMenu mode={choice.mode} onMode={(mode) => setChoice({ ...choice, mode })} />
+                  <ModeMenu mode={choice.mode} onMode={(mode) => setChoice({ ...choice, mode })} onError={setError} />
                 </>
               )}
             </div>

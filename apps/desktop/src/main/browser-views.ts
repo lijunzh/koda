@@ -278,6 +278,22 @@ export class BrowserViews {
     c.on('will-redirect', (event, url) => {
       if (!mayVisit(url, page.file)) event.preventDefault();
     });
+    // A page that asks before it is left: Electron shows no question by itself
+    // and stays. Chrome's words, and at once, as the page waits for the answer.
+    c.on('will-prevent-unload', (event) => {
+      const win = this.window();
+      if (!win) return;
+      const answer = dialog.showMessageBoxSync(win, {
+        type: 'question',
+        message: 'Leave site?',
+        // Which one: a page may leave by itself while its thread isn't on screen.
+        detail: `Changes you made on ${URL.parse(c.getURL())?.host || 'this page'} may not be saved.`,
+        buttons: ['Leave', 'Cancel'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (answer === 0) event.preventDefault();
+    });
     // A new window opens in this page, as a pane has one page.
     c.setWindowOpenHandler(({ url }) => {
       if (mayVisit(url, page.file)) void c.loadURL(url);

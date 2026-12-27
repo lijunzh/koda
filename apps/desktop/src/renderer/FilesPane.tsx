@@ -21,6 +21,7 @@
 // while another thread is on screen (`kept.ts`), as Claude Code's panes
 // are each thread's own: the pane drawn again shows them as they were,
 // and a save waiting on auto save goes once, whether or not a pane is drawn.
+// Edits that aren't on disk are stored for the app's next start, too.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { draftOf } from './drafts';
 import { keptByThread } from './kept';
@@ -31,6 +32,7 @@ import { OpenCommented } from './CommentLayer';
 import { ChevronDownIcon, ChevronRightIcon, CollapseAllIcon, FileIcon, FolderIcon, ListIcon, MoreIcon, SearchIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { useReconnects } from './reconnects';
+import { storedByThread } from './stored';
 
 type Item = { name: string; path: string; kind: 'dir' | 'file' };
 
@@ -142,7 +144,20 @@ export interface FilesView {
 }
 
 const NO_VIEW: FilesView = { file: null, base: null, saved: 'saved', stale: false, leaving: null, expanded: new Set() };
-export const keptFiles = keptByThread<FilesView>(NO_VIEW);
+
+/** What is stored for the app's next start: a file with edits that aren't on disk, and nothing of another. */
+export function editsToStore(view: FilesView): FilesView | null {
+  return view.file && !view.file.readOnly && view.saved !== 'saved' ? { ...NO_VIEW, file: view.file, base: view.base, saved: 'unsaved' } : null;
+}
+
+/** The edits' part of the page's storage, which the drafts need too. */
+const EDITS_ROOM = 3_000_000;
+const storedEdits = storedByThread('koda.edits', editsToStore, undefined, EDITS_ROOM);
+export const keptFiles = keptByThread<FilesView>(NO_VIEW, {
+  save: storedEdits.save,
+  // A set isn't stored as one.
+  load: () => storedEdits.load().map(([id, view]) => [id, { ...view, expanded: NO_VIEW.expanded }]),
+});
 /** Each thread's auto save, waiting: one per thread, so a pane drawn again doesn't save twice. */
 const saving = new Map<string, { timer: ReturnType<typeof setTimeout>; path: string; text: string }>();
 /** Each thread's save being written. */
@@ -239,7 +254,14 @@ onPaneEnd('files', {
     const letGo = () => keptFiles.get(id).saved === 'saved' && keptFiles.drop(id);
     if (held) {
       cancelSave(id);
-      void saveFile(id, held.path, held.text, { over: true }).then(letGo);
+      const save = () => {
+        // The thread may go while it waits.
+        if (keptFiles.get(id).file?.path === held.path) void saveFile(id, held.path, held.text).then(letGo);
+      };
+      // After one under way, whose text is then what these edits are against.
+      const before = writing.get(id);
+      if (before) void before.then(save);
+      else save();
     } else letGo();
   },
   // The thread went: nothing more is written into its folder.
@@ -299,12 +321,18 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
     const path = now.file?.path;
     if (!path || now.file!.readOnly) return;
     void window.koda.fileRead({ threadId, path }).then(
-      (opened) =>
+      (opened) => {
         setView((v) => {
           if (v.file?.path !== path) return v;
           if (v.saved === 'saved') return v.base === opened.text ? v : { ...v, file: inEditor(opened), base: opened.text };
+          // Written after all, as the app closed.
+          if (editorText(opened.text) === v.file.text) return { ...v, base: opened.text, saved: 'saved', stale: false };
           return opened.text === v.base ? v : { ...v, stale: true };
-        }),
+        });
+        // Edits from before the app was closed, which auto save would have written.
+        const { file, saved, stale } = keptFiles.get(threadId);
+        if (prefs.autoSave && file?.path === path && saved === 'unsaved' && !stale && !saving.has(threadId)) saveLater(threadId, path, file.text);
+      },
       () => {},
     );
     // Once a drawing: `setView` is the thread's.

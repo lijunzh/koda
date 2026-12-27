@@ -7,6 +7,7 @@
 // threads, as Codex's /model and Koda's TUI picker save it (and Claude
 // Code's /model writes its default).
 import { type ReactNode, useEffect, useState } from 'react';
+import { reason } from './jobs';
 import type { Model, ModelProviderSummary, Thread } from '../protocol/types.gen';
 import { call } from './bridge';
 import type { ControlsState } from './controls';
@@ -20,7 +21,7 @@ const MODES: Array<{ mode: Mode; label: string; description: string }> = [
   { mode: 'plan', label: 'Plan', description: 'Read only: Koda plans, and changes nothing' },
 ];
 
-export function ModeMenu({ mode, onMode }: { mode: Mode; onMode(mode: Mode): void }) {
+export function ModeMenu({ mode, onMode, onError }: { mode: Mode; onMode(mode: Mode): void; onError(message: string): void }) {
   // Read each time the menu opens: another window or the file may have changed it.
   const [review, setReview] = useState(true);
   const [opened, setOpened] = useState(0);
@@ -51,7 +52,7 @@ export function ModeMenu({ mode, onMode }: { mode: Mode; onMode(mode: Mode): voi
         description: 'A second model checks what needs approval, with Claude models. It costs about a cent each time',
         toggle: true,
         checked: review,
-        onPick: () => void window.koda.setAutoReview(!review).then(setReview, () => {}),
+        onPick: () => void window.koda.setAutoReview(!review).then(setReview, (e: unknown) => onError(reason(e))),
       },
     );
   }
@@ -227,6 +228,7 @@ export function ThreadControls({ threadId, controls, folder, onOpen, onError, ch
       <ModeMenu
         mode={settings.mode === 'plan' ? 'plan' : 'auto'}
         onMode={(mode) => void window.koda.setMode(threadId, mode).catch((e: Error) => onError(e.message))}
+        onError={onError}
       />
       {children}
     </>

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { type TerminalDeps, Terminals } from '../src/main/terminal';
 import { loadTerminalPrefs, outputFor } from '../src/renderer/TerminalPane';
 
-function deps(confirm: boolean) {
+function deps(confirm: boolean, sandbox = true) {
   const asked: Array<{ method: string; params: Record<string, unknown> }> = [];
   const exits: Array<[string, number | null]> = [];
   let finish!: (answer: unknown) => void;
@@ -13,6 +13,7 @@ function deps(confirm: boolean) {
     request: (method, params) => {
       asked.push({ method, params: params as Record<string, unknown> });
       if (method === 'thread/read') return Promise.resolve({ thread: { cwd: '/work/project' } });
+      if (method === 'state/read') return Promise.resolve({ sandbox: { available: sandbox } });
       if (method === 'command/exec') return new Promise((resolve) => (finish = resolve));
       return Promise.resolve({});
     },
@@ -66,6 +67,13 @@ describe('terminals', () => {
     const terminals = new Terminals();
     await expect(terminals.write(d, { processId: 'terminal-9', data: 'x' })).rejects.toThrow(/refused/);
     await expect(terminals.resize(d, { processId: 'terminal-9', size: { rows: 1, cols: 1 } })).rejects.toThrow(/refused/);
+  });
+
+  it('asks as well where Koda has no sandbox to open it in', async () => {
+    const declined = deps(false, false);
+    expect(await new Terminals().start(declined.d, { threadId: 's' })).toBeNull();
+    const confirmed = deps(true, false);
+    expect((await new Terminals().start(confirmed.d, { threadId: 's' }))?.sandboxed).toBe(false);
   });
 
   it('stops every shell when the page that opened them is gone', async () => {

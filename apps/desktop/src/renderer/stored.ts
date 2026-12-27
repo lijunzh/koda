@@ -14,8 +14,13 @@ const STORE_AFTER_MS = 300;
 /** The threads stored, the ones written in last: a thread deleted elsewhere while the app was closed never says so. */
 const MOST = 100;
 
-/** Values stored under `key`, each as `keep` makes it: null for one with nothing to store. */
-export function storedByThread<T>(key: string, keep: (value: T) => T | null, storage = pageStorage()): Stored<T> {
+/**
+ * Values stored under `key`, each as `keep` makes it: null for one with nothing
+ * to store. In `room` characters at most, as all keys share the page's five
+ * million: one that is larger isn't stored, and then the longest untouched go.
+ * What the page has no space for after all goes by its size, the largest first.
+ */
+export function storedByThread<T>(key: string, keep: (value: T) => T | null, storage = pageStorage(), room = Infinity): Stored<T> {
   let waiting: { timer: ReturnType<typeof setTimeout>; write(): void } | null = null;
   // The page goes: what waits is stored now.
   globalThis.addEventListener?.('pagehide', () => {
@@ -37,16 +42,24 @@ export function storedByThread<T>(key: string, keep: (value: T) => T | null, sto
       if (waiting) clearTimeout(waiting.timer);
       const write = () => {
         waiting = null;
-        const kept = [...values].flatMap(([id, value]): Array<[string, T]> => {
+        let kept = [...values].flatMap(([id, value]): string[] => {
           const it = keep(value);
-          return it === null ? [] : [[id, it]];
+          const text = it === null ? '' : JSON.stringify([id, it]);
+          return text && text.length < room ? [text] : [];
         });
-        try {
-          if (kept.length) storage.setItem(key, JSON.stringify(kept.slice(-MOST)));
-          else storage.removeItem(key);
-        } catch {
-          // Too much to store: kept until the app closes, as before.
+        kept = kept.slice(-MOST);
+        while (kept.reduce((all, one) => all + one.length + 1, 1) > room) kept.shift();
+        while (kept.length) {
+          try {
+            storage.setItem(key, `[${kept.join(',')}]`);
+            return;
+          } catch {
+            // Too much to store: one that is very long doesn't take the others with it.
+            const sizes = kept.map((one) => one.length);
+            kept.splice(sizes.indexOf(Math.max(...sizes)), 1);
+          }
         }
+        storage.removeItem(key);
       };
       waiting = { timer: setTimeout(write, STORE_AFTER_MS), write };
     },

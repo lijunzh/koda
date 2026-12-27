@@ -34,6 +34,8 @@ export interface FileLines {
   /** Which they are now; null when the file has changed them. */
   now: LineRange | null;
   quote: string;
+  /** The start of the last line, which a long quote leaves out: with it `follow` finds the end where `before` isn't stored. */
+  last?: string;
 }
 
 /** What a comment is on, before anything is written. */
@@ -90,22 +92,39 @@ export function removeComment<T extends Commented>(box: T, id: string): T {
  * files they are on, which can be long and private. `follow` then goes by the quote.
  */
 export function withoutFiles<C extends Comment | null>(comment: C): C {
-  return comment && 'path' in comment ? { ...comment, before: '', lines: comment.now ?? comment.lines } : comment;
+  if (!comment || !('path' in comment)) return comment;
+  const last = comment.before ? comment.before.split('\n')[comment.lines[1] - 1]?.slice(0, LAST_CHARS) : comment.last;
+  return { ...comment, before: '', lines: comment.now ?? comment.lines, last };
 }
 
-/** The only place where the text `now` has the lines quoted; better none than a wrong one. A long quote ends in `…`. */
-function linesOf(quote: string, now: string, [from, to]: LineRange): LineRange | null {
+/** How much of the last line is stored. */
+const LAST_CHARS = 200;
+
+/** Whether `fileQuote` cut `quote`; else a `…` it ends in is the file's. */
+function wasCut(quote: string): boolean {
+  if (!quote.endsWith('…')) return false;
+  return quote.length === QUOTED_CHARS + 1 || (quote.endsWith('\n…') && quote.split('\n').length === QUOTED_LINES + 1);
+}
+
+/** The only place where the text `now` has the lines quoted, a cut one's last by its start; better none than a wrong one. */
+function linesOf({ quote, last: end, lines: [from, to] }: FileLines, now: string): LineRange | null {
   const text = now.split('\n');
-  const cut = quote.endsWith('…');
-  const quoted = (cut ? quote.slice(0, -1).trimEnd() : quote).split('\n');
-  const at = text.flatMap((_, i) => (quoted.every((line, n) => text[i + n] === line) ? [i + 1] : []));
-  return at.length === 1 ? [at[0], at[0] + to - from] : null;
+  const cut = wasCut(quote);
+  const quoted = (cut ? quote.slice(0, -1) : quote).split('\n');
+  const last = quoted.length - 1;
+  const same = (line: string, there: string | undefined, n: number) => (cut && n === last ? !!there?.startsWith(line) : there === line);
+  const at = text.flatMap((_, i) => (quoted.every((line, n) => same(line, text[i + n], n)) ? [i + 1] : []));
+  if (at.length !== 1) return null;
+  const lastLine = at[0] + to - from;
+  // The lines that a cut quote leaves out may have changed: the last one is where it was, or there is no telling.
+  if (cut && text[lastLine - 1]?.slice(0, LAST_CHARS) !== (end ?? text[lastLine - 1])) return null;
+  return lastLine <= text.length ? [at[0], lastLine] : null;
 }
 
 /** `comment` with the lines it is on in its file's text `now`; the same one if they haven't moved. */
 export function follow(comment: Comment, now: string): Comment {
   if (!('path' in comment)) return comment;
-  const at = comment.before ? followLines(comment.before, now, comment.lines) : linesOf(comment.quote, now, comment.lines);
+  const at = comment.before ? followLines(comment.before, now, comment.lines) : linesOf(comment, now);
   return at?.[0] === comment.now?.[0] ? comment : { ...comment, now: at };
 }
 

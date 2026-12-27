@@ -643,12 +643,12 @@ async function main() {
     ...folderDeps,
     shell: process.env.SHELL || '/bin/zsh',
     exited: (processId, exitCode) => win?.webContents.send('koda:terminalExited', { processId, exitCode }),
-    confirmUnsandboxed: async (folder) => {
+    confirmUnsandboxed: async (folder, none) => {
       if (!win) return false;
       const answer = await dialog.showMessageBox(win, {
         type: 'warning',
         message: 'Open a terminal outside Koda\'s sandbox?',
-        detail: `The shell runs as you in ${folder}: it can change any file you can and reach the network. Terminals otherwise run in Koda's sandbox, which lets them write only in the thread's folder.`,
+        detail: `The shell runs as you in ${folder}: it can change any file you can and reach the network. ${none ? 'Koda has no sandbox here.' : "Terminals otherwise run in Koda's sandbox, which lets them write only in the thread's folder."}`,
         buttons: ['Open outside the sandbox', 'Cancel'],
         defaultId: 1,
         cancelId: 1,

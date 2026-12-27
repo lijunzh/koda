@@ -40,8 +40,7 @@ or with `koda`.
 Dock, where a click brings the window back as it was; ⌘Q quits. Quitting stops nothing
 either: the turn goes on in the background server. Prompts and
 comments you hadn't sent, queued prompts included, are there when you open the app again,
-without their attachments. In **Files**, save before you quit the app: edits less than a
-second old, or made with Auto save off, go with it.
+without their attachments. So are edits in **Files** that weren't saved, but not of a file of more than about 1 MB.
 
 ## Threads
 

@@ -17,7 +17,7 @@ const koda = {
 };
 (globalThis as unknown as { window: unknown }).window = { koda };
 let autoSave = true;
-vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ autoSave }) });
+vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ autoSave }), setItem: () => {}, removeItem: () => {} });
 
 const { closeSideChat, hearForSideChats, openingDraftKey, sideChatOf, startSideChat } = await import('../src/renderer/sideChat');
 const { fileText, flushSave, keptFiles, saveFile, saveLater, withLineEnds } = await import('../src/renderer/FilesPane');
@@ -107,13 +107,13 @@ describe('a kept Files pane', () => {
     expect(keptFiles.get('s')).toMatchObject({ saved: 'saved', base: 'one!\r\ntwo\r\n' });
     // A file with both keeps the editor's.
     expect(withLineEnds('a\nb\n', 'a\r\nb\n')).toBe('a\nb\n');
-    // A save waiting as the tab closes goes with them, too.
+    // A save waiting as the tab closes goes with them, too, and not over a newer file.
     const tab = (tabs: 'files'[]) => updatePanel('s', (p) => ({ ...p, side: { ...p.side, tabs } }));
     tab(['files']);
     keptFiles.set('s', (v) => ({ ...v, file: { ...v.file!, text: 'two!\n' }, saved: 'unsaved' }));
     saveLater('s', 'a.txt', 'two!\n');
     tab([]);
-    expect(koda.fileWrite).toHaveBeenLastCalledWith({ threadId: 's', path: 'a.txt', text: 'two!\r\n' });
+    expect(koda.fileWrite).toHaveBeenLastCalledWith({ threadId: 's', path: 'a.txt', text: 'two!\r\n', base: 'one!\r\ntwo\r\n' });
     await settled();
     expect(keptFiles.get('s').file).toBeNull();
     // One that can't be written keeps its edits.
@@ -128,6 +128,22 @@ describe('a kept Files pane', () => {
     open('by hand');
     tab([]);
     expect(keptFiles.get('s')).toMatchObject({ file: { text: 'by hand' }, saved: 'unsaved' });
+  });
+
+  it('saves the last edits after a save under way when its tab closes', async () => {
+    const tab = (tabs: 'files'[]) => updatePanel('s', (p) => ({ ...p, side: { ...p.side, tabs } }));
+    tab(['files']);
+    open('one');
+    let written!: (ok: boolean) => void;
+    koda.fileWrite.mockImplementationOnce(() => new Promise<boolean>((resolve) => (written = resolve)));
+    void saveFile('s', 'a.txt', 'one');
+    keptFiles.set('s', (v) => ({ ...v, file: { ...v.file!, text: 'one two' }, saved: 'unsaved' }));
+    saveLater('s', 'a.txt', 'one two');
+    tab([]);
+    written(true);
+    await settled();
+    expect(koda.fileWrite).toHaveBeenLastCalledWith({ threadId: 's', path: 'a.txt', text: 'one two', base: 'one' });
+    expect(keptFiles.get('s').file).toBeNull();
   });
 
   it('leaves a pane whose tab closed alone', async () => {

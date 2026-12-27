@@ -17,6 +17,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.
 - **`koda exec … | head` ends quietly,** and stops the turn and its commands, once `head` has read enough. It ended in a crash message. The exit code is 141, or 0 when the whole reply was read. `koda-logs | head` ends quietly too.
 - **A `koda exec --worktree` run that is refused leaves no worktree behind,** and neither does `koda --worktree`.
+- **The desktop app keeps file edits that aren't saved over a restart.** With **Auto save** off, quitting dropped them without a question. They are back when you open Files, and a file that changed meanwhile still asks.
+- **The desktop app gives back a first prompt that couldn't start,** with what was attached. The box was empty.
+- **An approval answered in another window no longer comes back in the desktop app** as a card that does nothing and takes Esc.
+- **The desktop app tries again while Koda opens a thread by itself,** as the terminal does. The pane kept the error until you left it and came back.
+- **Archiving another thread no longer moves the focus in a split view.**
+- **The Browser pane asks "Leave site?"** where a page wants to be asked. The address bar and Back did nothing.
+- **The desktop app says when a model, an effort or "Approve for me" picked for new threads couldn't be saved.**
+- **A comment on a very long passage keeps its line numbers** over a restart of the app when the file changes above it.
+- **The desktop app no longer says "inside the sandbox" where Koda has none.** Terminal asks before it opens a shell there.
 - **`koda exec fork <id> --worktree` starts no background server.** One stayed for ten minutes.
 - **`koda exec` refuses a `/goal` with `--image` or `--output-schema`.** The image was dropped without a word, and the schema failed the run at its end.
 - **The start of an archived thread's ID names `koda unarchive`,** and one that isn't found says that only this folder's threads were searched.

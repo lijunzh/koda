@@ -65,7 +65,7 @@ it('gives back comments, on the lines they quote, and one written since beside t
   expect(comments.follow(restored, 'one\ntwo\ntwo\n')).toMatchObject({ now: null });
   // One that had moved is stored where it was by then, and a cut quote is found.
   const long = Array.from({ length: 70 }, (_, i) => `line ${i}`);
-  const cut = comments.withoutFiles({ ...restored, lines: [1, 70], now: [3, 72], quote: [...long.slice(0, 60), '…'].join('\n') } as typeof restored);
+  const cut = comments.withoutFiles({ ...restored, lines: [1, 70], now: [3, 72], last: 'line 69', quote: [...long.slice(0, 60), '…'].join('\n') } as typeof restored);
   expect(comments.follow(cut, ['a', 'b', ...long].join('\n'))).toMatchObject({ lines: [3, 72], now: [3, 72] });
 });
 
@@ -89,4 +89,54 @@ it('keeps what is typed on a New thread page while its pane shows one, and gives
   // Its pane shows a thread now.
   next.onlyNewThreads([8]);
   expect(held.size).toBe(0);
+});
+
+it('gives back edits of a file that were not saved, and no file without any', async () => {
+  vi.useFakeTimers();
+  vi.resetModules();
+  const files = await import('../src/renderer/FilesPane');
+  const open = (id: string, saved: string) =>
+    files.keptFiles.set(id, (v) => ({ ...v, file: { path: 'a.txt', text: 'mine', readOnly: null }, base: 'on disk', saved, expanded: new Set(['src']) }));
+  open('a', 'unsaved');
+  open('b', 'saved');
+  open('c', 'Not saved: no room');
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  vi.resetModules();
+  const { keptFiles } = await import('../src/renderer/FilesPane');
+  for (const id of ['a', 'c']) {
+    expect(keptFiles.get(id), id).toMatchObject({ file: { path: 'a.txt', text: 'mine' }, base: 'on disk', saved: 'unsaved', expanded: new Set() });
+  }
+  expect(keptFiles.get('b').file).toBeNull();
+  keptFiles.drop('a');
+  keptFiles.drop('c');
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(held.has('koda.edits')).toBe(false);
+});
+
+it('stores what there is room for: the latest, and not one that is too large', async () => {
+  vi.useFakeTimers();
+  held.clear();
+  const { storedByThread } = await import('../src/renderer/stored');
+  const store = storedByThread<string>('k', (v) => v, undefined, 40);
+  store.save(new Map([['old', 'x'.repeat(20)], ['large', 'y'.repeat(60)], ['new', 'z'.repeat(20)]]));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(store.load()).toEqual([['new', 'z'.repeat(20)]]);
+  store.save(new Map([['large', 'y'.repeat(60)]]));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(held.size).toBe(0);
+  // The page's own limit: the largest goes, whoever wrote last.
+  const full = {
+    getItem: (key: string) => held.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (value.length > 60) throw new Error('full');
+      held.set(key, value);
+    },
+    removeItem: (key: string) => void held.delete(key),
+  } as Storage;
+  const any = storedByThread<string>('k', (v) => v, full);
+  any.save(new Map([['a', 'one'], ['b', 'two'], ['c', 'z'.repeat(80)]]));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(any.load()).toEqual([['a', 'one'], ['b', 'two']]);
+  held.clear();
 });

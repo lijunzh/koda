@@ -32,6 +32,21 @@ describe('KodaClient', () => {
     client.close();
   });
 
+  it('forgets what a thread asks once it is left: its answer elsewhere is not heard', async () => {
+    const { socket } = await scripted((m, write) => {
+      if (m.method === 'go') {
+        for (const threadId of ['a', 'b']) write({ jsonrpc: '2.0', id: threadId, method: 'item/toolCall/requestApproval', params: { threadId } });
+      }
+      write({ jsonrpc: '2.0', id: m.id, result: {} });
+    });
+    const client = new KodaClient();
+    await client.connect(socket);
+    await client.request('go');
+    await client.request('thread/unsubscribe', { threadId: 'a' });
+    expect([...client.openServerRequests.keys()]).toEqual(['b']);
+    client.close();
+  });
+
   it('passes on notifications and server requests in order, and only an open request may be answered', async () => {
     let heard!: (answer: RpcMessage) => void;
     const answered = new Promise<RpcMessage>((resolve) => (heard = resolve));

@@ -117,6 +117,7 @@ export class KodaClient extends EventEmitter {
 
   /** Send a request and wait for its answer. */
   request<T = unknown>(method: string, params: unknown = {}): Promise<T> {
+    if (method === 'thread/unsubscribe') this.leave((params as { threadId?: unknown }).threadId);
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
@@ -127,6 +128,16 @@ export class KodaClient extends EventEmitter {
         reject(error as Error);
       }
     });
+  }
+
+  /**
+   * Thread `threadId` is left: whether its requests are answered isn't heard any
+   * more. Joining it again brings those that still wait.
+   */
+  private leave(threadId: unknown) {
+    for (const [id, open] of this.openServerRequests) {
+      if (open.params.threadId === threadId) this.openServerRequests.delete(id);
+    }
   }
 
   /** Answer a request the server sent, such as an approval. */

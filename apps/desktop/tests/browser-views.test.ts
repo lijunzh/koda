@@ -8,17 +8,20 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
-const made: Array<{ focusOnNavigation?: boolean; focus: ReturnType<typeof vi.fn> }> = [];
+type Listener = (event: { preventDefault(): void }) => void;
+const made: Array<{ focusOnNavigation?: boolean; focus: ReturnType<typeof vi.fn>; on: Map<string, Listener> }> = [];
+const showMessageBoxSync = vi.fn(() => 0);
 vi.mock('electron', () => {
   class WebContentsView {
     constructor({ webPreferences }: { webPreferences: { focusOnNavigation?: boolean } }) {
-      made.push({ focusOnNavigation: webPreferences.focusOnNavigation, focus: this.webContents.focus });
+      made.push({ focusOnNavigation: webPreferences.focusOnNavigation, focus: this.webContents.focus, on: this.listeners });
     }
+    listeners = new Map<string, Listener>();
     webContents = {
       focus: vi.fn(),
       loadURL: async () => {},
       reload: () => {},
-      on: () => {},
+      on: (event: string, listener: Listener) => void this.listeners.set(event, listener),
       setWindowOpenHandler: () => {},
       close: vi.fn(),
       getURL: () => 'http://127.0.0.1:5173/',
@@ -29,7 +32,7 @@ vi.mock('electron', () => {
     setVisible() {}
   }
   const session = { fromPartition: () => ({ setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {} }) };
-  return { WebContentsView, session, clipboard: {}, dialog: {}, shell: {}, systemPreferences: {} };
+  return { WebContentsView, session, clipboard: {}, dialog: { showMessageBoxSync: () => showMessageBoxSync() }, shell: {}, systemPreferences: {} };
 });
 
 // A write as the system may do it: in pieces, the file emptied first.
@@ -119,6 +122,20 @@ describe('the keyboard', () => {
     browsers.act('browser-1', 'back');
     browsers.act('browser-1', 'forward');
     expect(focus).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('a page that asks before it is left', () => {
+  it('is left once the user says so, and stays otherwise', async () => {
+    const { browsers } = views();
+    await browsers.open('browser-1', a);
+    const asks = made.at(-1)!.on.get('will-prevent-unload')!;
+    for (const [answer, left] of [[0, 1], [1, 0]]) {
+      showMessageBoxSync.mockReturnValueOnce(answer);
+      const preventDefault = vi.fn();
+      asks({ preventDefault });
+      expect(preventDefault).toHaveBeenCalledTimes(left);
+    }
   });
 });
 

@@ -2,7 +2,7 @@
 // they need, as Claude Code's desktop app groups a project's in its Overview;
 // and its settings. A thread picked here opens beside the page (`App.tsx`).
 import { useEffect, useState } from 'react';
-import type { Project, Thread, UserInput } from '../protocol/types.gen';
+import type { Project, Thread } from '../protocol/types.gen';
 import { homeShort } from './BackgroundTasks';
 import { call } from './bridge';
 import { dropDraft } from './drafts';
@@ -10,6 +10,7 @@ import { ChevronDownIcon, ChevronRightIcon, CloseIcon, FolderIcon, MoreIcon } fr
 import { reason } from './jobs';
 import { type Entry, MenuButton } from './Menu';
 import { NewThread } from './NewThread';
+import type { FirstPrompt } from './Pane';
 import { MAX_INSTRUCTIONS } from './ProjectDialog';
 import { type Looks, LooksPicker, looksOf, ProjectIcon } from './ProjectIcon';
 import { ago, type Group, groupOf, mainFolder, plain, threadsIn } from './projects';
@@ -47,7 +48,7 @@ interface Props {
   fresh: number;
   pane: number;
   onOpen(id: string, archived: boolean): void;
-  onStarted(thread: Thread, input: UserInput[]): void;
+  onStarted(thread: Thread, firstPrompt: FirstPrompt): void;
   /** Changes when the cursor is wanted in the box; 0 while it isn't. */
   promptAt: number;
   /** More of its threads, for the list. */
