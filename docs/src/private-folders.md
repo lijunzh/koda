@@ -36,9 +36,14 @@ and `project/update`. The desktop app has no switch for it yet.
   folders and Koda's settings. With no sandbox on your machine, no command runs.
   - **It can't have another program act for it,** since that would read the folder for it: no
     Docker, `launchctl`, `systemd-run`, Apple events or `sudo`. On macOS it also can't run
-    `ps`, `top` or `pgrep`, use the clipboard, or connect to a Unix socket outside the folder
-    it works in, but for `ssh-agent` and `gpg-agent`. Run what needs those in a terminal.
+    `ps`, `top` or `pgrep`, use the clipboard, start a sandbox of its own, as Homebrew and
+    Swift do for a build, or connect to a Unix socket outside the folder it works in, but for
+    `ssh-agent`'s. So it can't sign with `gpg`. Run what needs those in a terminal.
+  - **On Linux this holds in the sandbox too,** and closes your whole `/run/user` folder, where
+    programs keep their sockets.
 - **Sub-agents and scheduled jobs.** They have what their thread or project has.
+- **Koda's own settings:** `config.toml`, the global `AGENTS.md`, and your agents and skills. A
+  thread that has a folder closed can't change them, also not with your yes.
 - **Git in that repository.** Its history holds every version of every file, so all of its
   `.git` is closed, also to `git status` and `git commit`. The same folder in the repository's
   other worktrees is closed too, and so is every worktree Koda made for another thread or
@@ -57,19 +62,25 @@ A thread doesn't start work in a folder that is closed to it.
 - **[MCP servers](./mcp.md)** run as ordinary programs with your full access. One that reads
   files reads private ones too.
 - **Copies elsewhere:** a clone of the repository, a backup, another program's logs, or a second
-  name for the file (a hard link). List those folders as well.
+  name for the file (a hard link). List those folders as well. So with a repository that keeps
+  its data apart, with no `.git` in the folder, as some do for dotfiles.
 - **A worktree you made elsewhere** of a repository that lies inside a private folder. List it,
   too.
 - **What was read before.** It stays in that thread, and with its provider.
 - **A background command that runs already.** It keeps to the list as it was when it started. So it
   reads a folder you close later, and a copy you make in a new worktree meanwhile. On Linux it
   can also read a closed file, or the whole folder, that you or an editor replace while it runs.
-- **Other computers.** A command outside the sandbox can use `ssh`, also to reach this one if
-  you let it log in here.
+- **Servers and other computers.** A command outside the sandbox can reach a server on this one,
+  such as Jupyter or a Docker that listens on a port, and use `ssh`, also to log in here if you
+  allow that. On Linux it can also connect to a program's socket that is outside `/run`.
 - **What a command leaves for later.** One that you let out of the sandbox can write a file that
   your shell or another program runs afterwards.
 - **You.** The desktop app shows you every file, and lines you comment on or paste go to the
   model.
+
+**On Linux, some links stop every command,** since nothing keeps a command from replacing one: a
+link that leads to a private folder, or a `.git` that is a link, in a folder you can write. The
+message names it. Put what it leads to in its place, or list the folder by its real path.
 
 If a path in the list is gone, Koda says so when it starts. If the list can't be read, as after a
 mistake in `config.toml`, no tool runs in any thread until it can.

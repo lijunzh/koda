@@ -171,7 +171,7 @@ async fn no_file_tool_reaches_a_closed_folder() {
         ("List", json!({"path": "shared/link/deep"})),
         (
             "Edit",
-            json!({"file_path": "private/note.md", "old_string": SECRET, "new_string": "x"}),
+            json!({"file_path": "private/note.md", "old_str": SECRET, "new_str": "x"}),
         ),
         (
             "Write",
@@ -215,7 +215,7 @@ async fn a_refusal_says_why() {
         "{}",
         said.output
     );
-    let edit = json!({"file_path": "private/note.md", "old_string": "no", "new_string": "x"});
+    let edit = json!({"file_path": "private/note.md", "old_str": "no", "new_str": "x"});
     let checked = koda_core::tools::validate::validate_with_registry(
         &vault.tools,
         "Edit",
@@ -338,6 +338,10 @@ async fn the_way_to_a_closed_folder_stays() {
             "rm -rf .git; mv .git git2; echo gitdir: /nowhere > .git",
             show,
         ),
+        (
+            "echo nonsense > sub/.git; echo nonsense > private/.git",
+            show,
+        ),
     ] {
         for outside in [false, true] {
             let vault = Vault::new();
@@ -368,6 +372,62 @@ async fn the_way_to_a_closed_folder_stays() {
         );
         std::fs::remove_file(link).unwrap();
     }
+}
+
+/// A `.git` that is a link leads to the history as one that is a folder does, and
+/// stays. On Linux nothing holds a link, so no command runs that could replace it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_git_folder_is_closed_and_stays() {
+    if !sandboxed() {
+        return;
+    }
+    let vault = Vault::new();
+    let kept = vault.root.with_file_name("kept.git");
+    let link = vault.root.join(".git");
+    std::fs::rename(&link, &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, &link).unwrap();
+    let show = format!("git --git-dir={} show HEAD:private/note.md", kept.display());
+    for outside in [false, true] {
+        vault.bash("rm -f .git; mv .git g", outside).await;
+        assert!(link.is_symlink(), "outside {outside}");
+        for command in [show.as_str(), "git show HEAD:private/note.md"] {
+            let said = vault.bash(command, outside).await;
+            assert!(
+                !said.contains(SECRET),
+                "{command}, outside {outside}: {said}"
+            );
+        }
+    }
+}
+
+/// Git in a repository of its own still knows the worktrees that Koda made for
+/// others, and forgets none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_forgets_no_worktree_it_cant_look_into() {
+    if !sandboxed() {
+        return;
+    }
+    let vault = Vault::new();
+    let code = vault.root.with_file_name("code");
+    std::fs::create_dir(&code).unwrap();
+    git(&code, &["init", "-q"]);
+    git(&code, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let made = vault.home.join("worktrees/other");
+    git(&code, &["worktree", "add", "-q", &made.to_string_lossy()]);
+    let tools = ToolRegistry::with_trust_in(
+        code.clone(),
+        100_000,
+        TrustMode::Auto,
+        Some(vault.home.clone()),
+    );
+    tools.set_folder_access(Some(vault.list.clone()));
+    let args = json!({
+        "command": "git worktree prune && echo pruned",
+        "outside_sandbox": true, "reason": "test",
+    });
+    let said = vault.call_on(&tools, "Bash", args).await.output;
+    assert!(said.contains("pruned"), "{said}");
+    git(&made, &["status"]);
 }
 
 /// A closed folder that is reached through a link stays closed by its real name,
@@ -565,7 +625,7 @@ async fn kodas_settings_stay_as_they_are() {
     let vault = Vault::new();
     let config = vault.home.join("config.toml");
     std::fs::write(&config, "model = \"mine\"\n").unwrap();
-    let edit = json!({"file_path": config, "old_string": "mine", "new_string": "yours"});
+    let edit = json!({"file_path": config, "old_str": "mine", "new_str": "yours"});
     let write = json!({"file_path": config, "content": "", "overwrite": true});
     let mut tools = vec![&vault.tools];
     let there = ToolRegistry::with_trust_in(

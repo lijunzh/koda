@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Weak;
 
 use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules};
+use koda_state::db::Database;
 use koda_state::db::projects::Project;
 use koda_state::thread_store::{ThreadInfo, ThreadStore as _};
 
@@ -65,6 +66,17 @@ fn ran_under(stored: &ThreadInfo) -> Option<FolderRules> {
 /// Whether what `stored` holds may be read by a thread that `rules` hold.
 pub(super) fn may_be_read(stored: &ThreadInfo, rules: &FolderRules) -> bool {
     !rules.closes_any() || ran_under(stored).is_some_and(|ran| ran.close_all_of(rules))
+}
+
+/// Note that thread `id`, a job's run that hasn't begun, is told what thread
+/// `maker` wrote: from its first message on it can quote what that could read.
+pub(crate) async fn told_by(db: &Database, id: &str, maker: &str) -> anyhow::Result<()> {
+    let maker = db.get_thread(maker).await?;
+    let run = db.get_thread(id).await?;
+    let known = maker.as_ref().and_then(ran_under);
+    let rules = known.zip(run.as_ref().and_then(ran_under));
+    let rules = rules.map(|(maker, run)| serde_json::to_string(&maker.both(&run)));
+    db.set_folder_rules(id, rules.transpose()?.as_deref()).await
 }
 
 /// A project's list, as the store has it.
@@ -153,7 +165,7 @@ impl Host {
 
     async fn keep_rules(&self, id: &str, rules: &FolderRules) -> anyhow::Result<()> {
         let rules = serde_json::to_string(rules)?;
-        self.context.db.set_folder_rules(id, &rules).await
+        self.context.db.set_folder_rules(id, Some(&rules)).await
     }
 }
 

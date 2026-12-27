@@ -689,8 +689,9 @@ pub(super) fn stored_text_patterns(term: &str) -> Option<StoredTextPatterns> {
 
 impl Database {
     /// Keep `rules` as the folders that were closed to thread `thread_id` in all
-    /// its turns ([`crate::thread_store::ThreadInfo::folder_rules`]).
-    pub async fn set_folder_rules(&self, thread_id: &str, rules: &str) -> Result<()> {
+    /// its turns ([`crate::thread_store::ThreadInfo::folder_rules`]); `None` when
+    /// that isn't known.
+    pub async fn set_folder_rules(&self, thread_id: &str, rules: Option<&str>) -> Result<()> {
         sqlx::query("UPDATE sessions SET folder_rules = ? WHERE id = ?")
             .bind(rules)
             .bind(thread_id)

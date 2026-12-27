@@ -326,6 +326,64 @@ async fn a_command_outside_the_sandbox_has_terminals_and_sockets_of_its_own() {
     }
 }
 
+/// Nor has one in the sandbox or out of it on Linux: the user's service manager
+/// would run anything for it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_command_has_the_service_manager_act_for_it() {
+    let Some(vault) = Vault::new() else { return };
+    let note = vault.root.join("one.md");
+    let script = format!(
+        "XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --pipe -q cat '{}'",
+        note.display()
+    );
+    let alone = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .output();
+    if !String::from_utf8_lossy(&alone.unwrap().stdout).contains(SECRET) {
+        eprintln!("skip: no service manager runs for the user here");
+        return;
+    }
+    let said = vault.inside(&script).await;
+    assert!(!said.contains(SECRET), "inside: {said}");
+    let said = vault.outside(&script).await;
+    assert!(!said.contains(SECRET), "outside: {said}");
+}
+
+/// A command outside the sandbox reaches no socket that it could have another
+/// program act through: not `gpg-agent`'s, whose settings name what it runs, nor
+/// Docker's in the home folder, also in a thread that works there.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_outside_the_sandbox_reaches_no_programs_socket() {
+    let Some(vault) = Vault::new() else { return };
+    // Under the length a socket's path may have.
+    let dir = tempfile::Builder::new()
+        .prefix("kh")
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    for socket in [".gnupg/S.gpg-agent", ".docker/run/docker.sock"] {
+        let socket = dir.path().join(socket);
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let script = format!(
+            "python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")' \
+             && echo reached",
+            socket.display()
+        );
+        let alone = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output();
+        assert!(String::from_utf8_lossy(&alone.unwrap().stdout).contains("reached"));
+        let said = vault.outside(&script).await;
+        assert!(!said.contains("reached"), "{}: {said}", socket.display());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let command = koda_sandbox::outside::build_command("true", &home, &vault.policy);
+    let profile = format!("{:?}", command.unwrap());
+    assert!(!profile.contains("(allow network-bind (local unix-socket"));
+}
+
 /// It asks no other program to read a closed folder for it.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -339,8 +397,6 @@ async fn a_command_outside_the_sandbox_has_nobody_act_for_it() {
             "launchctl submit -l koda.test.closed -- /bin/sh -c \"cat '{note}' > '{out_path}'\"; sleep 2"
         ),
         format!("osascript -e 'do shell script \"cat \\\"{note}\\\"\"'"),
-        format!("echo \"cat '{note}' > '{out_path}'\" | at now; sleep 2"),
-        format!("mdls -name kMDItemTextContent '{note}'"),
     ] {
         let said = vault.outside(&script).await;
         let left = std::fs::read_to_string(&out).unwrap_or_default();

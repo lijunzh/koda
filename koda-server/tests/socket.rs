@@ -7802,6 +7802,37 @@ async fn a_jobs_run_reads_no_closed_folder() {
     koda.stop().await;
 }
 
+/// A job's run is told what its maker wrote, so its thread is as closed to the
+/// others as the maker's, though it has read nothing itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_run_is_as_closed_as_the_thread_that_made_it() {
+    let dir = tempfile::tempdir().unwrap();
+    closed_note(dir.path());
+    let model = model(vec![text("One."), text("Two.")]).await;
+    let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let family = dir.path().canonicalize().unwrap().join("family");
+    let closed = format!("{{{family:?}:\"ask\"}}");
+    for (day, kept) in [("26", "{}"), ("27", closed.as_str())] {
+        let maker = db.create_thread("default", dir.path()).await.unwrap();
+        db.set_folder_rules(&maker, Some(kept)).await.unwrap();
+        let due = format!("2026-12-{day}T09:00:00-06:00");
+        let new = NewJob {
+            created_by: Some(maker),
+            ..job(dir.path(), &config, JobSchedule::Once(seconds(&due)), &due)
+        };
+        db.create_job(new, 0).await.unwrap();
+        let mut client = Client::ready(&koda).await;
+        clock.set(&format!("2026-12-{day}T09:00:05-06:00"));
+        let run = run_that_is(&mut client, "completed").await;
+        let thread = db.get_thread(run["threadId"].as_str().unwrap()).await;
+        let rules = thread.unwrap().unwrap().folder_rules.unwrap();
+        assert_eq!(rules.contains("\"ask\""), kept == closed, "{rules}");
+    }
+    koda.stop().await;
+}
+
 /// A thread that could read a folder closed to another asks the user before it
 /// writes to that, in one project too and though they asked for the message:
 /// something from the folder may be in it.

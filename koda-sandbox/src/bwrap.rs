@@ -281,7 +281,29 @@ fn apply_filesystem(
     apply_koda_protection(cmd, project_root, policy);
     hide_koda_secrets(cmd, home);
     apply_socket_masks(cmd, home);
-    close_folders(cmd, &policy.fs, &writable)
+    if !policy.fs.deny_read.is_empty() {
+        mask_acting_sockets(cmd, project_root, None);
+    }
+    close_folders(cmd, &policy.fs)
+}
+
+/// Keep a command from the programs that would act for it
+/// ([`crate::outside::acting_sockets`]), but for the one at `but`.
+fn mask_acting_sockets(cmd: &mut Command, project_root: &Path, but: Option<PathBuf>) {
+    for path in crate::outside::acting_sockets(project_root) {
+        if !path.is_dir() {
+            cmd.args(["--ro-bind", "/dev/null"]).arg(&path);
+            continue;
+        }
+        cmd.arg("--tmpfs").arg(&path);
+        if let Some(but) = but
+            .iter()
+            .find(|but| but.starts_with(&path) && but.exists())
+        {
+            cmd.arg("--ro-bind").arg(but).arg(but);
+        }
+        cmd.arg("--remount-ro").arg(&path);
+    }
 }
 
 /// `command` as the user let it out of the sandbox, held to what `policy`
@@ -319,18 +341,8 @@ pub fn build_outside(
     }
     hide_koda_secrets(&mut cmd, &home);
     apply_socket_masks(&mut cmd, &home);
-    for path in crate::outside::acting_sockets() {
-        // By its real path: bwrap mounts nothing over a link.
-        let Ok(path) = path.canonicalize() else {
-            continue;
-        };
-        if path.is_dir() {
-            cmd.arg("--tmpfs").arg(&path).arg("--remount-ro").arg(&path);
-        } else {
-            cmd.args(["--ro-bind", "/dev/null"]).arg(&path);
-        }
-    }
-    close_folders(&mut cmd, &policy.fs, &everywhere)?;
+    mask_acting_sockets(&mut cmd, project_root, crate::outside::ssh_agent());
+    close_folders(&mut cmd, &policy.fs)?;
     cmd.args(["--", "sh", "-c", command])
         .current_dir(project_root);
     crate::env::scrub(&mut cmd, command);
@@ -346,22 +358,41 @@ pub fn build_outside(
 /// their own by now ([`apply_filesystem`]), so that a closed one can't be moved
 /// away from its name. What isn't there can't be covered, and holds nothing.
 /// Nor can what is reached through a link that a command could replace: no
-/// command runs then.
-fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy, writable: &[PathBuf]) -> Result<()> {
+/// command runs then. A folder that is mounted a second time is closed there,
+/// too, with all that is in it.
+fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
     let borders = fs.borders();
+    if borders.is_empty() && fs.held.is_empty() {
+        return Ok(());
+    }
+    let mount_table = std::fs::read_to_string("/proc/self/mountinfo")
+        .context("couldn't read which file systems are mounted, so no folder can be closed")?;
+    let other_names = |path: &Path| crate::outside::other_names(path, &mount_table);
+    let before = mounts_of(cmd);
+    let shown_read_only = |path: &Path| {
+        let above = before
+            .iter()
+            .rev()
+            .find(|mount| path.starts_with(&mount.at));
+        above.is_some_and(|mount| mount.read_only)
+    };
     for held in fs.held.iter().map(crate::PathPattern::as_path) {
         // Read-only where it is. Nothing holds a link, though, nor one that
         // isn't there.
         if !held.is_symlink() {
             if held.exists() {
-                cmd.arg("--ro-bind").arg(held).arg(held);
+                for held in other_names(held).iter().map(PathBuf::as_path).chain([held]) {
+                    cmd.arg("--ro-bind").arg(held).arg(held);
+                }
             }
             continue;
         }
+        let within = held.parent().unwrap_or(held);
         anyhow::ensure!(
-            !writable.iter().any(|root| held.starts_with(root)),
-            "What is closed is reached through the link {}, which on Linux nothing keeps a \
-             command from changing. In folder_access, name the folder that it leads to.",
+            shown_read_only(within) || !may_write(within),
+            "The link {} decides which folders are closed, and on Linux nothing keeps a command \
+             from replacing it. Put what it leads to in its place, or, if it leads to a folder \
+             in folder_access, name that by its real path.",
             held.display()
         );
     }
@@ -371,6 +402,19 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy, writable: &[PathBuf]) 
         let Ok(real) = path.canonicalize() else {
             continue;
         };
+        if *closed {
+            for name in other_names(&real) {
+                match name.is_dir() {
+                    true => {
+                        cmd.arg("--tmpfs").arg(&name);
+                        covered.push(name);
+                    }
+                    false => {
+                        cmd.args(["--ro-bind", "/dev/null"]).arg(&name);
+                    }
+                }
+            }
+        }
         if !closed {
             let at = |mount: &&Mount| real.starts_with(&mount.at);
             let read_only = mounts
@@ -399,6 +443,14 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy, writable: &[PathBuf]) 
         cmd.arg("--remount-ro").arg(folder);
     }
     Ok(())
+}
+
+/// Whether the user may change what is in `folder`.
+fn may_write(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(folder.as_os_str().as_bytes());
+    // SAFETY: `access` reads a string that ends, for the time of the call.
+    path.is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
 }
 
 /// One mount of a `bwrap` command.

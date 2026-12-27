@@ -302,8 +302,14 @@ impl Closed {
                     open.extend(rules.open().filter_map(inside).map(|p| join(worktree, &p)));
                 }
                 closed.extend(repository.git);
-                let tops = repository.worktrees.iter().chain([&repository.top]);
-                held.extend(tops.map(|top| top.join(".git")).filter(|git| git.is_file()));
+                for top in repository.worktrees.iter().chain([&repository.top]) {
+                    let git = top.join(".git");
+                    // A file or a link that leads to the history.
+                    if git.symlink_metadata().is_ok_and(|found| !found.is_dir()) {
+                        held.extend(links_to(&git));
+                        held.push(git);
+                    }
+                }
             }
         }
         // The checkout the thread works in, if it is one. Of a repository that is
@@ -331,10 +337,19 @@ impl Closed {
             held.extend(settings.iter().cloned());
             open.extend(USED_IN_KODA_HOME.map(|name| home.join(name)));
             // Of its worktrees only the thread's own: another can be a copy of a
-            // closed folder, also one made while a command of this runs.
+            // closed folder, also one made while a command of this runs. That
+            // the others of its repository are there may be seen, or git takes
+            // them for deleted ones and forgets them.
             let worktrees = home.join(koda_sandbox::defaults::KODA_WORKTREES_SUBDIR);
-            let own = own.map(|own| own.top);
-            open.extend(own.filter(|own| own.starts_with(&worktrees) && !closed.contains(own)));
+            if let Some(own) = own {
+                let others = own.worktrees.iter().map(|top| top.join(".git"));
+                let others = others.filter(|git| git.starts_with(&worktrees) && git.is_file());
+                open.extend(others);
+                let own = own.top;
+                if own.starts_with(&worktrees) && !closed.contains(&own) {
+                    open.push(own);
+                }
+            }
             closed.push(home);
         }
         for list in [&mut closed, &mut open, &mut held] {
@@ -409,19 +424,24 @@ impl Closed {
             return Some(refused);
         }
         let path = crate::tools::resolve_path_unrestricted(project_root, path);
-        let real = resolved(&path).ok();
-        let held = |path: &Path| {
-            self.settings
-                .iter()
-                .any(|setting| path.starts_with(setting))
-        };
-        (held(&path) || real.as_deref().is_none_or(held)).then(|| {
+        self.holds(&path).then(|| {
             format!(
                 "{} is one of Koda's settings, which only the user changes while folders are \
                  closed to this thread. Tell them what to change.",
                 path.display()
             )
         })
+    }
+
+    /// Whether `path`, as given or by where it leads, is one of Koda's settings.
+    /// One that can't be looked at counts as one.
+    pub fn holds(&self, path: &Path) -> bool {
+        let held = |path: &Path| {
+            self.settings
+                .iter()
+                .any(|setting| path.starts_with(setting))
+        };
+        held(path) || resolved(path).map_or(true, |real| held(&real))
     }
 
     /// Whether the history of the repository `folder` is in is closed.
@@ -562,9 +582,10 @@ impl Repository {
             true => {
                 let text = std::fs::read_to_string(&dot_git)
                     .with_context(|| format!("couldn't read {}", dot_git.display()))?;
-                let leads = text.strip_prefix("gitdir:").with_context(|| {
-                    format!("{} doesn't say where its repository is", dot_git.display())
-                })?;
+                // Git doesn't take any other for a repository either.
+                let Some(leads) = text.strip_prefix("gitdir:") else {
+                    return Ok(None);
+                };
                 resolved(&top.join(leads.trim()).clean())?
             }
             false => resolved(&dot_git)?,

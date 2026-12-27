@@ -41,7 +41,7 @@ use crate::thread::{
     self, GoalRequest, OpenRequests, ThreadCommand, ThreadContext, ThreadHandles, internal, invalid,
 };
 
-mod folder_access;
+pub(crate) mod folder_access;
 mod job_keeper;
 mod memories;
 mod thread_archive;

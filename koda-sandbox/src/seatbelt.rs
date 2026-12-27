@@ -281,25 +281,31 @@ pub fn build_outside(
     validate_seatbelt_path(&home)?;
     let mut profile = build_profile_string_with_network("/private/tmp", &network_open_rules());
     profile.push_str("(allow file-write*)\n(allow signal)\n");
-    // Terminals of its own, and sockets in the folder it works in: a test suite
-    // needs them, and none reads a file for it.
-    let root = project_root
-        .canonicalize()
-        .unwrap_or_else(|_| project_root.to_path_buf());
-    let root = quoted(&root.to_string_lossy());
-    profile.push_str(&format!(
+    // Terminals of its own, which a test suite needs.
+    profile.push_str(
         "(allow pseudo-tty)\n\
          (allow file-read* file-read-data file-ioctl (literal \"/dev/ptmx\"))\n\
          (allow file-read* file-read-data file-ioctl (require-all \
-         (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n\
-         (allow network-bind (local unix-socket (subpath \"{root}\")))\n\
-         (allow network-outbound (remote unix-socket (subpath \"{root}\")))\n"
-    ));
-    profile.push_str(&trustd_mach_lookup_rules());
-    for socket in crate::outside::key_sockets(&home) {
-        let socket = quoted(&socket.to_string_lossy());
+         (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n",
+    );
+    // And sockets in the folder it works in, unless that holds the home folder,
+    // where Docker and others have theirs.
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let (root, real_home) = (real(project_root), real(Path::new(&home)));
+    if !real_home.starts_with(&root) {
+        let root = quoted(&root.to_string_lossy());
         profile.push_str(&format!(
-            "(allow network-outbound (remote unix-socket (path-literal \"{socket}\")))\n"
+            "(allow network-bind (local unix-socket (subpath \"{root}\")))\n\
+             (allow network-outbound (remote unix-socket (subpath \"{root}\")))\n"
+        ));
+    }
+    profile.push_str(&trustd_mach_lookup_rules());
+    if let Some(socket) = crate::outside::ssh_agent() {
+        let socket = quoted(&socket.to_string_lossy());
+        // The agent loads a key provider only from here.
+        profile.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (path-literal \"{socket}\")))\n\
+             (deny file-write* (subpath \"/usr/local/lib\"))\n"
         ));
     }
     profile.push_str(&koda_settings_rules(&home));
@@ -796,7 +802,6 @@ fn secret_deny_rules(home: &str) -> String {
             ));
         }
     }
-    // A clone of a folder above copies them along, judged by that folder alone.
     for folder in above {
         let p = quoted(&folder.to_string_lossy());
         rules.push_str(&format!("(deny file-clone (literal \"{p}\"))\n"));

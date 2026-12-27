@@ -12,10 +12,12 @@
 //!
 //! What it can't have is another program acting for it, since that runs under
 //! no rules of ours: no Docker, no `launchctl` or `systemd-run`, no Apple
-//! events. A command that needs those is the user's to run in a terminal.
+//! events. A command that needs those is the user's to run in a terminal. On
+//! Linux a command in the sandbox is kept from them as well, then: it can
+//! connect to any socket it can see.
 //!
-//! What this doesn't close: a computer it reaches over the network, this one
-//! by `ssh` included, and what it leaves for later, such as a line in a
+//! What this doesn't close: a server or a computer it reaches over the network,
+//! this one by `ssh` included, and what it leaves for later, such as a line in a
 //! shell's startup file, which then runs as the user.
 
 use std::path::{Path, PathBuf};
@@ -47,27 +49,27 @@ pub fn build_command(
     }
 }
 
-/// The sockets of programs that hold the user's keys, which a command leaves
-/// the sandbox to use: `ssh-agent`'s, and `gpg-agent`'s for signing.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn key_sockets(home: &str) -> Vec<PathBuf> {
-    let agent = std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from);
-    let gpg = ["S.gpg-agent", "S.keyboxd"].map(|name| Path::new(home).join(".gnupg").join(name));
-    agent
-        .into_iter()
-        .chain(gpg)
-        .filter(|socket| socket.is_absolute())
-        .map(|socket| socket.canonicalize().unwrap_or(socket))
-        .collect()
+/// `ssh-agent`'s socket, for git over SSH with keys the agent holds. Not
+/// `gpg-agent`'s: its settings name a program that it runs.
+pub(crate) fn ssh_agent() -> Option<PathBuf> {
+    let socket = PathBuf::from(std::env::var_os("SSH_AUTH_SOCK")?);
+    let socket = socket.is_absolute().then_some(socket)?;
+    Some(socket.canonicalize().unwrap_or(socket))
 }
 
-/// The sockets of programs that would run something, or open a file, for a
-/// command, as the user or as root.
+/// Where programs listen that would run something, or open a file, for a
+/// command, as the user or as root: the user's own folder for such sockets, whole,
+/// and the system's by name.
 #[cfg(target_os = "linux")]
-pub(crate) fn acting_sockets() -> Vec<PathBuf> {
+pub(crate) fn acting_sockets(project_root: &Path) -> Vec<PathBuf> {
     // SAFETY: always succeeds.
-    let user = format!("/run/user/{}", unsafe { libc::getuid() });
-    let of_user = ["bus", "systemd", "docker.sock", "podman", "containerd"];
+    let user = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    let set = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    // `unix:path=/run/user/1000/bus,guid=…`
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
+    let bus = bus
+        .split([',', ';'])
+        .find_map(|part| part.strip_prefix("unix:path="));
     let of_system = [
         "docker.sock",
         "podman",
@@ -79,10 +81,9 @@ pub(crate) fn acting_sockets() -> Vec<PathBuf> {
         "snapd.socket",
         "lxd.socket",
     ];
-    of_user
+    let found = of_system
         .iter()
-        .map(|name| Path::new(&user).join(name))
-        .chain(of_system.iter().map(|name| Path::new("/run").join(name)))
+        .map(|name| Path::new("/run").join(name))
         .chain(
             [
                 "/var/lib/incus/unix.socket",
@@ -90,5 +91,110 @@ pub(crate) fn acting_sockets() -> Vec<PathBuf> {
             ]
             .map(PathBuf::from),
         )
-        .collect()
+        .chain([user])
+        .chain(set)
+        .chain(bus.map(PathBuf::from));
+    let mut found: Vec<PathBuf> = found
+        // By its real path: bubblewrap mounts nothing over a link.
+        .filter_map(|path| path.canonicalize().ok())
+        // A folder that holds more than sockets: the project, or every temp file.
+        .filter(|path| !project_root.starts_with(path) && !std::env::temp_dir().starts_with(path))
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The other paths that `path` has on this machine: where a file system, or a
+/// part of it, is mounted a second time. `mounts` is `/proc/self/mountinfo`.
+#[cfg(target_os = "linux")]
+pub(crate) fn other_names(path: &Path, mounts: &str) -> Vec<PathBuf> {
+    struct Mount<'a> {
+        device: &'a str,
+        root: PathBuf,
+        at: PathBuf,
+    }
+    // `36 35 98:0 /mnt1 /mnt2 rw,noatime …`, spaces and the like as `\040`.
+    let named = |field: &str| {
+        let mut parts = field.split('\\');
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let code = part
+                .get(..3)
+                .and_then(|code| u8::from_str_radix(code, 8).ok());
+            match code {
+                Some(code) => {
+                    out.push(char::from(code));
+                    out.push_str(part.get(3..).unwrap_or_default());
+                }
+                None => out.push_str(part),
+            }
+        }
+        PathBuf::from(out)
+    };
+    let mounts: Vec<Mount<'_>> = mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ').skip(2);
+            Some(Mount {
+                device: fields.next()?,
+                root: named(fields.next()?),
+                at: named(fields.next()?),
+            })
+        })
+        .collect();
+    // The last of those above it is the one that shows.
+    let within = |mount: &&Mount<'_>| path.starts_with(&mount.at);
+    let deepest = mounts
+        .iter()
+        .filter(within)
+        .map(|m| m.at.components().count())
+        .max();
+    let own = mounts
+        .iter()
+        .rfind(|m| within(m) && Some(m.at.components().count()) == deepest);
+    let Some((own, below)) = own.and_then(|own| Some((own, path.strip_prefix(&own.at).ok()?)))
+    else {
+        return Vec::new();
+    };
+    let on_disk = own.root.join(below);
+    let mut names: Vec<PathBuf> = mounts
+        .iter()
+        .filter(|mount| mount.device == own.device)
+        .filter_map(|mount| Some(mount.at.join(on_disk.strip_prefix(&mount.root).ok()?)))
+        // `join` with nothing leaves a slash at the end.
+        .map(|name| name.components().collect::<PathBuf>())
+        .filter(|name| name != path && name.exists())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// A folder on a disk that is mounted twice, once from further down.
+    #[test]
+    fn a_second_mount_gives_a_second_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for folder in ["a/x y/private", "b/x y/private", "c/private", "d/private"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let at = root.display();
+        let mounts = format!(
+            "1 0 8:1 / {at}/a rw - ext4 /dev/sda1 rw\n\
+             2 0 8:1 / {at}/b ro - ext4 /dev/sda1 rw\n\
+             3 0 8:1 /x\\040y {at}/c rw - ext4 /dev/sda1 rw\n\
+             4 0 8:2 / {at}/d rw - ext4 /dev/sdb1 rw\n"
+        );
+        let names = other_names(&root.join("a/x y/private"), &mounts);
+        assert_eq!(names, [root.join("b/x y/private"), root.join("c/private")]);
+        assert_eq!(
+            other_names(&root.join("d/private"), &mounts),
+            Vec::<PathBuf>::new()
+        );
+    }
 }

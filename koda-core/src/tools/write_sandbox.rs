@@ -211,7 +211,7 @@ impl CallFileSystem<'_> {
                     path.display()
                 );
                 // The approval was for where it writes, not for what is closed.
-                if !self.is_open(path) {
+                if !self.is_open(path) || self.closed.is_some_and(|closed| closed.holds(path)) {
                     return Err(refused(path, &e));
                 }
                 self.base.write(path, content).await
