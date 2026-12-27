@@ -135,8 +135,13 @@ fn escalated_touch() -> serde_json::Value {
 /// Have the agent make `call` and return what `InvokeAgent` told the parent
 /// model.
 async fn delegate(env: &Env, server: &FakeLlmServer, call: serde_json::Value) -> String {
-    let sub_responses = serde_json::json!([call, { "text": "Done writing." }]);
-    server.mount_script_json(&sub_responses.to_string()).await;
+    let replies = serde_json::json!([call, { "text": "Done writing." }]);
+    delegate_script(env, server, replies).await
+}
+
+/// [`delegate`] with all the agent's `replies`.
+async fn delegate_script(env: &Env, server: &FakeLlmServer, replies: serde_json::Value) -> String {
+    server.mount_script_json(&replies.to_string()).await;
     env.insert_user_message("delegate a write").await;
     let provider = MockProvider::new(vec![
         MockResponse::tool_call(
@@ -194,6 +199,29 @@ async fn an_agent_can_ask_for_a_worktree_in_auto() {
     assert!(!env.root.join(WRITTEN).exists());
     let branches = branches(&env);
     assert_eq!(branches.len(), 1, "{branches:?}");
+    assert!(told.contains(&branches[0]), "parent must hear: {told}");
+}
+
+/// One that fails after it wrote something says where that is, or its caller
+/// would start over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_agent_that_fails_says_where_its_work_is() {
+    let _lock = ENV_MUTEX.lock().await;
+    let mut env = Env::builder().trust(TrustMode::Auto).build().await;
+    let server = FakeLlmServer::spawn().await;
+    init_repo(&env.root);
+    write_agent(&mut env, &server, Some("worktree"));
+
+    let write = serde_json::json!({
+        "tool": "Write",
+        "args": { "file_path": WRITTEN, "content": "from the sub-agent" },
+    });
+    let refused = serde_json::json!({ "error": "the model is gone" });
+    let told = delegate_script(&env, &server, serde_json::json!([write, refused])).await;
+
+    let branches = branches(&env);
+    assert_eq!(branches.len(), 1, "{branches:?}");
+    assert!(told.contains("the model is gone"), "{told}");
     assert!(told.contains(&branches[0]), "parent must hear: {told}");
 }
 

@@ -667,6 +667,8 @@ pub enum CompactionStatus {
         messages_removed: usize,
         /// Estimated size of the summary. `None` when there is no summary.
         summary_tokens: Option<usize>,
+        /// Of those rows, the oldest that the summary was written without.
+        messages_uncovered: usize,
     },
     /// A precondition stopped it, and nothing changed.
     Skipped {

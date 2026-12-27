@@ -181,6 +181,9 @@ pub struct CompactResult {
     /// The model returned no summary, so the messages were replaced by a
     /// "(no summary available)" marker and their content is gone from context.
     pub no_summary: bool,
+    /// Of the messages deleted, the oldest that didn't fit in the request for
+    /// the summary, which doesn't cover them.
+    pub uncovered: usize,
     /// The model calls this compaction made.
     pub usage: crate::engine::UsageTotals,
 }
@@ -303,7 +306,13 @@ pub async fn compact_thread_with_provider(
     let request = match as_conversation {
         Some((messages, tool_defs, room)) => SummaryRequest::new(
             "conversation",
-            (messages, tool_defs, room, instruction.len(), false),
+            (
+                messages,
+                tool_defs,
+                room,
+                instruction.len(),
+                LeftOut::default(),
+            ),
         ),
         None => match text_request(to_compact, max_context_tokens, conversation_chars) {
             Some(text) => SummaryRequest::new("text", text),
@@ -355,8 +364,12 @@ async fn finish_compaction(
         context_tokens,
         shape,
         prompt_chars,
-        truncated,
+        left_out,
     } = summarized;
+    let LeftOut {
+        truncated,
+        uncovered,
+    } = left_out;
 
     let no_summary = summary.is_none();
     let summary = match summary {
@@ -394,6 +407,7 @@ async fn finish_compaction(
         shape,
         prompt_chars,
         truncated,
+        rows_uncovered = uncovered,
         // The conversation goes whole; only the text is clipped.
         clipped_chars = if truncated || shape == "text" {
             clipped_chars(to_compact)
@@ -412,6 +426,8 @@ async fn finish_compaction(
         deleted,
         summary_tokens: summary.len() / 4,
         no_summary,
+        // The marker for no summary says that all of them are gone.
+        uncovered: if no_summary { 0 } else { uncovered },
         usage: crate::engine::UsageTotals {
             api_calls: i64::from(attempts),
             context_tokens,
@@ -427,7 +443,7 @@ struct SummaryRequest<'a> {
     messages: Vec<ChatMessage>,
     tool_defs: &'a [crate::providers::ToolDefinition],
     prompt_chars: usize,
-    truncated: bool,
+    left_out: LeftOut,
     /// A reply cut off before the summary is complete gets one retry with
     /// twice the room, as long as the window has it. The Claude API's
     /// compaction guidance is the same: a `max_tokens` stop means the summary
@@ -439,7 +455,7 @@ struct SummaryRequest<'a> {
 impl<'a> SummaryRequest<'a> {
     fn new(
         shape: &'static str,
-        (messages, tool_defs, room, prompt_chars, truncated): TextRequest<'a>,
+        (messages, tool_defs, room, prompt_chars, left_out): TextRequest<'a>,
     ) -> Self {
         let first_cap = room.min(COMPACT_MAX_OUTPUT_TOKENS);
         Self {
@@ -447,7 +463,7 @@ impl<'a> SummaryRequest<'a> {
             messages,
             tool_defs,
             prompt_chars,
-            truncated,
+            left_out,
             retry_cap: room.min(first_cap * 2),
             cap: first_cap,
         }
@@ -469,7 +485,7 @@ struct Summarized {
     context_tokens: i64,
     shape: &'static str,
     prompt_chars: usize,
-    truncated: bool,
+    left_out: LeftOut,
 }
 
 /// Ask for the summary, falling back from the conversation to the text and
@@ -598,7 +614,7 @@ async fn summarize_with_retries(
         context_tokens,
         shape: request.shape,
         prompt_chars: request.prompt_chars,
-        truncated: request.truncated,
+        left_out: request.left_out,
     }))
 }
 
@@ -816,6 +832,7 @@ pub async fn compact_without_summary(
         deleted,
         summary_tokens: text.len() / 4,
         no_summary: true,
+        uncovered: 0,
         usage: crate::engine::UsageTotals::default(),
     }))
 }
@@ -1018,15 +1035,23 @@ fn kept_note(kept: &[koda_state::db::Message]) -> String {
 }
 
 /// The text shape of the summary request ([`text_request`]): its messages,
-/// no tools, the room for the reply, the prompt's length and whether
-/// anything was dropped.
+/// no tools, the room for the reply, the prompt's length and what was left out.
 type TextRequest<'a> = (
     Vec<ChatMessage>,
     &'a [crate::providers::ToolDefinition],
     usize,
     usize,
-    bool,
+    LeftOut,
 );
+
+/// What the request for a summary doesn't have of the messages it is about.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LeftOut {
+    /// Something was cut or dropped.
+    truncated: bool,
+    /// The oldest messages, this many, are missing altogether.
+    uncovered: usize,
+}
 
 /// What the summary's reply keeps of the window, thinking included: a
 /// quarter of it, 4K to 32K.
@@ -1037,7 +1062,7 @@ fn reply_reserve(max_context_tokens: usize) -> usize {
 /// The text shape of the summary request: the older history as one block
 /// of text, its oldest messages dropped until it fits beside the reply's
 /// [`reply_reserve`]. The messages, no tools, the room for the reply, the
-/// prompt's length and whether anything was dropped; `None` when even the
+/// prompt's length and what was left out; `None` when even the
 /// newest of them doesn't fit.
 fn text_request<'a>(
     to_compact: &[koda_state::db::Message],
@@ -1051,8 +1076,8 @@ fn text_request<'a>(
     let available = max_context_tokens.saturating_sub(reply_reserve(max_context_tokens));
     // If history fits, use it as-is. Otherwise, progressively truncate the
     // oldest messages until it fits.
-    let final_text = if text_tokens <= available {
-        conversation_text
+    let (final_text, uncovered) = if text_tokens <= available {
+        (conversation_text, 0)
     } else {
         truncate_until_fits(to_compact, available)?
     };
@@ -1073,7 +1098,10 @@ fn text_request<'a>(
         &[],
         room,
         len,
-        truncated,
+        LeftOut {
+            truncated,
+            uncovered,
+        },
     ))
 }
 
@@ -1330,7 +1358,7 @@ fn collapse_blank_lines(stripped: &str) -> String {
 fn truncate_until_fits(
     history: &[koda_state::db::Message],
     available_tokens: usize,
-) -> Option<String> {
+) -> Option<(String, usize)> {
     let total = history.len();
     // Minimum messages to keep: the preserved tail + at least 1 to summarize
     let min_keep = COMPACT_PRESERVE_COUNT + 1;
@@ -1365,7 +1393,8 @@ fn truncate_until_fits(
         );
 
         if text_tokens <= available_tokens {
-            return Some(text);
+            // Earlier summaries come first and are never dropped.
+            return Some((text, drop_count.saturating_sub(summaries)));
         }
     }
 
@@ -1653,10 +1682,13 @@ mod tests {
         // Want to force truncation: set budget to ~250 tokens
         let result = truncate_until_fits(&msgs, 250);
         assert!(result.is_some(), "should succeed after truncation");
-        let text = result.unwrap();
+        let (text, dropped) = result.unwrap();
         // Should contain the last messages but not the first
         assert!(text.contains("Message number 19"));
         assert!(!text.contains("Message number 0"));
+        // As many as it says, from the oldest on.
+        assert!(!text.contains(&format!("Message number {} ", dropped - 1)));
+        assert!(text.contains(&format!("Message number {dropped} ")));
     }
 
     #[test]
@@ -1678,7 +1710,7 @@ mod tests {
         // Huge budget
         let result = truncate_until_fits(&msgs, 100_000);
         assert!(result.is_some());
-        let text = result.unwrap();
+        let (text, _) = result.unwrap();
         // First attempt drops 20% but still fits, so it drops
         // We just check it returns something valid
         assert!(text.contains("Short 9"));
@@ -1946,7 +1978,7 @@ mod tests {
             .map(|i| make_msg("user", Some(&format!("ask number {i}")), None))
             .collect();
         let chars = build_conversation_text(&msgs).len();
-        let (messages, tools, room, prompt_chars, truncated) =
+        let (messages, tools, room, prompt_chars, left_out) =
             text_request(&msgs, 100_000, chars).expect("it fits");
 
         assert_eq!(messages.len(), 1);
@@ -1955,7 +1987,7 @@ mod tests {
         assert!(prompt.contains("ask number 0") && prompt.contains("ask number 5"));
         assert_eq!(prompt_chars, prompt.len());
         assert!(tools.is_empty());
-        assert!(!truncated);
+        assert_eq!(left_out, LeftOut::default());
         assert!(room > COMPACT_MIN_OUTPUT_TOKENS && room < 100_000, "{room}");
     }
 
@@ -1971,11 +2003,11 @@ mod tests {
             })
             .collect();
         let chars = build_conversation_text(&msgs).len();
-        let (messages, _, room, _, truncated) =
+        let (messages, _, room, _, left_out) =
             text_request(&msgs, 12_000, chars).expect("its newest messages fit");
 
         let prompt = messages[0].content.as_deref().unwrap_or_default();
-        assert!(truncated);
+        assert!(left_out.truncated && left_out.uncovered > 0, "{left_out:?}");
         assert!(prompt.contains("ask 19") && !prompt.contains("ask 00"));
         assert!(room >= COMPACT_MIN_OUTPUT_TOKENS, "{room}");
     }

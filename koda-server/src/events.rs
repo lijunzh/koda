@@ -1516,6 +1516,7 @@ impl EventProjector {
     ) {
         let item =
             |open: &OpenCompaction, status, removed, tokens, reason| Item::ContextCompaction {
+                messages_uncovered: None,
                 id: open.id.clone(),
                 trigger: open.trigger,
                 status,
@@ -1563,13 +1564,24 @@ impl EventProjector {
             EngineCompactionStatus::Completed {
                 messages_removed,
                 summary_tokens,
-            } => item(
-                &open,
-                CompactionStatus::Completed,
-                Some(messages_removed as u64),
-                summary_tokens.map(|t| t as u64),
-                None,
-            ),
+                messages_uncovered,
+            } => {
+                let mut done = item(
+                    &open,
+                    CompactionStatus::Completed,
+                    Some(messages_removed as u64),
+                    summary_tokens.map(|t| t as u64),
+                    None,
+                );
+                if let Item::ContextCompaction {
+                    messages_uncovered: uncovered,
+                    ..
+                } = &mut done
+                {
+                    *uncovered = (messages_uncovered > 0).then_some(messages_uncovered as u64);
+                }
+                done
+            }
             EngineCompactionStatus::Skipped { reason } => {
                 item(&open, CompactionStatus::Skipped, None, None, Some(reason))
             }
@@ -1624,6 +1636,7 @@ impl EventProjector {
                 context_percent: open.context_percent,
                 messages_removed: None,
                 summary_tokens: None,
+                messages_uncovered: None,
                 reason: Some("the turn ended first".into()),
             }));
         }
@@ -2372,6 +2385,7 @@ mod tests {
                         status: CS::Completed {
                             messages_removed: 12,
                             summary_tokens: Some(300),
+                            messages_uncovered: 5,
                         },
                         notice: None,
                     },
@@ -2383,6 +2397,7 @@ mod tests {
                         status: CS::Completed {
                             messages_removed: 3,
                             summary_tokens: None,
+                            messages_uncovered: 0,
                         },
                         notice: None,
                     },
@@ -2410,6 +2425,7 @@ mod tests {
         assert_eq!(done["status"], "completed");
         assert_eq!(done["contextPercent"], 91);
         assert_eq!(done["summaryTokens"], 300);
+        assert_eq!(done["messagesUncovered"], 5);
         assert_eq!(lines[3]["method"], "item/started");
         assert_eq!(lines[4]["params"]["item"]["trigger"], "window");
         let error = &lines[5];

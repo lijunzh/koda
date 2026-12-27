@@ -2641,6 +2641,15 @@
                 "null"
               ]
             },
+            "messagesUncovered": {
+              "description": "Of `messagesRemoved`, the oldest that didn't fit in the request for\nthe summary, which was written without them; none when they all did.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "reason": {
               "description": "Why it was skipped or failed.",
               "type": [
@@ -8122,6 +8131,15 @@
             },
             "messagesRemoved": {
               "description": "Rows taken out of the context, when completed.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "messagesUncovered": {
+              "description": "Of `messagesRemoved`, the oldest that didn't fit in the request for\nthe summary, which was written without them; none when they all did.",
               "format": "uint64",
               "minimum": 0,
               "type": [

@@ -176,6 +176,7 @@ async fn typed_state_persists_its_notice() {
         status: CompactionStatus::Completed {
             messages_removed: 2,
             summary_tokens: None,
+            messages_uncovered: 0,
         },
         notice: Some(Notice::Info("compacted the history".into())),
     });

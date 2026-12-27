@@ -592,6 +592,22 @@ pub(crate) fn entry_names(entry: &str, name: &str) -> bool {
             .is_some_and(|server| crate::mcp::is_tool_of(name, server))
 }
 
+/// The one of `servers` whose tools an entry names, one of them or all:
+/// `mcp__github`, `github__*`, `mcp__github__find`.
+pub(crate) fn server_named_by(entry: &str, servers: &[String]) -> Option<String> {
+    let entry = without_specifier(entry);
+    let entry = entry.strip_prefix("mcp__").unwrap_or(entry);
+    servers
+        .iter()
+        .filter(|server| {
+            entry
+                .strip_prefix(server.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with("__"))
+        })
+        .max_by_key(|server| server.len())
+        .cloned()
+}
+
 /// Whether an entry of `allowed_tools` gives the tool `name`: one it names,
 /// but not `InvokeAgent` for `InvokeAgent(explore)`. In Claude Code that names
 /// the agents a thread may start, a limit Koda doesn't have, and the whole

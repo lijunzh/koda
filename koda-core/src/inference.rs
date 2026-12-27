@@ -428,10 +428,10 @@ async fn finish_preflight_compaction(
                     result.deleted
                 ))
             } else {
-                Notice::Info(format!(
-                    "\u{2705} Compacted {} messages (~{} token summary)",
-                    result.deleted, result.summary_tokens
-                ))
+                compacted_notice(
+                    &result,
+                    &format!(" (~{} token summary)", result.summary_tokens),
+                )
             };
             turn.sink.emit(EngineEvent::ModelUsage {
                 usage: result.usage.clone(),
@@ -491,11 +491,25 @@ async fn finish_preflight_compaction(
     }
 }
 
+/// The record of a compaction with a summary: how many messages it took, with
+/// `more` after that, and how many of them the summary was written without.
+fn compacted_notice(result: &crate::compact::CompactResult, more: &str) -> Notice {
+    let mut told = format!("\u{2705} Compacted {} messages{more}", result.deleted);
+    if result.uncovered > 0 {
+        told.push_str(&format!(
+            "; summarized without the oldest {}, which didn't fit",
+            result.uncovered
+        ));
+    }
+    Notice::Info(told)
+}
+
 /// The status for a compaction that replaced history.
 fn compaction_completed(result: &crate::compact::CompactResult) -> CompactionStatus {
     CompactionStatus::Completed {
         messages_removed: result.deleted,
         summary_tokens: (!result.no_summary).then_some(result.summary_tokens),
+        messages_uncovered: result.uncovered,
     }
 }
 
@@ -572,10 +586,10 @@ pub(crate) async fn compact_now(
                     result.deleted
                 ))
             } else {
-                Notice::Info(format!(
-                    "\u{2705} Compacted {} messages (~{} token summary)",
-                    result.deleted, result.summary_tokens
-                ))
+                compacted_notice(
+                    &result,
+                    &format!(" (~{} token summary)", result.summary_tokens),
+                )
             };
             sink.emit(EngineEvent::ModelUsage {
                 usage: result.usage.clone(),
@@ -855,10 +869,7 @@ async fn try_overflow_recovery(
             turn.sink.emit(EngineEvent::Compaction {
                 trigger: CompactionTrigger::Overflow,
                 status: compaction_completed(&result),
-                notice: Some(Notice::Info(format!(
-                    "\u{2705} Compacted {} messages. Retrying...",
-                    result.deleted
-                ))),
+                notice: Some(compacted_notice(&result, ", retrying")),
             });
             if result.no_summary {
                 compacted_without_summary(turn.thread_id, turn.sink);

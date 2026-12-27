@@ -77,6 +77,10 @@ describe('rows', () => {
     for (const [item, text] of [
       [compaction('inProgress', null), 'Compacting the conversation…'],
       [compaction('completed', null, 90), 'Context compacted'],
+      [
+        { ...compaction('completed', null, 90), messagesUncovered: 5 },
+        'Context compacted. The oldest 5 messages didn’t fit: the summary was written without them',
+      ],
       [compaction('completed', null), 'Dropped 14 older messages without a summary'],
       [compaction('failed', 'declined'), 'Compact failed: declined'],
       [compaction('skipped', 'too_short'), 'Not compacting: too_short'],

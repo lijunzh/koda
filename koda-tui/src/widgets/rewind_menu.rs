@@ -153,6 +153,7 @@ mod tests {
             context_percent: None,
             messages_removed: None,
             summary_tokens: None,
+            messages_uncovered: None,
             reason: None,
         }
     }
