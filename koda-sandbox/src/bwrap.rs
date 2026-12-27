@@ -37,14 +37,13 @@
 //!
 //! | Policy field                  | bwrap rendering                       |
 //! |-------------------------------|---------------------------------------|
-//! | `fs.deny_read` (subpath)      | `--tmpfs <path>` (shadows the dir)    |
-//! | `fs.allow_read_within_deny`   | `--ro-bind <path> <path>` (post-shadow)|
 //! | `fs.allow_write`              | `--bind <path> <path>` (writable)     |
 //! | `fs.deny_write_within_allow`  | `--ro-bind <path> <path>` (post-bind) |
+//! | `fs.deny_read`                | `--tmpfs <path>`, last of all         |
+//! | `fs.allow_read_within_deny`   | the mounts before it again, inside    |
 //!
-//! bwrap is **first-match wins** for a given mountpoint, but mounts at
-//! deeper paths override shallower mounts that contain them. So we emit
-//! the broad rules first, then the narrower carve-outs.
+//! A later mount hides an earlier one, also those in the folder it is of. So
+//! we emit the broad rules first, then the narrower carve-outs.
 
 #![cfg(target_os = "linux")]
 
@@ -241,10 +240,20 @@ fn apply_filesystem(
     koda_folders.sort();
     koda_folders.dedup();
     let mut held = std::collections::BTreeSet::from_iter(server_folder_pins(&writable, home));
-    held.extend(folders_above(
-        credentials.iter().chain(&koda_folders),
-        &writable,
-    ));
+    let closed: Vec<PathBuf> = policy
+        .fs
+        .borders()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    held.extend(
+        folders_above(
+            credentials.iter().chain(&koda_folders).chain(&closed),
+            &writable,
+        )
+        .into_iter()
+        .filter(|folder| folder.is_dir()),
+    );
     let koda_closed = !koda_folders.is_empty();
     // Bound over themselves, so that they can't be renamed, all together and
     // outermost first: a later bind of a folder above would undo one.
@@ -277,7 +286,166 @@ fn apply_filesystem(
     apply_koda_protection(cmd, project_root, policy);
     hide_koda_secrets(cmd, home);
     apply_socket_masks(cmd, home);
+    close_folders(cmd, &policy.fs, &writable)
+}
+
+/// `command` as the user let it out of the sandbox, held to what `policy`
+/// closes ([`crate::outside`]).
+pub fn build_outside(
+    command: &str,
+    project_root: &Path,
+    policy: &SandboxPolicy,
+) -> Result<Command> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+    let mut cmd = Command::new("bwrap");
+    cmd.args(["--dev-bind", "/", "/"])
+        .args(NAMESPACES)
+        .args(["--cap-drop", "ALL"]);
+    if can_mount_proc() {
+        cmd.args(["--proc", "/proc"]);
+    }
+    let everywhere = [PathBuf::from("/")];
+    let (_, koda_folders) = closed_in_home(&home, &everywhere);
+    let closed: Vec<PathBuf> = policy
+        .fs
+        .borders()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    let mut held = std::collections::BTreeSet::from_iter(server_folder_pins(&everywhere, &home));
+    held.extend(folders_above(
+        closed.iter().chain(&koda_folders),
+        &everywhere,
+    ));
+    for folder in held.iter().filter(|folder| folder.is_dir()) {
+        cmd.arg("--dev-bind").arg(folder).arg(folder);
+    }
+    for path in koda_folders {
+        cmd.arg("--ro-bind").arg(&path).arg(&path);
+    }
+    hide_koda_secrets(&mut cmd, &home);
+    apply_socket_masks(&mut cmd, &home);
+    for path in crate::outside::acting_sockets() {
+        // By its real path: bwrap mounts nothing over a link.
+        let Ok(path) = path.canonicalize() else {
+            continue;
+        };
+        if path.is_dir() {
+            cmd.arg("--tmpfs").arg(&path).arg("--remount-ro").arg(&path);
+        } else {
+            cmd.args(["--ro-bind", "/dev/null"]).arg(&path);
+        }
+    }
+    close_folders(&mut cmd, &policy.fs, &everywhere)?;
+    cmd.args(["--", "sh", "-c", command])
+        .current_dir(project_root);
+    crate::env::scrub(&mut cmd, command);
+    Ok(cmd)
+}
+
+/// Close what `fs` closes ([`crate::FsPolicy::deny_read`]), after every other
+/// mount: an empty, read-only folder over each closed one, `/dev/null` over a
+/// file. What is open in one is mounted into it again as it was, with every
+/// mount that was in it.
+///
+/// The folders above, as far as a command may write them, are mount points of
+/// their own by now ([`apply_filesystem`]), so that a closed one can't be moved
+/// away from its name. What isn't there can't be covered, and holds nothing.
+/// Nor can what is reached through a link that a command could replace: no
+/// command runs then.
+fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy, writable: &[PathBuf]) -> Result<()> {
+    let borders = fs.borders();
+    if borders.is_empty() {
+        return Ok(());
+    }
+    let mounts = mounts_of(cmd);
+    let mut covered = Vec::new();
+    for (path, closed) in &borders {
+        let Ok(real) = path.canonicalize() else {
+            continue;
+        };
+        anyhow::ensure!(
+            real == *path || !writable.iter().any(|root| path.starts_with(root)),
+            "{} is closed and reached through a link, which on Linux nothing keeps a command \
+             from changing. Name the folder that the link leads to.",
+            path.display()
+        );
+        if !closed {
+            let at = |mount: &&Mount| real.starts_with(&mount.at);
+            let read_only = mounts
+                .iter()
+                .rev()
+                .find(at)
+                .is_none_or(|mount| mount.read_only);
+            let bind = if read_only { "--ro-bind" } else { "--bind" };
+            cmd.arg(bind).arg(&real).arg(&real);
+            let inside = mounts
+                .iter()
+                .filter(|mount| mount.at != real && mount.at.starts_with(&real));
+            for mount in inside {
+                cmd.args(&mount.args);
+            }
+        } else if real.is_dir() {
+            cmd.arg("--tmpfs").arg(&real);
+            covered.push(real);
+        } else {
+            cmd.args(["--ro-bind", "/dev/null"]).arg(&real);
+        }
+    }
+    // Once what is open in them has its place. Read-only, or what a command
+    // puts there would be lost without a word.
+    for folder in covered {
+        cmd.arg("--remount-ro").arg(folder);
+    }
     Ok(())
+}
+
+/// One mount of a `bwrap` command.
+struct Mount {
+    /// Its options, as given.
+    args: Vec<std::ffi::OsString>,
+    /// Where it is.
+    at: PathBuf,
+    read_only: bool,
+}
+
+/// The mounts `cmd` has so far, in order. A `--perms` belongs to the mount
+/// after it, a `--remount-ro` to the one before.
+fn mounts_of(cmd: &Command) -> Vec<Mount> {
+    let mut mounts: Vec<Mount> = Vec::new();
+    let mut args = cmd.as_std().get_args().map(std::ffi::OsStr::to_os_string);
+    let mut before = Vec::new();
+    while let Some(option) = args.next() {
+        let name = option.to_string_lossy().into_owned();
+        let takes = match name.as_str() {
+            "--bind" | "--ro-bind" | "--ro-bind-try" | "--dev-bind" => 2,
+            "--tmpfs" | "--proc" | "--dev" | "--remount-ro" | "--perms" | "--cap-drop" => 1,
+            _ => 0,
+        };
+        let mut given = vec![option];
+        given.extend(args.by_ref().take(takes));
+        let at = given.last().map(PathBuf::from).unwrap_or_default();
+        match name.as_str() {
+            "--perms" => before = given,
+            "--remount-ro" => {
+                if let Some(mount) = mounts.iter_mut().rev().find(|mount| mount.at == at) {
+                    mount.args.extend(given);
+                    mount.read_only = true;
+                }
+            }
+            "--cap-drop" => {}
+            _ if takes > 0 => mounts.push(Mount {
+                args: std::mem::take(&mut before)
+                    .into_iter()
+                    .chain(given)
+                    .collect(),
+                at,
+                read_only: name.starts_with("--ro-bind"),
+            }),
+            _ => {}
+        }
+    }
+    mounts
 }
 
 /// The user's credentials, and Koda's own folders with what their
@@ -877,20 +1045,12 @@ fn apply_koda_protection(cmd: &mut Command, project_root: &Path, policy: &Sandbo
     }
 }
 
-/// The binds of `policy.fs.*` that shadow and open folders, each one bwrap
-/// option with its paths. None for an empty policy.
+/// The binds of `policy.fs.*` that open folders, each one bwrap option with its
+/// paths. None for an empty policy.
 fn opening_args(policy: &SandboxPolicy) -> Vec<Vec<String>> {
     let fs = &policy.fs;
     let text = |p: &crate::policy::PathPattern| p.as_path().to_string_lossy().into_owned();
     let mut out = Vec::new();
-    // Deny reads: shadow with tmpfs so the contents disappear.
-    for p in &fs.deny_read {
-        out.push(vec!["--tmpfs".to_string(), text(p)]);
-    }
-    // Re-bind read-only for explicit carve-outs inside denies.
-    for p in &fs.allow_read_within_deny {
-        out.push(vec!["--ro-bind".to_string(), text(p), text(p)]);
-    }
     // Widen the writable set.
     for p in &fs.allow_write {
         out.push(vec!["--bind".to_string(), text(p), text(p)]);
@@ -1052,15 +1212,6 @@ mod tests {
     }
 
     #[test]
-    fn policy_args_render_deny_read_as_tmpfs() {
-        let mut policy = SandboxPolicy::strict_default();
-        policy.fs.deny_read = vec!["/secrets".into()];
-        let args = policy_args(&policy);
-        assert_eq!(args.len(), 1);
-        assert_eq!(args[0], vec!["--tmpfs", "/secrets"]);
-    }
-
-    #[test]
     fn policy_args_render_allow_write_as_bind() {
         let mut policy = SandboxPolicy::strict_default();
         policy.fs.allow_write = vec!["/work".into()];
@@ -1087,17 +1238,13 @@ mod tests {
         // earlier ones for the same prefix. So we emit broad rules first,
         // narrower carve-outs second.
         let mut policy = SandboxPolicy::strict_default();
-        policy.fs.deny_read = vec!["/secrets".into()];
-        policy.fs.allow_read_within_deny = vec!["/secrets/public".into()];
         policy.fs.allow_write = vec!["/work".into()];
         policy.fs.deny_write_within_allow = vec!["/work/.git".into()];
 
         let args = policy_args(&policy);
-        assert_eq!(args.len(), 4);
-        assert_eq!(args[0][0], "--tmpfs"); // deny_read
-        assert_eq!(args[1][0], "--ro-bind"); // allow_read_within_deny
-        assert_eq!(args[2][0], "--bind"); // allow_write
-        assert_eq!(args[3][0], "--ro-bind"); // deny_write_within_allow
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0][0], "--bind"); // allow_write
+        assert_eq!(args[1][0], "--ro-bind"); // deny_write_within_allow
     }
 
     /// Phase 3c.1.d contract: the proxied build path adds the network

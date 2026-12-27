@@ -55,10 +55,16 @@ impl DomainPattern {
 /// hardcoded defaults from [`crate::defaults`]. Phase 1 wires them in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FsPolicy {
-    /// Paths whose reads are denied at the kernel layer.
+    /// Closed folders and files: a command can't read, change, move or
+    /// replace them, nor move a folder above one. Also what a command that
+    /// the user let out of the sandbox is held to ([`crate::outside`]).
+    /// Absolute and resolved, as the kernel names them.
     pub deny_read: Vec<PathPattern>,
 
-    /// Carve-outs *inside* `deny_read` that remain readable.
+    /// What is open inside a closed folder. The nearest of the two lists
+    /// decides ([`Self::closes`]), so a closed folder can be in an open one in
+    /// a closed one. What is open here is open as the rest of the policy has
+    /// it: this lets nothing be written that was read-only.
     pub allow_read_within_deny: Vec<PathPattern>,
 
     /// Paths whose writes are permitted. Anything not in this list is
@@ -78,6 +84,46 @@ pub struct FsPolicy {
     /// that terminal for it. Only this device: other terminals, the user's
     /// own among them, stay closed. Set per command, never from config.
     pub terminal: Option<std::path::PathBuf>,
+}
+
+impl FsPolicy {
+    /// Whether `path`, resolved, is closed: the nearest entry at or above it
+    /// is in [`Self::deny_read`]. A path in both lists is closed.
+    pub fn closes(&self, path: &Path) -> bool {
+        let nearest = |list: &[PathPattern]| {
+            list.iter()
+                .map(PathPattern::as_path)
+                .filter(|entry| path.starts_with(entry))
+                .map(|entry| entry.components().count())
+                .max()
+        };
+        match (
+            nearest(&self.deny_read),
+            nearest(&self.allow_read_within_deny),
+        ) {
+            (Some(closed), Some(open)) => closed >= open,
+            (closed, _) => closed.is_some(),
+        }
+    }
+
+    /// Where closed and open meet, outermost first: each path at which the
+    /// answer of [`Self::closes`] differs from the folder it is in, and
+    /// whether it is closed. What the backends render, so that an entry that
+    /// changes nothing makes no rule.
+    pub(crate) fn borders(&self) -> Vec<(PathBuf, bool)> {
+        let entries = self.deny_read.iter().chain(&self.allow_read_within_deny);
+        let mut borders: Vec<(PathBuf, bool)> = entries
+            .map(PathPattern::as_path)
+            .filter(|path| self.closes(path) != path.parent().is_some_and(|up| self.closes(up)))
+            .map(|path| (path.to_path_buf(), self.closes(path)))
+            .collect();
+        borders.sort_by(|(a, _), (b, _)| {
+            let depth = |path: &Path| path.components().count();
+            depth(a).cmp(&depth(b)).then_with(|| a.cmp(b))
+        });
+        borders.dedup();
+        borders
+    }
 }
 
 /// Network egress policy. All fields are Phase-3 territory — the runtime
@@ -197,7 +243,7 @@ impl SandboxPolicy {
     /// | Field                                  | Rule           | Why                                                  |
     /// |----------------------------------------|----------------|------------------------------------------------------|
     /// | `fs.deny_read` / `fs.deny_write_*`     | union          | Either parent or child deny → deny (denies grow)     |
-    /// | `fs.allow_read_within_deny`            | union          | Holes punched by either side stay open               |
+    /// | `fs.allow_read_within_deny`            | open in both   | A folder one side closed isn't reopened by the other |
     /// | `fs.allow_write`                       | parent values  | Child can't *widen* writable area (intersection ≈ parent when child empty) |
     /// | `fs.allow_git_config`                  | logical AND    | Both must permit                                     |
     /// | `net.denied_domains`                   | union          | Symmetric to fs denies                               |
@@ -232,8 +278,8 @@ impl SandboxPolicy {
             fs: FsPolicy {
                 deny_read: union(&parent.fs.deny_read, &child.fs.deny_read),
                 allow_read_within_deny: union(
-                    &parent.fs.allow_read_within_deny,
-                    &child.fs.allow_read_within_deny,
+                    &open_in(&parent.fs, &child.fs),
+                    &open_in(&child.fs, &parent.fs),
                 ),
                 // Allows narrow toward parent: see method docs.
                 allow_write: parent.fs.allow_write.clone(),
@@ -268,6 +314,14 @@ impl SandboxPolicy {
             trust: strictest_trust(parent.trust, child.trust),
         }
     }
+}
+
+/// What `fs` opens in its closed folders that `other` doesn't close.
+fn open_in(fs: &FsPolicy, other: &FsPolicy) -> Vec<PathPattern> {
+    let open = fs.allow_read_within_deny.iter();
+    open.filter(|path| !other.closes(path.as_path()))
+        .cloned()
+        .collect()
 }
 
 /// De-duplicated union of two pattern slices, preserving parent-first
@@ -381,6 +435,86 @@ mod tests {
         };
         let composed = SandboxPolicy::compose(&p, &c);
         assert_eq!(composed.fs.deny_read.len(), 3, "a, b, c — b appears once");
+    }
+
+    fn closing(closed: &[&str], open: &[&str]) -> SandboxPolicy {
+        let paths = |list: &[&str]| list.iter().map(|path| (*path).into()).collect();
+        SandboxPolicy {
+            fs: FsPolicy {
+                deny_read: paths(closed),
+                allow_read_within_deny: paths(open),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_nearest_entry_decides_what_is_closed() {
+        let fs = closing(&["/v/private", "/v/private/a/keys"], &["/v/private/a"]).fs;
+        for (path, closed) in [
+            ("/v", false),
+            ("/v/private", true),
+            ("/v/private-not", false),
+            ("/v/private/b/note.md", true),
+            ("/v/private/a", false),
+            ("/v/private/a/note.md", false),
+            ("/v/private/a/keys/k", true),
+        ] {
+            assert_eq!(fs.closes(Path::new(path)), closed, "{path}");
+        }
+        let both = closing(&["/v"], &["/v"]).fs;
+        assert!(both.closes(Path::new("/v/x")), "closed wins a tie");
+    }
+
+    #[test]
+    fn an_entry_that_changes_nothing_is_no_border() {
+        let fs = closing(&["/v", "/v/again", "/v/a/keys"], &["/v/a", "/elsewhere"]).fs;
+        let borders: Vec<(PathBuf, bool)> = vec![
+            ("/v".into(), true),
+            ("/v/a".into(), false),
+            ("/v/a/keys".into(), true),
+        ];
+        assert_eq!(fs.borders(), borders);
+    }
+
+    /// A sub-agent can't open what its parent has closed, nor the other way
+    /// round, whatever either lists as open.
+    #[test]
+    fn composing_closes_what_either_side_closes() {
+        let policies = [
+            closing(&[], &[]),
+            closing(&["/v"], &[]),
+            closing(&["/v"], &["/v/a"]),
+            closing(&["/v"], &["/v/a/b"]),
+            closing(&["/v", "/v/a/b"], &["/v/a", "/v/a/b/c"]),
+            closing(&["/v/a"], &["/v/a/b"]),
+            closing(&["/v/a/b/c"], &["/v", "/v/a/b"]),
+        ];
+        let paths = [
+            "/",
+            "/v",
+            "/v/x",
+            "/v/a",
+            "/v/a/x",
+            "/v/a/b",
+            "/v/a/b/x",
+            "/v/a/b/c/x",
+        ];
+        for parent in &policies {
+            for child in &policies {
+                let composed = SandboxPolicy::compose(parent, child);
+                for path in paths.map(Path::new) {
+                    assert_eq!(
+                        composed.fs.closes(path),
+                        parent.fs.closes(path) || child.fs.closes(path),
+                        "{path:?} of {:?} and {:?}",
+                        parent.fs,
+                        child.fs
+                    );
+                }
+            }
+        }
     }
 
     #[test]
