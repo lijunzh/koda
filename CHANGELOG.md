@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **What an MCP server writes to stderr is in Koda's log,** and its last lines are in the error when it fails. It was printed over the terminal's prompt box.
 - **Threads that open together no longer sign you out of an MCP server.** They renewed the same sign-in at once, which some servers refuse.
 - **`tool_timeout_sec` holds for reading an MCP resource too,** and a server that never lists its resources keeps its tools.
+- **The desktop app is on Electron 45.8.2,** with more than 300 fixes of Chromium's, security fixes among them. They matter for the Browser pane, which opens any page.
 
 ## [0.10.0] - 2026-12-26
 
