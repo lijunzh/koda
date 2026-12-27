@@ -78,7 +78,7 @@ pub async fn handle_slash_command(
         "/diff" => {
             match arg {
                 Some("review") => {
-                    let diff = get_git_diff();
+                    let diff = get_git_diff(std::path::Path::new("."));
                     return SlashAction::Prompt {
                         typed: input.trim().to_string(),
                         message: format!(
@@ -88,7 +88,7 @@ pub async fn handle_slash_command(
                     };
                 }
                 Some("commit") => {
-                    let diff = get_git_diff();
+                    let diff = get_git_diff(std::path::Path::new("."));
                     return SlashAction::Prompt {
                         typed: input.trim().to_string(),
                         message: format!(
@@ -225,16 +225,17 @@ pub async fn handle_slash_command(
 }
 
 /// Get the full git diff (unstaged + staged), capped for context window safety.
-fn get_git_diff() -> String {
+fn get_git_diff(folder: &std::path::Path) -> String {
     const MAX_DIFF_CHARS: usize = 30_000;
 
     // Hardened by `koda_git`: the repository's config can't make it run a
     // program (an external diff, a textconv, a filter, the fsmonitor).
     let run = |operation: koda_git::Operation, args: &[&str]| {
-        koda_git::command(std::path::Path::new("."), operation)
+        koda_git::command(folder, operation)
             .ok()?
             .args(args)
             .args(koda_git::DIFF_ARGS)
+            .args(koda_git::PLAIN_DIFF_ARGS)
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -253,17 +254,11 @@ fn get_git_diff() -> String {
     }
     // New files, each as a diff that adds it, as Codex's `/diff` shows them.
     // The cap below bounds how much of them goes in.
-    let here = std::path::Path::new(".");
-    for file in koda_git::untracked_files(here) {
-        if diff.len() > MAX_DIFF_CHARS {
-            break;
-        }
-        if let Some(added) = koda_git::untracked_diff(here, &file) {
-            diff.push_str(&added);
-        }
-    }
+    let room = (MAX_DIFF_CHARS + 1).saturating_sub(diff.len());
+    let (added, left_out) = koda_git::untracked(folder).diff(koda_git::MOST_NEW_FILES, room as u64);
+    diff.push_str(&added);
 
-    if diff.len() > MAX_DIFF_CHARS {
+    let mut shown = if diff.len() > MAX_DIFF_CHARS {
         let mut end = MAX_DIFF_CHARS;
         while end > 0 && !diff.is_char_boundary(end) {
             end -= 1;
@@ -281,7 +276,14 @@ fn get_git_diff() -> String {
         )
     } else {
         diff
+    };
+    if left_out > 0 {
+        shown.push_str(&format!(
+            "\n\n[NOT SHOWN: {left_out} more new {}. `git status` lists them.]",
+            if left_out == 1 { "file" } else { "files" }
+        ));
     }
+    shown
 }
 
 // ── Sub-handlers ────────────────────────────────────────
@@ -616,6 +618,72 @@ fn handle_copy_response(buffer: &mut ScrollBuffer, replies: &[String], n: usize)
             tui_output::ok_msg(buffer, format!("Copied {label} {msg} — {preview}\u{2026}"));
         }
         Err(e) => tui_output::err_msg(buffer, e),
+    }
+}
+
+#[cfg(test)]
+mod git_diff_tests {
+    use super::get_git_diff;
+    use std::path::Path;
+
+    fn repository() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(folder.path())
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {done:?}");
+        };
+        git(&["init", "-q"]);
+        write(folder.path(), "a.txt", "one\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "first"]);
+        folder
+    }
+
+    fn write(folder: &Path, name: &str, content: &str) {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// What the model reviews says what is missing: files past the cap, and one
+    /// too large to show at all.
+    #[test]
+    fn what_is_left_out_is_said() {
+        let folder = repository();
+        write(folder.path(), "dump.log", &"x".repeat(5 << 20));
+        let diff = get_git_diff(folder.path());
+        assert!(diff.contains("[NOT SHOWN: 1 more new file."), "{diff}");
+
+        for i in 0..4 {
+            write(
+                folder.path(),
+                &format!("new{i}.txt"),
+                &"line\n".repeat(4_000),
+            );
+        }
+        let diff = get_git_diff(folder.path());
+        assert!(diff.contains("b/new0.txt") && diff.contains("b/new1.txt"));
+        assert!(!diff.contains("b/new3.txt"));
+        assert!(diff.contains("[TRUNCATED: "), "the cap is said");
+        assert!(diff.ends_with("[NOT SHOWN: 3 more new files. `git status` lists them.]"));
+    }
+
+    /// From a folder in the repository it is still all of it, from its top.
+    #[test]
+    fn a_subfolder_shows_the_whole_repository() {
+        let folder = repository();
+        write(folder.path(), "sub/new.txt", "x\n");
+        write(folder.path(), "other.txt", "y\n");
+        write(folder.path(), "a.txt", "changed\n");
+        let diff = get_git_diff(&folder.path().join("sub"));
+        for file in ["a.txt", "other.txt", "sub/new.txt"] {
+            assert!(diff.contains(&format!("+++ b/{file}\n")), "{file}: {diff}");
+        }
     }
 }
 

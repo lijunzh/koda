@@ -15,6 +15,8 @@ export interface WorkingTree {
   /** The remote branch it is on (`origin/main`), or null when it is `HEAD`. */
   baseRef: string | null;
   files: DiffFile[];
+  /** New files that are left out, past the server's limit. */
+  leftOut: number;
 }
 
 export interface WorkingTreeState {
@@ -54,7 +56,7 @@ export function useWorkingTree(
     window.koda.workingTreeDiff({ threadId }).then(
       (answer) => {
         if (ask !== asked.current) return;
-        setState({ tree: { sha: answer.sha, baseRef: answer.baseRef ?? null, files: parseDiff(answer.diff) }, error: null });
+        setState({ tree: { sha: answer.sha, baseRef: answer.baseRef ?? null, files: parseDiff(answer.diff), leftOut: answer.untrackedLeftOut ?? 0 }, error: null });
       },
       (e: Error) => ask === asked.current && setState((now) => ({ tree: now.tree, error: e.message })),
     );

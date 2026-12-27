@@ -2247,9 +2247,11 @@ dependencies = [
 name = "koda-git"
 version = "0.10.0"
 dependencies = [
+ "libc",
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

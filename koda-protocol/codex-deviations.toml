@@ -44,7 +44,7 @@
 # base commit, for "origin/main → working tree" as Claude Code's desktop
 # app heads its Changes pane), diffs against the fork point rather than the
 # remote branch's tip, and falls back to HEAD without a remote.
-"gitDiffToRemote" = "Codex's v1 gitDiffToRemote (absent from its v2 schema), with baseRef added"
+"gitDiffToRemote" = "Codex's v1 gitDiffToRemote (absent from its v2 schema), with baseRef and untrackedLeftOut added"
 "thread/context/read" = "What fills the context window by category, as Claude Code's /context; Codex reports only token totals and the window"
 "thread/goal/held" = "Koda's goal: held after turns without progress"
 "thread/goal/judged" = "Koda's goal: the judge's verdict on a turn"

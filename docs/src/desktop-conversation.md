@@ -115,7 +115,8 @@ next prompt; to say something else, type it. The box goes when the next turn sta
 
 **Changes** (⇧⌘D) shows what your working tree changes against the closest commit a
 remote has: on a branch, the whole branch's work; on `main` with nothing unpushed,
-your uncommitted changes. What commands and sub-agents changed is there too. The menu
+your uncommitted changes. What commands and sub-agents changed is there too. It
+shows up to 2,000 new files, or 4 MiB of them, and says how many it leaves out. The menu
 at the top switches to one turn's own edits. Outside a git repository, that is all
 it has.
 

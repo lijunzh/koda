@@ -134,6 +134,8 @@ describe.skipIf(!koda)('reviewing changes', () => {
     writeFileSync(path.join(project, 'greeting.txt'), 'hello\n');
     git('add', 'greeting.txt');
     git('commit', '-q', '-m', 'first');
+    // Past the largest new file the comparison has.
+    writeFileSync(path.join(project, 'dump.log'), 'x'.repeat(5 * 1024 * 1024));
     // The only change comes from a command: no Edit, so no turn diff.
     model = await scriptedModel([
       { tool: 'Bash', args: { command: "printf 'made by a command\\n' > made.txt && printf 'again\\n' >> greeting.txt" } },
@@ -170,6 +172,8 @@ describe.skipIf(!koda)('reviewing changes', () => {
     const lines = await review.locator('.review-line.add').allTextContents();
     expect(lines.join('\n')).toContain('made by a command');
     expect(lines.join('\n')).toContain('again');
+    // The one left out is counted.
+    expect(await review.getByTestId('left-out').textContent()).toContain('1 more new file isn’t shown.');
     // Its menu names the comparison; the turn made no edit of Koda's own.
     await review.getByRole('button', { name: 'Changes to show' }).click();
     // A choice of views, so each is a radio item, the working tree checked.

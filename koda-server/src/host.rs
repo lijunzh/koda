@@ -3135,6 +3135,8 @@ async fn git_diff_to_remote(
         sha: found.sha,
         diff: found.diff,
         base_ref: found.base_ref,
+        untracked_left_out: (found.untracked_left_out > 0)
+            .then(|| u32::try_from(found.untracked_left_out).unwrap_or(u32::MAX)),
     })
 }
 

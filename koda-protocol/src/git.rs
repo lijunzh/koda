@@ -4,8 +4,8 @@
 //! `turn/diff/updated` has only Koda's own edits.
 //!
 //! Codex's method, in its shape (`codex-rs/app-server-protocol`, v1, at
-//! upstream commit `b2d7473520`), with one field more, `baseRef`, and the
-//! base found as `koda_git::diff_to_remote` says: the fork point rather than
+//! upstream commit `b2d7473520`), with two fields more, `baseRef` and
+//! `untrackedLeftOut`, and the base found as `koda_git::diff_to_remote` says: the fork point rather than
 //! the remote branch's tip, and `HEAD` when no remote branch has a commit in
 //! `HEAD`'s history.
 
@@ -37,4 +37,9 @@ pub struct GitDiffToRemoteResponse {
     /// Koda's: Codex answers with the commit alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_ref: Option<String>,
+    /// How many untracked files `diff` leaves out, when there are more than
+    /// 2,000 of them or more than 4 MiB, one alone is larger than that, or one
+    /// can't be read. Koda's: Codex has no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untracked_left_out: Option<u32>,
 }
