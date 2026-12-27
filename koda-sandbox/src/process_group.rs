@@ -179,19 +179,17 @@ pub fn signal_named(_signal: &str) -> Option<(i32, &'static str)> {
 #[cfg(unix)]
 pub fn signal_command(leader: u32, signal: i32, in_terminal: bool, ends: bool) -> bool {
     #[cfg(target_os = "linux")]
-    let pids: Vec<libc::pid_t> = processes()
-        .into_iter()
-        .filter(|p| !p.dead && !is_sandbox_s_own(p.pid))
-        .filter(|p| match in_terminal {
-            true => p.session == leader,
-            false => p.group == leader as libc::pid_t,
-        })
-        .map(|p| p.pid)
-        .collect();
+    if ends {
+        return end_command(|| members(leader, in_terminal), signal);
+    }
     #[cfg(target_os = "linux")]
     let pids = {
+        let pids: Vec<libc::pid_t> = members(leader, in_terminal)
+            .into_iter()
+            .map(|p| p.pid)
+            .collect();
         let harmless = [libc::SIGSTOP, libc::SIGTSTP, libc::SIGCONT, libc::SIGWINCH];
-        let picks = !ends && !harmless.contains(&signal);
+        let picks = !harmless.contains(&signal);
         let waiting: Vec<libc::pid_t> = pids
             .iter()
             .copied()
@@ -217,6 +215,84 @@ pub fn signal_command(leader: u32, signal: i32, in_terminal: bool, ends: bool) -
     sent
 }
 
+/// The living processes of the command whose group `leader` led, or of its
+/// whole session: not what Koda put around it.
+#[cfg(target_os = "linux")]
+fn members(leader: u32, in_terminal: bool) -> Vec<Process> {
+    processes()
+        .into_iter()
+        .filter(|p| match in_terminal {
+            true => p.session == leader,
+            false => p.group == leader as libc::pid_t,
+        })
+        .filter(|p| !p.dead && !is_sandbox_s_own(p.pid))
+        .collect()
+}
+
+/// How long the processes that `signal` ends at once may take, all told.
+#[cfg(target_os = "linux")]
+const DYING: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Send `signal`, one that asks a command to stop, to all of `members`, and
+/// to what they were forking just then: `sh -c "sleep 60"` stopped at the
+/// wrong moment died and left the `sleep` it had just forked, for good.
+///
+/// A process that the signal ends at once forks nothing because of it, so what
+/// such a one leaves is told as well. A process that catches the signal may
+/// start programs to clean up, and they aren't to be stopped: what is new then
+/// is left alone, unless its parent is known to be the other kind.
+#[cfg(target_os = "linux")]
+fn end_command(members: impl Fn() -> Vec<Process>, signal: i32) -> bool {
+    let deadline = std::time::Instant::now() + DYING;
+    // Each one told, and whether the signal ends it at once.
+    let mut told: std::collections::HashMap<libc::pid_t, bool> = Default::default();
+    let mut sent = false;
+    loop {
+        let new: Vec<libc::pid_t> = members()
+            .into_iter()
+            .filter(|p| !told.contains_key(&p.pid))
+            .filter(|p| match told.get(&p.parent) {
+                Some(ends_at_once) => *ends_at_once,
+                None => told.values().all(|ends_at_once| *ends_at_once),
+            })
+            .map(|p| p.pid)
+            .collect();
+        if new.is_empty() {
+            return sent;
+        }
+        for pid in new {
+            // Before it has the signal, or it could be gone.
+            told.insert(pid, !holds(pid, signal));
+            // SAFETY: `kill` takes plain integers and touches no memory.
+            sent |= unsafe { libc::kill(pid, signal) == 0 };
+        }
+        // Until they are gone they may still fork.
+        let lives = |pid: libc::pid_t| Process::read(pid).is_some_and(|p| !p.dead);
+        while told.iter().any(|(pid, ends)| *ends && lives(*pid))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // One that is still there waited for the signal in a way that doesn't
+        // show, as `sigwait` does.
+        for (pid, ends_at_once) in &mut told {
+            *ends_at_once &= !lives(*pid);
+        }
+    }
+}
+
+/// Whether `pid` lives on after `signal`, for a while at least: it catches or
+/// ignores it, or takes it up when it likes.
+#[cfg(target_os = "linux")]
+fn holds(pid: libc::pid_t, signal: i32) -> bool {
+    let blocked = signals(pid, "SigBlk:");
+    let has = |mask: u64, signal: i32| mask & (1 << (signal - 1)) != 0;
+    has(signals(pid, "SigCgt:") | signals(pid, "SigIgn:"), signal)
+        // libc blocks every signal for a moment while it starts a program,
+        // which nobody does to wait for one.
+        || (has(blocked, signal) && !has(blocked, libc::SIGSEGV))
+}
+
 #[cfg(not(unix))]
 pub fn signal_command(_leader: u32, _signal: i32, _in_terminal: bool, _ends: bool) -> bool {
     false
@@ -225,12 +301,19 @@ pub fn signal_command(_leader: u32, _signal: i32, _in_terminal: bool, _ends: boo
 /// Whether `pid` has a handler for `signal`.
 #[cfg(target_os = "linux")]
 fn catches(pid: libc::pid_t, signal: i32) -> bool {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-    status
+    signals(pid, "SigCgt:") & (1 << (signal - 1)) != 0
+}
+
+/// One of the sets of signals in `/proc/<pid>/status`; empty for a process
+/// that is gone.
+#[cfg(target_os = "linux")]
+fn signals(pid: libc::pid_t, set: &str) -> u64 {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap_or_default()
         .lines()
-        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .find_map(|line| line.strip_prefix(set))
         .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
-        .is_some_and(|mask| mask & (1 << (signal - 1)) != 0)
+        .unwrap_or_default()
 }
 
 /// Whether `pid` is bwrap or stage 2, not something the command started. The
@@ -524,6 +607,7 @@ fn only_dead_in(group: libc::pid_t) -> bool {
 #[derive(Debug, PartialEq)]
 struct Process {
     pid: libc::pid_t,
+    parent: libc::pid_t,
     group: libc::pid_t,
     session: u32,
     /// It died and isn't reaped yet.
@@ -532,6 +616,11 @@ struct Process {
 
 #[cfg(target_os = "linux")]
 impl Process {
+    /// `None` when there is none of that number, not even a dead one.
+    fn read(pid: libc::pid_t) -> Option<Self> {
+        Self::parse(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
+    }
+
     /// From the text of `/proc/<pid>/stat`:
     /// `pid (comm) state ppid pgrp session ... num_threads ...`.
     fn parse(stat: &[u8]) -> Option<Self> {
@@ -543,6 +632,7 @@ impl Process {
         let threads: u32 = fields.get(17)?.parse().ok()?;
         Some(Self {
             pid: before.split_whitespace().next()?.parse().ok()?,
+            parent: fields.get(1)?.parse().ok()?,
             group: fields.get(2)?.parse().ok()?,
             session: fields.get(3)?.parse().ok()?,
             // A process whose main thread has ended is a `Z` too, and runs on
@@ -709,6 +799,69 @@ mod tests {
         }
     }
 
+    /// What a command was forking as it was told to stop is told as well,
+    /// unless it may be the command's own cleaning up.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_stopped_command_was_just_forking_is_stopped() {
+        for (script, stopped) in [
+            ("sleep 300 & wait", true),
+            // It cleans up, and is there until that is done, or isn't.
+            ("trap 'wait' TERM; sleep 300 & wait", false),
+            ("trap 'exit' TERM; sleep 300 & wait", false),
+            // Paused, it lives on and nothing shows it, as in `sigwait`.
+            ("sleep 300 & kill -STOP $$; wait", false),
+        ] {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", script])
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let leader = child.id();
+            let until = |what: &str, done: &dyn Fn() -> bool| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !done() {
+                    assert!(std::time::Instant::now() < deadline, "{script}: {what}");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            until("its job runs", &|| {
+                members(leader, false).iter().any(|p| {
+                    std::fs::read(format!("/proc/{}/cmdline", p.pid))
+                        .unwrap_or_default()
+                        .starts_with(b"sleep")
+                })
+            });
+            until("it is ready", &|| {
+                let stat = std::fs::read_to_string(format!("/proc/{leader}/stat")).unwrap();
+                !script.contains("STOP") || stat.contains(") T ")
+            });
+            // As if the job hadn't been there yet on the first look.
+            let looks = std::cell::Cell::new(0);
+            let look = || {
+                looks.set(looks.get() + 1);
+                let mut found = members(leader, false);
+                if looks.get() == 1 {
+                    found.retain(|p| p.pid == leader as libc::pid_t);
+                }
+                found
+            };
+            assert!(end_command(look, libc::SIGTERM));
+            let job = || {
+                members(leader, false)
+                    .iter()
+                    .any(|p| p.pid != leader as libc::pid_t)
+            };
+            if stopped {
+                until("its job is stopped", &|| !job());
+            } else {
+                assert!(looks.get() > 1 && job(), "{script}");
+            }
+            kill_group(leader);
+            child.wait().unwrap();
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_process_is_read_from_its_stat() {
@@ -726,6 +879,7 @@ mod tests {
             stat.extend_from_slice(format!(") {state} {rest} {threads} 0 5\n").as_bytes());
             let read = Process {
                 pid: 42,
+                parent: 1,
                 group: 7,
                 session: 7,
                 dead,
