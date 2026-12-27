@@ -43,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`kill` on a background command sends the signal it names.** Any of them ended the command at once; now `kill -USR1` lets a server load its settings again, and a plain `kill` lets a database shut down cleanly. A command that still runs three seconds after it was asked to stop is said to.
 - **The model is told how many lines a command printed,** not how many of them were kept, when the output is shortened.
 - **`kill $(cat app.pid)` finds the file in the thread's folder,** also when Koda was started in another one.
+- **Gemini can call a tool that takes no arguments.** When it left the arguments out, the call was dropped, and the text beside it too.
 - **In Auto, linked `.koda/agents` and `.koda/skills` folders are protected like ordinary ones:** `Write` and `Edit` don't change a file there without your yes, and on macOS commands can't change one.
 - **An MCP tool with a dot in its name, or a long one, no longer makes every turn fail.** The model gets a name it can use.
 - **An MCP server that crashes shows as failed,** and `/mcp reconnect` starts it again. It stayed "connected".

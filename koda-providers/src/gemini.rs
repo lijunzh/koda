@@ -344,7 +344,20 @@ struct ResponsePart {
 #[derive(Deserialize)]
 struct FunctionCallResponse {
     name: String,
+    /// Gemini may leave this out for a tool that takes no arguments.
+    #[serde(default)]
     args: serde_json::Value,
+}
+
+impl FunctionCallResponse {
+    /// The arguments as JSON text, `{}` when there are none.
+    fn arguments(&self) -> String {
+        if self.args.is_null() {
+            "{}".to_string()
+        } else {
+            self.args.to_string()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -460,7 +473,7 @@ impl ChunkParser for GeminiChunkParser {
                             self.tool_calls.push(ToolCall {
                                 id: new_call_id(),
                                 function_name: fc.name.clone(),
-                                arguments: serde_json::to_string(&fc.args).unwrap_or_default(),
+                                arguments: fc.arguments(),
                                 thought_signature: part
                                     .thought_signature
                                     .clone()
@@ -872,8 +885,8 @@ impl GeminiProvider {
                         if let Some(fc) = part.function_call {
                             tool_calls.push(ToolCall {
                                 id: new_call_id(),
+                                arguments: fc.arguments(),
                                 function_name: fc.name,
-                                arguments: serde_json::to_string(&fc.args)?,
                                 thought_signature: part
                                     .thought_signature
                                     .or(pending_signature.take()),

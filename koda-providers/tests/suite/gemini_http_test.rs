@@ -171,7 +171,80 @@ async fn chat_returns_error_on_400_invalid_request() {
     assert!(msg.contains("400"), "error must mention status: {msg}");
 }
 
+/// A text and two calls, the first of a tool that takes no arguments.
+fn parts_with_a_call_without_args() -> Value {
+    json!([
+        { "text": "Looking." },
+        { "functionCall": { "name": "TodoRead" } },
+        { "functionCall": { "name": "Read", "args": { "path": "a.txt" } } }
+    ])
+}
+
+#[tokio::test]
+async fn chat_reads_a_function_call_without_args() {
+    let server = FakeLlmServer::spawn().await;
+    let mut body = ok_generate_body();
+    body["candidates"][0]["content"]["parts"] = parts_with_a_call_without_args();
+    server.mount_ok("POST", r".*:generateContent$", body).await;
+
+    let provider = GeminiProvider::new("k".into(), Some(&server.url()));
+    let reply = provider
+        .chat(&[user_msg("hi")], &[], &settings())
+        .await
+        .expect("a call without args must parse");
+
+    assert_eq!(reply.content.as_deref(), Some("Looking."));
+    let calls: Vec<_> = reply
+        .tool_calls
+        .iter()
+        .map(|c| (c.function_name.as_str(), c.arguments.as_str()))
+        .collect();
+    assert_eq!(calls, [("TodoRead", "{}"), ("Read", r#"{"path":"a.txt"}"#)]);
+}
+
 // ── chat_stream() ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn chat_stream_keeps_a_function_call_without_args_and_its_text() {
+    let event = json!({
+        "candidates": [{
+            "content": { "role": "model", "parts": parts_with_a_call_without_args() },
+            "finishReason": "STOP"
+        }]
+    })
+    .to_string();
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_sse("POST", r".*:streamGenerateContent$", &[event.as_str()])
+        .await;
+
+    let provider = GeminiProvider::new("k".into(), Some(&server.url()));
+    let mut collector = provider
+        .chat_stream(&[user_msg("hi")], &[], &settings())
+        .await
+        .expect("chat_stream must succeed");
+
+    let mut text = String::new();
+    let mut calls = Vec::new();
+    while let Some(chunk) = collector.rx.recv().await {
+        match chunk {
+            StreamChunk::TextDelta(s) => text.push_str(&s),
+            StreamChunk::ToolCalls(tcs) => {
+                calls.extend(tcs.into_iter().map(|c| (c.function_name, c.arguments)));
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(text, "Looking.");
+    assert_eq!(
+        calls,
+        [
+            ("TodoRead".to_string(), "{}".to_string()),
+            ("Read".to_string(), r#"{"path":"a.txt"}"#.to_string()),
+        ]
+    );
+}
 
 #[tokio::test]
 async fn chat_stream_consumes_gemini_sse_format_via_real_tcp() {
