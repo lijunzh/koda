@@ -7,7 +7,8 @@
 import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
 import { Thumbnail } from './Attachments';
-import { FileIcon, ImageIcon } from './Icons';
+import { ClockIcon, FileIcon, ImageIcon } from './Icons';
+import { useOpenJob } from './jobs';
 import { JobCard } from './JobCard';
 import { ReplyComments } from './CommentLayer';
 import { quotesIn, shownQuote } from './comments';
@@ -245,6 +246,19 @@ function UserText({ text }: { text: string }) {
   );
 }
 
+/** What a scheduled job's run was told to do: Koda sent it, so it isn't drawn as the user's. */
+function ScheduledPrompt({ row }: { row: Extract<Row, { kind: 'scheduled' }> }) {
+  const openJob = useOpenJob();
+  return (
+    <div className="row scheduled-prompt" data-testid="scheduled-prompt" data-item={row.key}>
+      <span>
+        <ClockIcon size={14} /> Scheduled job: <button className="link inline" onClick={() => openJob(row.jobId)}>{row.name}</button>
+      </span>
+      <div className="job-prompt">{row.text}</div>
+    </div>
+  );
+}
+
 interface RowProps {
   threadId: string;
   row: Row;
@@ -272,6 +286,8 @@ const RowView = memo(function RowView({ threadId, row, open, toggle, full }: Row
           {row.text && <UserText text={row.text} />}
         </div>
       );
+    case 'scheduled':
+      return <ScheduledPrompt row={row} />;
     case 'message':
       return (
         <div className={`row message${row.streaming ? ' streaming' : ''}`} data-testid="agent-message" data-item={row.key}>

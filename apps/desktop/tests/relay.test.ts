@@ -22,7 +22,12 @@ describe('relay', () => {
     expect(refusal('job/undo', { threadId: 's', itemId: 'i' })).toBeNull();
     // A job made from here could run in Auto without anyone having said so.
     expect(refusal('job/create', {})).toMatch(/isn't open to the page/);
-    expect(refusal('job/update', { jobId: 'j', prompt: 'x' })).toMatch(/isn't open to the page/);
+    expect(refusal('job/update', { jobId: 'j', prompt: 'x' })).toMatch(/takes jobId and status/);
+    expect(refusal('job/update', { jobId: 'j', status: 'finished' })).toMatch(/active or pauses/);
+    expect(refusal('job/update', { jobId: 'j', status: 'paused' })).toBeNull();
+    expect(refusal('job/run', { jobId: 'j' })).toBeNull();
+    // Asked about first, in the main process.
+    expect(refusal('job/delete', { jobId: 'j' })).toMatch(/isn't open to the page/);
   });
 
   it('lets the page archive a thread and bring it back: both are undone by the other', () => {

@@ -12,7 +12,9 @@ use koda_protocol::job::{
 use koda_protocol::rpc::ErrorObject;
 use koda_protocol::state::TrustMode;
 use koda_state::db::Database;
-use koda_state::db::jobs::{Job, JobRun, JobSchedule, JobStatus, JobUpdate, NewJob, RunStatus};
+use koda_state::db::jobs::{
+    Job, JobRun, JobSchedule, JobStatus, JobUpdate, NewJob, RunStatus, RunsWith,
+};
 use koda_state::thread_store::{JOB_CHANGE_KEYS, ThreadStore};
 
 use crate::thread::{internal, invalid};
@@ -42,8 +44,12 @@ const MAX_ACTIVE: usize = 50;
 pub(crate) async fn list(db: &Database) -> Result<JobListResponse, ErrorObject> {
     let jobs = db.list_jobs().await.map_err(unread)?;
     let (now, tz) = (Timestamp::now(), TimeZone::system());
+    let seconds = now.as_second();
+    let runs = db.runs_to_show(seconds - NEEDS_USER_FOR).await;
+    let runs = runs.map_err(unread)?.into_iter();
     Ok(JobListResponse {
         data: jobs.into_iter().map(|job| on_wire(job, now, &tz)).collect(),
+        runs: runs.map(|run| run_on_wire(run, seconds)).collect(),
     })
 }
 
@@ -332,6 +338,7 @@ pub(crate) async fn put_back(
             schedule: Some(schedule),
             status: Some(status),
             next_run_at: Some(next_run_at),
+            runs_with: None,
         })
     };
     let job = db.update_job(&id, now.as_second(), update).await;
@@ -433,6 +440,20 @@ fn changed(
     let description = said("a job's description", line(params.description), MAX_WORDS)?;
     let until = said("a job's end", line(params.until), MAX_WORDS)?;
     let request = said("the request", params.request, MAX_REQUEST)?;
+    if params.runs_with.is_some() && job.job.thread_id.is_some() {
+        return Err("a job that comes back to a thread uses its folder, mode and model".into());
+    }
+    let runs_with = params.runs_with.map(|with| RunsWith {
+        folder: with.cwd,
+        mode: with.mode.as_str().into(),
+        // The endpoint is the one the job was made with only for that provider.
+        base_url: (with.model_provider == job.job.provider)
+            .then(|| job.job.base_url.clone())
+            .flatten(),
+        provider: with.model_provider,
+        model: with.model,
+        effort: with.effort,
+    });
     let new_schedule = params.schedule.map(stored);
     let read = Schedule::read(new_schedule.as_ref().unwrap_or(&job.job.schedule));
     let status = match params.status {
@@ -487,6 +508,7 @@ fn changed(
         description,
         until,
         request,
+        runs_with,
         schedule,
         status: (status != job.status).then_some(status),
         next_run_at,
@@ -582,6 +604,34 @@ pub(crate) mod tests {
         let back = put_back(&db, removed, None, None).await.unwrap();
         assert_eq!(back.status, wire::JobStatus::Finished);
         assert_eq!(back.next_run_at, None);
+    }
+
+    /// What the runs work with changes as a whole. The endpoint stays with the
+    /// provider it was made for, and a job that comes back to a thread has none
+    /// of its own.
+    #[test]
+    fn another_provider_doesnt_get_the_endpoint_of_the_last() {
+        let with = |provider: &str| JobUpdateParams {
+            runs_with: Some(wire::JobRunsWith {
+                cwd: "/work".into(),
+                mode: TrustMode::Plan,
+                model_provider: provider.into(),
+                model: "m".into(),
+                effort: None,
+            }),
+            ..Default::default()
+        };
+        let mut job = job(JobSchedule::Cron("0 9 * * *".into()), JobStatus::Active);
+        job.job.base_url = Some("http://here".into());
+        let url = |provider| {
+            let update = change(&job, with(provider)).unwrap();
+            update.runs_with.unwrap().base_url
+        };
+        assert_eq!(url("anthropic").as_deref(), Some("http://here"));
+        assert_eq!(url("openai"), None);
+        job.job.thread_id = Some("t".into());
+        let refused = change(&job, with("anthropic")).unwrap_err();
+        assert!(refused.contains("comes back to a thread"), "{refused}");
     }
 
     /// No more than fifty are active, however one becomes so.

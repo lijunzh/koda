@@ -2087,8 +2087,11 @@ impl Host {
     /// `job/update`, and tell every client.
     async fn update_job(
         &self,
-        params: koda_protocol::job::JobUpdateParams,
+        mut params: koda_protocol::job::JobUpdateParams,
     ) -> Result<koda_protocol::job::JobUpdateResponse, ErrorObject> {
+        if let Some(with) = &mut params.runs_with {
+            with.cwd = thread_folder(&with.cwd)?.to_string_lossy().into_owned();
+        }
         let _in_order = self.job_changes.lock().await;
         let updated = crate::jobs::update(&self.context.db, params).await?;
         self.tell_of_job(&updated.job);
@@ -3435,6 +3438,11 @@ mod tests {
 
         let refused = ask(&tx, "job/update", json!({ "jobId": id, "name": "" })).await;
         assert!(refused.unwrap_err().message.contains("can't be empty"));
+        let with = json!({
+            "cwd": "no/such", "mode": "auto", "modelProvider": "openai", "model": "m",
+        });
+        let refused = ask(&tx, "job/update", json!({ "jobId": id, "runsWith": with })).await;
+        assert!(refused.unwrap_err().message.contains("absolute"));
         let paused = json!({ "jobId": id, "status": "paused" });
         let paused = ask(&tx, "job/update", paused).await.unwrap();
         assert_eq!(paused["job"]["status"], "paused");

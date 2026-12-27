@@ -38,6 +38,35 @@ describe('the dot on a thread', () => {
     expect([...store.unreadNow()]).toEqual([]);
   });
 
+  it('doesn’t come for a scheduled run that found nothing, unless there was something new before', () => {
+    const run = (id: string, over: object) => ({
+      jsonrpc: '2.0' as const,
+      method: 'job/run/updated',
+      params: { run: { id, jobId: 'j', threadId: 'a', status: 'running', dueAt: 1, needsUser: false, tokens: 0, ...over } },
+    });
+    const store = new SeenStore(storage());
+    const goes = (id: string, quiet: boolean) => {
+      store.hear([run(id, {}), status('a', 'active')]);
+      store.hear([status('a', 'idle')]);
+      store.hear([run(id, { status: 'completed', endedAt: 2, quiet })]);
+    };
+    goes('1', true);
+    expect([...store.unreadNow()]).toEqual([]);
+    goes('2', false);
+    expect([...store.unreadNow()]).toEqual(['a']);
+    goes('3', true);
+    expect([...store.unreadNow()]).toEqual(['a']);
+    // Its turn is over, and while it goes on the user asks something and leaves.
+    store.setViewing(['a']);
+    store.setViewing([]);
+    store.hear([run('4', {}), status('a', 'active'), status('a', 'idle')]);
+    store.setViewing(['a']);
+    store.hear([status('a', 'active')]);
+    store.setViewing([]);
+    store.hear([status('a', 'idle'), run('4', { status: 'completed', endedAt: 2, quiet: true })]);
+    expect([...store.unreadNow()]).toEqual(['a']);
+  });
+
   it('comes for a thread on screen while another app has the keyboard, until the window has it again', () => {
     const store = new SeenStore(storage());
     store.setViewing(['a']);

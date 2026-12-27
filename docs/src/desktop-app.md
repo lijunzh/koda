@@ -36,9 +36,11 @@ or with `koda`.
 4. When a card says **Needs your input**, answer it.
 5. Press ⇧⌘D to see what changed.
 
-Closing the app stops nothing: the turn goes on in the background server. Prompts and
+**Closing the window leaves Koda running,** so it can still notify you. It stays in the
+Dock, where a click brings the window back as it was; ⌘Q quits. Quitting stops nothing
+either: the turn goes on in the background server. Prompts and
 comments you hadn't sent, queued prompts included, are there when you open the app again,
-without their attachments. In **Files**, save before you close the app: edits less than a
+without their attachments. In **Files**, save before you quit the app: edits less than a
 second old, or made with Auto save off, go with it.
 
 ## Threads
@@ -58,6 +60,9 @@ it.
   running. **Archived**, under Search, has it; **Unarchive** brings it back. If the
   thread has a worktree of its own with work that would be lost, the app asks
   first.
+
+- **Scheduled**, under Search, has the [scheduled jobs](./scheduled-jobs.md#in-the-desktop-app).
+  A clock marks a thread that a job comes back to.
 
 ## Settings
 

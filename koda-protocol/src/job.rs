@@ -138,9 +138,9 @@ pub struct JobRun {
     /// message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// It waits for the user: for an answer, with a command that was held back
-    /// and that they can still allow, or with something it said only they can
-    /// do.
+    /// It needs the user: while it runs, for an answer; once it is over, for a
+    /// command that was left out and that they can still allow, or for what it
+    /// said only they can do.
     pub needs_user: bool,
     /// It said that there is nothing for the user to look at.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -216,6 +216,10 @@ pub struct JobListParams {}
 pub struct JobListResponse {
     /// The jobs, oldest first, paused and finished ones included.
     pub data: Vec<Job>,
+    /// The runs a list shows, however many came after them: those that need the
+    /// user, and each job's last that had a thread.
+    #[serde(default)]
+    pub runs: Vec<JobRun>,
 }
 
 /// `job/read`: one job.
@@ -346,6 +350,27 @@ pub struct JobUpdateParams {
     /// itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<JobStatus>,
+    /// What its runs work with, not for a job that comes back to a thread, which
+    /// uses that thread's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_with: Option<JobRunsWith>,
+}
+
+/// The folder, mode and model of a job's runs, as `job/create` takes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JobRunsWith {
+    /// The folder, in full.
+    pub cwd: String,
+    /// The mode.
+    pub mode: TrustMode,
+    /// The provider's id.
+    pub model_provider: String,
+    /// The model, by its alias or its id.
+    pub model: String,
+    /// The reasoning effort; the model's own without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// The answer to `job/update`.

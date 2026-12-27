@@ -644,6 +644,8 @@ export type Row =
   | { kind: 'tool'; key: string; call: ToolCall; children: ToolCall[] }
   | { kind: 'message'; key: string; text: string; streaming: boolean }
   | { kind: 'compaction'; key: string; text: string }
+  /** The prompt of a scheduled job, which Koda sent by itself. */
+  | { kind: 'scheduled'; key: string; name: string; text: string; jobId: string }
   /** What the model did to a scheduled job. */
   | { kind: 'job'; key: string; change: JobChange }
   /** A finished review, as Claude Code's Code review card: its text, and what was reviewed. */
@@ -673,6 +675,12 @@ const baseName = (p: string) => p.split('/').pop() || p;
  * went with it. A file `@` mentioned is already in the text as `@path`, so
  * only the others are listed.
  */
+/** A scheduled job's prompt, which nobody typed; null for any other. */
+function scheduledRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'scheduled' }> | null {
+  const job = item.content.find((part) => part.type === 'scheduledJob');
+  return job ? { kind: 'scheduled', key: item.id, name: job.name, text: job.text, jobId: job.jobId } : null;
+}
+
 function userRow(item: Extract<ItemView, { type: 'userMessage' }>): Extract<Row, { kind: 'user' }> {
   // A side chat's first question carries Codex's boundary: not what was typed.
   const text = withoutBoundary(
@@ -815,7 +823,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         continue;
       }
       closeGroup();
-      if (item.type === 'userMessage') rows.push(userRow(item));
+      if (item.type === 'userMessage') rows.push(scheduledRow(item) ?? userRow(item));
       else if (item.type === 'agentMessage') {
         rows.push({ kind: 'message', key: item.id, text: item.text, streaming: running && !item.completedAtMs });
       } else if (item.type === 'contextCompaction') {
@@ -863,7 +871,7 @@ function compactionText(item: Extract<ItemView, { type: 'contextCompaction' }>):
 function verboseRows(item: ItemView, children: (id: string) => ToolCall[], reviewHint: string | null): Row[] {
   switch (item.type) {
     case 'userMessage':
-      return [userRow(item)];
+      return [scheduledRow(item) ?? userRow(item)];
     case 'reasoning':
       return [{ kind: 'thought', key: item.id, ms: itemMs(item), text: item.text, running: !item.completedAtMs }];
     case 'agentMessage':
