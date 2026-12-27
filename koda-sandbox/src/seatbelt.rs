@@ -240,6 +240,8 @@ fn build_command_inner(
     profile.push_str(&secret_deny_rules(&home));
     // Outside the cache: a socket may be protected at any time.
     profile.push_str(&server_socket_rules(&home)?);
+    // A closed path may be a link to a device, or lead through one.
+    profile.push_str(DEVICE_RULES);
 
     let mut cmd = Command::new(SANDBOX_EXEC);
     cmd.arg("-p")
@@ -389,11 +391,8 @@ pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str)
          (allow file-write*\n\
            (subpath \"{root}\")\n\
            (subpath \"/private/tmp\")\n\
-           (subpath \"/tmp\")\n\
-           (literal \"/dev/null\")\n\
-           (literal \"/dev/stderr\")\n\
-           (literal \"/dev/stdout\")\n\
-           (literal \"/dev/urandom\"))\n\
+           (subpath \"/tmp\"))\n\
+         {DEVICE_RULES}\
          {network_rules}\
          (allow process-exec*)\n\
          (allow process-fork)\n\
@@ -404,6 +403,14 @@ pub(crate) fn build_profile_string_with_network(root: &str, network_rules: &str)
          {MACH_DENY_XPC_RULE}"
     )
 }
+
+/// The devices that every command may write, as `>/dev/null` does. They hold
+/// nothing to protect.
+const DEVICE_RULES: &str = "(allow file-write*\n\
+       (literal \"/dev/null\")\n\
+       (literal \"/dev/stderr\")\n\
+       (literal \"/dev/stdout\")\n\
+       (literal \"/dev/urandom\"))\n";
 
 /// No terminal, the reads allowed before this included. A command started
 /// with one gets it after this ([`terminal_rules`]). Serial ports

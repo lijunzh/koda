@@ -19,7 +19,7 @@ impl HostApprover {
     fn say_unsaved(&self, what: &str, so: &str, error: &koda_protocol::rpc::ErrorObject) {
         // The first line: one about a broken file goes on to quote it.
         let why = error.message.lines().next().unwrap_or_default();
-        let message = format!("Koda couldn't save {what}. {so}: {why}");
+        let message = format!("Koda couldn't save {what}: {why}. {so}.");
         tracing::warn!("{message}");
         if let Some(sink) = self.sink.upgrade() {
             sink.emit(EngineEvent::Warn { message });
@@ -82,7 +82,7 @@ impl koda_core::approval_flow::Approver for HostApprover {
             if let Err(error) = crate::config_file::save_host(file, &amendment.host, allow) {
                 // A thread keeps the hosts it may reach, and not those refused.
                 let (answer, so) = match allow {
-                    true => ("allowed", "It is in this thread"),
+                    true => ("allowed", "It is allowed in this thread"),
                     false => ("refused", "Koda will ask again"),
                 };
                 let what = format!("that {} is always {answer}", amendment.host);

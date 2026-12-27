@@ -410,6 +410,8 @@ pub(crate) fn say_unsaved(
     saved: Result<(), String>,
 ) {
     if let Err(why) = saved {
+        // The first line: one about a broken file goes on to quote it.
+        let why = why.lines().next().unwrap_or_default();
         let message = format!("Koda couldn't save this for new threads: {why}");
         crate::tui_output::warn_msg(buffer, message);
     }

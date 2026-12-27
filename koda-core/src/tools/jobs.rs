@@ -10,7 +10,7 @@
 //! their words, Koda looks for the quote among what they said in the thread, and
 //! the second model judges whether those words ask for this job. If they don't,
 //! where there is no second model, or in a run that Koda started by itself, the
-//! user is asked. The front ends show what was done as a card that can take it
+//! user is asked. The desktop app shows what was done as a card that can take it
 //! back.
 
 use crate::providers::ToolDefinition;
@@ -193,8 +193,9 @@ impl Tool for ScheduleJobTool {
                 that comes back to this thread uses the thread's mode then. From a thread in \
                 Plan, the user is asked before a job runs in Auto. The user can change the \
                 folder and model on the job's page; you can't.\n\
-                - The user sees a card with the schedule, the next run and an undo button, so \
-                don't repeat all of it.\n\
+                - The user sees the schedule and the next run by themselves: in the desktop app on \
+                a card with an undo button, in a terminal in what this tool answers. So don't \
+                repeat all of it, and mention no card, as you can't tell which they have.\n\
                 - In a scheduled run, end with `report`: whether there is something to look at, \
                 and in a few words what. With `finished`, when the instructions say the job ends \
                 and it has, it doesn't run again."

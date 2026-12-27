@@ -8,8 +8,8 @@ Remind me on Friday at 3 to renew the certificate.
 Check the release build every 10 minutes until it passes.
 ```
 
-Koda makes a **scheduled job** of it and shows a card: when it runs, when next, and
-where. In the desktop app, **Undo** on the card takes it back. Changing and removing
+Koda makes a **scheduled job** of it and shows when it runs, when next, and where. In the
+desktop app that is a card, and **Undo** on it takes the job back. Changing and removing
 one goes the same way: "make it 8:30 and skip Fridays", "stop checking the build".
 
 ## Where a job runs
