@@ -187,7 +187,15 @@ written, to edit it or comment on its lines.
   a note loads nothing by itself. An SVG is a card, like other files.
 - **Other files** (`![[Report.pdf]]`) are a card. A click opens a document, video or sound in the
   app you have for it in Applications, and shows anything else in Finder.
-- Math, diagrams and HTML show as they are written.
+- **In an Obsidian vault,** highlights (`==words==`) are marked, in another colour when they begin
+  with a dot of it, as `==🟢 words==`. Comments (`%%words%%`) are left out, also over several
+  lines; one without an end shows as written. A line ends on the page where it ends in the file,
+  unless the vault has **Strict line breaks** on. The vault has to be the thread's folder or in
+  it.
+- **In other files** these signs show as they are, and the lines of a paragraph are joined, as
+  Markdown has it.
+- **`<br>`** is a line break in any of them.
+- Math, diagrams and other HTML show as they are written.
 
 ### What the Browser keeps
 

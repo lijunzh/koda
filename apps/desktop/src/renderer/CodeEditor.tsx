@@ -160,7 +160,9 @@ export function readAgain(state: EditorState, text: string): TransactionSpec {
   const { from, to, head } = state.selection.main;
   // Around it, too, while that doesn't select more than there was.
   const around = from < part.from && to > part.to && part.insert.length <= part.to - part.from;
-  const apart = to <= part.from || from >= part.to || around;
+  // A cursor at its end is in the last line that changed, unless it begins the next one.
+  const last = from === to && to === part.to && part.to > part.from && state.doc.lineAt(to).from < to;
+  const apart = to <= part.from || (from >= part.to && !last) || around;
   if (apart) return { changes, annotations: fromDisk.of(true) };
   const was = state.doc.lineAt(head);
   const doc = changes.apply(state.doc);

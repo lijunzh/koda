@@ -8,3 +8,7 @@ const OPENED = new Set(
 
 /** Whether a click opens `file` in its own app, by its ending. */
 export const opensOutside = (file: string) => OPENED.has(/[^/]\.([^./]+)$/.exec(file)?.[1].toLowerCase() ?? '');
+
+export const MARKDOWN = /\.(?:md|mdx|markdown)$/i;
+/** Whether Files opens `path` as a page: the endings Claude Code's desktop app renders. */
+export const isMarkdown = (path: string) => MARKDOWN.test(path);

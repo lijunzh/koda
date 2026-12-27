@@ -2820,6 +2820,26 @@ button.link {
   border-top: 1px solid var(--border);
   margin: 28px 0;
 }
+.note mark {
+  background: color-mix(in srgb, var(--mark, #e0ac00) 38%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.note mark[data-colour='red'] {
+  --mark: #e93147;
+}
+.note mark[data-colour='orange'] {
+  --mark: #ec7500;
+}
+.note mark[data-colour='green'] {
+  --mark: #08b94e;
+}
+.note mark[data-colour='blue'] {
+  --mark: #086ddd;
+}
+.note mark[data-colour='purple'] {
+  --mark: #7852ee;
+}
 .note del {
   color: var(--muted);
 }

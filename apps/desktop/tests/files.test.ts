@@ -152,6 +152,21 @@ describe("the files a note's links can name", () => {
     await expect(noteNames(deps, { threadId: 's', path: '../private/Secret.md' })).rejects.toThrow(/refused/);
   });
 
+  it('says where a line ends on the page as in the file: in a vault, unless it is set to strict', async () => {
+    const { deps, folder } = setup();
+    write(folder, ['notes/.obsidian/workspace.json', 'notes/a/One.md', 'notes/a/one.txt', 'strict/.obsidian/x', 'strict/Two.md', 'odd/.obsidian/app.json', 'odd/Three.md', 'loose/Four.md']);
+    writeFileSync(path.join(folder, 'strict/.obsidian/app.json'), '{"strictLineBreaks": true}');
+    writeFileSync(path.join(folder, 'odd/.obsidian/app.json'), 'not json');
+    mkdirSync(path.join(folder, 'far'));
+    symlinkSync(path.dirname(folder), path.join(folder, 'far/.obsidian'));
+    writeFileSync(path.join(folder, '..', 'app.json'), '{"strictLineBreaks": true}');
+    writeFileSync(path.join(folder, 'far/Five.md'), '');
+    const vault = async (p: string) => (await readFileIn(deps, { threadId: 's', path: p })).vault;
+    expect(await Promise.all(['notes/a/One.md', 'notes/a/one.txt', 'strict/Two.md', 'odd/Three.md', 'loose/Four.md'].map(vault))).toEqual(['breaks', undefined, 'joined', 'breaks', undefined]);
+    // Settings outside the folder aren't read.
+    expect(await vault('far/Five.md')).toBe('breaks');
+  });
+
   it('says whether a path is a file in the folder, and no for one outside it', async () => {
     const { deps } = setup();
     const there = (p: unknown) => fileExists(deps, { threadId: 's', path: p });
@@ -183,7 +198,9 @@ describe('a file that changes on disk while it is open in the editor', () => {
     // Selected around the change: it stays selected, unless more text came in.
     expect(after('one\n2\nthree\nfour\n', 0, 13)).toBe('[one\n2\nthree]');
     expect(after('one\ntwo\nand\nmany\nmore\nthree\nfour\n', 0, 13)).toBe('and[]');
-    // A cursor keeps its line.
+    // A cursor keeps its line, also at its end, and at the start of the one below.
+    expect(after('one\nthree\nfour\n', 8)).toBe('[]');
+    expect(after('ONE\ntwo\nthree\nFOUR\nfive\n', 18)).toBe('FOUR[]');
     expect(after('ONE\ntwo\nthree\nFOUR\n', 5)).toBe('t[]');
   });
 });

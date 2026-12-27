@@ -8,7 +8,7 @@
 import { constants } from 'node:fs';
 import { type FileHandle, lstat, open, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { opensOutside } from '../openedFiles';
+import { isMarkdown, opensOutside } from '../openedFiles';
 import { folderFor, type FolderDeps } from './folders';
 
 /** Files larger than this open read-only as "too large". */
@@ -26,7 +26,12 @@ export interface OpenedFile {
   text: string;
   /** Not text (it has a NUL byte), or larger than [`MAX_EDIT_BYTES`]: shown, not edited. */
   readOnly: 'binary' | 'tooLarge' | null;
+  /** For a note in an Obsidian vault: what its lines' ends are on the page. */
+  vault?: Vault;
 }
+
+/** Obsidian draws a line's end as one, unless its vault is set to "Strict line breaks": then, as Markdown has it, it joins the lines. */
+export type Vault = 'breaks' | 'joined';
 
 export interface FilesDeps extends FolderDeps {
   /** Open a file in the app the computer has for its kind; false when it has none. */
@@ -315,8 +320,35 @@ export async function noteNames(deps: FilesDeps, sent: unknown): Promise<NoteNam
 
 /** A file in the thread's folder, as text when it is. */
 export async function readFileIn(deps: FilesDeps, sent: unknown): Promise<OpenedFile> {
-  const { full, rel } = await inside(deps, sent, 'path', true);
-  return readText(deps, full, rel);
+  const { folder, full, rel } = await inside(deps, sent, 'path', true);
+  const file = await readText(deps, full, rel);
+  const vault = isMarkdown(rel) ? await vaultOf(deps, folder, rel) : undefined;
+  return vault ? { ...file, vault } : file;
+}
+
+/** An Obsidian vault's settings are smaller than this. */
+const MAX_SETTINGS_BYTES = 1024 * 1024;
+
+/**
+ * How the vault that the note `rel` is in, below the thread's folder `root`,
+ * has its lines; undefined without one. A vault around that folder isn't seen.
+ */
+async function vaultOf(deps: FilesDeps, root: string, rel: string): Promise<Vault | undefined> {
+  for (let dir = rel; dir; ) {
+    dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '';
+    const settings = dir ? `${dir}/.obsidian` : '.obsidian';
+    // Itself it may lead anywhere, as to settings that vaults share; what is in it is then not read.
+    if (!(await stat(path.join(root, settings)).then((s) => s.isDirectory(), () => false))) continue;
+    try {
+      const { full } = await within(deps, root, `${settings}/app.json`, true);
+      const read = await readChecked(full, MAX_SETTINGS_BYTES, MAX_SETTINGS_BYTES);
+      return (JSON.parse(read!.bytes.toString('utf8')) as { strictLineBreaks?: unknown }).strictLineBreaks === true ? 'joined' : 'breaks';
+    } catch {
+      // None, or not to be read: Obsidian's default.
+      return 'breaks';
+    }
+  }
+  return undefined;
 }
 
 /** The file at `full`, checked by the caller, as the pane shows `rel`. */

@@ -4,7 +4,7 @@ import type { FolderAccess } from '../protocol/types.gen';
 import type { PrivateFolder, ProjectFolders } from '../main/private-folders';
 import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
-import type { NoteNames, Picture } from '../main/files';
+import type { NoteNames, Picture, OpenedFile } from '../main/files';
 import type { PullRequestAnswer } from '../main/pull-requests';
 import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
 import type { ServerStatus } from '../main/server';
@@ -122,7 +122,7 @@ interface KodaBridge {
   fileRead(target: {
     threadId: string;
     path: string;
-  }): Promise<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null }>;
+  }): Promise<OpenedFile>;
   /** Save a file; with `base`, only while the file on disk still has it: false, nothing written, if not. */
   fileWrite(target: { threadId: string; path: string; text: string; base?: string }): Promise<boolean>;
   /** The instruction file Koda reads in the thread's folder, or the user's own; `text` null when there is none. */
