@@ -5235,6 +5235,9 @@ async fn jobs_and_threads_go_together() {
             .await
             .unwrap();
         let told = client.until_method("job/updated").await;
+        // The archive is told before: a client may open the thread again by now.
+        let archived = |l: &Value| l["method"] == "thread/archived";
+        assert_eq!(told.iter().any(archived), method == "thread/archive");
         let paused = &told.last().unwrap()["params"]["job"];
         assert_eq!(paused["id"], id.as_str());
         assert_eq!(paused["status"], "paused");

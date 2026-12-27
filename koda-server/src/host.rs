@@ -2031,14 +2031,19 @@ impl Host {
     }
 
     /// Tell every client that `threads` were archived, and pause the jobs that
-    /// come back to them.
+    /// come back to them. Told first: a client that was answered can open the
+    /// thread again at once, and the news mustn't close that one.
     async fn tell_archived(&self, threads: Vec<String>) {
-        for thread_id in threads {
-            self.pause_jobs_of(&thread_id, "Its thread was archived.")
+        for thread_id in &threads {
+            let archived = ThreadArchivedNotification {
+                thread_id: thread_id.clone(),
+            };
+            let archived = ServerNotification::ThreadArchived(archived);
+            let _ = self.context.events.send(Outgoing::Notification(archived));
+        }
+        for thread_id in &threads {
+            self.pause_jobs_of(thread_id, "Its thread was archived.")
                 .await;
-            let _ = self.context.events.send(Outgoing::Notification(
-                ServerNotification::ThreadArchived(ThreadArchivedNotification { thread_id }),
-            ));
         }
     }
 
