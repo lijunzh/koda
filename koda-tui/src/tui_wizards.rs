@@ -60,7 +60,7 @@ fn untracked_summary(files: &[String]) -> String {
 fn uncommitted(dir: &Path) -> Result<Vec<(Option<&'static str>, String)>, String> {
     let mut rest = diff(dir, &["--stat"])?;
     let staged = diff(dir, &["--stat", "--cached"])?;
-    rest.push_str(&untracked_summary(&koda_git::untracked_files(dir)));
+    rest.push_str(&untracked_summary(&koda_git::untracked(dir).files));
     let mut parts = Vec::new();
     let mut heading = None;
     if !staged.trim().is_empty() {

@@ -2083,6 +2083,15 @@
         "sha": {
           "description": "The commit compared against.",
           "type": "string"
+        },
+        "untrackedLeftOut": {
+          "description": "How many untracked files `diff` leaves out, when there are more than\n2,000 of them or more than 4 MiB, one alone is larger than that, or one\ncan't be read. Koda's: Codex has no limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [

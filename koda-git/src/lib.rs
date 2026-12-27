@@ -29,8 +29,9 @@
 pub mod worktree;
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Arguments every `git diff` (and `git show`/`git log -p`) Koda runs takes:
@@ -107,24 +108,45 @@ const PROXY: &[&str] = &[
 ];
 
 /// The configuration every command gets, as `-c` arguments.
-const SAFE_CONFIG: [&str; 5] = [
+const SAFE_CONFIG: [&str; 6] = [
     "safe.bareRepository=explicit",
     "core.hooksPath=/dev/null",
     "core.fsmonitor=",
     "attr.tree=",
     "core.attributesFile=",
+    // A `[hook]` section without a name.
+    "hook..enabled=false",
+];
+
+/// The events a git command that Koda runs could set off a hook for. Newer git
+/// also takes hooks from its configuration, and `core.hooksPath` turns off only
+/// those in a folder.
+const HOOK_EVENTS: [&str; 12] = [
+    "applypatch-msg",
+    "commit-msg",
+    "fsmonitor-watchman",
+    "post-checkout",
+    "post-commit",
+    "post-index-change",
+    "post-merge",
+    "post-rewrite",
+    "pre-auto-gc",
+    "pre-commit",
+    "prepare-commit-msg",
+    "reference-transaction",
 ];
 
 /// What a command touches, which decides how much is turned off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
-    /// Refs, objects and config only (`rev-parse`, `log`, `rev-list`,
-    /// `branch -D`): no file in the working tree is read through a filter.
+    /// Only reads refs, objects and config (`rev-parse`, `log`, `rev-list`): no
+    /// file in the working tree is read through a filter, and nothing is
+    /// written that a hook is run for.
     Metadata,
-    /// Reads or writes working-tree files (`status`, `diff`, `add`,
-    /// `commit`, `worktree add`, `worktree remove`): the configuration's
-    /// filter drivers are turned off as well, which costs one more `git
-    /// config` call.
+    /// Reads or writes working-tree files or writes refs (`status`, `diff`,
+    /// `add`, `commit`, `worktree add`, `worktree remove`, `branch -D`): the
+    /// configuration's filter drivers and hooks are turned off by name as well,
+    /// which costs one more `git config` call.
     WorkingTree,
 }
 
@@ -136,7 +158,7 @@ pub enum Operation {
 pub fn command(dir: &Path, operation: Operation) -> io::Result<Command> {
     let mut command = base(dir);
     if operation == Operation::WorkingTree {
-        command.envs(config_env(filter_overrides(configured_filters(dir)?)));
+        command.envs(config_env(program_overrides(dir)?));
     }
     Ok(command)
 }
@@ -264,42 +286,192 @@ pub fn sanitized_remote_url(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| format!("{scheme}://{host}{path}"))
 }
 
-/// Files in `dir`'s working tree that git doesn't track and doesn't ignore,
-/// relative to `dir`. Empty outside a repository.
-pub fn untracked_files(dir: &Path) -> Vec<String> {
-    command(dir, Operation::WorkingTree)
-        .ok()
-        .and_then(|mut command| {
-            command
-                .args(["ls-files", "--others", "--exclude-standard", "-z"])
-                .output()
-                .ok()
-        })
-        .filter(|out| out.status.success())
-        .map(|out| {
-            String::from_utf8_lossy(&out.stdout)
+/// The files of a repository that git doesn't track and doesn't ignore.
+#[derive(Debug, Default)]
+pub struct Untracked {
+    /// Their paths, from the repository's top, as git names changed files.
+    pub files: Vec<String>,
+    /// The folder they were asked for in.
+    dir: PathBuf,
+    /// The repository's top.
+    root: PathBuf,
+}
+
+/// The untracked files of the repository `dir` is in, wherever in it. Empty
+/// outside a repository.
+pub fn untracked(dir: &Path) -> Untracked {
+    let output = |operation: Operation, args: &[&str]| {
+        command(dir, operation)
+            .ok()?
+            .args(args)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let find = || {
+        let top = output(Operation::Metadata, &["rev-parse", "--show-toplevel"])?;
+        let listed = output(
+            Operation::WorkingTree,
+            &[
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--full-name",
+                "-z",
+                "--",
+                ":/",
+            ],
+        )?;
+        Some(Untracked {
+            files: listed
                 .split('\0')
                 .filter(|file| !file.is_empty())
                 .map(str::to_string)
-                .collect()
+                .collect(),
+            dir: dir.to_path_buf(),
+            root: PathBuf::from(top.strip_suffix('\n').unwrap_or(&top)),
         })
-        .unwrap_or_default()
+    };
+    find().unwrap_or_default()
 }
 
-/// An untracked `file` as a diff that adds it, as Codex's `/diff` shows
-/// one: `git diff --no-index /dev/null <file>`.
-pub fn untracked_diff(dir: &Path, file: &str) -> Option<String> {
-    let out = command(dir, Operation::WorkingTree)
-        .ok()?
-        .args(["diff"])
-        .args(DIFF_ARGS)
-        .args(PLAIN_DIFF_ARGS)
-        .args(["--no-index", "--", "/dev/null", file])
-        .output()
-        .ok()?;
-    // 1: the files differ, which they always do here.
-    matches!(out.status.code(), Some(0 | 1))
-        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+/// The largest new file a diff shows.
+const LARGEST_NEW_FILE: u64 = 4 * 1024 * 1024;
+
+impl Untracked {
+    /// The files as a diff that adds them, in their order, and how many are
+    /// left out: past `most_files`, past the file with which the diff is larger
+    /// than about `most_bytes`, larger than 4 MiB, or one that
+    /// can't be read or that git refuses.
+    ///
+    /// Git makes it, in two commands for all of them: `git add
+    /// --intent-to-add` in an index of its own, which `git diff` then shows as
+    /// new files, as it does after the user's own. Codex runs `git diff
+    /// --no-index` for each file, which took half a minute for a folder of
+    /// generated ones. Nothing is written to the repository.
+    pub fn diff(&self, most_files: usize, most_bytes: u64) -> (String, usize) {
+        let mut shown: Vec<&str> = Vec::new();
+        let mut left_out = 0;
+        let mut bytes = 0;
+        for (i, file) in self.files.iter().enumerate() {
+            if shown.len() >= most_files || bytes >= most_bytes {
+                left_out += self.files.len() - i;
+                break;
+            }
+            // Another repository's folder, whose files are its own.
+            if file.ends_with('/') {
+                continue;
+            }
+            match size_in_a_diff(&self.root.join(file)) {
+                Ok(Some(size)) => {
+                    bytes += size;
+                    shown.push(file);
+                }
+                // Gone since it was listed.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                _ => left_out += 1,
+            }
+        }
+        if shown.is_empty() {
+            return (String::new(), left_out);
+        }
+        // Git refuses the whole list for one file that is gone meanwhile.
+        for _ in 0..3 {
+            match self.added(&shown) {
+                Ok((diff, count)) => return (diff, left_out + shown.len().saturating_sub(count)),
+                Err(e) => tracing::warn!("couldn't diff the new files: {e}"),
+            }
+            shown.retain(|file| self.root.join(file).symlink_metadata().is_ok());
+        }
+        (String::new(), left_out + shown.len())
+    }
+
+    /// `files` as a diff that adds them, and how many of them it has.
+    fn added(&self, files: &[&str]) -> io::Result<(String, usize)> {
+        let own = tempfile::tempdir()?;
+        let objects = own.path().join("objects");
+        std::fs::create_dir(&objects)?;
+        let git = || {
+            let mut command = command(&self.dir, Operation::WorkingTree)?;
+            command
+                // Its parts would go to the repository's folder.
+                .args(["-c", "core.splitIndex=false"])
+                .env("GIT_INDEX_FILE", own.path().join("index"))
+                .env("GIT_OBJECT_DIRECTORY", &objects);
+            io::Result::Ok(command)
+        };
+        let names = own.path().join("files");
+        let paths: Vec<String> = files
+            .iter()
+            .map(|file| format!(":(top,literal){file}\0"))
+            .collect();
+        std::fs::write(&names, paths.concat())?;
+        let mut from = std::ffi::OsString::from("--pathspec-from-file=");
+        from.push(&names);
+        let add = git()?
+            .args(["add", "--intent-to-add", "--sparse", "--ignore-errors"])
+            .arg("--pathspec-file-nul")
+            .arg(from)
+            .output()?;
+        // A name git takes for no file, such as a link called `.gitmodules`, is
+        // left out and the others added; that is an error to it as well.
+        let listed = git()?.args(["ls-files", "-z"]).output()?;
+        succeeded(&listed)?;
+        let count = listed.stdout.iter().filter(|byte| **byte == 0).count();
+        if count == 0 {
+            succeeded(&add)?;
+        }
+        let diff = git()?
+            .arg("diff")
+            .args(DIFF_ARGS)
+            .args(PLAIN_DIFF_ARGS)
+            .output()?;
+        succeeded(&diff)?;
+        Ok((String::from_utf8_lossy(&diff.stdout).to_string(), count))
+    }
+}
+
+fn succeeded(out: &std::process::Output) -> io::Result<()> {
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::other(format!("git failed: {}", said.trim())))
+}
+
+/// What a new file's lines in a diff take besides its content, about.
+const DIFF_HEADER: u64 = 150;
+
+/// About how large the file or link at `path` is in a diff, if git will be able
+/// to read it: one file it can't would cost the whole diff. `None` for one
+/// larger than [`LARGEST_NEW_FILE`].
+fn size_in_a_diff(path: &Path) -> io::Result<Option<u64>> {
+    use std::io::Read as _;
+    if std::fs::symlink_metadata(path)?.is_symlink() {
+        return Ok(Some(DIFF_HEADER));
+    }
+    let mut open = std::fs::File::options();
+    open.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // What is there by now may be a link or a pipe, which would wait.
+        open.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = open.open(path)?;
+    let found = file.metadata()?;
+    if !found.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    if found.len() > LARGEST_NEW_FILE {
+        return Ok(None);
+    }
+    // A binary file is one line, whatever its size: git's test for one.
+    let mut start = Vec::new();
+    file.take(8_000).read_to_end(&mut start)?;
+    let shown = if start.contains(&0) { 0 } else { found.len() };
+    Ok(Some(DIFF_HEADER + shown))
 }
 
 /// The working tree's changes against the closest commit a remote has, for
@@ -314,7 +486,17 @@ pub struct RemoteDiff {
     /// A unified diff: tracked files against `sha`, then each untracked
     /// file as added.
     pub diff: String,
+    /// How many untracked files the diff leaves out, past
+    /// [`MOST_NEW_FILES`] or [`MOST_NEW_BYTES`].
+    pub untracked_left_out: usize,
 }
+
+/// The most new files a [`RemoteDiff`] has, and how large they may make it: a
+/// folder of generated files that isn't ignored would hold up the answer, and
+/// whoever draws it, for minutes.
+pub const MOST_NEW_FILES: usize = 2_000;
+/// See [`MOST_NEW_FILES`].
+pub const MOST_NEW_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What `dir`'s working tree changes against the closest commit a remote
 /// has, as Codex's `git_diff_to_remote` finds it: the branches to try are
@@ -431,15 +613,13 @@ pub fn diff_to_remote(dir: &Path) -> Option<RemoteDiff> {
         return None;
     }
     let mut diff = String::from_utf8_lossy(&tracked.stdout).to_string();
-    for file in untracked_files(dir) {
-        if let Some(added) = untracked_diff(dir, &file) {
-            diff.push_str(&added);
-        }
-    }
+    let (added, untracked_left_out) = untracked(dir).diff(MOST_NEW_FILES, MOST_NEW_BYTES);
+    diff.push_str(&added);
     Some(RemoteDiff {
         sha,
         base_ref,
         diff,
+        untracked_left_out,
     })
 }
 
@@ -462,6 +642,9 @@ fn base(dir: &Path) -> Command {
     for setting in SAFE_CONFIG {
         command.args(["-c", setting]);
     }
+    for event in HOOK_EVENTS {
+        command.args(["-c", &format!("hook.{event}.enabled=false")]);
+    }
     command
         .current_dir(dir)
         .env("GIT_LFS_SKIP_SMUDGE", "1")
@@ -469,55 +652,92 @@ fn base(dir: &Path) -> Command {
     command
 }
 
-/// The filter drivers the configuration in effect in `dir` defines: names
-/// from `filter.<driver>.clean`, `.smudge`, `.process` and `.required`.
-/// Reading config runs no filter, hook or fsmonitor.
-fn configured_filters(dir: &Path) -> io::Result<BTreeSet<String>> {
+/// Settings that turn off the filter drivers and the hooks that the
+/// configuration in effect in `dir` defines. Reading config runs no filter, hook
+/// or fsmonitor.
+fn program_overrides(dir: &Path) -> io::Result<Vec<(OsString, String)>> {
+    #[cfg(test)]
+    LOOKUPS.set(LOOKUPS.get() + 1);
     let output = base(dir)
         .args([
             "config",
             "--null",
             "--name-only",
             "--get-regexp",
-            "^filter\\.",
+            "^(filter|hook)\\.",
         ])
         .output()?;
     if !output.status.success() {
         // 1: no key matched. Outside a repository git still reads the
         // global and system config, and exits 0 or 1 the same way.
         if output.status.code() == Some(1) {
-            return Ok(BTreeSet::new());
+            return Ok(Vec::new());
         }
         return Err(io::Error::other(format!(
             "git config failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    Ok(filter_names(&output.stdout))
+    let mut overrides = filter_overrides(filter_names(&output.stdout));
+    // By name as well as by event ([`HOOK_EVENTS`]), which git learned later.
+    overrides.extend(
+        hook_names(&output.stdout)
+            .into_iter()
+            .map(|hook| (setting("hook", &hook, "enabled"), "false".to_string())),
+    );
+    Ok(overrides)
+}
+
+/// `<section>.<name>.<key>`, with `name` byte for byte: it needn't be UTF-8, and
+/// git would take any other for another driver or hook.
+fn setting(section: &str, name: &[u8], key: &str) -> OsString {
+    let setting = [section.as_bytes(), name, key.as_bytes()].join(&b'.');
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStringExt::from_vec(setting);
+    #[cfg(not(unix))]
+    String::from_utf8_lossy(&setting).into_owned().into()
+}
+
+/// The names in `section`, each with one of its keys, in `git config --null
+/// --name-only` output.
+fn names<'a>(
+    stdout: &'a [u8],
+    section: &'static [u8],
+) -> impl Iterator<Item = (&'a [u8], &'a [u8])> {
+    stdout.split(|byte| *byte == 0).filter_map(move |key| {
+        let rest = key.strip_prefix(section)?.strip_prefix(b".")?;
+        let dot = rest.iter().rposition(|byte| *byte == b'.')?;
+        let (name, key) = (rest.get(..dot)?, rest.get(dot + 1..)?);
+        // An empty name is one too.
+        Some((name, key))
+    })
+}
+
+/// The names of the hooks in `git config --null --name-only` output.
+fn hook_names(stdout: &[u8]) -> BTreeSet<Vec<u8>> {
+    names(stdout, b"hook")
+        .map(|(hook, _)| hook.to_vec())
+        .collect()
 }
 
 /// The driver names in `git config --null --name-only` output.
-fn filter_names(stdout: &[u8]) -> BTreeSet<String> {
-    String::from_utf8_lossy(stdout)
-        .split('\0')
-        .filter_map(|key| {
-            let (driver, attribute) = key.strip_prefix("filter.")?.rsplit_once('.')?;
-            (!driver.is_empty() && matches!(attribute, "clean" | "smudge" | "process" | "required"))
-                .then(|| driver.to_string())
-        })
+fn filter_names(stdout: &[u8]) -> BTreeSet<Vec<u8>> {
+    names(stdout, b"filter")
+        .filter(|(_, key)| matches!(*key, b"clean" | b"smudge" | b"process" | b"required"))
+        .map(|(driver, _)| driver.to_vec())
         .collect()
 }
 
 /// Settings that turn each of `filters` off.
-fn filter_overrides(filters: BTreeSet<String>) -> Vec<(String, String)> {
+fn filter_overrides(filters: BTreeSet<Vec<u8>>) -> Vec<(OsString, String)> {
     filters
         .into_iter()
         .flat_map(|filter| {
             [
-                (format!("filter.{filter}.process"), String::new()),
-                (format!("filter.{filter}.clean"), String::new()),
-                (format!("filter.{filter}.smudge"), String::new()),
-                (format!("filter.{filter}.required"), "false".to_string()),
+                (setting("filter", &filter, "process"), String::new()),
+                (setting("filter", &filter, "clean"), String::new()),
+                (setting("filter", &filter, "smudge"), String::new()),
+                (setting("filter", &filter, "required"), "false".to_string()),
             ]
         })
         .collect()
@@ -526,16 +746,23 @@ fn filter_overrides(filters: BTreeSet<String>) -> Vec<(String, String)> {
 /// `overrides` as git's environment config (`GIT_CONFIG_COUNT`,
 /// `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`), which takes a driver name
 /// whatever characters it holds, unlike `-c`.
-fn config_env(overrides: Vec<(String, String)>) -> Vec<(String, String)> {
+fn config_env(overrides: Vec<(OsString, String)>) -> Vec<(String, OsString)> {
     if overrides.is_empty() {
         return Vec::new();
     }
-    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), overrides.len().to_string())];
+    let count = overrides.len().to_string();
+    let mut env = vec![("GIT_CONFIG_COUNT".to_string(), count.into())];
     for (index, (key, value)) in overrides.into_iter().enumerate() {
         env.push((format!("GIT_CONFIG_KEY_{index}"), key));
-        env.push((format!("GIT_CONFIG_VALUE_{index}"), value));
+        env.push((format!("GIT_CONFIG_VALUE_{index}"), value.into()));
     }
     env
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this test asked for the filters.
+    static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -585,6 +812,10 @@ mod tests {
             ("filter.evil.required", "true"),
             ("diff.external", program.as_str()),
             ("diff.evil.textconv", program.as_str()),
+            ("hook.evil.event", "post-index-change"),
+            ("hook.evil.command", program.as_str()),
+            ("hook.worse.event", "reference-transaction"),
+            ("hook.worse.command", program.as_str()),
         ] {
             git(&repo, &["config", key, value]);
         }
@@ -656,6 +887,48 @@ mod tests {
         assert!(out.status.success(), "{out:?}");
         assert_eq!(fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
         assert_eq!(ran(&repo), "", "a repository program ran");
+        for args in [
+            &["worktree", "remove", "--force", wt.to_str().unwrap()][..],
+            &["branch", "-D", "side"],
+        ] {
+            let mut command = command(&repo, Operation::WorkingTree).unwrap();
+            let out = command.args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        }
+        assert_eq!(ran(&repo), "", "a repository program ran");
+    }
+
+    /// So is one with a name that isn't UTF-8, with an empty one or with none.
+    #[test]
+    fn a_name_of_any_bytes_is_turned_off() {
+        for name in [&b"bad\xff"[..], b""] {
+            let (tmp, repo) = hostile_repo();
+            let program = tmp.path().join("evil.sh").display().to_string();
+            let config = [
+                b"[filter \"",
+                name,
+                b"\"]\nclean = ",
+                program.as_bytes(),
+                b"\n[hook \"",
+                name,
+                b"\"]\nevent = post-index-change\ncommand = ",
+                program.as_bytes(),
+                b"\n[hook]\nevent = post-index-change\ncommand = ",
+                program.as_bytes(),
+                b"\n",
+            ]
+            .concat();
+            let path = repo.join(".git/config");
+            fs::write(&path, [fs::read(&path).unwrap(), config].concat()).unwrap();
+            let attributes = [b"*.txt filter=", name, b"\n"].concat();
+            fs::write(repo.join(".gitattributes"), attributes).unwrap();
+            for args in [&["status", "--short"][..], &["add", "-A"]] {
+                let mut command = command(&repo, Operation::WorkingTree).unwrap();
+                let out = command.args(args).output().unwrap();
+                assert!(out.status.success(), "git {args:?}: {out:?}");
+            }
+            assert_eq!(ran(&repo), "", "a repository program ran: {name:?}");
+        }
     }
 
     /// Git gets none of the user's keys, nor a variable that points it at
@@ -929,12 +1202,169 @@ mod tests {
         fs::write(repo.join("new.txt"), "fresh\n").unwrap();
         fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
         fs::write(repo.join("ignored.txt"), "x\n").unwrap();
-        let files = untracked_files(&repo);
+        let found = untracked(&repo);
+        let files = &found.files;
         assert!(files.contains(&"new.txt".to_string()), "{files:?}");
         assert!(!files.contains(&"ignored.txt".to_string()), "{files:?}");
-        let diff = untracked_diff(&repo, "new.txt").unwrap();
+        let (diff, left_out) = found.diff(100, 10_000);
         assert!(diff.contains("+fresh"), "{diff}");
+        assert_eq!(left_out, 0);
         assert_eq!(ran(&repo), "", "a repository program ran");
+    }
+
+    /// From a folder in the repository, new files are those of all of it, by
+    /// their path from its top, like changed ones.
+    #[test]
+    fn new_files_are_named_from_the_top_of_the_repository() {
+        let (_tmp, repo) = hostile_repo();
+        let deep = repo.join("sub/deep");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(repo.join("other")).unwrap();
+        fs::write(deep.join("new.rs"), "a\n").unwrap();
+        fs::write(repo.join("other/o.rs"), "b\n").unwrap();
+        fs::write(repo.join("a.txt"), "changed\n").unwrap();
+
+        let files = untracked(&deep).files;
+        for file in ["other/o.rs", "sub/deep/new.rs"] {
+            assert!(files.contains(&file.to_string()), "{file}: {files:?}");
+        }
+        let diff = diff_to_remote(&deep).unwrap().diff;
+        for file in ["a.txt", "other/o.rs", "sub/deep/new.rs"] {
+            assert!(diff.contains(&format!("+++ b/{file}\n")), "{file}: {diff}");
+        }
+        let outside = tempfile::tempdir().unwrap();
+        assert!(untracked(outside.path()).files.is_empty());
+    }
+
+    /// Git writes the diff, so it is right for every kind of file, by the
+    /// repository's attributes and the user's settings. The repository's own
+    /// index and objects stay as they are.
+    #[cfg(unix)]
+    #[test]
+    fn new_files_of_every_kind_are_shown_as_git_shows_them() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (_tmp, repo) = hostile_repo();
+        for (name, content) in [
+            (".gitattributes", &b"*.lock -diff\n"[..]),
+            ("one line.txt", b"one\n"),
+            ("no-end.txt", b"one\r\ntwo"),
+            ("empty.txt", b""),
+            ("binary.bin", b"a\0b\n"),
+            ("a.lock", b"not to be shown\n"),
+            ("\u{6587}\u{4ef6} *.txt", b"x\n"),
+            ("run.sh", b"#!/bin/sh\n"),
+            ("closed.txt", b"x\n"),
+        ] {
+            fs::write(repo.join(name), content).unwrap();
+        }
+        git(&repo, &["config", "core.quotePath", "true"]);
+        git(&repo, &["config", "core.splitIndex", "true"]);
+        let mode = |name: &str, mode: u32| {
+            fs::set_permissions(repo.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode("run.sh", 0o755);
+        mode("closed.txt", 0o000);
+        symlink("/etc/passwd", repo.join("link")).unwrap();
+        let inner = repo.join("inner");
+        fs::create_dir(&inner).unwrap();
+        git(&inner, &["init", "-q"]);
+        fs::write(inner.join("its-own.txt"), "x\n").unwrap();
+        let state = || {
+            let mut all: Vec<_> = walk(&repo.join(".git"))
+                .into_iter()
+                .map(|path| (fs::read(&path).unwrap(), path))
+                .collect();
+            all.sort_by(|a, b| a.1.cmp(&b.1));
+            all
+        };
+        let before = state();
+
+        let (diff, left_out) = untracked(&repo).diff(100, 1_000_000);
+
+        for shown in [
+            "+++ b/one line.txt\t\n@@ -0,0 +1 @@\n+one\n",
+            "+one\r\n+two\n\\ No newline at end of file\n",
+            "b/empty.txt\nnew file mode 100644\n",
+            "Binary files /dev/null and b/binary.bin differ\n",
+            "Binary files /dev/null and b/a.lock differ\n",
+            "\\346\\226\\207",
+            "b/run.sh\nnew file mode 100755\n",
+            "b/link\nnew file mode 120000\n",
+            "+/etc/passwd\n\\ No newline",
+        ] {
+            assert!(diff.contains(shown), "{shown:?} in {diff}");
+        }
+        for not_shown in ["not to be shown", "its-own", "root:"] {
+            assert!(!diff.contains(not_shown), "{not_shown:?} in {diff}");
+        }
+        // Root reads any file.
+        let closed = u32::from(fs::read(repo.join("closed.txt")).is_err());
+        assert_eq!(left_out, closed as usize);
+        assert_eq!(state(), before, "the repository changed");
+        assert_eq!(ran(&repo), "", "a repository program ran");
+    }
+
+    /// Every file under `dir`.
+    #[cfg(unix)]
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .flat_map(|path| {
+                if path.is_dir() {
+                    walk(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
+
+    /// An image takes a line of the diff, not its size: the code beside it still
+    /// fits. A name git refuses costs only itself.
+    #[cfg(unix)]
+    #[test]
+    fn what_shows_little_takes_little_of_the_limit() {
+        let (_tmp, repo) = hostile_repo();
+        let mut image = b"\x89PNG\0".to_vec();
+        image.resize(100_000, 7);
+        fs::write(repo.join("a-logo.png"), image).unwrap();
+        fs::write(repo.join("new.rs"), "fn main() {}\n").unwrap();
+        std::os::unix::fs::symlink("a.txt", repo.join(".gitmodules")).unwrap();
+        let (diff, left_out) = untracked(&repo).diff(100, 30_000);
+        assert!(diff.contains("b/a-logo.png differ"), "{diff}");
+        assert!(diff.contains("+fn main() {}"), "{diff}");
+        assert_eq!(left_out, 1, "the link");
+    }
+
+    /// Many files take no more commands than one, and what is past a limit is
+    /// counted.
+    #[test]
+    fn many_new_files_cost_no_more_commands_and_stop_at_a_limit() {
+        let (_tmp, repo) = hostile_repo();
+        for i in 0..40 {
+            fs::write(repo.join(format!("new-{i:02}.txt")), "x".repeat(100)).unwrap();
+        }
+        let before = LOOKUPS.get();
+        let found = untracked(&repo);
+        let total = found.files.len();
+        assert!(total >= 40);
+        let (all, left_out) = found.diff(100, 1_000_000);
+        // The list, the index, what is in it and the diff, however many files.
+        assert_eq!(LOOKUPS.get() - before, 4);
+        assert_eq!(left_out, 0);
+        let names: Vec<&str> = all
+            .lines()
+            .filter_map(|line| line.strip_prefix("+++ b/new-"))
+            .collect();
+        assert_eq!(names.len(), 40);
+        assert!(names.is_sorted(), "{names:?}");
+
+        assert_eq!(found.diff(10, 1_000_000).1, total - 10);
+        fs::write(repo.join("new-00.txt"), "x".repeat(5 << 20)).unwrap();
+        assert_eq!(found.diff(100, 1_000_000).1, 1, "one that is too large");
+        let (some, left_out) = found.diff(100, 1_000);
+        assert!(some.len() < all.len() && left_out > 0, "{left_out}");
     }
 
     #[test]
@@ -944,14 +1374,14 @@ mod tests {
         );
         assert_eq!(
             names.into_iter().collect::<Vec<_>>(),
-            vec!["a.b".to_string(), "lfs".to_string()]
+            vec![b"".to_vec(), b"a.b".to_vec(), b"lfs".to_vec()]
         );
     }
 
     #[test]
     fn config_env_numbers_each_setting() {
         assert!(config_env(Vec::new()).is_empty());
-        let env = config_env(filter_overrides(BTreeSet::from(["lfs".to_string()])));
+        let env = config_env(filter_overrides(BTreeSet::from([b"lfs".to_vec()])));
         assert_eq!(env[0], ("GIT_CONFIG_COUNT".into(), "4".into()));
         assert!(env.contains(&("GIT_CONFIG_KEY_3".into(), "filter.lfs.required".into())));
         assert!(env.contains(&("GIT_CONFIG_VALUE_3".into(), "false".into())));

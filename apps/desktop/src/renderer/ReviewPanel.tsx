@@ -440,7 +440,7 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
           </button>
         </div>
       )}
-      {!turn && tree && tree.files.length === 0 && (
+      {!turn && tree && tree.files.length === 0 && !tree.leftOut && (
         <EmptyPane title="No changes to show">Nothing differs from {tree.baseRef ?? 'the last commit'}.</EmptyPane>
       )}
       {!heading && (
@@ -506,6 +506,12 @@ export function ReviewPanel({ threadId, cwd, transcript, diffs, working, focus, 
               }}
             />
           ))}
+          {!turn && !!tree?.leftOut && (
+            <p className="meta" data-testid="left-out">
+              {tree.leftOut === 1 ? '1 more new file isn’t shown.' : `${tree.leftOut.toLocaleString('en-US')} more new files aren’t shown.`} Files
+              listed in .gitignore are left out of Changes.
+            </p>
+          )}
         </div>
         {heading && listShown && (
           <nav className="review-list" aria-label="Changed files">

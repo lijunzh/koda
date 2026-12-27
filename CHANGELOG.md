@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **An offer to allow a held-back command ends once that command runs** or you answer a question of Koda's. It could stay, and a yes to it ran the command a second time.
 - **Opening a thread just as its turn starts no longer freezes it for a quarter of a minute.** What the turn had said until then could also be missing when the thread was opened again.
 - **A command that prints one very long line no longer fills Koda's memory.** It grew by about 30 MB a second, with `base64` of a large file on macOS for example.
+- **Changes in the desktop app opens at once with many new files.** 1,500 of them took 26 seconds. It shows up to 2,000 new files, or 4 MiB of them, and says how many it leaves out.
+- **New files have their path from the repository's top** in Changes, `/diff` and `/diff review`, wherever in the repository the thread works. Those outside the thread's folder were missing.
 - **`kill` on a background command sends the signal it names.** Any of them ended the command at once; now `kill -USR1` lets a server load its settings again, and a plain `kill` lets a database shut down cleanly. A command that still runs three seconds after it was asked to stop is said to.
 - **The model is told how many lines a command printed,** not how many of them were kept, when the output is shortened.
 - **`kill $(cat app.pid)` finds the file in the thread's folder,** also when Koda was started in another one.

@@ -363,7 +363,7 @@ impl WorkspaceProvider for GitWorktreeProvider {
         self.remove_worktree(path).await;
         let _ = git(
             &self.project_root,
-            Operation::Metadata,
+            Operation::WorkingTree,
             &["branch", "-D", &branch],
         )
         .await;

@@ -2065,6 +2065,7 @@ async fn the_working_tree_diff_has_what_any_command_changed() {
     assert_eq!(diff["sha"].as_str().map(str::len), Some(40), "{diff}");
     // No remote: against HEAD, and no remote branch named.
     assert!(diff.get("baseRef").is_none(), "{diff}");
+    assert!(diff.get("untrackedLeftOut").is_none(), "{diff}");
 
     let outside = client
         .request(
