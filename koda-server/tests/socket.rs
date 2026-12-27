@@ -3392,6 +3392,128 @@ async fn projects_change_in_the_order_asked() {
     koda.stop().await;
 }
 
+/// A thread is told its project's instructions as they were when it opened: a
+/// change reaches it when it is next opened, as does a move to another project.
+/// A thread in no project hears nothing of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_instructs_its_threads() {
+    let server = model(vec![text("ok"); 5]).await;
+    let koda = Server::start(config(&server), Duration::from_millis(50)).await;
+    let mut client = Client::ready(&koda).await;
+    let new = json!({"name": "Weather app", "roots": [], "instructions": "Metric units."});
+    let made = client.request("project/create", new).await.unwrap();
+    let project = made["project"]["id"].as_str().unwrap().to_string();
+    let started = client
+        .request("thread/start", json!({"projectId": project}))
+        .await
+        .unwrap();
+    let inside = started["thread"]["id"].as_str().unwrap().to_string();
+    let outside = client.start_thread().await;
+
+    run_turn(
+        &mut client,
+        &inside,
+        json!([{"type": "text", "text": "one"}]),
+    )
+    .await;
+    let change = json!({"projectId": project, "instructions": "Knots."});
+    client.request("project/update", change).await.unwrap();
+    run_turn(
+        &mut client,
+        &inside,
+        json!([{"type": "text", "text": "two"}]),
+    )
+    .await;
+    run_turn(
+        &mut client,
+        &outside,
+        json!([{"type": "text", "text": "three"}]),
+    )
+    .await;
+    client
+        .request(
+            "thread/metadata/update",
+            json!({"threadId": outside, "projectId": project}),
+        )
+        .await
+        .unwrap();
+    for thread in [&inside, &outside] {
+        // Archiving closes it.
+        for method in ["thread/archive", "thread/unarchive", "thread/resume"] {
+            let params = json!({"threadId": thread});
+            client.request(method, params).await.unwrap();
+        }
+        run_turn(
+            &mut client,
+            thread,
+            json!([{"type": "text", "text": "four"}]),
+        )
+        .await;
+    }
+
+    let requests = chat_requests(&server).await;
+    let told: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            let prompt = request["messages"][0]["content"].to_string();
+            let named = prompt.contains("project \\\"Weather app\\\"");
+            (
+                named,
+                prompt.contains("Metric units."),
+                prompt.contains("Knots."),
+            )
+        })
+        .collect();
+    let (before, after) = ((true, true, false), (true, false, true));
+    let none = (false, false, false);
+    assert_eq!(told, [before, before, none, after, after]);
+    koda.stop().await;
+}
+
+/// A sub-agent and the reviewer work for the thread's project too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_instructs_its_sub_agents_and_reviewer() {
+    let agent = json!({"agent_name": "explore", "prompt": "Find the maps."});
+    let server = model_with_agent(
+        vec![
+            tool_call("a1", "InvokeAgent", agent),
+            text("Done."),
+            text("Reviewed."),
+        ],
+        vec![text("Found."), text("Reviewed.")],
+    )
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let new = json!({"name": "Weather app", "roots": [], "instructions": "Metric units."});
+    let made = client.request("project/create", new).await.unwrap();
+    let start = json!({"projectId": made["project"]["id"]});
+    let started = client.request("thread/start", start).await.unwrap();
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
+    let input = json!([{"type": "text", "text": "Where are the maps?"}]);
+    let target = json!({"type": "custom", "instructions": "Look for bugs."});
+    for (method, params) in [
+        ("turn/start", json!({"threadId": thread, "input": input})),
+        (
+            "review/start",
+            json!({"threadId": thread, "target": target}),
+        ),
+    ] {
+        client.request(method, params).await.unwrap();
+        // The agent's turns end too, in a thread of its own.
+        let own = |l: &Value| l["method"] == "turn/completed" && l["params"]["threadId"] == thread;
+        client.until(own).await;
+    }
+
+    let requests = chat_requests(&server).await;
+    assert!(requests.len() >= 4, "{}", requests.len());
+    for request in &requests {
+        let prompt = request["messages"][0]["content"].to_string();
+        assert!(prompt.contains("Metric units."), "{prompt}");
+    }
+    koda.stop().await;
+}
+
 /// The ids `thread/list` gives for `params`.
 async fn listed_ids(client: &mut Client, params: Value) -> Vec<String> {
     let listed = client.request("thread/list", params).await.unwrap();

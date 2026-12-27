@@ -207,6 +207,27 @@ pub enum AgentIsolation {
     Worktree,
 }
 
+/// What a project tells its threads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectInstructions {
+    /// The project's name.
+    pub name: String,
+    /// Its instructions.
+    pub text: String,
+}
+
+impl ProjectInstructions {
+    /// The end of the system prompt of the project's threads, of their
+    /// sub-agents and of their reviewer.
+    pub(crate) fn section(&self) -> String {
+        format!(
+            "\n\n## Project instructions\n\nThis thread belongs to the user's project \"{}\". \
+             They wrote this for all of its threads:\n\n{}\n",
+            self.name, self.text
+        )
+    }
+}
+
 /// Runtime configuration assembled from CLI args, env vars, and agent JSON.
 #[derive(Debug, Clone)]
 pub struct KodaConfig {
@@ -303,6 +324,10 @@ pub struct KodaConfig {
     /// Instructions added to the end of the system prompt
     /// (`developer_instructions`), as Codex's developer instructions.
     pub developer_instructions: Option<String>,
+    /// The project the thread is in, when that has instructions: added to the
+    /// system prompt after the user's own. The reviewer gets them too, as it
+    /// gets the folder's instruction files.
+    pub project: Option<ProjectInstructions>,
     /// The user's notes vault (`notes_vault`), resolved and checked to be a
     /// folder: the thread's instructions point at it, and a Write or Edit
     /// there asks first ([`crate::trust`]). `None` when unset.
@@ -562,6 +587,7 @@ impl KodaConfig {
             max_goal_token_budget: None,
             background_time_limit: Some(std::time::Duration::from_secs(10 * 60)),
             developer_instructions: None,
+            project: None,
             notes_vault: None,
             allow_local_binding: false,
             network_domains: (Vec::new(), Vec::new()),
@@ -1055,6 +1081,7 @@ impl KodaConfig {
             max_goal_token_budget: None,
             background_time_limit: Some(std::time::Duration::from_secs(10 * 60)),
             developer_instructions: None,
+            project: None,
             notes_vault: None,
             allow_local_binding: false,
             network_domains: (Vec::new(), Vec::new()),
@@ -1218,6 +1245,10 @@ mod tests {
         parent.auto_compact_token_limit = Some(200_000);
         parent.post_turn_compact_percent = 70;
         parent.developer_instructions = Some("Answer in British English.".into());
+        parent.project = Some(ProjectInstructions {
+            name: "Weather app".into(),
+            text: "Metric units.".into(),
+        });
         parent.notes_vault = Some(PathBuf::from("/vault"));
         parent.shell_search = false;
         parent.commit_attribution = false;
@@ -1266,6 +1297,7 @@ mod tests {
             explore.developer_instructions.as_deref(),
             Some("Answer in British English.")
         );
+        assert_eq!(explore.project, parent.project);
         assert_eq!(explore.notes_vault, parent.notes_vault);
         assert!(!explore.shell_search);
         assert!(!explore.commit_attribution);

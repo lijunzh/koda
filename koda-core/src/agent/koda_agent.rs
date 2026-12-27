@@ -126,6 +126,9 @@ fn system_prompt_for(
         prompt.push_str(text);
         prompt.push('\n');
     }
+    if let Some(project) = &config.project {
+        prompt.push_str(&project.section());
+    }
     prompt
 }
 
