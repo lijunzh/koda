@@ -753,6 +753,9 @@ struct RouterState {
     /// What a thread sent while not open here: a new thread's first
     /// messages, before its connection has the answer that subscribes it.
     held: HashMap<String, Vec<String>>,
+    /// Threads being opened again that are still in `open`, as the host closed
+    /// them by itself, and by how many clients: what one says is held as well.
+    opened_again: HashMap<String, usize>,
     /// Threads with a turn running.
     running: HashSet<String>,
     /// Bumped whenever a thread gains a subscriber or a turn, so a pending
@@ -917,6 +920,14 @@ const TURN_ADMISSIONS: &[&str] = &[
     "job/run",
 ];
 
+/// Whether `request` is one of [`TURN_ADMISSIONS`]. A goal that is paused, or
+/// set to anything but active, starts nothing.
+fn starts_a_turn(request: &rpc::Request) -> bool {
+    let status = || request.params.as_ref()?.get("status")?.as_str();
+    TURN_ADMISSIONS.contains(&request.method.as_str())
+        && (request.method != "thread/goal/set" || status().is_none_or(|s| s == "active"))
+}
+
 /// Scheduled runs about to begin, and threads with a turn running, a request
 /// waiting, or (until the grace for it has run out) background agents or
 /// commands the host last said were running: the work that making way for a newer Koda would cut short, as
@@ -955,6 +966,38 @@ fn draining_error() -> ErrorObject {
         code: codes::INVALID_REQUEST,
         message: koda_protocol::serve::DRAINING_MESSAGE.to_string(),
         data: Some(serde_json::json!({ "reason": koda_protocol::serve::DRAINING_REASON })),
+    }
+}
+
+/// A client opens a thread again that the host closed by itself: what the thread
+/// says as it opens is held for it ([`RouterState::opened_again`]).
+struct OpenedAgain {
+    router: Arc<Router>,
+    thread: String,
+}
+
+impl OpenedAgain {
+    fn new(router: &Arc<Router>, thread: &str) -> Self {
+        let mut state = router.lock();
+        *state.opened_again.entry(thread.to_string()).or_default() += 1;
+        Self {
+            router: Arc::clone(router),
+            thread: thread.to_string(),
+        }
+    }
+}
+
+impl Drop for OpenedAgain {
+    fn drop(&mut self) {
+        let mut state = self.router.lock();
+        let left = state.opened_again.get_mut(&self.thread).map(|clients| {
+            *clients -= 1;
+            *clients
+        });
+        if left == Some(0) {
+            state.opened_again.remove(&self.thread);
+            state.held.remove(&self.thread);
+        }
     }
 }
 
@@ -1142,18 +1185,19 @@ impl Router {
             return;
         }
         let subscribers = state.subscribers_of(&thread);
-        if !subscribers.is_empty() {
-            for outbox in subscribers {
-                outbox.push(line.clone());
-            }
-        } else if !state.open.contains(&thread) {
+        let heard = !subscribers.is_empty();
+        for outbox in subscribers {
+            outbox.push(line.clone());
+        }
+        let opening = state.opened_again.contains_key(&thread);
+        if opening || (!heard && !state.open.contains(&thread)) {
             let held = state.held.entry(thread.clone()).or_default();
             if held.len() < HELD_LIMIT {
                 held.push(line);
             } else {
                 tracing::warn!("koda serve: dropped a message for thread {thread}, not open here");
             }
-        } else if value.get("id").is_some() {
+        } else if !heard && value.get("id").is_some() {
             tracing::info!("koda serve: {method} waits for a client of thread {thread}");
         }
         // The turn has ended, or the request been answered: once nothing
@@ -1368,12 +1412,13 @@ impl Router {
             *state.activity.entry(thread.to_string()).or_default() += 1;
             let held = state.held.remove(thread).unwrap_or_default();
             if let Some(outbox) = state.connections.get(&connection).cloned() {
-                state
+                let new = state
                     .subscribers
                     .entry(thread.to_string())
                     .or_default()
                     .insert(connection);
-                for line in held {
+                // One from before the thread was opened again has heard it.
+                for line in held.into_iter().filter(|_| new) {
                     outbox.push(line);
                 }
                 return;
@@ -1429,10 +1474,77 @@ impl Router {
         Some(token)
     }
 
-    /// A join that the thread couldn't answer.
-    fn end_join(self: &Arc<Self>, token: u64, thread: &str) {
-        self.lock().joining.remove(&token);
-        self.unload_if_idle(thread);
+    /// Ask the host to let a client join `thread` with `token`. `None` if the host
+    /// has stopped.
+    async fn ask_to_join(
+        &self,
+        thread: &str,
+        token: u64,
+    ) -> Option<oneshot::Receiver<Result<(), ErrorObject>>> {
+        let (reply, answer) = oneshot::channel();
+        let join = HostCommand::Join {
+            thread_id: thread.to_string(),
+            token,
+            reply,
+        };
+        self.handle.commands.send(join).await.ok()?;
+        Some(answer)
+    }
+
+    /// Hand `request` to the host. `None` if the host has stopped.
+    async fn ask(
+        &self,
+        request: rpc::Request,
+        client: Option<Arc<str>>,
+    ) -> Option<oneshot::Receiver<crate::host::Answer>> {
+        let (reply, answer) = oneshot::channel();
+        let command = HostCommand::Request {
+            request,
+            reply,
+            client,
+        };
+        self.handle.commands.send(command).await.ok()?;
+        Some(answer)
+    }
+
+    /// Send connection `id` the host's `answer` to `request`.
+    async fn answer(
+        self: &Arc<Self>,
+        id: u64,
+        outbox: &Outbox,
+        request: &rpc::Request,
+        answer: Result<crate::host::Answer, oneshot::error::RecvError>,
+    ) {
+        let method = &request.method;
+        let request_id = request.id.clone();
+        let mut after = None;
+        let line = match answer {
+            Ok(Ok(result)) => {
+                // A connection subscribes to the threads it
+                // opens, before it hears the answer.
+                if (method == methods::ThreadStart::NAME
+                    || method == methods::ThreadResume::NAME
+                    || method == methods::ThreadFork::NAME)
+                    && let Some(thread) = result["thread"]["id"].as_str()
+                {
+                    self.subscribe(id, thread);
+                }
+                after = crate::host::after_answer(method, &result);
+                serde_json::to_string(&rpc::Response::new(request_id, result))
+            }
+            Ok(Err(error)) => error_line(Some(request_id), error),
+            Err(_) => error_line(
+                Some(request_id),
+                ErrorObject::new(codes::INTERNAL_ERROR, "Koda's host has stopped"),
+            ),
+        };
+        if let Ok(line) = line {
+            outbox.push(line);
+        }
+        // Once the client is subscribed and has the answer.
+        if let Some(command) = after {
+            let _ = self.handle.commands.send(command).await;
+        }
     }
 
     /// The thread's answer to the join `token`, reached in the order of
@@ -2056,7 +2168,7 @@ impl Connection {
             return ControlFlow::Continue(());
         }
         // Making way for a newer Koda: no new turns.
-        if TURN_ADMISSIONS.contains(&method.as_str()) && self.router.lock().update.is_some() {
+        if starts_a_turn(&request) && self.router.lock().update.is_some() {
             self.outbox
                 .push(error_line(Some(request_id), draining_error()).unwrap_or_default());
             return ControlFlow::Continue(());
@@ -2083,7 +2195,7 @@ impl Connection {
                 return ControlFlow::Continue(());
             }
             if let Some(token) = self.router.begin_join(self.id, &thread, request_id.clone()) {
-                return self.join(thread, token, request_id).await;
+                return self.join(thread, token, request).await;
             }
         }
         self.forward(request).await
@@ -2182,39 +2294,55 @@ impl Connection {
         );
     }
 
-    /// Attach to a thread the host already has open. `Break` if the host
-    /// has stopped.
-    async fn join(&mut self, thread: String, token: u64, request_id: RequestId) -> ControlFlow<()> {
+    /// Attach to a thread the host already has open. One it has closed by itself
+    /// since, as after an archive it had to refuse, or a thread that failed, is
+    /// opened again. `Break` if the host has stopped.
+    async fn join(&mut self, thread: String, token: u64, request: rpc::Request) -> ControlFlow<()> {
         // The thread answers on its own message queue, at the
         // point this client joins it ([`Router::joined`]).
-        let (reply, answer) = oneshot::channel();
-        if self
-            .router
-            .handle
-            .commands
-            .send(HostCommand::Join {
-                thread_id: thread.clone(),
-                token,
-                reply,
-            })
-            .await
-            .is_err()
-        {
+        let Some(answer) = self.router.ask_to_join(&thread, token).await else {
             return ControlFlow::Break(());
-        }
+        };
         let outbox = Arc::clone(&self.outbox);
         let router = Arc::clone(&self.router);
+        let id = self.id;
         self.answering.spawn(async move {
-            let refused = match answer.await {
-                Ok(Ok(())) => return,
-                Ok(Err(error)) => error,
-                Err(_) => ErrorObject::new(
-                    codes::INTERNAL_ERROR,
-                    format!("thread {thread} closed before it answered"),
-                ),
-            };
-            router.end_join(token, &thread);
-            if let Ok(line) = error_line(Some(request_id), refused) {
+            if matches!(answer.await, Ok(Ok(()))) {
+                return;
+            }
+            router.lock().joining.remove(&token);
+            let mut joining = None;
+            let _opening = OpenedAgain::new(&router, &thread);
+            // Another client may open it meanwhile, and it may close again.
+            for last in [false, false, true] {
+                if let Some((token, answer)) = joining.take() {
+                    if matches!(answer.await, Ok(Ok(()))) {
+                        return;
+                    }
+                    router.lock().joining.remove(&token);
+                }
+                let Some(answer) = router.ask(request.clone(), outbox.client()).await else {
+                    break;
+                };
+                let answer = answer.await;
+                let opened_since = matches!(
+                    &answer,
+                    Ok(Err(error)) if error.message.ends_with(crate::host::ALREADY_OPEN)
+                );
+                if !opened_since {
+                    router.answer(id, &outbox, &request, answer).await;
+                    return;
+                }
+                if !last && let Some(token) = router.begin_join(id, &thread, request.id.clone()) {
+                    joining = router.ask_to_join(&thread, token).await.map(|a| (token, a));
+                }
+            }
+            let error = ErrorObject::new(
+                codes::INVALID_REQUEST,
+                format!("thread {thread} is opening and closing; try again"),
+            );
+            router.unload_if_idle(&thread);
+            if let Ok(line) = error_line(Some(request.id), error) {
                 outbox.push(line);
             }
         });
@@ -2224,56 +2352,15 @@ impl Connection {
     /// Hand a request to the host, and answer it as the host does. `Break`
     /// if the host has stopped.
     async fn forward(&mut self, request: rpc::Request) -> ControlFlow<()> {
-        let method = request.method.clone();
-        let request_id = request.id.clone();
-        let (reply, answer) = oneshot::channel();
-        if self
-            .router
-            .handle
-            .commands
-            .send(HostCommand::Request {
-                request,
-                reply,
-                client: self.outbox.client(),
-            })
-            .await
-            .is_err()
-        {
+        let asked = self.router.ask(request.clone(), self.outbox.client()).await;
+        let Some(answer) = asked else {
             return ControlFlow::Break(());
-        }
+        };
         let outbox = Arc::clone(&self.outbox);
         let router = Arc::clone(&self.router);
         let id = self.id;
-        let commands = self.router.handle.commands.clone();
         self.answering.spawn(async move {
-            let mut after = None;
-            let line = match answer.await {
-                Ok(Ok(result)) => {
-                    // A connection subscribes to the threads it
-                    // opens, before it hears the answer.
-                    if (method == methods::ThreadStart::NAME
-                        || method == methods::ThreadResume::NAME
-                        || method == methods::ThreadFork::NAME)
-                        && let Some(thread) = result["thread"]["id"].as_str()
-                    {
-                        router.subscribe(id, thread);
-                    }
-                    after = crate::host::after_answer(&method, &result);
-                    serde_json::to_string(&rpc::Response::new(request_id, result))
-                }
-                Ok(Err(error)) => error_line(Some(request_id), error),
-                Err(_) => error_line(
-                    Some(request_id),
-                    ErrorObject::new(codes::INTERNAL_ERROR, "Koda's host has stopped"),
-                ),
-            };
-            if let Ok(line) = line {
-                outbox.push(line);
-            }
-            // Once the client is subscribed and has the answer.
-            if let Some(command) = after {
-                let _ = commands.send(command).await;
-            }
+            router.answer(id, &outbox, &request, answer.await).await;
         });
         ControlFlow::Continue(())
     }
@@ -2818,6 +2905,68 @@ mod tests {
         assert_eq!(waiting.len(), 2, "{waiting:?}");
         assert_eq!(waiting[0], "the answer");
         assert!(waiting[1].contains("configWarning"), "{waiting:?}");
+    }
+
+    /// A thread the host closed by itself, as after an archive it had to refuse,
+    /// is opened again for the client that resumes it. The router still had it
+    /// for open, and every window was told that it isn't. Where another client
+    /// has opened it by then, this one joins it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_the_host_closed_is_opened_again() {
+        for opened_meanwhile in [false, true] {
+            let (router, mut host) = router_unloading_after(Duration::from_secs(60));
+            router.lock().open.insert("s".to_string());
+            let outbox = Arc::new(Outbox::bounded(8));
+            router.admit(1, &outbox, "the answer".to_string());
+            let mut client = Connection {
+                id: 1,
+                router: Arc::clone(&router),
+                outbox: Arc::clone(&outbox),
+                execs: Arc::default(),
+                watches: Arc::default(),
+                answering: tokio::task::JoinSet::new(),
+                ready: true,
+                initialized: Value::Null,
+            };
+            let request = serde_json::json!({
+                "jsonrpc": "2.0", "id": 7, "method": "thread/resume", "params": {"threadId": "s"},
+            });
+            let request = serde_json::from_value(request).unwrap();
+            assert!(client.request(request).await.is_continue());
+
+            let refused = |why: &str| ErrorObject::new(codes::INVALID_REQUEST, why);
+            let Some(HostCommand::Join { reply, .. }) = host.recv().await else {
+                panic!("it is asked to join first");
+            };
+            reply.send(Err(refused("thread s isn't open"))).unwrap();
+            let Some(HostCommand::Request { request, reply, .. }) = host.recv().await else {
+                panic!("then it is resumed");
+            };
+            assert_eq!(request.method, "thread/resume");
+            if opened_meanwhile {
+                let already = format!("thread s{}", crate::host::ALREADY_OPEN);
+                assert!(reply.send(Err(refused(&already))).is_ok());
+                let Some(HostCommand::Join { token, reply, .. }) = host.recv().await else {
+                    panic!("and joined after all");
+                };
+                assert!(router.lock().joining.contains_key(&token));
+                reply.send(Ok(())).unwrap();
+            } else {
+                // What it says as it opens waits for the client.
+                let warning = r#"{"method":"warning","params":{"threadId":"s"}}"#;
+                router.deliver(warning.to_string());
+                let opened = serde_json::json!({"thread": {"id": "s"}});
+                assert!(reply.send(Ok(opened)).is_ok());
+            }
+            client.answering.join_all().await;
+            assert!(router.lock().opened_again.is_empty());
+            if !opened_meanwhile {
+                assert_eq!(outbox.waiting().len(), 3, "its answer, once");
+                assert!(outbox.waiting()[1].contains("\"warning\""));
+                assert!(outbox.waiting()[2].contains("\"result\""));
+                assert!(router.lock().subscribers["s"].contains(&1));
+            }
+        }
     }
 
     /// A client refused for a message over the limit is read until it

@@ -564,6 +564,10 @@ pub trait ThreadStore: Send + Sync {
     /// removal would take the folder from.
     async fn threads_in_folder(&self, folder: &str) -> Result<Vec<ThreadInfo>>;
 
+    /// The threads of the sub-agents that ran in thread `thread_id`, and of
+    /// theirs: what goes with it when it is deleted.
+    async fn descendants(&self, thread_id: &str) -> Result<Vec<String>>;
+
     /// Copy `source` into a new thread named `title`, and return its id:
     /// the thread's provider, model and mode, its messages (token counts
     /// included), turn records, metadata and events, as Codex's

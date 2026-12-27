@@ -148,6 +148,9 @@ pub(crate) enum ThreadCommand {
     /// `model_auto_compact_token_limit` written: the thread compacts at it
     /// from now when idle, or once the running turn has ended.
     AutoCompactLimit { limit: Option<usize> },
+    /// The API key of `provider` was set or removed: a thread on it reads it
+    /// again, now when idle, or once the running turn has ended.
+    NewKey { provider: String },
     /// `thread/goal/set`, `thread/goal/get` or `thread/goal/clear`.
     Goal {
         request: GoalRequest,
@@ -217,6 +220,7 @@ impl ThreadCommand {
             | Self::Respond { .. }
             | Self::ReloadMcp { .. }
             | Self::AutoCompactLimit { .. }
+            | Self::NewKey { .. }
             | Self::Shutdown { .. }
             | Self::FlushHistory { .. }
             | Self::ChildTurn { .. }
@@ -225,6 +229,23 @@ impl ThreadCommand {
             Self::Panic => {}
         }
     }
+}
+
+/// What names a thread that begins with `input`, shown as `text`: its words, or
+/// else the name of a file sent without any. Empty when it has neither.
+fn title_of(text: &str, input: &[UserInput]) -> String {
+    if !text.trim().is_empty() {
+        return text.trim_start().to_string();
+    }
+    let file = input.iter().find_map(|part| match part {
+        // What was pasted into the desktop app has a made-up name.
+        UserInput::LocalImage { path } if path.contains("/koda-app-pasted/") => None,
+        UserInput::LocalImage { path } | UserInput::Mention { path, .. } => Some(path),
+        _ => None,
+    });
+    file.and_then(|path| std::path::Path::new(path).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// The answer to `thread/context/read`, from the context as measured.
@@ -377,8 +398,13 @@ pub(crate) async fn open(
     let agent = build_agent(&config, project_root, interactive).await?;
     let history = crate::history::HistoryWriter::spawn(db.clone(), id.clone());
     let mut thread = KodaThread::new(id.clone(), agent, db, &config, mode).await;
-    // A resumed thread already has its title.
-    thread.title_set = resumed;
+    // A resumed thread has its title, unless it began with only a picture.
+    if resumed {
+        use koda_state::thread_store::ThreadStore;
+        let stored = thread.db.get_thread(&id).await.ok().flatten();
+        let title = stored.and_then(|stored| stored.title);
+        thread.title_set = title.is_some_and(|title| !title.trim().is_empty());
+    }
 
     let mcp = start_mcp(&mut thread, &context_file, &events, &id, resumed).await?;
 
@@ -447,6 +473,7 @@ pub(crate) async fn open(
             mcp,
             reload_mcp: false,
             auto_compact_limit: None,
+            new_keys: Default::default(),
             sink,
             engine_tx,
             engine_rx,
@@ -1030,6 +1057,8 @@ pub(crate) struct ThreadTask {
     reload_mcp: bool,
     /// An auto-compact limit written during the turn, for once it ends.
     auto_compact_limit: Option<Option<usize>>,
+    /// The provider whose API key was set or removed during the turn.
+    new_keys: std::collections::BTreeSet<String>,
     sink: Arc<HostSink>,
     engine_tx: mpsc::Sender<EngineCommand>,
     engine_rx: mpsc::Receiver<EngineCommand>,
@@ -1225,6 +1254,11 @@ impl ThreadTask {
                 self.config.auto_compact_token_limit = limit;
                 Some(Next::Idle)
             }
+            ThreadCommand::NewKey { provider } => {
+                self.new_keys.insert(provider);
+                self.take_new_key();
+                Some(Next::Idle)
+            }
             ThreadCommand::FlushHistory { done } => {
                 self.sink.flush_history().await;
                 let _ = done.send(self.sink.live_turn());
@@ -1379,6 +1413,15 @@ impl ThreadTask {
         true
     }
 
+    /// Make the thread's provider again if its API key is another since. Not for
+    /// another provider's: a new one forgets what it knew of its server.
+    fn take_new_key(&mut self) {
+        let mine = self.config.provider_type.to_string();
+        if std::mem::take(&mut self.new_keys).contains(&mine) {
+            self.thread.update_provider(&self.config);
+        }
+    }
+
     /// Run the compactions that turns ended asking for. Returns whether the
     /// task goes on.
     async fn follow(&mut self, mut next: Next) -> bool {
@@ -1390,6 +1433,7 @@ impl ThreadTask {
             if let Some(limit) = self.auto_compact_limit.take() {
                 self.config.auto_compact_token_limit = limit;
             }
+            self.take_new_key();
             next = match next {
                 Next::Idle => match self.continue_goal().await {
                     Some(next) => next,
@@ -1777,9 +1821,14 @@ impl ThreadTask {
             ))));
             return Next::Idle;
         }
-        if !self.thread.title_set {
+        // By its first words, or by a file it was sent with. A picture alone has
+        // neither, and leaves the name to the next prompt.
+        if !text.trim().is_empty() {
+            let _ = self.thread.db.preview_if_none(&thread_id, &message).await;
+        }
+        let title: String = title_of(&text, &as_sent).chars().take(50).collect();
+        if !self.thread.title_set && !title.is_empty() {
             self.thread.title_set = true;
-            let title: String = text.chars().take(50).collect();
             let _ = self.thread.db.set_thread_title(&thread_id, &title).await;
         }
 
@@ -1892,6 +1941,7 @@ impl ThreadTask {
             pending_settings,
             reload_mcp,
             auto_compact_limit,
+            new_keys,
             strikes,
             carry_over,
             ..
@@ -1916,12 +1966,14 @@ impl ThreadTask {
             pending_settings,
             reload_mcp,
             auto_compact_limit,
+            new_keys,
             strikes,
             carry_over,
             // `thread/compact/start` during the turn: it stops, and the
             // compaction runs once it has.
             compact_next: None,
             interrupts: Vec::new(),
+            named: false,
             // Told when the thread has closed ([`ThreadTask::run`]).
             closing: Vec::new(),
             keep_running: true,
@@ -1984,6 +2036,8 @@ impl ThreadTask {
                 }
             }
         };
+        // A name the person gave: the next words don't replace it.
+        thread.title_set |= live.named;
         TurnEnded {
             result,
             interrupts: live.interrupts,
@@ -2137,10 +2191,13 @@ struct TurnLive<'a> {
     pending_settings: &'a mut Vec<ThreadSettingsUpdateParams>,
     reload_mcp: &'a mut bool,
     auto_compact_limit: &'a mut Option<Option<usize>>,
+    new_keys: &'a mut std::collections::BTreeSet<String>,
     strikes: &'a mut crate::goal::Strikes,
     carry_over: &'a mut bool,
     compact_next: Option<oneshot::Sender<Answer>>,
     interrupts: Vec<oneshot::Sender<Answer>>,
+    /// Whether the client named the thread meanwhile.
+    named: bool,
     closing: Vec<oneshot::Sender<()>>,
     keep_running: bool,
 }
@@ -2867,6 +2924,9 @@ impl TurnLive<'_> {
             Some(ThreadCommand::AutoCompactLimit { limit }) => {
                 *self.auto_compact_limit = Some(limit);
             }
+            Some(ThreadCommand::NewKey { provider }) => {
+                self.new_keys.insert(provider);
+            }
             // The writer runs on a task of its own: only its
             // queued records are waited for.
             Some(ThreadCommand::FlushHistory { done }) => {
@@ -2888,8 +2948,8 @@ impl TurnLive<'_> {
                     tell_held_back(self.reviews, sink, thread_id);
                 }
             }
-            // This turn's prompt has titled the thread already.
             Some(ThreadCommand::Named { name, done }) => {
+                self.named = true;
                 let stored = db.set_thread_title(thread_id, &name).await;
                 let _ = done.send(stored.map_err(|e| format!("{e:#}")));
             }

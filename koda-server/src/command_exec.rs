@@ -169,6 +169,9 @@ async fn write_input(input: &mut Input, bytes: Vec<u8>, close: bool) -> Result<(
 #[derive(Default)]
 pub(crate) struct CommandExecs {
     processes: Mutex<HashMap<String, Arc<Process>>>,
+    /// Those the client gave no `processId`, by process id: it can't name them,
+    /// and they stop with the connection all the same.
+    unnamed: Mutex<HashMap<u32, Arc<Process>>>,
     /// The config file a command's sandbox settings come from: the
     /// server's. `None` (a test's `default()`) for the one in the
     /// environment's Koda folder.
@@ -335,12 +338,18 @@ impl CommandExecs {
         let tty = resize_fd.is_some();
         tokio::spawn(serve_queue(input, resize_fd, jobs));
         let process = Arc::new(Process { queue, tty, pid });
-        if let Some(id) = &id {
-            self.processes
+        match &id {
+            Some(id) => self
+                .processes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(id.clone(), Arc::clone(&process));
-        }
+                .insert(id.clone(), Arc::clone(&process)),
+            None => self
+                .unnamed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(pid, Arc::clone(&process)),
+        };
 
         let stream = params.tty || params.stream_stdout_stderr;
         let readers = spawn_readers(&mut child, reader, id.as_ref(), &send, stream, cap);
@@ -477,6 +486,15 @@ fn open_terminal(
     Ok(Some((pty, device)))
 }
 
+/// What a pipe has given so far, for the answer.
+type Kept = Arc<Mutex<Vec<u8>>>;
+
+/// One of a command's outputs, read until nothing holds it open.
+struct Reader {
+    kept: Kept,
+    task: tokio::task::JoinHandle<()>,
+}
+
 /// The output: a terminal's as stdout, else each pipe on its own.
 fn spawn_readers(
     child: &mut tokio::process::Child,
@@ -485,13 +503,14 @@ fn spawn_readers(
     send: &Send,
     stream: bool,
     cap: usize,
-) -> Vec<tokio::task::JoinHandle<String>> {
+) -> Vec<Reader> {
     let mut readers = Vec::new();
     if let Some(reader) = reader {
         let (id, send) = (id.cloned().unwrap_or_default(), Arc::clone(send));
-        readers.push(tokio::task::spawn_blocking(move || {
-            read_terminal(reader, &id, &send, cap)
-        }));
+        readers.push(Reader {
+            kept: Kept::default(),
+            task: tokio::task::spawn_blocking(move || read_terminal(reader, &id, &send, cap)),
+        });
     } else {
         for (pipe, which) in [
             (
@@ -505,7 +524,11 @@ fn spawn_readers(
         ] {
             let Some(pipe) = pipe else { continue };
             let target = stream.then(|| (id.cloned().unwrap_or_default(), Arc::clone(send)));
-            readers.push(tokio::spawn(read_pipe(pipe, which, target, cap)));
+            let kept = Kept::default();
+            readers.push(Reader {
+                kept: Arc::clone(&kept),
+                task: tokio::spawn(read_pipe(pipe, which, target, cap, kept)),
+            });
         }
     }
     readers
@@ -518,7 +541,7 @@ pub(crate) struct Running {
     child: tokio::process::Child,
     pid: u32,
     limit: Option<Duration>,
-    readers: Vec<tokio::task::JoinHandle<String>>,
+    readers: Vec<Reader>,
     stream: bool,
     process: Arc<Process>,
 }
@@ -551,19 +574,23 @@ impl Running {
         // Output still on its way, briefly: something it started may hold
         // the terminal or a pipe open after it has gone.
         let mut outputs = Vec::new();
-        for reader in readers {
-            match tokio::time::timeout(DRAIN, reader).await {
-                Ok(Ok(output)) => outputs.push(output),
-                _ => outputs.push(String::new()),
-            }
+        for Reader { kept, task } in readers {
+            let _ = tokio::time::timeout(DRAIN, task).await;
+            let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            outputs.push(String::from_utf8_lossy(&kept).into_owned());
         }
-        if let Some(id) = &id {
-            execs
+        match &id {
+            Some(id) => execs
                 .processes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .remove(id);
-        }
+                .remove(id),
+            None => execs
+                .unnamed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&pid),
+        };
         let exit_code = if timed_out {
             TIMED_OUT
         } else {
@@ -641,8 +668,16 @@ impl CommandExecs {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .drain()
+            .map(|(_, process)| process)
+            .chain(
+                self.unnamed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .drain()
+                    .map(|(_, process)| process),
+            )
             .collect();
-        for (_, process) in processes {
+        for process in processes {
             process.kill();
         }
     }
@@ -670,12 +705,12 @@ fn delta(id: &str, stream: CommandExecOutputStream, bytes: &[u8], cap_reached: b
 
 /// Stream a terminal's output until it closes (the read fails with `EIO`
 /// once nothing holds the command's end).
-fn read_terminal(mut reader: std::fs::File, id: &str, send: &Send, cap: usize) -> String {
+fn read_terminal(mut reader: std::fs::File, id: &str, send: &Send, cap: usize) {
     let mut buffer = [0u8; 8192];
     let mut sent = 0usize;
     loop {
         let n = match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => return String::new(),
+            Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
         if sent >= cap {
@@ -688,18 +723,19 @@ fn read_terminal(mut reader: std::fs::File, id: &str, send: &Send, cap: usize) -
     }
 }
 
-/// Read a pipe: streamed to `target` when given, else kept for the answer.
+/// Read a pipe: streamed to `target` when given, else into `kept` as it comes:
+/// something the command left running may hold the pipe open for good.
 async fn read_pipe(
     pipe: Pipe,
     which: CommandExecOutputStream,
     target: Option<(String, Send)>,
     cap: usize,
-) -> String {
+    kept: Kept,
+) {
     let mut reader: Box<dyn tokio::io::AsyncRead + Unpin + std::marker::Send> = match pipe {
         Pipe::Out(out) => Box::new(out),
         Pipe::Err(err) => Box::new(err),
     };
-    let mut kept = Vec::new();
     let mut buffer = [0u8; 8192];
     let mut seen = 0usize;
     loop {
@@ -715,10 +751,12 @@ async fn read_pipe(
         seen += piece.len();
         match &target {
             Some((id, send)) => send(delta(id, which, piece, n > room)),
-            None => kept.extend_from_slice(piece),
+            None => kept
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend_from_slice(piece),
         }
     }
-    String::from_utf8_lossy(&kept).into_owned()
 }
 
 #[cfg(all(test, unix))]
@@ -757,6 +795,33 @@ mod tests {
             sandbox_policy: Some(serde_json::json!({"type": "dangerFullAccess"})),
             ..Default::default()
         }
+    }
+
+    /// What was printed is answered, though something the command left running
+    /// holds the pipe.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_output_is_answered_while_a_job_holds_the_pipe() {
+        let execs = Arc::new(CommandExecs::default());
+        let job = "echo hi; echo no >&2; sleep 30 & exit 0";
+        let answer = execs.exec(params(&["sh", "-c", job]), collect().0).await;
+        let answer = answer.unwrap();
+        assert_eq!(answer.exit_code, 0);
+        assert_eq!(
+            (answer.stdout.as_str(), answer.stderr.as_str()),
+            ("hi\n", "no\n")
+        );
+    }
+
+    /// A command without a `processId` stops with its connection too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_without_an_id_stops_with_the_connection() {
+        let execs = Arc::new(CommandExecs::default());
+        let mut asked = params(&["sleep", "777"]);
+        asked.disable_timeout = true;
+        let running = execs.start(asked, collect().0).unwrap();
+        execs.stop_all();
+        let ended = tokio::time::timeout(Duration::from_secs(30), running.finish());
+        assert_eq!(ended.await.expect("it goes on").unwrap().exit_code, -1);
     }
 
     #[test]

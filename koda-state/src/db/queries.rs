@@ -385,6 +385,17 @@ fn preview_of(text: &str) -> String {
 }
 
 impl Database {
+    /// `text`, a prompt's, is the preview of thread `thread_id` if it has none
+    /// yet: it began with only a picture.
+    pub async fn preview_if_none(&self, thread_id: &str, text: &str) -> Result<()> {
+        sqlx::query("UPDATE sessions SET preview = ? WHERE id = ? AND COALESCE(preview, '') = ''")
+            .bind(preview_of(text))
+            .bind(thread_id)
+            .execute_write(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Archive thread `thread_id` and its descendants, or bring them
     /// back, in one transaction: the ids it changed, `thread_id` first,
     /// then the descendants, the deepest first. Nothing when `thread_id`
@@ -1368,6 +1379,21 @@ impl ThreadStore for Database {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|r| r.0).unwrap_or_default())
+    }
+
+    async fn descendants(&self, thread_id: &str) -> Result<Vec<String>> {
+        let ids: Vec<(String,)> = sqlx::query_as(
+            "WITH RECURSIVE below(id) AS (
+               SELECT id FROM sessions WHERE parent_session_id = ?
+               UNION
+               SELECT s.id FROM sessions s JOIN below b ON s.parent_session_id = b.id
+             )
+             SELECT id FROM below",
+        )
+        .bind(thread_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().map(|(id,)| id).collect())
     }
 
     /// Delete a thread and everything stored for it, and with it the
