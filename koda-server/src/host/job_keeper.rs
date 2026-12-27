@@ -12,6 +12,7 @@ use koda_core::tools::jobs::{Asking, Described, Found, JobAction, JobAsk, JobKee
 use koda_protocol::job::{
     Job, JobChange, JobCreateParams, JobSchedule, JobStatus, JobUpdateParams,
 };
+use koda_state::thread_store::{ThreadInfo, ThreadStore as _};
 
 use super::{ErrorObject, Host};
 use crate::jobs::KeptChange;
@@ -382,11 +383,37 @@ impl Host {
             return Ok(format!("No scheduled jobs. It is {now}."));
         }
         let mut said = format!("It is {now}. The scheduled jobs:");
+        let reach = self.reach_of(thread_id).await.map_err(|e| e.to_string())?;
         for job in jobs.data {
             said.push_str(&format!("\n- {}", lines(&job, thread_id)));
-            said.push_str(&format!("\n  Instructions: {}", job.prompt.trim()));
+            // What it was told is part of the thread it was made in.
+            said.push_str(&match self.thread_of_job(&job).await? {
+                // Its project went with it, which may have been a closed one.
+                None if job.created_by_thread_id.is_some() && reach.closes_any() => {
+                    "\n  Instructions: not shown, as the thread it was made in is gone".into()
+                }
+                made_in => {
+                    let project = made_in.and_then(|thread| thread.project_id);
+                    match reach.closed_project(project.as_deref()) {
+                        Some(project) => {
+                            format!("\n  Instructions: closed, in the project {project:?}")
+                        }
+                        None => format!("\n  Instructions: {}", job.prompt.trim()),
+                    }
+                }
+            });
         }
         Ok(said)
+    }
+
+    /// The thread that `job` was made in, if it was made in one that is still
+    /// there.
+    async fn thread_of_job(&self, job: &Job) -> Result<Option<ThreadInfo>, String> {
+        let Some(made_in) = &job.created_by_thread_id else {
+            return Ok(None);
+        };
+        let thread = self.context.db.get_thread(made_in).await;
+        thread.map_err(|e| format!("couldn't read the job's thread: {e:#}"))
     }
 
     async fn make_job(

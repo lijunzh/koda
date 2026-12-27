@@ -48,6 +48,9 @@ it('changes only what was sent, and keeps what other clients put there', async (
   expect(last('project/update')).toEqual({ projectId: 'p', instructions: '' });
   await saveProject(d, new Set(), { id: 'p', color: 'red' });
   expect(last('project/update')).toEqual({ projectId: 'p', metadata: { icon: 'cloud', color: 'red', other: 'x' } });
+  await saveProject(d, new Set(), { id: 'p', openToOthers: false });
+  expect(last('project/update')).toEqual({ projectId: 'p', openToOthers: false });
+  await expect(saveProject(d, new Set(), { id: 'p', openToOthers: 'no' })).rejects.toThrow(/open to others or not/);
   // Another main folder; one it had already isn't there twice.
   await saveProject(d, new Set(['/picked']), { id: 'p', folder: '/picked' });
   expect(last('project/update')).toEqual({ projectId: 'p', roots: [{ path: '/picked' }, { path: '/work/docs' }] });

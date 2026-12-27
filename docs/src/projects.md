@@ -41,6 +41,16 @@ A [scheduled job](./scheduled-jobs.md) that you make in a thread of a project gi
 the project's instructions, until you delete that thread. The runs are on the job's page,
 not on the project's.
 
+## What other threads can read
+
+Koda can [search and read your other threads](./tools.md#other-threads). A project's
+threads are kept out of that: only the threads of the same project can read them. Threads
+without a project can be read from every thread, and can't read a project's.
+
+To open a project to all other threads, turn on **Let other projects read this one** in its
+settings. Only you can; the model can't. Turned off again, it is closed at once, but what a
+thread has read stays in that thread.
+
 ## Changing and removing a project
 
 The **Settings** tab on its page changes everything above, and the project's **…** menu

@@ -14,6 +14,7 @@ import { MAX_INSTRUCTIONS } from './ProjectDialog';
 import { type Looks, LooksPicker, looksOf, ProjectIcon } from './ProjectIcon';
 import { ago, type Group, groupOf, mainFolder, plain, threadsIn } from './projects';
 import { RenameField } from './RenameField';
+import { Switch } from './Settings';
 import { useUnread } from './seen';
 import { threadEntries, type ThreadMenuDeps } from './threadEntries';
 import { type ListedThread, listedPage, type ThreadsState, title } from './threads';
@@ -336,6 +337,13 @@ function Settings({ project, editing, setEditing, onDelete }: SettingsProps) {
             <FolderIcon />
             <span className="folder-path">{folder ? homeShort(folder) : 'None'}</span>
           </div>
+        </section>
+        <section className="setting-row">
+          <div>
+            <h2>Let other projects read this one</h2>
+            <p className="meta">Koda can then search and read these threads from any thread. Off, only this project’s threads can.</p>
+          </div>
+          <Switch label="Let other projects read this one" on={project.openToOthers ?? false} onToggle={(openToOthers) => void save({ openToOthers })} />
         </section>
         <section className="setting-row">
           <div>

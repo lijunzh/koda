@@ -33,6 +33,11 @@ pub struct Project {
     /// What clients keep with it, such as its icon and color. Koda reads
     /// none of it.
     pub metadata: BTreeMap<String, String>,
+    /// Whether the models of threads outside the project may search and read
+    /// its threads (`SearchThreads`, `ReadThread`). Koda's own; Claude's projects
+    /// have such a setting, off by default as this is.
+    #[serde(default)]
+    pub open_to_others: bool,
     /// When it was made, in Unix seconds.
     pub created_at: i64,
     /// When it last changed, in Unix seconds. A thread's turn isn't a change.
@@ -89,6 +94,9 @@ pub struct ProjectCreateParams {
     /// What the client keeps with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
+    /// Whether other threads' models may read its threads; not, without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_to_others: bool,
 }
 
 /// The answer to `project/create`.
@@ -119,6 +127,10 @@ pub struct ProjectUpdateParams {
     /// What the client keeps with it, in place of all it kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
+    /// Open its threads to other threads' models, or close them. It holds
+    /// from their next call on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_to_others: Option<bool>,
 }
 
 /// The answer to `project/update`.

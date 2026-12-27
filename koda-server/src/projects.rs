@@ -44,6 +44,7 @@ pub(crate) async fn create(
         },
         roots: roots(params.roots)?,
         metadata: params.metadata.unwrap_or_default(),
+        open_to_others: params.open_to_others,
     };
     let made = db.create_project(new, now()).await;
     made.map(on_wire)
@@ -64,6 +65,7 @@ pub(crate) async fn update(
             .transpose()?,
         roots: params.roots.map(roots).transpose()?,
         metadata: params.metadata,
+        open_to_others: params.open_to_others,
     };
     let updated = db.update_project(&params.project_id, change, now()).await;
     updated
@@ -159,6 +161,7 @@ fn on_wire(project: store::Project) -> Project {
             .map(|path| ProjectRoot { path })
             .collect(),
         metadata: made.metadata,
+        open_to_others: made.open_to_others,
         created_at: project.created_at,
         updated_at: project.updated_at,
         recency_at: project.recency_at,

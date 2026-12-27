@@ -143,6 +143,9 @@ pub struct ThreadHits {
     pub hits: Vec<ThreadHit>,
     /// Whether more threads match than `limit` let through.
     pub more: bool,
+    /// Whether there are projects whose threads weren't searched, as they are
+    /// closed to the caller.
+    pub projects_closed: bool,
     /// How `hits` match the query; with none, the loosest way the search
     /// tried.
     pub tier: MatchTier,
@@ -212,7 +215,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             name: "SearchThreads".to_string(),
             description: "Search the user's other Koda threads, in every folder, for a word \
-                or phrase. Use when the user refers to earlier work, a past decision or an \
+                or phrase; other projects' only if the user opened them. Use when the user refers to earlier work, a past decision or an \
                 error seen before. Returns one match per thread, newest first; old threads \
                 may be out of date."
                 .to_string(),
@@ -413,6 +416,12 @@ fn nothing_found(search: &ThreadSearch, found: &ThreadHits) -> String {
     .collect();
     if !unsearched.is_empty() {
         text.push_str(&format!(" Not searched: {}.", unsearched.join(", ")));
+    }
+    if found.projects_closed {
+        text.push_str(
+            " Threads in other projects aren't searched, unless the user opens a project to the \
+             others in its settings.",
+        );
     }
     text
 }
@@ -859,9 +868,9 @@ mod tests {
             let archive = Canned {
                 hits: ThreadHits {
                     hits: ["s1", "s2"][..hits].iter().map(|id| hit(id)).collect(),
-                    more: false,
                     tier,
                     words,
+                    ..Default::default()
                 },
                 ..Default::default()
             };

@@ -5,9 +5,11 @@
 //! The model's search is `thread/search`'s scan ([`Host::scan_threads`])
 //! and its read is `thread/read`'s turns through the same text
 //! ([`crate::thread_text`]); what differs is who is asking. A client is
-//! the user and sees every thread. A model sees what [`may_see`] lets its
-//! thread see, which is the one place that rule is written.
+//! the user and sees every thread. A model sees the threads a person started
+//! ([`a_persons`]) that its project may read ([`Reach`]), and those two are the
+//! one place that rule is written.
 
+use std::collections::HashMap;
 use std::sync::Weak;
 
 use koda_core::tools::thread_archive::{
@@ -32,11 +34,40 @@ const MAX_FORK_DEPTH: usize = 32;
 /// How many threads a shortened id is matched against.
 const MAX_ID_MATCHES: i64 = 16;
 
-/// Whether thread `caller`'s model may see `stored` at all: any thread a
-/// person started but its own. Not a sub-agent's thread or a `koda exec`
-/// run, whose words are their parent's or a script's, nor an ephemeral one,
-/// which its client deletes.
-fn may_see(caller: &str, stored: &ThreadInfo) -> bool {
+/// Which projects' threads one thread's model may read: its own project's, and
+/// those the user opened to the others. As they are now: a call reads it anew,
+/// so a project that is closed, or a thread moved to one, is closed at once.
+pub(super) struct Reach {
+    /// The project of the thread asking.
+    own: Option<String>,
+    /// The names of the other projects that are closed, by id.
+    closed: HashMap<String, String>,
+}
+
+impl Reach {
+    /// The project that keeps `stored` from being read, by name. None for a
+    /// thread without a project, which every thread may read.
+    fn closed_by(&self, stored: &ThreadInfo) -> Option<&str> {
+        self.closed_project(stored.project_id.as_deref())
+    }
+
+    /// Whether there is a project it can't read.
+    pub(super) fn closes_any(&self) -> bool {
+        self.closed.keys().any(|id| self.own.as_ref() != Some(id))
+    }
+
+    /// `project`'s name, if it is another one and closed.
+    pub(super) fn closed_project(&self, project: Option<&str>) -> Option<&str> {
+        let project = project.filter(|project| self.own.as_deref() != Some(project))?;
+        self.closed.get(project).map(String::as_str)
+    }
+}
+
+/// Whether `stored` is a thread that a person started, and not `caller`: the
+/// kind its model may see. Not a sub-agent's thread or a `koda exec` run, whose
+/// words are their parent's or a script's, nor an ephemeral one, which its
+/// client deletes.
+fn a_persons(caller: &str, stored: &ThreadInfo) -> bool {
     stored.id != caller
         && !stored.ephemeral
         && stored.parent_thread_id.is_none()
@@ -50,6 +81,8 @@ fn may_see(caller: &str, stored: &ThreadInfo) -> bool {
 pub(super) struct Viewer<'a> {
     /// The thread searching.
     caller: &'a str,
+    /// The projects it may read.
+    reach: Reach,
     /// Whether its search takes in archived threads.
     include_archived: bool,
 }
@@ -57,7 +90,9 @@ pub(super) struct Viewer<'a> {
 impl Viewer<'_> {
     /// Whether the search reports `stored` when it says the term.
     pub(super) fn covers(&self, stored: &ThreadInfo) -> bool {
-        may_see(self.caller, stored) && (self.include_archived || stored.archived_unix.is_none())
+        a_persons(self.caller, stored)
+            && self.reach.closed_by(stored).is_none()
+            && (self.include_archived || stored.archived_unix.is_none())
     }
 }
 
@@ -116,9 +151,25 @@ fn speaker(matched: ThreadSearchMatch) -> Speaker {
 }
 
 impl Host {
+    /// What thread `caller`'s model may read.
+    pub(super) async fn reach_of(&self, caller: &str) -> anyhow::Result<Reach> {
+        let db = &self.context.db;
+        let failed = |e: anyhow::Error| anyhow::anyhow!("Couldn't read the projects: {e:#}");
+        let projects = db.list_projects().await.map_err(failed)?;
+        let caller = db.get_thread(caller).await.map_err(failed)?;
+        Ok(Reach {
+            own: caller.and_then(|caller| caller.project_id),
+            closed: projects
+                .into_iter()
+                .filter(|project| !project.project.open_to_others)
+                .map(|project| (project.id, project.project.name))
+                .collect(),
+        })
+    }
+
     /// `SearchThreads` from thread `caller`: the threads its model may
-    /// see that say the query, in every folder, the most recently active
-    /// first, each with its first match; or, when none says it as written,
+    /// see that say the query, in every folder but not in another project that
+    /// is closed ([`Reach`]), the most recently active first, each with its first match; or, when none says it as written,
     /// those that match it more loosely, and how
     /// ([`crate::thread_search`]). Archived threads come with the others
     /// when asked for, not in place of them, as Claude Code's
@@ -132,6 +183,7 @@ impl Host {
         );
         let viewer = Viewer {
             caller,
+            reach: self.reach_of(caller).await?,
             include_archived: search.include_archived,
         };
         // What the other open threads have said so far is searched too.
@@ -193,6 +245,7 @@ impl Host {
                 .collect(),
             more,
             tier,
+            projects_closed: viewer.reach.closes_any(),
             words: match tier {
                 MatchTier::Exact | MatchTier::Separators => Vec::new(),
                 MatchTier::Words | MatchTier::Scattered => query.words().to_vec(),
@@ -299,10 +352,16 @@ impl Host {
             "Thread {id} is this thread. RecallContext reads its earlier turns."
         );
         anyhow::ensure!(
-            may_see(caller, &stored),
+            a_persons(caller, &stored),
             "Thread {id} is a sub-agent's, a `koda exec` run's or a temporary one, which \
              ReadThread doesn't read."
         );
+        if let Some(project) = self.reach_of(caller).await?.closed_by(&stored) {
+            anyhow::bail!(
+                "Thread {id} is in the project {project:?}, which threads outside it can't read. \
+                 Only the user can open it, in that project's settings."
+            );
+        }
         let turns = self.thread_turns(id).await.map_err(told)?;
         let start = match &read.turn_id {
             Some(turn_id) => turns
@@ -360,7 +419,7 @@ impl Host {
             .await
             .map_err(failed)?
             .into_iter()
-            .filter(|stored| may_see(caller, stored))
+            .filter(|stored| a_persons(caller, stored))
             .collect();
         match starting.len() {
             1 => Ok(starting.remove(0)),
@@ -659,6 +718,91 @@ pub(super) mod tests {
             .await
             .output;
         assert_eq!(output.matches(", archived\n").count(), 1, "{output}");
+    }
+
+    /// A project's threads are read by its own only, until the user opens it: a
+    /// search leaves the others' out and says so, and a read is refused. What is
+    /// open or closed holds from the next call on. A thread without a project is
+    /// read by all, and reads no closed one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_projects_threads_are_closed_to_the_others() {
+        let bench = Bench::new().await;
+        let mut projects = Vec::new();
+        for name in ["Home", "Work"] {
+            let new = koda_state::db::projects::NewProject {
+                name: name.into(),
+                ..Default::default()
+            };
+            projects.push(bench.db.create_project(new, 1).await.unwrap().id);
+        }
+        let okapi = [("t1", vec![says("m1", "An okapi, at last.")])];
+        let mut threads = Vec::new();
+        for project in [None, Some(&projects[0]), Some(&projects[1])] {
+            let origin = ThreadOrigin {
+                project_id: project.cloned(),
+                ..cli()
+            };
+            threads.push(bench.thread(origin, &okapi).await);
+        }
+        let [free, home, work] = &threads[..] else {
+            unreachable!()
+        };
+        let query = json!({"query": "okapi"});
+        let open = async |project: &str, open: bool| {
+            let params = json!({"projectId": project, "openToOthers": open});
+            let answer = bench.request("project/update", params).await.unwrap();
+            assert_eq!(answer["project"]["openToOthers"], open);
+        };
+
+        for (caller_in, opened, seen) in [
+            (None, None, vec![free]),
+            (Some(&projects[0]), None, vec![free, home]),
+            (Some(&projects[1]), None, vec![free, work]),
+            (None, Some(&projects[1]), vec![free, work]),
+            (
+                Some(&projects[0]),
+                Some(&projects[1]),
+                vec![free, home, work],
+            ),
+            // Opening a project lets the others in, not it into them.
+            (Some(&projects[1]), Some(&projects[1]), vec![free, work]),
+        ] {
+            let project = caller_in.map(String::as_str);
+            let moved = bench.db.set_thread_project(&bench.caller, project).await;
+            moved.unwrap();
+            if let Some(project) = opened {
+                open(project, true).await;
+            }
+            let mut found = bench.found(query.clone()).await;
+            found.sort();
+            let mut expected: Vec<String> = seen.iter().map(|id| id.to_string()).collect();
+            expected.sort();
+            assert_eq!(found, expected, "from {caller_in:?}, open: {opened:?}");
+            for thread in &threads {
+                let read = bench.call("ReadThread", json!({"thread_id": thread})).await;
+                let output = &read.output;
+                assert_eq!(read.success, expected.contains(thread), "{output}");
+                assert_eq!(read.success, output.contains("An okapi"), "{output}");
+                assert!(
+                    read.success || output.contains("which threads outside it can't read"),
+                    "{output}"
+                );
+            }
+            if let Some(project) = opened {
+                open(project, false).await;
+            }
+        }
+
+        // One that finds nothing says that there was more to search.
+        let said = "Threads in other projects aren't searched";
+        let query = json!({"query": "quagga"});
+        let nothing = bench.call("SearchThreads", query.clone()).await.output;
+        assert!(nothing.contains(said), "{nothing}");
+        for project in &projects {
+            open(project, true).await;
+        }
+        let nothing = bench.call("SearchThreads", query).await.output;
+        assert!(!nothing.contains(said), "{nothing}");
     }
 
     /// Tool output is searched only when asked for, and a match there says

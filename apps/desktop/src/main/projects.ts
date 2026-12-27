@@ -10,14 +10,17 @@ export interface ProjectActionDeps extends Pick<ThreadActionDeps, 'request'> {
   confirmDeleteProject(name: string): Promise<boolean>;
 }
 
-const FIELDS = ['id', 'name', 'instructions', 'folder', 'icon', 'color'];
+const TEXTS = ['id', 'name', 'instructions', 'folder', 'icon', 'color'];
+const FIELDS = [...TEXTS, 'openToOthers'];
 
 /** Make a project from the form, or change what is sent of project `id`. */
 export async function saveProject(deps: ProjectActionDeps, picked: PickedFolders, sent: unknown): Promise<Project> {
   const o = (sent ?? {}) as Record<string, unknown>;
   const extra = Object.keys(o).filter((key) => !FIELDS.includes(key));
   if (extra.length) throw new Error(`refused: a project takes ${FIELDS.join(', ')}, not ${extra.join(', ')}`);
-  if (Object.values(o).some((value) => value !== undefined && typeof value !== 'string')) throw new Error('refused: a project’s fields are text');
+  if (TEXTS.some((key) => o[key] !== undefined && typeof o[key] !== 'string')) throw new Error('refused: a project’s fields are text');
+  const { openToOthers } = o;
+  if (openToOthers !== undefined && typeof openToOthers !== 'boolean') throw new Error('refused: a project is open to others or not');
   const { id, name, instructions, folder, icon, color } = o as Partial<Record<string, string>>;
   const before = id === undefined ? undefined : ((await deps.request('project/read', { projectId: id })) as ProjectReadResponse).project;
   if (!before && (name === undefined || folder === undefined)) throw new Error('refused: a new project has a name and a folder');
@@ -31,6 +34,7 @@ export async function saveProject(deps: ProjectActionDeps, picked: PickedFolders
     ...(instructions === undefined ? {} : { instructions }),
     ...(roots ? { roots } : {}),
     ...(metadata ? { metadata } : {}),
+    ...(openToOthers === undefined ? {} : { openToOthers }),
   };
   const answer = before
     ? await deps.request('project/update', { projectId: before.id, ...params })

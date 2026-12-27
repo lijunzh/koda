@@ -112,6 +112,11 @@ describe.skipIf(!koda)('projects', () => {
     await project.getByRole('textbox', { name: 'Instructions' }).fill('Knots.');
     await project.getByRole('button', { name: 'Save' }).click();
     await project.getByText('Knots.').waitFor();
+    // Closed to the other projects until the user opens it.
+    const others = project.getByRole('switch', { name: 'Let other projects read this one' });
+    expect(await others.getAttribute('aria-checked')).toBe('false');
+    await others.click();
+    await expect.poll(() => others.getAttribute('aria-checked')).toBe('true');
     await project.getByRole('textbox', { name: 'Name' }).fill('Sailing');
     await page.keyboard.press('Enter');
     await side.getByText('Sailing').waitFor();

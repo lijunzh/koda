@@ -41,6 +41,8 @@ export interface ProjectForm {
   folder?: string;
   icon?: string;
   color?: string;
+  /** Whether other projects' threads may read this one's. */
+  openToOthers?: boolean;
 }
 
 interface KodaBridge {
