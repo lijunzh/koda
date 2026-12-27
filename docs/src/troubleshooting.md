@@ -9,10 +9,16 @@ Koda files every line it logs under the thread it belongs to, in
 `<config>/db/logs_1.db`. `koda-logs`, installed beside `koda`, reads it, oldest
 line first:
 
+- `koda-logs --level warn --since 2h` — Warnings and errors, last two hours.
+- `koda-logs --thread THREAD_ID` — One thread's lines.
+- `koda-logs --thread THREAD_ID --threadless` — With startup and the TUI's.
+
+Replace `THREAD_ID` with the actual thread ID.
+
 ```sh
-koda-logs --level warn --since 2h        # warnings and errors, last two hours
-koda-logs --thread <id>                 # one thread's lines
-koda-logs --thread <id> --threadless   # with startup and the TUI's
+koda-logs --level warn --since 2h
+koda-logs --thread THREAD_ID
+koda-logs --thread THREAD_ID --threadless
 koda-logs --search "model call" --follow # and new ones as they come
 ```
 
@@ -24,8 +30,10 @@ all.
 **For a complete record, also write a file:** set `log_dir` in `config.toml`,
 or for one run:
 
+- `RUST_LOG=koda_core=debug koda -c log_dir=logs` — <config>/logs/koda.log.
+
 ```sh
-RUST_LOG=koda_core=debug koda -c log_dir=logs    # <config>/logs/koda.log
+RUST_LOG=koda_core=debug koda -c log_dir=logs
 ```
 
 `RUST_LOG` sets the file's level, `info` for all of Koda without it. Setting it

@@ -2,13 +2,19 @@
 
 Koda saves every conversation on your machine as it goes, by project.
 
-```bash
-koda resume                   # pick from the list
-koda resume --last            # the latest one in this project
-koda resume a3f8bc "go on"    # by ID; the start of it is enough
+- `koda resume` — Pick from the list.
+- `koda resume --last` — The latest one in this project.
+- `koda resume a3f8bc "go on"` — By ID; the start of it is enough.
+- `koda fork a3f8bc "try it the other way"` — A copy; the original stays as it was.
+- `koda archive a3f8bc` — Out of the lists, but kept.
 
-koda fork a3f8bc "try it the other way"     # a copy; the original stays as it was
-koda archive a3f8bc           # out of the lists, but kept
+```bash
+koda resume
+koda resume --last
+koda resume a3f8bc "go on"
+
+koda fork a3f8bc "try it the other way"
+koda archive a3f8bc
 koda unarchive a3f8bc
 ```
 

@@ -52,9 +52,12 @@ koda --oss
 
 ## Updating
 
+- `brew upgrade koda` — Homebrew.
+- `cargo install koda-cli --locked` — Cargo.
+
 ```bash
-brew upgrade koda                   # Homebrew
-cargo install koda-cli --locked     # Cargo
+brew upgrade koda
+cargo install koda-cli --locked
 ```
 
 Koda tells you when a newer version is out, in the terminal with the command that fits your
