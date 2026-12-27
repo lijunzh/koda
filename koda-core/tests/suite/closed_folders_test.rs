@@ -675,16 +675,13 @@ async fn a_folder_that_comes_later_is_closed_to_a_search() {
     std::fs::rename(&private, &aside).unwrap();
     for folder in ["later", "private"] {
         std::fs::create_dir(vault.root.join(folder)).unwrap();
-        std::fs::write(vault.root.join(folder).join("n.md"), SECRET).unwrap();
+        std::fs::write(vault.root.join(folder).join("late.txt"), SECRET).unwrap();
     }
     let found = vault.call("Grep", grep()).await.output;
-    assert!(!found.contains("n.md"), "{found}");
-    let found = vault
-        .call("Glob", json!({"pattern": "**/*.md"}))
-        .await
-        .output;
+    assert!(!found.contains("late.txt"), "{found}");
+    let found = vault.call("Glob", json!({"pattern": "**/*"})).await.output;
     assert!(
-        found.contains("open.md") && !found.contains("n.md"),
+        found.contains("open.md") && !found.contains("late.txt"),
         "{found}"
     );
 }
