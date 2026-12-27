@@ -21,7 +21,7 @@ vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ autoSave }), set
 
 const { closeSideChat, hearForSideChats, openingDraftKey, sideChatOf, startSideChat } = await import('../src/renderer/sideChat');
 const { fileText, flushSave, keptFiles, openFile, saveFile, saveLater, stepTo, withLineEnds } = await import('../src/renderer/FilesPane');
-const { updatePanel } = await import('../src/renderer/sidePanels');
+const { forgetPanel, updatePanel } = await import('../src/renderer/sidePanels');
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 const event = (method: string, params: Record<string, unknown>): RpcMessage => ({ jsonrpc: '2.0', method, params });
@@ -240,6 +240,51 @@ describe('opening the next file', () => {
     expect(await opening).toEqual({ opened: true });
     expect(koda.fileWrite.mock.calls).toEqual([[{ threadId: id, path: 'a.md', text: 'a\r\ntyped\r\n', base: 'a\r\n' }]]);
     expect(shown(id)).toEqual({ open: 'b.md', at: 'b.md' });
+  });
+
+  it('writes what was typed during that write too, and nothing once it has left', async () => {
+    const id = thread();
+    await open(id, 'a.md');
+    held = true;
+    const opening = open(id, 'b.md');
+    await settled();
+    const typed = (text: string) => {
+      type(id, text);
+      saveLater(id, 'a.md', text);
+    };
+    typed('x');
+    // More comes with each of the first two writes; the last of it as the write is under way.
+    let writes = 0;
+    koda.fileWrite.mockImplementation(async () => {
+      writes++;
+      if (writes < 3) typed('x'.repeat(writes + 1));
+      return true;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      go('b.md');
+      expect(await opening).toEqual({ opened: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+    } finally {
+      vi.useRealTimers();
+      koda.fileWrite.mockImplementation(async () => true);
+    }
+    const sent = koda.fileWrite.mock.calls.map(([target]) => target as { text: string; base?: string });
+    expect(sent.map((w) => w.text)).toEqual(['x', 'xx', 'xxx']);
+    expect(sent.every((w) => w.base !== undefined)).toBe(true);
+    expect(shown(id)).toEqual({ open: 'b.md', at: 'b.md' });
+  });
+
+  it('keeps nothing for a thread that went while its file was read', async () => {
+    const id = thread();
+    await open(id, 'a.md');
+    held = true;
+    const opening = open(id, 'b.md');
+    await settled();
+    forgetPanel(id);
+    go('b.md');
+    expect(await opening).toEqual({ opened: false });
+    expect(keptFiles.get(id).file).toBeNull();
   });
 
   it('asks about it with auto save off, and stays', async () => {

@@ -275,15 +275,23 @@ function shortCells(table: MdNode) {
   }
 }
 
-function walk(node: MdNode, linked: boolean) {
+/**
+ * How deep quotes and lists may go in each other. Some way past a thousand the
+ * browser fails as it lays the page out, which takes the whole window and
+ * can't be caught; this can, and the pane then offers the source.
+ */
+const MAX_DEPTH = 200;
+
+function walk(node: MdNode, linked: boolean, depth = 0) {
   if (!node.children) return;
+  if (depth > MAX_DEPTH) throw new Error('nested too deep to show as a page');
   const inLink = linked || node.type === 'link' || node.type === 'linkReference';
   node.children = node.children.flatMap((child) => {
     if (child.type === 'text') return inLink ? [child] : linksIn(child.value ?? '');
     // A comment is for who writes the file.
     if (child.type === 'html' && /^<!--[\s\S]*-->$/.test((child.value ?? '').trim())) return [];
     const now = child.type === 'blockquote' ? (callout(child) ?? child) : child;
-    walk(now, inLink);
+    walk(now, inLink, depth + 1);
     if (now.type === 'table') shortCells(now);
     // A finished task's own words, without the list below it.
     const words = now.type === 'listItem' && now.checked ? now.children?.[0] : undefined;

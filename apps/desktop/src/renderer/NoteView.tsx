@@ -179,9 +179,11 @@ function useNoteNames(threadId: string, path: string, wanted: boolean): [NoteNam
   // from the note before, may be another vault's.
   const [held, setHeld] = useState<{ folder: string; names: NoteNames } | null>(null);
   const folder = folderOf(path);
+  const current = useRef(folder);
+  current.current = folder;
   const relist = useCallback(async () => {
     const names = await list(threadId, path);
-    setHeld({ folder, names });
+    if (current.current === folder) setHeld({ folder, names });
     return names;
   }, [threadId, path, folder]);
   useEffect(() => {

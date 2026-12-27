@@ -106,6 +106,11 @@ describe('a callout', () => {
 });
 
 describe('the look', () => {
+  it('refuses a file nested so deep that drawing it would take the window with it', () => {
+    expect(html(`${'> '.repeat(100)}x`)).toContain('x');
+    expect(() => html(`${'>'.repeat(1650)} x`)).toThrow(/nested too deep/);
+    expect(() => html(`${'> - '.repeat(600)}x`)).toThrow(/nested too deep/);
+  });
   it('leaves out comments', () => {
     expect(html('One\n\n<!-- for\nwriters -->\n\nTwo <!-- x --> three')).toBe('<p>One</p><p>Two  three</p>');
   });

@@ -253,6 +253,10 @@ export async function flushSave(threadId: string, autoSave: boolean): Promise<bo
 const asks = new Map<string, { ask: number; to: number | undefined }>();
 /** The ask whose file is open: one that took longer to read doesn't open over a later one. */
 const opened = new Map<string, number>();
+/** The threads that went while a file was read for them: nothing is kept for one again. */
+const gone = new Set<string>();
+/** How often what is typed during a save is saved again before the pane asks. */
+const MAX_FLUSHES = 20;
 let nextAsk = 1;
 /** What was asked for from outside that the pane has opened, by thread: drawn again, it doesn't once more. */
 const answered = new Map<string, number>();
@@ -311,13 +315,19 @@ export async function openFile(
   const { path, heading, to } = going;
   const ask = nextAsk++;
   asks.set(threadId, { ask, to });
+  gone.delete(threadId);
   const over = () => (opened.get(threadId) ?? 0) > ask;
   // A heading is a place on the page, not in the source.
   const arrive = (v: FilesView) => ({ source: heading ? false : v.source, ...visited(v, going) });
   /** Whether the open file may go; else what is to be answered. */
   const leave = async (): Promise<{ opened: boolean } | null> => {
-    if (!(await flushSave(threadId, autoSave))) return { opened: false };
-    const now = keptFiles.get(threadId);
+    let now: FilesView;
+    // Typed while it was written: written too, as long as someone types slower than that.
+    for (let i = 0; ; i++) {
+      if (!(await flushSave(threadId, autoSave))) return { opened: false };
+      now = keptFiles.get(threadId);
+      if (!autoSave || now.saved === 'saved' || now.stale || i === MAX_FLUSHES) break;
+    }
     if (!now.file || now.saved === 'saved' || now.file.readOnly) return null;
     // Its own path picked again: it is open, and this another place in it.
     if (now.file.path === path) {
@@ -343,13 +353,14 @@ export async function openFile(
       // Gone since: Back and Forward pass it by.
       if (to !== undefined && /ENOENT/.test(error)) {
         keptFiles.set(threadId, (v) => {
-          const gone = v.visits.findIndex((o) => o.visit === to);
-          return gone < 0 || gone === v.at ? v : { ...v, visits: v.visits.filter((_, i) => i !== gone), at: gone < v.at ? v.at - 1 : v.at };
+          const lost = v.visits.findIndex((o) => o.visit === to);
+          return lost < 0 || lost === v.at ? v : { ...v, visits: v.visits.filter((_, i) => i !== lost), at: lost < v.at ? v.at - 1 : v.at };
         });
       }
       return over() ? { opened: true } : { opened: false, error };
     }
     if (over()) return { opened: true };
+    if (gone.has(threadId)) return { opened: false };
     // Typed while it was read. After Discard, only what came after it.
     if (!discard || keptFiles.get(threadId).file?.text !== before.file?.text) {
       const stays = await leave();
@@ -357,6 +368,8 @@ export async function openFile(
       if (over()) return { opened: true };
     }
     opened.set(threadId, ask);
+    // Its text is saved or let go: a save still waiting would go over whatever is there by then.
+    cancelSave(threadId);
     keptFiles.set(threadId, (v) => {
       // The open file, written meanwhile: what was read is from before that.
       if (!discard && v.file?.path === path && v.base !== base) return { ...v, ...arrive(v) };
@@ -403,6 +416,7 @@ onPaneEnd('files', {
     answered.delete(id);
     asks.delete(id);
     opened.delete(id);
+    gone.add(id);
   },
 });
 
@@ -533,7 +547,8 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
   const open = async (path: string, { discard, ...where }: Omit<Going, 'path'> & { discard?: boolean } = {}) => {
     setError(null);
     const { opened, error } = await openFile(threadId, { path, ...where }, { autoSave: prefs.autoSave, discard });
-    if (error) setError(error);
+    // What a pick before this one said goes with it.
+    setError(error ?? null);
     return opened;
   };
 
@@ -718,7 +733,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
           path={file?.path ?? null}
           open={(path) => open(path)}
           // Its lines are the source's.
-          onShown={(path) => setView((v) => (v.source || v.file?.path !== path ? v : { ...v, source: true }))}
+          onShown={(path) => setView((v) => (v.source || v.file?.path !== path || !isMarkdown(path) ? v : { ...v, source: true }))}
         />
       )}
       <Watch threadId={threadId} path="" onChange={() => void load('')} />
