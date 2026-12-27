@@ -366,7 +366,9 @@ export function ThreadView({
   // Code's desktop app.
   const openFile = useMemo(
     () => ({ open: openInFiles, folder, exists: (path: string) => window.koda.fileExists({ threadId: selected.id, path }) }),
-    [openInFiles, folder, selected.id],
+    // Asked again once a turn ends: a file named before it was made is there then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [openInFiles, folder, selected.id, running?.id],
   );
   /** Files, where it is: it opens the file of the comment being edited itself. */
   const showCommented = () => {

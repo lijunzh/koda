@@ -125,8 +125,8 @@ const components = {
         </a>
       );
     }
-    // An address the app doesn't open (`mailto:`): shown, not followed. One with a line, `main.ts:42`, is a file.
-    if (!href || /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(href)) return <span title={href}>{children}</span>;
+    // An address the app doesn't open (`mailto:`): shown, not followed.
+    if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href)) return <span title={href}>{children}</span>;
     return (
       <InnerLink title={href} onFollow={(at) => links?.followPath(href, at)}>
         {children}
@@ -175,29 +175,25 @@ const list = async (threadId: string, path: string): Promise<NoteNames> => {
 
 /** The files' names around the note at `path`, once they are listed, and a way to list them now. */
 function useNoteNames(threadId: string, path: string, wanted: boolean): [NoteNames | null, () => Promise<NoteNames>] {
-  const [names, setNames] = useState<NoteNames | null>(null);
+  // With the folder they were listed for: a list that comes late, or stays
+  // from the note before, may be another vault's.
+  const [held, setHeld] = useState<{ folder: string; names: NoteNames } | null>(null);
+  const folder = folderOf(path);
   const relist = useCallback(async () => {
-    const now = await list(threadId, path);
-    setNames(now);
-    return now;
-  }, [threadId, path]);
+    const names = await list(threadId, path);
+    setHeld({ folder, names });
+    return names;
+  }, [threadId, path, folder]);
   useEffect(() => {
     if (!wanted) return;
     const kept = listed.get(threadId);
-    const same = kept?.folder === folderOf(path) ? kept : null;
-    setNames(same?.names ?? null);
+    const same = kept?.folder === folder ? kept : null;
+    if (same) setHeld(same);
     if (same && Date.now() - same.at < FRESH_MS) return;
-    let shown = true;
-    list(threadId, path).then(
-      (now) => shown && setNames(now),
-      // Not listed: a link says so when it is followed.
-      () => {},
-    );
-    return () => {
-      shown = false;
-    };
-  }, [threadId, path, wanted]);
-  return [names, relist];
+    // Not listed: a link says so when it is followed.
+    relist().catch(() => {});
+  }, [threadId, folder, wanted, relist]);
+  return [held?.folder === folder ? held.names : null, relist];
 }
 
 // --- The page ----------------------------------------------------------------
