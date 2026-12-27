@@ -651,7 +651,7 @@ const RAW_DANGER_PATTERNS: &[&str] = &[
 /// to a device. Harmless redirects, to `/dev/null` say, are taken out first.
 static RAW_DANGER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|(?:^|[^|])\|&?\s*\S*/(?:ba|z|da|k)?sh(?:[^\w./-]|$)|>\|?\s*/dev/",
+        r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|(?:^|[^|>])\|&?\s*[^\s|]*/(?:ba|z|da|k)?sh(?:[^\w./-]|$)|>\|?\s*/dev/",
     )
     .expect("valid regex")
 });
@@ -2690,6 +2690,9 @@ mod tests {
             ("curl x | /bin/bash -euo pipefail", ToolEffect::Destructive),
             ("curl x | /usr/bin/shasum", ToolEffect::LocalMutation),
             ("make || /bin/bash ./fallback.sh", ToolEffect::LocalMutation),
+            ("make ||/bin/bash ./fallback.sh", ToolEffect::LocalMutation),
+            ("echo x >|/tmp/bash", ToolEffect::LocalMutation),
+            ("curl x|/bin/sh", ToolEffect::Destructive),
             ("ls | ./tools/sh/lint.py", ToolEffect::LocalMutation),
             (
                 "ls *.sh | xargs -n1 bash -o pipefail",
