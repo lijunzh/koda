@@ -99,14 +99,14 @@ impl DbSpec {
             .foreign_keys(true)
             // What is deleted is overwritten with zeros. SQLite otherwise
             // leaves the bytes where they were until something else is
-            // written there, so the file went on holding the text of a
-            // deleted thread.
+            // written there. Not all of it goes this way: see
+            // [`erase_deleted`].
             .pragma("secure_delete", "ON")
             .create_if_missing(true)
             // Wait up to 5 s when another connection holds the write lock,
             // as Codex does; writes then retry twice more
             // ([`crate::busy_retry`]).
-            .busy_timeout(std::time::Duration::from_millis(5000));
+            .busy_timeout(BUSY_TIMEOUT);
         let pool = crate::busy_retry::retry_sqlx(|| {
             SqlitePoolOptions::new()
                 .max_connections(self.max_connections)
@@ -120,6 +120,9 @@ impl DbSpec {
         Ok(pool)
     }
 }
+
+/// How long a connection waits for another's lock.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The settings a database file keeps: incremental auto-vacuum, which only a
 /// file with no tables yet takes, and WAL. Each needs the write lock, so only
@@ -150,20 +153,64 @@ async fn initialize_file(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Empty `pool`'s write-ahead log into its file. The log keeps earlier
-/// versions of the pages that changed, so what was just deleted is in it until
-/// something else is written over it. Another connection that is reading can
-/// keep that from happening; it is then left to the next time, and to the last
-/// connection that closes, which removes the log.
-pub(crate) async fn empty_write_ahead_log(pool: &SqlitePool) {
-    let emptied = sqlx::query_as::<_, (i64, i64, i64)>("PRAGMA wal_checkpoint(TRUNCATE)")
-        .fetch_one(pool)
-        .await;
-    match emptied {
-        Ok((0, ..)) => {}
-        Ok(_) => tracing::info!("the write-ahead log is in use, so it wasn't emptied"),
+/// The largest file that is written anew to erase what was deleted, in bytes:
+/// that takes a second or two then, and holds up every other write.
+const COMPACTED: i64 = 512 * 1024 * 1024;
+
+/// Erase from `pool`'s files what was just deleted.
+///
+/// `secure_delete` overwrites a row where it is, but SQLite moves rows within
+/// their pages and leaves what was there before: about one deleted thread in ten
+/// left a scrap of its text. So the file is written anew from what is in it.
+/// Then the write-ahead log, which keeps earlier versions of its pages, is emptied
+/// into it. Another connection that is reading can keep that from happening; it is
+/// then left to the next time, and to the last connection that closes, which
+/// removes the log. A larger file only gives back its free pages.
+///
+/// A failure is logged: the deletion itself stands.
+pub(crate) async fn erase_deleted(pool: &SqlitePool) {
+    if let Err(e) = crate::busy_retry::retry_sqlx(|| compact(pool)).await {
+        tracing::warn!("couldn't write the database anew after a deletion: {e:#}");
+    }
+    match empty_write_ahead_log(pool).await {
+        Ok(true) => {}
+        Ok(false) => tracing::info!("the write-ahead log is in use, so it wasn't emptied"),
         Err(e) => tracing::warn!("couldn't empty the write-ahead log: {e:#}"),
     }
+}
+
+async fn compact(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let size: i64 = sqlx::query_scalar(
+        "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
+    )
+    .fetch_one(pool)
+    .await?;
+    let compact = match size <= COMPACTED {
+        true => "VACUUM",
+        false => "PRAGMA incremental_vacuum",
+    };
+    sqlx::query(compact).execute(pool).await.map(|_| ())
+}
+
+/// Whether the log could be emptied. It waits for readers only a moment, as it
+/// holds the write lock meanwhile.
+async fn empty_write_ahead_log(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let wait = |time: std::time::Duration| format!("PRAGMA busy_timeout = {}", time.as_millis());
+    let brief = wait(std::time::Duration::from_millis(250));
+    sqlx::query(sqlx::AssertSqlSafe(brief))
+        .execute(&mut *conn)
+        .await?;
+    let emptied: Result<(i64, i64, i64), _> = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
+        .fetch_one(&mut *conn)
+        .await;
+    let usual = sqlx::AssertSqlSafe(wait(BUSY_TIMEOUT));
+    if let Err(e) = sqlx::query(usual).execute(&mut *conn).await {
+        // Not back in the pool with the brief one.
+        conn.detach();
+        return Err(e);
+    }
+    Ok(emptied?.0 == 0)
 }
 
 /// Make `path` readable and writable by its owner only (#693).

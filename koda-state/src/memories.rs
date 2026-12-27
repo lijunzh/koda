@@ -693,7 +693,7 @@ impl MemoryStore {
             forget(&mut tx, thread_id).await?;
         }
         tx.commit().await?;
-        crate::sqlite::empty_write_ahead_log(pool).await;
+        crate::sqlite::erase_deleted(pool).await;
         Ok(())
     }
 

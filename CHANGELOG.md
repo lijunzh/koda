@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **A deleted thread's text is erased from Koda's files.** Its messages no longer came up anywhere, but parts of them stayed in the database file and in the log beside it until something else was written there.
+- **Deleting a thread erases its text from Koda's database,** with what threads deleted before left there. It no longer came up anywhere, but parts of it stayed in the files until something else was written over them. In a database of more than 512 MB, scraps can stay. The log keeps its lines for up to ten days, as before.
 
 ## [0.10.3] - 2026-12-27
 
