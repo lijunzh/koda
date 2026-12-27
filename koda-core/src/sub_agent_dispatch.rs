@@ -466,8 +466,12 @@ pub(crate) async fn prepare(
     db.insert_message(&sub_thread, &Role::User, Some(prompt), None, None, None)
         .await?;
 
-    let closed =
-        crate::closed_folders::now(folder_access.as_ref(), sub_config.koda_home.as_deref()).await?;
+    let closed = crate::closed_folders::now(
+        folder_access.as_ref(),
+        project_root,
+        sub_config.koda_home.as_deref(),
+    )
+    .await?;
     // The same blocks the main agent's request opens with, the
     // instruction files' and the notes vault's, unless the agent skips
     // memory.

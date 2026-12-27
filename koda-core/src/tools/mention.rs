@@ -52,10 +52,6 @@ impl ToolRegistry {
         }
         let policy = self.sandbox_policy();
         let closing = closed.as_ref().map(|closed| closed.close_in(policy));
-        let closing = match closing.transpose() {
-            Ok(closing) => closing,
-            Err(e) => return Mentioned::Unread(format!("{e:#}")),
-        };
         let fs = super::write_sandbox::CallFileSystem {
             base: &*self.fs,
             sandbox: &self.write_sandbox,

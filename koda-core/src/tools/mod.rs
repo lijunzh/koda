@@ -845,7 +845,8 @@ impl ToolRegistry {
     ///
     /// It can't be told. Nothing may run then.
     pub async fn closed_folders(&self) -> Result<Option<crate::closed_folders::Closed>> {
-        crate::closed_folders::now(self.folder_access().as_ref(), self.koda_home()).await
+        let source = self.folder_access();
+        crate::closed_folders::now(source.as_ref(), &self.project_root, self.koda_home()).await
     }
 
     /// Why the model may not use the file or folder that a call of a file tool
@@ -1165,11 +1166,17 @@ impl ToolRegistry {
         {
             return Some(failed(&format!("Error: {refused}")));
         }
-        let closing = match closed.as_ref().map(|closed| closed.close_in(policy)) {
-            None => None,
-            Some(Ok(closing)) => Some(closing),
-            Some(Err(e)) => return Some(failed(&format!("Error: {e:#}"))),
-        };
+        // Loaded as the thread opened, maybe through a link to such a folder.
+        if let Some(closed) = &closed
+            && name == "ActivateSkill"
+            && let Some(skill) = args["skill_name"].as_str()
+            && let Some(skill) = self.skill_registry.get(skill)
+            && let Some(file) = &skill.meta.path
+            && let Some(refused) = closed.refuses(&self.project_root, &file.to_string_lossy())
+        {
+            return Some(failed(&format!("Error: {refused}")));
+        }
+        let closing = closed.as_ref().map(|closed| closed.close_in(policy));
         let policy = closing.as_ref().unwrap_or(policy);
         // Write and Edit write inside this call's sandbox, or, once
         // approved for a place it keeps out, in one widened for the

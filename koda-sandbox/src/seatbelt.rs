@@ -281,6 +281,20 @@ pub fn build_outside(
     validate_seatbelt_path(&home)?;
     let mut profile = build_profile_string_with_network("/private/tmp", &network_open_rules());
     profile.push_str("(allow file-write*)\n(allow signal)\n");
+    // Terminals of its own, and sockets in the folder it works in: a test suite
+    // needs them, and none reads a file for it.
+    let root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.to_path_buf());
+    let root = quoted(&root.to_string_lossy());
+    profile.push_str(&format!(
+        "(allow pseudo-tty)\n\
+         (allow file-read* file-read-data file-ioctl (literal \"/dev/ptmx\"))\n\
+         (allow file-read* file-read-data file-ioctl (require-all \
+         (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n\
+         (allow network-bind (local unix-socket (subpath \"{root}\")))\n\
+         (allow network-outbound (remote unix-socket (subpath \"{root}\")))\n"
+    ));
     profile.push_str(&trustd_mach_lookup_rules());
     for socket in crate::outside::key_sockets(&home) {
         let socket = quoted(&socket.to_string_lossy());
@@ -771,13 +785,21 @@ fn secret_deny_rules(home: &str) -> String {
     let mut rules = String::from(
         "; \u{2500}\u{2500} strict: full deny for koda-internal secrets \u{2500}\u{2500}\n",
     );
+    let mut above = std::collections::BTreeSet::new();
     for config in crate::defaults::config_folders(home) {
         for rel in CREDENTIAL_CONFIG_FULL_DENY {
-            let p = quoted(&home_path(&config.to_string_lossy(), rel));
+            let path = home_path(&config.to_string_lossy(), rel);
+            above.extend(Path::new(&path).ancestors().skip(1).map(Path::to_path_buf));
+            let p = quoted(&path);
             rules.push_str(&format!(
                 "(deny file-read* file-write* (subpath \"{p}\"))\n"
             ));
         }
+    }
+    // A clone of a folder above copies them along, judged by that folder alone.
+    for folder in above {
+        let p = quoted(&folder.to_string_lossy());
+        rules.push_str(&format!("(deny file-clone (literal \"{p}\"))\n"));
     }
     rules
 }
@@ -1060,21 +1082,32 @@ pub(crate) fn policy_overlay_rules(policy: &SandboxPolicy) -> Result<String> {
 ///   the rules before go on deciding.
 /// - **It stays where it is.** The rules name paths, so a command that moves a
 ///   folder above a closed one has it under a name that no rule has, and so
-///   has the next command. Nor can such a folder be shut (`chmod 000`): Koda
-///   looks for repositories in it, whose `.git` it closes.
+///   has the next command. Nor can such a folder be cloned, which copies all
+///   that is in it and is judged by its own name alone, or shut (`chmod 000`):
+///   Koda looks for repositories in it, whose `.git` it closes.
+/// - **So does what is open in it,** and what decides what is closed
+///   ([`crate::FsPolicy::held`]): a link in the place of an open folder would
+///   open what it leads to.
 /// - **That it is there may be read,** or `ls -l` of the folder it is in
 ///   would fail, and programs that look at each folder on the way to an open
 ///   one in it.
 pub(crate) fn closed_folder_rules(fs: &crate::FsPolicy) -> String {
     let borders = fs.borders();
-    if borders.is_empty() {
+    if borders.is_empty() && fs.held.is_empty() {
         return String::new();
     }
     let mut rules = String::from("; \u{2500}\u{2500} closed folders \u{2500}\u{2500}\n");
     let mut above = std::collections::BTreeSet::new();
+    for held in fs.held.iter().map(crate::PathPattern::as_path) {
+        above.extend(held.ancestors().skip(1).map(Path::to_path_buf));
+        let p = quoted(&held.to_string_lossy());
+        rules.push_str(&format!("(deny file-write* (subpath \"{p}\"))\n"));
+    }
     for (path, closed) in &borders {
         above.extend(path.ancestors().skip(1).map(Path::to_path_buf));
         if !closed {
+            let p = quoted(&path.to_string_lossy());
+            rules.push_str(&format!("(deny file-write-unlink (literal \"{p}\"))\n"));
             continue;
         }
         let open: String = borders
@@ -1099,6 +1132,7 @@ pub(crate) fn closed_folder_rules(fs: &crate::FsPolicy) -> String {
         rules.push_str(&format!(
             "(deny file-write-unlink file-write-mode file-write-acl \
              (require-all (vnode-type DIRECTORY) (literal \"{p}\")))\n\
+             (deny file-clone (literal \"{p}\"))\n\
              (allow file-read-metadata (literal \"{p}\"))\n"
         ));
     }

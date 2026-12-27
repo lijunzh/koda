@@ -83,15 +83,57 @@ pub(crate) fn listed(project: &Project) -> anyhow::Result<BTreeMap<String, Folde
 }
 
 impl Host {
+    /// Whether what `stored` holds may be read by every thread, whatever its
+    /// project: its own is open to the others, and it could read nothing that is
+    /// closed to one of them.
+    pub(super) async fn readable_by_all(&self, stored: &ThreadInfo) -> anyhow::Result<bool> {
+        let projects = self.context.db.list_projects().await?;
+        let own = |project: &&Project| Some(&project.id) == stored.project_id.as_ref();
+        if projects
+            .iter()
+            .find(own)
+            .is_some_and(|own| !own.project.open_to_others)
+        {
+            return Ok(false);
+        }
+        let projects = projects.iter().map(|project| Some(project.id.as_str()));
+        for project in projects.chain([None]) {
+            if !may_be_read(stored, &self.folder_rules_in(project).await?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The user's list. A config file that can't be read closes everything, unless
+    /// it plainly has no list, now or before: a mistake elsewhere in it is no
+    /// reason to stop a thread that has nothing closed.
+    fn listed_everywhere(&self) -> anyhow::Result<BTreeMap<String, FolderAccess>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let file = &self.context.config_file;
+        match crate::config_file::load(file) {
+            Ok(loaded) => {
+                let list = loaded.config.folder_access;
+                self.has_folder_list.store(!list.is_empty(), Relaxed);
+                Ok(list)
+            }
+            Err(e) => {
+                let text = std::fs::read_to_string(file.path());
+                let none = text.is_ok_and(|text| !text.contains("folder_access"));
+                match none && !self.has_folder_list.load(Relaxed) {
+                    true => Ok(BTreeMap::new()),
+                    false => Err(anyhow::anyhow!(e.message)),
+                }
+            }
+        }
+    }
+
     /// Which folders are closed to the threads of `project`, or to those in none.
     pub(super) async fn folder_rules_in(
         &self,
         project: Option<&str>,
     ) -> anyhow::Result<FolderRules> {
-        let everywhere = crate::config_file::load(&self.context.config_file)
-            .map_err(|e| anyhow::anyhow!(e.message))?
-            .config
-            .folder_access;
+        let everywhere = self.listed_everywhere()?;
         let project = match project {
             Some(id) => self.context.db.get_project(id).await?,
             None => None,
@@ -234,6 +276,18 @@ mod tests {
             let read = folders.bench.call("Read", open).await;
             assert!(!read.success, "{text}: {}", read.output);
         }
+        // Another mistake stops nothing where there never was a list.
+        let bench = Bench::new().await;
+        let config = bench.root.join("config.toml");
+        std::fs::write(&config, "[tui\n").unwrap();
+        let read = bench.call("Read", json!({"file_path": config})).await;
+        assert!(read.success, "{}", read.output);
+        // One that had a list and lost it to such a mistake keeps everything shut.
+        std::fs::write(&config, "[folder_access]\n\"/v\" = \"ask\"\n").unwrap();
+        bench.call("Read", json!({"file_path": config})).await;
+        std::fs::write(&config, "[tui\n").unwrap();
+        let read = bench.call("Read", json!({"file_path": config})).await;
+        assert!(!read.success, "{}", read.output);
         for path in ["family", "/v/*", "/"] {
             let new = json!({"name": "Odd", "roots": [], "folderAccess": {(path): "ask"}});
             let refused = folders.bench.request("project/create", new).await;
@@ -321,6 +375,81 @@ mod tests {
         for id in &threads {
             let read = bench.call("ReadThread", json!({"thread_id": id})).await;
             assert!(read.success, "{}", read.output);
+        }
+    }
+
+    /// The jobs of a thread that could read more keep their instructions to
+    /// themselves, and aren't changed or run from one that can't; and no memory
+    /// is made of a thread that some project's mustn't read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_thread_left_behind_is_closed_with_it() {
+        let folders = Folders::new().await;
+        let (host, db) = (&folders.bench.host, &folders.bench.db);
+        let origin = ThreadOrigin {
+            project_id: Some(folders.family.clone()),
+            ..cli()
+        };
+        let maker = db
+            .create_thread_from("default", &folders.bench.root, &origin)
+            .await
+            .unwrap();
+        host.keep_first_rules(&maker).await.unwrap();
+        db.set_thread_project(&maker, None).await.unwrap();
+        let new = koda_state::db::jobs::NewJob {
+            name: "Weekly".into(),
+            prompt: format!("Look for {SECRET}."),
+            description: None,
+            until: None,
+            request: None,
+            schedule: koda_state::db::jobs::JobSchedule::Cron("0 9 * * *".into()),
+            next_run_at: Some(4_000_000_000),
+            thread_id: None,
+            created_by: Some(maker.clone()),
+            folder: folders.bench.root.to_string_lossy().into_owned(),
+            provider: "lm-studio".into(),
+            base_url: None,
+            model: "stub".into(),
+            effort: None,
+        };
+        let job = db.create_job(new, 0).await.unwrap().id;
+        let job = crate::jobs::read(db, &job).await.unwrap().job;
+        let caller = &folders.bench.caller;
+        for (project, open) in [(None, false), (Some(&folders.family), true)] {
+            folders.move_to(project.map(String::as_str)).await;
+            let listed = host.jobs_in_words(caller).await.unwrap();
+            assert!(listed.contains("Weekly"), "{listed}");
+            assert_eq!(listed.contains(SECRET), open, "{listed}");
+            assert_eq!(host.may_change(caller, &job).await.is_ok(), open);
+        }
+        let stored = db.get_thread(&maker).await.unwrap().unwrap();
+        assert!(!host.readable_by_all(&stored).await.unwrap());
+        folders.list(&[]);
+        assert!(host.readable_by_all(&stored).await.unwrap());
+        // Closed by one project only.
+        let family = folders.bench.root.join("family").display().to_string();
+        let change = json!({"projectId": folders.work, "folderAccess": {(family): "ask"}});
+        let changed = folders.bench.request("project/update", change).await;
+        changed.unwrap();
+        assert!(!host.readable_by_all(&stored).await.unwrap());
+        // With no folder closed, a project that is closed to the others is.
+        let change = json!({"projectId": folders.work, "folderAccess": {}});
+        folders
+            .bench
+            .request("project/update", change)
+            .await
+            .unwrap();
+        db.set_thread_project(&maker, Some(&folders.work))
+            .await
+            .unwrap();
+        for open in [false, true] {
+            let change = json!({"projectId": folders.work, "openToOthers": open});
+            folders
+                .bench
+                .request("project/update", change)
+                .await
+                .unwrap();
+            let stored = db.get_thread(&maker).await.unwrap().unwrap();
+            assert_eq!(host.readable_by_all(&stored).await.unwrap(), open);
         }
     }
 

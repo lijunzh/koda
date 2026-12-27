@@ -67,6 +67,11 @@ pub struct FsPolicy {
     /// it: this lets nothing be written that was read-only.
     pub allow_read_within_deny: Vec<PathPattern>,
 
+    /// Files, folders and links that decide what is closed, such as a link that
+    /// leads to a closed folder. They can be read, and stay as and where they
+    /// are, for a command outside the sandbox too.
+    pub held: Vec<PathPattern>,
+
     /// Paths whose writes are permitted. Anything not in this list is
     /// write-denied (allowlist semantics — matches Codex `writable_roots`).
     pub allow_write: Vec<PathPattern>,
@@ -104,6 +109,15 @@ impl FsPolicy {
             (Some(closed), Some(open)) => closed >= open,
             (closed, _) => closed.is_some(),
         }
+    }
+
+    /// What mustn't be moved, nor a folder above it: the closed folders, what is
+    /// open in them, and [`Self::held`].
+    #[cfg(target_os = "linux")]
+    pub(crate) fn stay_in_place(&self) -> Vec<PathBuf> {
+        let borders = self.borders().into_iter().map(|(path, _)| path);
+        let held = self.held.iter().map(|path| path.as_path().to_path_buf());
+        borders.chain(held).collect()
     }
 
     /// Where closed and open meet, outermost first: each path at which the
@@ -244,6 +258,7 @@ impl SandboxPolicy {
     /// |----------------------------------------|----------------|------------------------------------------------------|
     /// | `fs.deny_read` / `fs.deny_write_*`     | union          | Either parent or child deny → deny (denies grow)     |
     /// | `fs.allow_read_within_deny`            | open in both   | A folder one side closed isn't reopened by the other |
+    /// | `fs.held`                              | union          | What either side holds in place stays                |
     /// | `fs.allow_write`                       | parent values  | Child can't *widen* writable area (intersection ≈ parent when child empty) |
     /// | `fs.allow_git_config`                  | logical AND    | Both must permit                                     |
     /// | `net.denied_domains`                   | union          | Symmetric to fs denies                               |
@@ -281,6 +296,7 @@ impl SandboxPolicy {
                     &open_in(&parent.fs, &child.fs),
                     &open_in(&child.fs, &parent.fs),
                 ),
+                held: union(&parent.fs.held, &child.fs.held),
                 // Allows narrow toward parent: see method docs.
                 allow_write: parent.fs.allow_write.clone(),
                 deny_write_within_allow: union(

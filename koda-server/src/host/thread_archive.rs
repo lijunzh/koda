@@ -60,6 +60,11 @@ impl Reach {
         self.closed.keys().any(|id| self.own.as_ref() != Some(id))
     }
 
+    /// Whether folders are closed to it.
+    pub(super) fn folders_closed(&self) -> bool {
+        self.folders.closes_any()
+    }
+
     /// Whether `stored` could read something that is closed to the thread asking,
     /// and may hold it.
     pub(super) fn knows_more(&self, stored: &ThreadInfo) -> bool {
@@ -265,7 +270,7 @@ impl Host {
             more,
             tier,
             projects_closed: viewer.reach.closes_any(),
-            folders_closed: viewer.reach.folders.closes_any(),
+            folders_closed: viewer.reach.folders_closed(),
             words: match tier {
                 MatchTier::Exact | MatchTier::Separators => Vec::new(),
                 MatchTier::Words | MatchTier::Scattered => query.words().to_vec(),

@@ -303,6 +303,9 @@ struct Host {
     context: ThreadContext,
     /// Set by `initialize`; until then every other request is refused.
     client: OnceLock<ClientInfo>,
+    /// Whether the config last read had a `[folder_access]` list
+    /// ([`folder_access`]).
+    has_folder_list: std::sync::atomic::AtomicBool,
     /// Sent once, right after `initialize` is answered.
     config_warnings: std::sync::Mutex<Vec<koda_protocol::config::ConfigWarningNotification>>,
     /// Open threads, by id.
@@ -538,6 +541,7 @@ impl Host {
             },
             handles: HandleMap::default(),
             client: OnceLock::new(),
+            has_folder_list: std::sync::atomic::AtomicBool::new(false),
             config_warnings: std::sync::Mutex::new(args.config_warnings),
             threads: Mutex::new(HashMap::new()),
             tasks: Mutex::new(JoinSet::new()),

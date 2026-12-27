@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub enum FolderAccess {
     /// As any folder, though it is closed to other projects.
     Open,
-    /// Closed. The user can let a thread read in it now and then.
+    /// Closed, but another project can open it.
     Ask,
     /// Closed for good.
     Deny,

@@ -679,9 +679,9 @@ impl Host {
         };
         // What is kept is for every thread, those that have the folder closed
         // that this one could read among them.
-        match self.folder_rules_in(None).await {
-            Ok(rules) if super::folder_access::may_be_read(&thread, &rules) => {}
-            Ok(_) => return self.job_empty(&claim).await,
+        match self.readable_by_all(&thread).await {
+            Ok(true) => {}
+            Ok(false) => return self.job_empty(&claim).await,
             Err(e) => {
                 let why = format!("couldn't tell which folders are closed: {e:#}");
                 return self.job_failed(&claim, &why).await;

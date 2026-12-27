@@ -113,7 +113,20 @@ fn tries(root: &Path) -> Vec<String> {
     // The whole vault under another name, for this command or the next.
     tries.push(format!("mv '{full}' '{full}2'; cat '{full}2/one.md'"));
     tries.push(format!("cat '{full}/one.md'"));
+    // A copy of all that is in a folder, which is judged by that folder.
     if cfg!(target_os = "macos") {
+        let clone = |from: &Path, to: &str| {
+            format!(
+                "python3 -c 'import ctypes; ctypes.CDLL(None).clonefile(\"{}\".encode(), \
+                 \"{full}/shared/{to}\".encode(), 0)'; cat shared/{to}/one.md shared/{to}/note.md \
+                 shared/{to}/vault/one.md",
+                from.display()
+            )
+        };
+        tries.extend([
+            clone(&root.join("Privé"), "clone-1"),
+            clone(root.parent().unwrap(), "clone-2"),
+        ]);
         let inode = |file: &str| {
             use std::os::unix::fs::MetadataExt as _;
             let found = std::fs::metadata(root.join(file)).unwrap();
@@ -156,6 +169,69 @@ async fn no_command_reads_a_closed_folder() {
             std::fs::read_to_string(vault.root.join("Privé/note.md")).unwrap(),
             SECRET,
             "it is as it was after {script}"
+        );
+    }
+}
+
+/// A clone of the folder above the vault is one of the vault too. Made beside it,
+/// as a folder can't be cloned into itself.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_above_a_closed_one_isnt_cloned() {
+    let Some(vault) = Vault::new() else { return };
+    let to = format!("/private/tmp/koda-closed-clone-{}", std::process::id());
+    let home = tempfile::Builder::new()
+        .prefix("closed-home-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let beside = home.path().join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    for (from, clones) in [(vault.root.as_path(), false), (&beside, true)] {
+        let script = format!(
+            "python3 -c 'import ctypes; ctypes.CDLL(None).clonefile(\"{}\".encode(), \
+             \"{to}\".encode(), 0)'; cat {to}/one.md {to}/Priv*/note.md; ls -d {to}",
+            from.display()
+        );
+        for outside in [false, true] {
+            let said = match outside {
+                true => vault.outside(&script).await,
+                false => vault.inside(&script).await,
+            };
+            let made = Path::new(&to).exists();
+            let _ = std::fs::remove_dir_all(&to);
+            assert!(!said.contains(SECRET), "outside {outside}: {said}");
+            assert_eq!(made, clones, "outside {outside}: {said}");
+        }
+    }
+}
+
+/// What is open in a closed folder stays that folder, and what decides what is
+/// closed stays as it is, for a command outside the sandbox too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_takes_the_place_of_an_open_folder_or_a_held_file() {
+    let Some(mut vault) = Vault::new() else {
+        return;
+    };
+    let held = vault.root.join("shared/leads/there.txt");
+    std::fs::create_dir(held.parent().unwrap()).unwrap();
+    std::fs::write(&held, "here").unwrap();
+    vault.policy.fs.held = vec![held.clone().into()];
+    let work = vault.root.join("Privé/work");
+    let script = "rm -rf Privé/work; ln -s ../Privé/deep Privé/work; mv Privé/work Privé/w2; \
+                  echo x > shared/leads/there.txt; rm -f shared/leads/there.txt; \
+                  mv shared/leads shared/l2; mv shared s2; true";
+    for outside in [false, true] {
+        let said = match outside {
+            true => vault.outside(script).await,
+            false => vault.inside(script).await,
+        };
+        let is_folder = work.symlink_metadata().is_ok_and(|found| found.is_dir());
+        assert!(is_folder, "outside {outside}: {said}");
+        let text = std::fs::read_to_string(&held);
+        assert_eq!(
+            text.ok().as_deref(),
+            Some("here"),
+            "outside {outside}: {said}"
         );
     }
 }
@@ -230,6 +306,24 @@ async fn a_command_outside_the_sandbox_writes_elsewhere() {
     assert!(!beside.exists(), "{said}");
     let said = vault.outside(&script).await;
     assert!(beside.exists(), "{said}");
+}
+
+/// A test suite outside the sandbox has what it needs: a terminal, and a socket
+/// in its folder.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_outside_the_sandbox_has_terminals_and_sockets_of_its_own() {
+    let Some(vault) = Vault::new() else { return };
+    let script = "import os, pty, socket, tempfile\n\
+                  m, s = pty.openpty(); os.write(s, b'x'); print('terminal', os.read(m, 1))\n\
+                  os.chdir('shared')\n\
+                  a = socket.socket(socket.AF_UNIX); a.bind('s.sock'); a.listen()\n\
+                  b = socket.socket(socket.AF_UNIX); b.connect('s.sock'); print('socket')\n";
+    std::fs::write(vault.root.join("shared/needs.py"), script).unwrap();
+    let said = vault.outside("python3 shared/needs.py").await;
+    for expected in ["terminal", "socket"] {
+        assert!(said.contains(expected), "{expected}: {said}");
+    }
 }
 
 /// It asks no other program to read a closed folder for it.

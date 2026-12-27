@@ -222,6 +222,7 @@ impl JobKeeper for HostJobs {
         let host = self.host()?;
         let db = &host.context.db;
         let job = crate::jobs::read(db, id).await.map_err(told)?.job;
+        host.may_change(&self.thread_id, &job).await?;
         let params = update_of(ask, id)?;
         crate::jobs::check_update(db, params.clone())
             .await
@@ -340,6 +341,7 @@ impl Host {
         let id = needed(ask.job.clone(), "job", "every action on a job")?;
         let before = crate::jobs::read(&self.context.db, &id).await;
         let before = before.map_err(told)?.job;
+        self.may_change(&thread_id, &before).await?;
         let mut params = update_of(&ask, &id)?;
         match ask.action {
             JobAction::Run => {
@@ -376,7 +378,7 @@ impl Host {
         Ok((told, Some(change.into())))
     }
 
-    async fn jobs_in_words(&self, thread_id: &str) -> Result<String, String> {
+    pub(super) async fn jobs_in_words(&self, thread_id: &str) -> Result<String, String> {
         let jobs = crate::jobs::list(&self.context.db).await.map_err(told)?;
         let now = moment(Timestamp::now().as_second(), &TimeZone::system());
         if jobs.data.is_empty() {
@@ -389,8 +391,15 @@ impl Host {
             // What it was told is part of the thread it was made in.
             said.push_str(&match self.thread_of_job(&job).await? {
                 // Its project went with it, which may have been a closed one.
-                None if job.created_by_thread_id.is_some() && reach.closes_any() => {
+                None if job.created_by_thread_id.is_some()
+                    && (reach.closes_any() || reach.folders_closed()) =>
+                {
                     "\n  Instructions: not shown, as the thread it was made in is gone".into()
+                }
+                Some(made_in) if reach.knows_more(&made_in) => {
+                    "\n  Instructions: closed, as the thread it was made in could read folders \
+                     that are closed to this one"
+                        .into()
                 }
                 made_in => {
                     let project = made_in.and_then(|thread| thread.project_id);
@@ -404,6 +413,31 @@ impl Host {
             });
         }
         Ok(said)
+    }
+
+    /// Refuse thread `thread_id` a change to `job` when its runs may read more than
+    /// the thread: they would do for it what it can't.
+    pub(super) async fn may_change(&self, thread_id: &str, job: &Job) -> Result<(), String> {
+        let reach = self.reach_of(thread_id).await;
+        let reach = reach.map_err(|e| format!("{e:#}"))?;
+        let made_in = self.thread_of_job(job).await?;
+        let works_in = match &job.thread_id {
+            Some(id) => self.context.db.get_thread(id).await,
+            None => Ok(None),
+        };
+        let works_in = works_in.map_err(|e| format!("couldn't read the job's thread: {e:#}"))?;
+        let mut others = made_in
+            .iter()
+            .chain(&works_in)
+            .filter(|t| t.id != thread_id);
+        match others.any(|thread| reach.knows_more(thread)) {
+            true => Err(format!(
+                "{:?} belongs to a thread that could read folders which are closed to this one, so \
+                 only the user can change or run it",
+                job.name
+            )),
+            false => Ok(()),
+        }
     }
 
     /// The thread that `job` was made in, if it was made in one that is still

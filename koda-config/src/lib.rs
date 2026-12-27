@@ -712,7 +712,7 @@ pub enum FolderAccess {
     /// As any folder: for one inside a closed folder, or in a project that
     /// works with one that is closed to the others.
     Open,
-    /// Closed. The user can let a thread read in it now and then.
+    /// Closed, but a project can open it.
     Ask,
     /// Closed for good: no project opens it, and nobody is asked.
     Deny,

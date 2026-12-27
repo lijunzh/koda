@@ -31,6 +31,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 pub use koda_config::FolderAccess;
+use koda_sandbox::protected_folders::links_to;
 use koda_sandbox::{FsPolicy, SandboxPolicy};
 use path_clean::PathClean as _;
 use serde::{Deserialize, Serialize};
@@ -41,7 +42,7 @@ use serde::{Deserialize, Serialize};
 #[serde(transparent)]
 pub struct FolderRules {
     rules: BTreeMap<PathBuf, FolderAccess>,
-    /// Links that lead to one of the paths, as the user named it.
+    /// Links that lead to a closed path, as the user named it.
     #[serde(skip)]
     links: Vec<PathBuf>,
 }
@@ -67,9 +68,22 @@ impl FolderRules {
         everywhere: &BTreeMap<String, FolderAccess>,
         project: &BTreeMap<String, FolderAccess>,
     ) -> Result<Self> {
-        let mut links = Vec::new();
-        let mut rules = by_place(everywhere, &mut links)?;
-        for (path, access) in by_place(project, &mut links)? {
+        let named = |list: &BTreeMap<String, FolderAccess>| {
+            let list = list.iter();
+            list.map(|(path, access)| Ok((as_named(path)?, *access)))
+                .collect::<Result<Vec<(PathBuf, FolderAccess)>>>()
+        };
+        let (everywhere, project) = (named(everywhere)?, named(project)?);
+        let mut links: Vec<PathBuf> = everywhere
+            .iter()
+            .chain(&project)
+            .filter(|(_, access)| *access != FolderAccess::Open)
+            .flat_map(|(path, _)| links_to(path))
+            .collect();
+        links.sort();
+        links.dedup();
+        let mut rules = by_place(&everywhere, &links)?;
+        for (path, access) in by_place(&project, &links)? {
             let at = rules.entry(path).or_insert(access);
             if *at != FolderAccess::Deny {
                 *at = access;
@@ -142,17 +156,27 @@ impl FolderRules {
     }
 }
 
-/// One list's rules by where its paths lead, and to `links` the links on the
-/// way. Of two names for one folder the stricter counts.
+/// One list's rules by where its paths lead. Of two names for one folder the
+/// stricter counts.
+///
+/// An open path counts only if it is reached without a link, or through those
+/// that lead to a closed one too (`links`), as where all of it is behind one.
+/// Any other link may be a command's, put in the place of the open folder to
+/// open what it leads to.
 fn by_place(
-    list: &BTreeMap<String, FolderAccess>,
-    links: &mut Vec<PathBuf>,
+    list: &[(PathBuf, FolderAccess)],
+    links: &[PathBuf],
 ) -> Result<BTreeMap<PathBuf, FolderAccess>> {
     let mut rules = BTreeMap::new();
-    for (path, access) in list {
-        let named = as_named(path)?;
-        links.extend(koda_sandbox::protected_folders::links_to(&named));
-        let at = rules.entry(resolved(&named)?).or_insert(*access);
+    for (named, access) in list {
+        if *access == FolderAccess::Open && links_to(named).iter().any(|l| !links.contains(l)) {
+            tracing::warn!(
+                "folder_access: {} is reached through a link, so it isn't opened",
+                named.display()
+            );
+            continue;
+        }
+        let at = rules.entry(resolved(named)?).or_insert(*access);
         *at = (*at).max(*access);
     }
     Ok(rules)
@@ -228,67 +252,92 @@ fn place(path: &Path) -> Option<Place> {
 /// What is closed to a thread, worked out for one call.
 #[derive(Debug, Clone, Default)]
 pub struct Closed {
-    /// In the sandbox's words.
+    /// In the sandbox's words. Held in place is what decides what is closed:
+    /// links that lead to a closed folder, a worktree's `.git` file, which leads
+    /// to its repository, and Koda's settings.
     fs: FsPolicy,
     /// Koda's settings and what else decides what a thread may do, which stay as
     /// they are: the list itself is among them.
     settings: Vec<PathBuf>,
-    /// Links that lead to a closed folder, which stay as they are: another in
-    /// the place of one would have the next call close something else.
-    links: Vec<PathBuf>,
     #[cfg(unix)]
     places: Vec<(Place, PathBuf)>,
 }
 
 impl Closed {
-    /// What `rules` close, with what goes with it, for a thread whose Koda
-    /// folder is `koda_home`. `None` when nothing is closed.
+    /// What `rules` close, with what goes with it, for a thread that works in
+    /// `project` and whose Koda folder is `koda_home`. `None` when nothing is
+    /// closed.
     ///
     /// # Errors
     ///
     /// Something about a closed folder can't be told, such as where its
     /// repository is: then nothing can be let through.
-    pub fn by(rules: &FolderRules, koda_home: Option<&Path>) -> Result<Option<Self>> {
+    pub fn by(
+        rules: &FolderRules,
+        project: &Path,
+        koda_home: Option<&Path>,
+    ) -> Result<Option<Self>> {
         if !rules.closes_any() {
             return Ok(None);
         }
         let mut closed: Vec<PathBuf> = rules.closed().cloned().collect();
         let mut open: Vec<PathBuf> = rules.open().cloned().collect();
-        let mut git = Vec::new();
+        let mut held = rules.links.clone();
         for folder in rules.closed() {
-            let Some(repository) = Repository::holding(folder)? else {
-                continue;
-            };
-            let inside = |path: &PathBuf| {
-                let below = path.strip_prefix(&repository.top).ok();
-                below
-                    .filter(|_| path.starts_with(folder))
-                    .map(Path::to_path_buf)
-            };
-            for worktree in &repository.worktrees {
-                closed.extend(
-                    rules
-                        .closed()
-                        .filter_map(inside)
-                        .map(|p| join(worktree, &p)),
-                );
-                open.extend(rules.open().filter_map(inside).map(|p| join(worktree, &p)));
+            // All of them: an outer repository may have the folder's files in
+            // its history though it has one of its own now.
+            for repository in Repository::all_holding(folder)? {
+                let inside = |path: &PathBuf| {
+                    let below = path.strip_prefix(&repository.top).ok();
+                    let below = below.filter(|_| path.starts_with(folder));
+                    below.map(Path::to_path_buf)
+                };
+                for worktree in &repository.worktrees {
+                    closed.extend(
+                        rules
+                            .closed()
+                            .filter_map(inside)
+                            .map(|p| join(worktree, &p)),
+                    );
+                    open.extend(rules.open().filter_map(inside).map(|p| join(worktree, &p)));
+                }
+                closed.extend(repository.git);
+                let tops = repository.worktrees.iter().chain([&repository.top]);
+                held.extend(tops.map(|top| top.join(".git")).filter(|git| git.is_file()));
             }
-            git.extend(repository.git);
         }
-        closed.extend(git);
+        // The checkout the thread works in, if it is one. Of a repository that is
+        // in a closed folder it is a copy of that.
+        let own = Repository::all_holding(&resolved(project)?)?
+            .into_iter()
+            .next();
+        if let Some(own) = &own {
+            let copies = own.worktrees.iter().any(|other| rules.closes(other));
+            if copies && !rules.rules.contains_key(&own.top) {
+                closed.push(own.top.clone());
+            }
+        }
         let mut settings = Vec::new();
         if let Some(home) = koda_home {
             let home = resolved(home)?;
-            for name in USED_IN_KODA_HOME.iter().filter(|name| **name != WORKTREES) {
+            for name in USED_IN_KODA_HOME {
+                let place = home.join(name);
                 // By where it leads, too: `config.toml` may be a link.
-                settings.extend([home.join(name), resolved(&home.join(name))?]);
+                let real = resolved(&place)?;
+                held.extend(links_to(&place));
+                settings.extend([place, real]);
             }
             settings.dedup();
+            held.extend(settings.iter().cloned());
             open.extend(USED_IN_KODA_HOME.map(|name| home.join(name)));
+            // Of its worktrees only the thread's own: another can be a copy of a
+            // closed folder, also one made while a command of this runs.
+            let worktrees = home.join(koda_sandbox::defaults::KODA_WORKTREES_SUBDIR);
+            let own = own.map(|own| own.top);
+            open.extend(own.filter(|own| own.starts_with(&worktrees) && !closed.contains(own)));
             closed.push(home);
         }
-        for list in [&mut closed, &mut open] {
+        for list in [&mut closed, &mut open, &mut held] {
             list.sort();
             list.dedup();
         }
@@ -301,49 +350,22 @@ impl Closed {
             fs: FsPolicy {
                 deny_read: closed.into_iter().map(Into::into).collect(),
                 allow_read_within_deny: open.into_iter().map(Into::into).collect(),
+                held: held.into_iter().map(Into::into).collect(),
                 ..Default::default()
             },
-            links: rules.links.clone(),
             settings,
         }))
     }
 
     /// `policy` with these folders closed, for a command, a search or a write.
-    ///
-    /// # Errors
-    ///
-    /// On Linux, where a closed folder is reached through a link that a command
-    /// could replace: a mount follows the link and doesn't hold it.
-    pub fn close_in(&self, policy: &SandboxPolicy) -> Result<SandboxPolicy> {
+    pub fn close_in(&self, policy: &SandboxPolicy) -> SandboxPolicy {
         let mut policy = policy.clone();
         let fs = &mut policy.fs;
         fs.deny_read.extend(self.fs.deny_read.iter().cloned());
         fs.allow_read_within_deny
             .extend(self.fs.allow_read_within_deny.iter().cloned());
-        if cfg!(target_os = "linux") {
-            let writable = |link: &&PathBuf| {
-                let roots = fs.allow_write.iter().map(|root| root.as_path());
-                roots
-                    .chain([Path::new("/tmp")])
-                    .any(|root| link.starts_with(root))
-            };
-            if let Some(link) = self.links.iter().find(writable) {
-                anyhow::bail!(
-                    "A closed folder is reached through the link {}, which on Linux nothing keeps \
-                     a command from changing. In folder_access, name the folder it leads to.",
-                    link.display()
-                );
-            }
-        } else {
-            let links = self.links.iter().cloned().map(Into::into);
-            fs.deny_write_within_allow.extend(links);
-        }
-        // Writable in a thread on the folder that holds them. A mount needs
-        // something to cover.
-        let there = |path: &&PathBuf| !cfg!(target_os = "linux") || path.exists();
-        let settings = self.settings.iter().filter(there).cloned();
-        fs.deny_write_within_allow.extend(settings.map(Into::into));
-        Ok(policy)
+        fs.held.extend(self.fs.held.iter().cloned());
+        policy
     }
 
     /// Whether `path`, as given or by where it leads, is closed. One that can't
@@ -404,11 +426,11 @@ impl Closed {
 
     /// Whether the history of the repository `folder` is in is closed.
     pub fn closes_history_of(&self, folder: &Path) -> bool {
-        match Repository::holding(folder) {
-            Ok(Some(repository)) => repository.git.iter().any(|git| self.closes(git)),
-            Ok(None) => false,
-            Err(_) => true,
-        }
+        let Ok(repositories) = Repository::all_holding(folder) else {
+            return true;
+        };
+        let mut git = repositories.iter().flat_map(|repository| &repository.git);
+        git.any(|git| self.closes(git))
     }
 
     /// Read `path`, unless what it opens is closed.
@@ -448,20 +470,22 @@ impl Closed {
     }
 }
 
-/// What `source` closes now, for a thread whose Koda folder is `koda_home`.
+/// What `source` closes now, for a thread that works in `project` and whose Koda
+/// folder is `koda_home`.
 ///
 /// # Errors
 ///
 /// It can't be told. Nothing may run then.
 pub async fn now(
     source: Option<&SharedSource>,
+    project: &Path,
     koda_home: Option<&Path>,
 ) -> Result<Option<Closed>> {
     let Some(source) = source else {
         return Ok(None);
     };
     let told = match source.rules().await {
-        Ok(rules) => Closed::by(&rules, koda_home),
+        Ok(rules) => Closed::by(&rules, project, koda_home),
         Err(e) => Err(e),
     };
     told.context("Which folders are closed to this thread couldn't be told, so nothing ran")
@@ -484,15 +508,13 @@ pub(crate) const COMMAND_HINT: &str = "[Some folders are closed to this thread, 
      them: go on without, and tell the user if the task needs it.]";
 
 /// What commands use in Koda's own folder, which stays as it is.
-const USED_IN_KODA_HOME: [&str; 6] = [
+const USED_IN_KODA_HOME: [&str; 5] = [
     "AGENTS.md",
     "AGENTS.override.md",
     "agents",
     "config.toml",
     "skills",
-    WORKTREES,
 ];
-const WORKTREES: &str = koda_sandbox::defaults::KODA_WORKTREES_SUBDIR;
 
 /// `rest` below `folder`; `folder` itself for an empty one, where `join` would
 /// add a slash.
@@ -514,57 +536,76 @@ struct Repository {
 }
 
 impl Repository {
-    /// The one that `folder`, resolved, is in, or is.
+    /// Those that `folder`, resolved, is in, the nearest first, itself included.
     ///
     /// Read from the files, as git does, and not asked of git: this runs before
     /// each call.
-    fn holding(folder: &Path) -> Result<Option<Self>> {
+    fn all_holding(folder: &Path) -> Result<Vec<Self>> {
+        let mut found = Vec::new();
         for top in folder.ancestors() {
-            let dot_git = top.join(".git");
-            let found = match dot_git.symlink_metadata() {
-                Ok(found) => found,
-                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                    continue;
-                }
-                Err(e) => anyhow::bail!("couldn't look at {}: {e}", dot_git.display()),
-            };
-            let git = match found.is_file() {
-                true => {
-                    let text = std::fs::read_to_string(&dot_git)
-                        .with_context(|| format!("couldn't read {}", dot_git.display()))?;
-                    let leads = text.strip_prefix("gitdir:").with_context(|| {
-                        format!("{} doesn't say where its repository is", dot_git.display())
-                    })?;
-                    resolved(&top.join(leads.trim()).clean())?
-                }
-                false => resolved(&dot_git)?,
-            };
-            let common = match std::fs::read_to_string(git.join("commondir")) {
-                Ok(common) => resolved(&git.join(common.trim()).clean())?,
-                Err(e) if e.kind() == ErrorKind::NotFound => git.clone(),
-                Err(e) => anyhow::bail!("couldn't look at {}: {e}", git.display()),
-            };
-            let worktrees = worktrees_of(&common)?;
-            return Ok(Some(Self {
-                worktrees: worktrees.into_iter().filter(|other| other != top).collect(),
-                top: top.to_path_buf(),
-                git: vec![git, common],
-            }));
+            found.extend(Self::at(top)?);
         }
-        Ok(None)
+        Ok(found)
     }
+
+    /// The one whose worktree is `top`.
+    fn at(top: &Path) -> Result<Option<Self>> {
+        let dot_git = top.join(".git");
+        let found = match dot_git.symlink_metadata() {
+            Ok(found) => found,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Ok(None);
+            }
+            Err(e) => anyhow::bail!("couldn't look at {}: {e}", dot_git.display()),
+        };
+        let git = match found.is_file() {
+            true => {
+                let text = std::fs::read_to_string(&dot_git)
+                    .with_context(|| format!("couldn't read {}", dot_git.display()))?;
+                let leads = text.strip_prefix("gitdir:").with_context(|| {
+                    format!("{} doesn't say where its repository is", dot_git.display())
+                })?;
+                resolved(&top.join(leads.trim()).clean())?
+            }
+            false => resolved(&dot_git)?,
+        };
+        let common = match std::fs::read_to_string(git.join("commondir")) {
+            Ok(common) => resolved(&git.join(common.trim()).clean())?,
+            Err(e) if e.kind() == ErrorKind::NotFound => git.clone(),
+            Err(e) => anyhow::bail!("couldn't look at {}: {e}", git.display()),
+        };
+        let worktrees = worktrees_of(&common)?;
+        Ok(Some(Self {
+            worktrees: worktrees.into_iter().filter(|other| other != top).collect(),
+            top: top.to_path_buf(),
+            git: vec![git, common],
+        }))
+    }
+}
+
+/// Where the settings of the repository in `common` say it is checked out, as a
+/// submodule's do.
+fn worktree_in_settings(common: &Path) -> Result<Option<PathBuf>> {
+    let settings = std::fs::read_to_string(common.join("config")).unwrap_or_default();
+    let named = settings.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        key.trim()
+            .eq_ignore_ascii_case("worktree")
+            .then(|| value.trim())
+    });
+    named
+        .map(|path| resolved(&common.join(path.trim_matches('"')).clean()))
+        .transpose()
 }
 
 /// The worktrees of the repository whose history is in `common`: the one it was
 /// made in, and those added.
 fn worktrees_of(common: &Path) -> Result<Vec<PathBuf>> {
-    let main = common.file_name().is_some_and(|name| name == ".git");
-    let mut worktrees: Vec<PathBuf> = common
-        .parent()
-        .filter(|_| main)
-        .map(Path::to_path_buf)
-        .into_iter()
-        .collect();
+    let main = match common.file_name().is_some_and(|name| name == ".git") {
+        true => common.parent().map(Path::to_path_buf),
+        false => worktree_in_settings(common)?,
+    };
+    let mut worktrees: Vec<PathBuf> = main.into_iter().collect();
     let added = match std::fs::read_dir(common.join("worktrees")) {
         Ok(added) => added,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(worktrees),

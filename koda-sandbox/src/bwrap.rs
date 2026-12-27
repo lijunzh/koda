@@ -240,12 +240,7 @@ fn apply_filesystem(
     koda_folders.sort();
     koda_folders.dedup();
     let mut held = std::collections::BTreeSet::from_iter(server_folder_pins(&writable, home));
-    let closed: Vec<PathBuf> = policy
-        .fs
-        .borders()
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
+    let closed = policy.fs.stay_in_place();
     held.extend(
         folders_above(
             credentials.iter().chain(&koda_folders).chain(&closed),
@@ -306,12 +301,7 @@ pub fn build_outside(
     }
     let everywhere = [PathBuf::from("/")];
     let (_, koda_folders) = closed_in_home(&home, &everywhere);
-    let closed: Vec<PathBuf> = policy
-        .fs
-        .borders()
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
+    let closed = policy.fs.stay_in_place();
     let mut held = std::collections::BTreeSet::from_iter(server_folder_pins(&everywhere, &home));
     held.extend(folders_above(
         closed.iter().chain(&koda_folders),
@@ -322,6 +312,10 @@ pub fn build_outside(
     }
     for path in koda_folders {
         cmd.arg("--ro-bind").arg(&path).arg(&path);
+    }
+    // A thread in one of Koda's worktrees keeps its own checkout.
+    if in_koda_worktree(&home, project_root) {
+        cmd.arg("--dev-bind").arg(project_root).arg(project_root);
     }
     hide_koda_secrets(&mut cmd, &home);
     apply_socket_masks(&mut cmd, &home);
@@ -355,8 +349,21 @@ pub fn build_outside(
 /// command runs then.
 fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy, writable: &[PathBuf]) -> Result<()> {
     let borders = fs.borders();
-    if borders.is_empty() {
-        return Ok(());
+    for held in fs.held.iter().map(crate::PathPattern::as_path) {
+        // Read-only where it is. Nothing holds a link, though, nor one that
+        // isn't there.
+        if !held.is_symlink() {
+            if held.exists() {
+                cmd.arg("--ro-bind").arg(held).arg(held);
+            }
+            continue;
+        }
+        anyhow::ensure!(
+            !writable.iter().any(|root| held.starts_with(root)),
+            "What is closed is reached through the link {}, which on Linux nothing keeps a \
+             command from changing. In folder_access, name the folder that it leads to.",
+            held.display()
+        );
     }
     let mounts = mounts_of(cmd);
     let mut covered = Vec::new();
@@ -364,12 +371,6 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy, writable: &[PathBuf]) 
         let Ok(real) = path.canonicalize() else {
             continue;
         };
-        anyhow::ensure!(
-            real == *path || !writable.iter().any(|root| path.starts_with(root)),
-            "{} is closed and reached through a link, which on Linux nothing keeps a command \
-             from changing. Name the folder that the link leads to.",
-            path.display()
-        );
         if !closed {
             let at = |mount: &&Mount| real.starts_with(&mount.at);
             let read_only = mounts
