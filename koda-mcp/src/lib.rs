@@ -41,6 +41,7 @@ pub mod config;
 pub mod client;
 #[cfg(test)]
 mod compat_tests;
+mod stderr;
 
 /// Multi-server connection manager — parallel startup, tool discovery.
 pub mod elicitation;
@@ -55,5 +56,6 @@ pub mod tool_bridge;
 pub use config::McpServerConfig;
 pub use manager::McpManager;
 pub use tool_bridge::{
-    classify_mcp_tool, format_mcp_tool_name, is_mcp_tool_name, parse_mcp_tool_name,
+    classify_mcp_tool, format_mcp_tool_name, is_mcp_tool_name, is_tool_of, name_for_model,
+    parse_mcp_tool_name,
 };

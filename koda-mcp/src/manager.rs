@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 use super::client::{McpClient, McpClientStatus};
 use super::config::{McpServerConfig, McpTransport};
-use super::tool_bridge::{McpToolAnnotations, parse_mcp_tool_name};
+use super::tool_bridge::{McpToolAnnotations, is_tool_of, parse_mcp_tool_name};
 use koda_command::ToolEffect;
 use koda_providers::ToolDefinition;
 
@@ -60,7 +60,7 @@ pub struct McpManager {
     clients: HashMap<String, McpClient>,
 
     /// Cached tool annotations for classify_tool lookups.
-    /// Keyed by qualified tool name (`server__tool`).
+    /// Keyed by the tool's name for the model (`server__tool`).
     annotations: HashMap<String, McpToolAnnotations>,
 
     /// The servers' configs, to tell what a reload changes.
@@ -150,11 +150,7 @@ impl McpManager {
     }
 
     fn purge_annotations(&mut self, name: &str) {
-        self.annotations.retain(|k, _| {
-            parse_mcp_tool_name(k)
-                .map(|(s, _)| s != name)
-                .unwrap_or(true)
-        });
+        self.annotations.retain(|tool, _| !is_tool_of(tool, name));
     }
 
     /// Start every server in `configs` in the background.
@@ -321,10 +317,8 @@ impl McpManager {
             .filter_map(|name| {
                 let client = manager.clients.get(name)?;
                 (client.status() != McpClientStatus::Connected).then(|| {
-                    format!(
-                        "{name}: {}",
-                        client.last_error().unwrap_or("it didn't start")
-                    )
+                    let why = client.last_error();
+                    format!("{name}: {}", why.as_deref().unwrap_or("it didn't start"))
                 })
             })
             .collect();
@@ -396,35 +390,51 @@ impl McpManager {
         super::tool_bridge::classify_mcp_tool(annotations)
     }
 
-    /// Call a tool by its qualified name (`server__tool`).
-    ///
-    /// Parses the name to find the right server, then delegates.
-    pub async fn call_tool(&self, qualified_name: &str, arguments: Value) -> Result<String> {
-        let (server_name, tool_name) = parse_mcp_tool_name(qualified_name)
+    /// The server that has the tool the model knows as `name`, and the tool's
+    /// own name there, which the model's may differ from
+    /// ([`super::tool_bridge::name_for_model`]).
+    fn tool_named<'a>(&'a self, name: &'a str) -> Result<(&'a McpClient, &'a str)> {
+        let found = self.clients.values().find_map(|client| {
+            let tool = client.tools().iter().find(|t| t.definition.name == name)?;
+            Some((client, tool.original_name.as_str()))
+        });
+        if let Some(found) = found {
+            return Ok(found);
+        }
+        // One the server doesn't list: its own answer says so.
+        let (server, tool) = parse_mcp_tool_name(name)
             .context("invalid MCP tool name format (expected server__tool)")?;
-
         let client = self
             .clients
-            .get(server_name)
-            .context(format!("MCP server '{server_name}' not found"))?;
+            .get(server)
+            .context(format!("MCP server '{server}' not found"))?;
+        Ok((client, tool))
+    }
 
+    /// Call the tool the model knows as `qualified_name` (`server__tool`).
+    pub async fn call_tool(&self, qualified_name: &str, arguments: Value) -> Result<McpToolOutput> {
+        let (client, tool_name) = self.tool_named(qualified_name)?;
         if client.status() != McpClientStatus::Connected {
             anyhow::bail!(
-                "MCP server '{server_name}' is not connected (status: {:?})",
-                client.status()
+                "MCP server '{}' is not connected{}",
+                client.name(),
+                match client.failure() {
+                    Some(why) => format!(": {}", without_url_secrets(why)),
+                    None => format!(" (status: {:?})", client.status()),
+                }
             );
         }
 
         let result = client.call_tool(tool_name, arguments).await?;
 
-        // Convert CallToolResult content to a string, marked as data: an
-        // MCP server's text, error text included, isn't the user's.
-        let output =
-            koda_providers::untrusted::wrap(qualified_name, &call_tool_result_to_string(&result));
+        // Marked as data: an MCP server's text, error text included, isn't
+        // the user's.
+        let mut output = tool_output(&result);
+        output.text = koda_providers::untrusted::wrap(qualified_name, &output.text);
 
         // Check for error flag.
         if result.is_error.unwrap_or(false) {
-            anyhow::bail!("MCP tool error: {output}");
+            anyhow::bail!("MCP tool error: {}", output.text);
         }
 
         Ok(output)
@@ -452,7 +462,7 @@ impl McpManager {
                     })
                     .collect(),
                 resources: c.resources().to_vec(),
-                error: c.last_error().map(String::from),
+                error: c.last_error(),
             })
             .collect()
     }
@@ -530,7 +540,7 @@ impl McpManager {
             };
             return format!("no MCP server named '{name}'. Connected: {connected}.");
         };
-        match client.last_error() {
+        match client.failure() {
             Some(why) => format!(
                 "MCP server '{name}' isn't connected: {}.",
                 without_url_secrets(why)
@@ -569,6 +579,7 @@ impl McpManager {
     /// Disconnects the existing client (if any) and reconnects using the
     /// stored config. Returns the number of tools discovered on success.
     pub async fn reconnect_server(&mut self, name: &str) -> Result<usize> {
+        self.purge_annotations(name);
         let client = self
             .clients
             .get_mut(name)
@@ -576,10 +587,6 @@ impl McpManager {
 
         // Disconnect first.
         client.disconnect().await;
-
-        // Purge old annotations for this server.
-        let prefix = format!("{name}__");
-        self.annotations.retain(|k, _| !k.starts_with(&prefix));
 
         // Reconnect.
         client.connect().await?;
@@ -614,11 +621,7 @@ impl McpManager {
         if let Some(mut old) = self.clients.remove(&name) {
             old.disconnect().await;
             // Remove stale annotations.
-            self.annotations.retain(|k, _| {
-                parse_mcp_tool_name(k)
-                    .map(|(s, _)| s != name)
-                    .unwrap_or(true)
-            });
+            self.purge_annotations(&name);
         }
 
         self.startups.remove(&name);
@@ -644,11 +647,7 @@ impl McpManager {
         self.startups.remove(name);
         if let Some(mut client) = self.clients.remove(name) {
             client.disconnect().await;
-            self.annotations.retain(|k, _| {
-                parse_mcp_tool_name(k)
-                    .map(|(s, _)| s != name)
-                    .unwrap_or(true)
-            });
+            self.purge_annotations(name);
             tracing::info!(server = %name, "MCP server removed");
             true
         } else {
@@ -897,32 +896,78 @@ fn server_description(server: &str, description: &str) -> Option<String> {
         .then(|| description.to_string())
 }
 
-/// Convert MCP CallToolResult content into a plain string.
-///
-/// Text content is concatenated. Non-text content (images, blobs) is
-/// described inline so the LLM knows something was returned.
-fn call_tool_result_to_string(result: &rmcp::model::CallToolResult) -> String {
+/// What a tool answered, for the model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpToolOutput {
+    /// The text, with a line for what isn't text.
+    pub text: String,
+    /// The images, each its MIME type and base64.
+    pub images: Vec<(String, String)>,
+}
+
+/// `result`'s content for the model: text as it is, images as images, and an
+/// address and type for what it can't be given.
+fn tool_output(result: &rmcp::model::CallToolResult) -> McpToolOutput {
+    use rmcp::model::{ContentBlock, ResourceContents};
     let mut parts: Vec<String> = Vec::new();
+    let mut images: Vec<(String, String)> = Vec::new();
+    let typed = |mime: Option<&str>| mime.unwrap_or("unknown type").to_string();
 
     for content in &result.content {
         match content {
-            rmcp::model::ContentBlock::Text(text) => {
-                parts.push(text.text.clone());
+            ContentBlock::Text(text) => parts.push(text.text.clone()),
+            ContentBlock::Image(image) => {
+                images.push((image.mime_type.clone(), image.data.clone()));
             }
-            other => {
-                // Describe non-text content so the LLM knows it was returned.
-                let kind = format!("{:?}", std::mem::discriminant(other));
-                tracing::debug!(content_type = %kind, "MCP tool returned non-text content");
-                parts.push(format!("[non-text content: {kind}]"));
+            ContentBlock::Audio(audio) => {
+                parts.push(format!("[audio, {}, left out]", audio.mime_type));
             }
+            ContentBlock::Resource(embedded) => match &embedded.resource {
+                ResourceContents::TextResourceContents { uri, text, .. } => {
+                    parts.push(format!("[resource {uri}]\n{text}"));
+                }
+                ResourceContents::BlobResourceContents {
+                    uri,
+                    mime_type,
+                    blob,
+                    ..
+                } => match mime_type.as_deref() {
+                    Some(mime) if mime.starts_with("image/") => {
+                        parts.push(format!("[resource {uri}, an image]"));
+                        images.push((mime.to_string(), blob.clone()));
+                    }
+                    mime => parts.push(format!(
+                        "[resource {uri}, {}, {} bytes of base64, left out]",
+                        typed(mime),
+                        blob.len()
+                    )),
+                },
+                // A kind newer than Koda knows.
+                _ => parts.push("[a resource of an unknown kind, left out]".to_string()),
+            },
+            ContentBlock::ResourceLink(link) => parts.push(format!(
+                "[link to resource {}: {}, {}]",
+                link.name,
+                link.uri,
+                typed(link.mime_type.as_deref())
+            )),
+            _ => parts.push("[content of an unknown kind, left out]".to_string()),
         }
     }
 
-    if parts.is_empty() {
-        "(no output)".to_string()
-    } else {
-        parts.join("\n")
+    // Servers that answer with structure should repeat it as text; not all do.
+    if parts.is_empty()
+        && images.is_empty()
+        && let Some(structured) = &result.structured_content
+    {
+        parts.push(structured.to_string());
     }
+    let text = match (parts.is_empty(), images.len()) {
+        (true, 0) => "(no output)".to_string(),
+        (true, count) => format!("{count} image(s)."),
+        _ => parts.join("\n"),
+    };
+    McpToolOutput { text, images }
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────────
@@ -1346,34 +1391,67 @@ mod tests {
         assert_eq!(info.total, 1);
     }
 
-    // ── call_tool_result_to_string ────────────────────────────────────
+    // ── tool_output ───────────────────────────────────────────────────
 
-    #[test]
-    fn result_to_string_text_content() {
-        use rmcp::model::{CallToolResult, ContentBlock};
-        let result = CallToolResult::success(vec![
-            ContentBlock::text("hello"),
-            ContentBlock::text("world"),
-        ]);
-        assert_eq!(call_tool_result_to_string(&result), "hello\nworld");
+    /// What a tool answers with `content`, as the model gets it.
+    fn answered(result: serde_json::Value) -> McpToolOutput {
+        tool_output(&serde_json::from_value(result).unwrap())
     }
 
     #[test]
-    fn result_to_string_empty_content() {
-        let result = rmcp::model::CallToolResult::success(vec![]);
-        assert_eq!(call_tool_result_to_string(&result), "(no output)");
-    }
-
-    #[test]
-    fn result_to_string_non_text_content() {
-        use rmcp::model::{CallToolResult, ContentBlock};
-        // Image content is non-text — should produce a descriptive placeholder.
-        let result = CallToolResult::success(vec![ContentBlock::image("iVBOR", "image/png")]);
-        let output = call_tool_result_to_string(&result);
-        assert!(
-            output.contains("non-text content"),
-            "expected non-text placeholder in: {output}"
+    fn a_tools_text_reaches_the_model_as_it_is() {
+        let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+        let two = answered(serde_json::json!({"content": [text("hello"), text("world")]}));
+        assert_eq!(two.text, "hello\nworld");
+        assert_eq!(
+            answered(serde_json::json!({"content": []})).text,
+            "(no output)"
         );
+    }
+
+    #[test]
+    fn what_isnt_text_reaches_the_model_too() {
+        let out = answered(serde_json::json!({"content": [
+            {"type": "text", "text": "Here it is."},
+            {"type": "resource", "resource": {"uri": "file:///a.md", "text": "# A"}},
+            {"type": "resource", "resource":
+                {"uri": "file:///b.png", "mimeType": "image/png", "blob": "QkI="}},
+            {"type": "resource", "resource":
+                {"uri": "file:///c.zip", "mimeType": "application/zip", "blob": "Q0M="}},
+            {"type": "resource_link", "uri": "file:///d.pdf", "name": "d",
+                "mimeType": "application/pdf"},
+            {"type": "audio", "mimeType": "audio/wav", "data": "RUU="},
+            {"type": "image", "mimeType": "image/png", "data": "QUE="},
+        ]}));
+        assert_eq!(
+            out.text,
+            "Here it is.\n\
+             [resource file:///a.md]\n# A\n\
+             [resource file:///b.png, an image]\n\
+             [resource file:///c.zip, application/zip, 4 bytes of base64, left out]\n\
+             [link to resource d: file:///d.pdf, application/pdf]\n\
+             [audio, audio/wav, left out]"
+        );
+        let png = |data: &str| ("image/png".to_string(), data.to_string());
+        assert_eq!(out.images, [png("QkI="), png("QUE=")]);
+
+        let alone = answered(serde_json::json!({"content": [
+            {"type": "image", "mimeType": "image/png", "data": "QUE="}
+        ]}));
+        assert_eq!(alone.text, "1 image(s).");
+    }
+
+    #[test]
+    fn a_structured_answer_stands_in_for_missing_text() {
+        let structured = serde_json::json!({"count": 3});
+        let alone = answered(serde_json::json!({
+            "content": [], "structuredContent": structured
+        }));
+        assert_eq!(alone.text, r#"{"count":3}"#);
+        let with_text = answered(serde_json::json!({
+            "content": [{"type": "text", "text": "three"}], "structuredContent": structured
+        }));
+        assert_eq!(with_text.text, "three");
     }
 
     // ── Lifecycle & state-projection coverage (#896) ─────────────────────────

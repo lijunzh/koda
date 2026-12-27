@@ -1247,16 +1247,9 @@ impl ToolRegistry {
             let mgr = mgr.read().await;
             crate::mcp::resource_tools::execute(&mgr, name, args).await
         };
-        let (images, unread) = media::prepare_mcp_images(result.images);
-        let mut output = result.output;
-        // Koda's own words: nothing of the server's goes outside its marks.
-        if unread > 0 {
-            output.push_str(&format!(
-                "\n[{unread} image(s) couldn't be read and were left out]"
-            ));
-        }
+        let (images, note) = media::mcp_images(result.images);
         ToolResult {
-            output,
+            output: result.output + &note,
             success: result.success,
             full_output: None,
             images,
@@ -1272,13 +1265,16 @@ impl ToolRegistry {
                 mgr.call_tool(name, args.clone()).await
             };
             return match result {
-                Ok(output) => ToolResult {
-                    output,
-                    success: true,
-                    full_output: None,
-                    images: Vec::new(),
-                    exit_code: None,
-                },
+                Ok(answer) => {
+                    let (images, note) = media::mcp_images(answer.images);
+                    ToolResult {
+                        output: answer.text + &note,
+                        success: true,
+                        full_output: None,
+                        images,
+                        exit_code: None,
+                    }
+                }
                 Err(e) => ToolResult {
                     // #1232 §4: `{:#}` walks the anyhow context
                     // chain so the model sees the full cause.

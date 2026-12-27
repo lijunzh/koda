@@ -48,6 +48,9 @@ pub struct DiscoveredTool {
     pub original_name: String,
 }
 
+/// How long a server that says it has resources gets to list them.
+const RESOURCES_WAIT: Duration = Duration::from_secs(10);
+
 /// How long a stdio server gets to stop once its input closes, before
 /// `SIGTERM`.
 const EOF_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
@@ -106,6 +109,8 @@ pub struct McpClient {
     config: McpServerConfig,
     /// Running rmcp service (None when disconnected).
     service: Option<RunningService<RoleClient, KodaClientHandler>>,
+    /// What a stdio server writes to stderr.
+    stderr: crate::stderr::Stderr,
     /// The process group of a stdio server running, to end it by.
     process_group: Option<i32>,
     /// Who answers the server's requests for input.
@@ -191,6 +196,7 @@ impl McpClient {
             name,
             config,
             service: None,
+            stderr: Default::default(),
             process_group: None,
             tools: Vec::new(),
             status: McpClientStatus::Disconnected,
@@ -247,14 +253,43 @@ impl McpClient {
         &self.name
     }
 
-    /// Current connection status.
+    /// Current connection status. A server that has gone since it connected,
+    /// such as one that crashed, has failed.
     pub fn status(&self) -> McpClientStatus {
+        if self.has_gone() {
+            return McpClientStatus::Failed;
+        }
         self.status
     }
 
-    /// Last error message (if status is Failed).
-    pub fn last_error(&self) -> Option<&str> {
+    fn has_gone(&self) -> bool {
+        self.status == McpClientStatus::Connected
+            && self
+                .service
+                .as_ref()
+                .is_some_and(|service| service.is_transport_closed())
+    }
+
+    /// Why it failed (if status is Failed), in Koda's words: what the model
+    /// may read as such.
+    pub fn failure(&self) -> Option<&str> {
+        if self.has_gone() {
+            return Some("it stopped after it had started");
+        }
         self.last_error.as_deref()
+    }
+
+    /// Why it failed (if status is Failed), for the user: with the last lines
+    /// the server wrote to stderr, which often say more.
+    pub fn last_error(&self) -> Option<String> {
+        self.failure().map(|why| self.with_last_words(why))
+    }
+
+    fn with_last_words(&self, why: &str) -> String {
+        match self.stderr.last_lines() {
+            words if words.is_empty() => why.to_string(),
+            words => format!("{why}. It wrote: {words}"),
+        }
     }
 
     /// Discovered tools (empty until connected).
@@ -299,9 +334,14 @@ impl McpClient {
     /// Read resource `uri` from the server.
     pub async fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContent>> {
         let service = self.service.as_ref().context("not connected")?;
-        let result = service
-            .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
+        let limit = Duration::from_secs(self.config.tool_timeout_sec);
+        let read = service.read_resource(rmcp::model::ReadResourceRequestParams::new(uri));
+        // The time a user takes to answer the server isn't the read's.
+        let result = self
+            .asking
+            .timeout(limit, Box::pin(read))
             .await
+            .with_context(|| format!("couldn't read {uri} within {}s", limit.as_secs()))?
             .with_context(|| format!("couldn't read {uri}"))
             .map_err(|e| self.scrubbed(e))?;
         Ok(result
@@ -337,6 +377,7 @@ impl McpClient {
 
         match tokio::time::timeout(timeout, self.connect_inner()).await {
             Ok(Ok(())) => {
+                self.discover_resources().await;
                 let transport_label = match &self.config.transport {
                     McpTransport::Stdio { .. } => "stdio",
                     McpTransport::Http { .. } => "http",
@@ -352,6 +393,7 @@ impl McpClient {
             }
             Ok(Err(e)) => {
                 self.status = McpClientStatus::Failed;
+                self.stderr.settle().await;
                 // `/mcp` shows it, and an address may carry a key.
                 let why = without_url_secrets(&e.to_string());
                 tracing::warn!(
@@ -360,7 +402,12 @@ impl McpClient {
                     "MCP server connection failed"
                 );
                 self.last_error = Some(why);
-                Err(e)
+                let said = self.with_last_words(&format!("{e:#}"));
+                if said == format!("{e:#}") {
+                    Err(e)
+                } else {
+                    Err(anyhow::anyhow!(said))
+                }
             }
             Err(_) => {
                 self.status = McpClientStatus::Failed;
@@ -370,7 +417,7 @@ impl McpClient {
                 );
                 self.last_error = Some(msg.clone());
                 tracing::warn!(server = %self.name, "{msg}");
-                Err(anyhow::anyhow!(msg))
+                Err(anyhow::anyhow!(self.with_last_words(&msg)))
             }
         }
     }
@@ -397,6 +444,16 @@ impl McpClient {
                         );
                     }
                 }
+                // What it was given by name may be a key: the values are taken
+                // out of what it writes.
+                let given: Vec<String> = env
+                    .values()
+                    .cloned()
+                    .chain(env_vars.iter().filter_map(|name| {
+                        named_var(name).map(|value| value.to_string_lossy().into_owned())
+                    }))
+                    .collect();
+                self.stderr = crate::stderr::Stderr::new(&self.name, given);
                 let env = server_env(env, env_vars)?;
                 self.connect_stdio(command, args, env, cwd.as_deref()).await
             }
@@ -429,8 +486,15 @@ impl McpClient {
         // servers get no other files either.
         koda_sandbox::descriptors::stdio_only(&mut cmd);
 
-        let transport =
-            TokioChildProcess::new(cmd).context("failed to spawn MCP server process")?;
+        // Its stderr is Koda's to log: the terminal UI is drawn where it would
+        // land.
+        let (transport, stderr) = TokioChildProcess::builder(cmd)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .context("failed to spawn MCP server process")?;
+        if let Some(stderr) = stderr {
+            self.stderr.follow(stderr);
+        }
         // rmcp starts it as the leader of a group of its own, and ends it
         // itself if the handshake fails.
         let group = transport.id().and_then(|id| id.try_into().ok());
@@ -574,13 +638,12 @@ impl McpClient {
             .and_then(|info| info.instructions.clone())
             .filter(|s| !s.trim().is_empty());
         self.service = Some(service);
-        self.discover_tools().await?;
-        self.discover_resources().await;
-        Ok(())
+        self.discover_tools().await
     }
 
     /// List the server's resources, if it offers any. A server whose list
-    /// fails still connects: its tools work without them.
+    /// fails still connects: its tools work without them. So the list has a
+    /// time of its own ([`RESOURCES_WAIT`]), after the one for starting.
     async fn discover_resources(&mut self) {
         self.resources.clear();
         let Some(service) = self.service.as_ref() else {
@@ -593,8 +656,16 @@ impl McpClient {
         if !offers {
             return;
         }
-        match service.list_all_resources().await {
-            Ok(resources) => {
+        let limit = RESOURCES_WAIT.min(Duration::from_secs(self.config.startup_timeout_sec));
+        match tokio::time::timeout(limit, service.list_all_resources()).await {
+            Err(_) => {
+                tracing::warn!(
+                    server = %self.name,
+                    "no list of MCP resources within {}s",
+                    limit.as_secs()
+                );
+            }
+            Ok(Ok(resources)) => {
                 self.resources = resources
                     .into_iter()
                     .filter(|r| !is_ui_resource(r))
@@ -607,7 +678,7 @@ impl McpClient {
                     })
                     .collect();
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 let why = without_url_secrets(&e.to_string());
                 tracing::warn!(server = %self.name, "couldn't list MCP resources: {why}");
             }
@@ -625,8 +696,15 @@ impl McpClient {
 
         self.tools.clear();
 
-        for tool in result.tools {
+        for tool in &result.tools {
             let tool_name: &str = &tool.name;
+            let name = super::tool_bridge::name_for_model(
+                &super::tool_bridge::format_mcp_tool_name(&self.name, tool_name),
+            );
+            if self.tools.iter().any(|known| known.definition.name == name) {
+                tracing::warn!(server = %self.name, tool = %tool_name, "MCP tool listed twice");
+                continue;
+            }
 
             // Apply tool filtering.
             if !self.config.is_tool_allowed(tool_name) {
@@ -639,7 +717,7 @@ impl McpClient {
             }
 
             let (mut definition, annotations) =
-                super::tool_bridge::mcp_tool_to_definition(&self.name, &tool);
+                super::tool_bridge::mcp_tool_to_definition(&self.name, name, tool);
             // An unusually large schema is shrunk, as Codex shrinks it.
             super::schema::compact(&mut definition.parameters, self.config.schema_max_bytes());
 
@@ -774,6 +852,7 @@ impl McpClient {
         let token = bearer_token(bearer_token_env_var.as_deref())?;
         self.connect_http_unchecked(&url, token.as_deref(), &headers)
             .await?;
+        self.discover_resources().await;
         self.status = McpClientStatus::Connected;
         Ok(())
     }

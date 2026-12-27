@@ -531,7 +531,7 @@ async fn bearer_token_case() {
         assert!(why.contains("bearer_token_env_var"), "{why}");
         assert!(why.contains(name), "{why}");
         assert!(!why.contains("sk-in-config"), "{why}");
-        assert_eq!(client.last_error(), Some(why.as_str()));
+        assert_eq!(client.last_error().as_deref(), Some(why.as_str()));
     }
 }
 
@@ -710,7 +710,8 @@ async fn mcp_results_reach_the_model_marked_as_external_content() {
     let out = manager
         .call_tool("legacy__echo", json!({ "message": attack }))
         .await
-        .expect("echo");
+        .expect("echo")
+        .text;
     assert!(out.starts_with(koda_providers::untrusted::NOTE), "{out}");
     assert!(out.contains("source=\"legacy__echo\">>>"), "{out}");
     assert_eq!(out.matches("<<<END_EXTERNAL_CONTENT").count(), 1, "{out}");
@@ -832,6 +833,190 @@ async fn a_server_that_never_answers_keeps_the_others_templates() {
     let all = crate::resource_tools::execute(&manager, tool, &json!({})).await;
     assert!(all.success, "{}", all.output);
     assert!(all.output.contains("note://{id}"), "{}", all.output);
+}
+
+/// The config of a stdio server run by `sh`: `arms` are the arms of a `case`
+/// over each request's line, where `reply` answers it. It has tools and
+/// resources.
+#[cfg(unix)]
+fn scripted(arms: &str) -> McpServerConfig {
+    let script = format!(
+        r#"
+reply() {{ printf '{{"jsonrpc":"2.0","id":%s,%s}}\n' "$id" "$1"; }}
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    {arms}
+    *'"method":"initialize"'*)
+      reply '"result":{{"protocolVersion":"2024-11-05","capabilities":{{"tools":{{}},"resources":{{}}}},"serverInfo":{{"name":"t","version":"0.1.0"}}}}' ;;
+    *'"method":"resources/list"'*) reply '"result":{{"resources":[]}}' ;;
+    *'"method":"tools/list"'*)
+      reply '"result":{{"tools":[{{"name":"files.read","inputSchema":{{"type":"object"}}}}]}}' ;;
+  esac
+done
+"#
+    );
+    let mut config = http_config(String::new());
+    config.startup_timeout_sec = 30;
+    config.tool_timeout_sec = 30;
+    config.transport = McpTransport::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), script],
+        env: HashMap::new(),
+        env_vars: Vec::new(),
+        cwd: None,
+    };
+    config
+}
+
+/// The server `name` with `config`, started as a thread starts it.
+#[cfg(unix)]
+async fn started(name: &str, config: McpServerConfig) -> crate::manager::SharedMcpManager {
+    let manager = Arc::new(tokio::sync::RwLock::new(crate::McpManager::new()));
+    crate::McpManager::start_all(&manager, HashMap::from([(name.to_string(), config)])).await;
+    crate::McpManager::wait_for_startup(&manager, None).await;
+    manager
+}
+
+/// Wait until `done`, which must come.
+#[cfg(unix)]
+async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let waited = tokio::time::timeout(Duration::from_secs(30), async {
+        while !done().await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    waited.await.unwrap_or_else(|_| panic!("{what}"));
+}
+
+/// A tool whose name providers refuse has another for the model, and is called
+/// by its own.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_with_a_dot_in_its_name_is_called_by_it() {
+    let config = scripted(
+        r#"*'"method":"tools/call"'*'"name":"files.read"'*)
+          reply '"result":{"content":[{"type":"text","text":"read"}]}' ;;"#,
+    );
+    let manager = started("docs", config).await;
+    let manager = manager.read().await;
+    let names: Vec<String> = manager
+        .all_tool_definitions()
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    let name = crate::name_for_model("docs__files.read");
+    assert_eq!(names, [name.as_str()]);
+    assert!(manager.has_tool(&name));
+    let out = manager.call_tool(&name, json!({})).await;
+    assert!(out.unwrap().text.contains("read"));
+}
+
+/// A server that crashes shows as failed, and a reload starts it again; one
+/// that runs is left as it is.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crashed_server_has_failed_and_is_started_again() {
+    let starts = tempfile::tempdir().unwrap();
+    let starts = starts.path().join("starts");
+    let mut config = scripted(r#"*'"method":"tools/call"'*) echo "out of cheese" >&2; exit 3 ;;"#);
+    let McpTransport::Stdio { args, .. } = &mut config.transport else {
+        unreachable!()
+    };
+    args[1] = format!("echo >> '{}'\n{}", starts.display(), args[1]);
+    let started_so_far = || std::fs::read_to_string(&starts).unwrap().lines().count();
+
+    let manager = started("docs", config.clone()).await;
+    let desired = HashMap::from([("docs".to_string(), config)]);
+    crate::McpManager::reconcile(&manager, desired.clone()).await;
+    crate::McpManager::wait_for_startup(&manager, None).await;
+    assert_eq!(started_so_far(), 1, "it runs, and its config is the same");
+
+    let call = manager
+        .read()
+        .await
+        .call_tool(&crate::name_for_model("docs__files.read"), json!({}))
+        .await;
+    call.expect_err("it crashed");
+    until("it shows as failed", async || {
+        let summary = manager.read().await.status_summary();
+        summary[0].status == crate::client::McpClientStatus::Failed
+            && summary[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("out of cheese"))
+    })
+    .await;
+    assert!(manager.read().await.all_tool_definitions().is_empty());
+    let again = manager
+        .read()
+        .await
+        .call_tool(&crate::name_for_model("docs__files.read"), json!({}))
+        .await;
+    let why = format!("{:#}", again.expect_err("it is gone"));
+    assert!(why.contains("it stopped after it had started"), "{why}");
+    // What the server wrote is for the user: the model would read it as Koda's.
+    assert!(!why.contains("cheese"), "{why}");
+
+    crate::McpManager::reconcile(&manager, desired).await;
+    crate::McpManager::wait_for_startup(&manager, None).await;
+    assert_eq!(started_so_far(), 2);
+    assert!(manager.read().await.is_connected("docs"));
+}
+
+/// A server that can't start has what it wrote last in its error, without the
+/// keys it was given.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_servers_last_lines_are_in_its_error() {
+    let mut config = scripted("");
+    let McpTransport::Stdio { args, env, .. } = &mut config.transport else {
+        unreachable!()
+    };
+    args[1] = r#"for i in 1 2 3 4 5 6; do echo "line $i" >&2; done
+        printf '%070000d\n' 0 >&2
+        echo "no such key: $DOCS_KEY at $DOCS_URL" >&2; exit 1"#
+        .into();
+    env.insert("DOCS_KEY".into(), "sk-given-in-config".into());
+    // One value within another.
+    env.insert("DOCS_USER".into(), "postgres".into());
+    let url = "postgres://postgres:hunter2-password@db/app";
+    env.insert("DOCS_URL".into(), url.into());
+    let mut client = McpClient::new("docs".into(), config);
+    let why = format!("{:#}", client.connect().await.expect_err("it exits"));
+    for why in [why, client.last_error().unwrap()] {
+        assert!(why.contains("no such key: [secret]"), "{why}");
+        assert!(why.contains("line 6") && !why.contains("line 2"), "{why}");
+        assert!(!why.contains("sk-given"), "{why}");
+        assert!(!why.contains("hunter2"), "{why}");
+        assert!(why.len() < 2000, "{}", why.len());
+    }
+}
+
+/// `tool_timeout_sec` holds for reading a resource too.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resource_that_never_comes_has_a_time_limit() {
+    let mut config = scripted("");
+    config.tool_timeout_sec = 1;
+    let mut client = McpClient::new("docs".into(), config);
+    client.connect().await.expect("it starts");
+    let read = tokio::time::timeout(Duration::from_secs(30), client.read_resource("note://1"));
+    let why = read.await.expect("a limit").expect_err("no answer");
+    assert!(format!("{why:#}").contains("within 1s"), "{why:#}");
+}
+
+/// A server that has resources but never lists them is there with its tools.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_never_lists_its_resources_keeps_its_tools() {
+    let mut config = scripted(r#"*'"method":"resources/list"'*) ;;"#);
+    config.startup_timeout_sec = 5;
+    let mut client = McpClient::new("docs".into(), config);
+    client.connect().await.expect("it starts without them");
+    assert_eq!(client.status(), crate::client::McpClientStatus::Connected);
+    assert_eq!(client.tools().len(), 1);
+    assert!(client.resources().is_empty());
 }
 
 // ── Redirects (GHSA-9g45-5xwm-f3wc) ──────────────────────────────────────────
@@ -1194,6 +1379,79 @@ async fn a_sign_in_outlives_a_proxys_refusals() {
     let mut calls = seen.iter().filter(|s| s.rpc_method.is_some()).peekable();
     assert!(calls.peek().is_some());
     assert!(calls.all(|s| s.authorization.as_deref() == Some("Bearer oauth-access-token")));
+}
+
+/// Threads that connect together renew a sign-in that has run out once: the
+/// server gives a new refresh token each time, and refuses the old one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threads_that_connect_together_renew_a_sign_in_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    koda_config::runtime_env::set("XDG_CONFIG_HOME", home.path().to_string_lossy());
+
+    let (listener, addr) = bind().await;
+    let base = format!("http://{addr}");
+    let (mcp, seen) = legacy_router("/mcp", "2025-06-18");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let router = mcp
+        .merge(oauth_router(base.clone()))
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let count = count.clone();
+                async move {
+                    if request.uri().path() != "/token" {
+                        return next.run(request).await;
+                    }
+                    let round = count.fetch_add(1, Ordering::SeqCst);
+                    let body = axum::body::to_bytes(request.into_body(), 10_000).await;
+                    let body = String::from_utf8_lossy(&body.unwrap()).into_owned();
+                    if !body.contains(&format!("refresh-{round}")) {
+                        let refused = axum::Json(json!({"error": "invalid_grant"}));
+                        return (StatusCode::BAD_REQUEST, refused).into_response();
+                    }
+                    axum::Json(json!({
+                        "access_token": "renewed-token",
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": format!("refresh-{}", round + 1),
+                    }))
+                    .into_response()
+                }
+            },
+        ));
+    serve(listener, router);
+
+    let url = format!("{base}/mcp");
+    let stored = crate::oauth::credentials_path("shared", &url).unwrap();
+    std::fs::create_dir_all(stored.parent().unwrap()).unwrap();
+    let tokens = json!({
+        "client_id": "koda-test-client",
+        "token_response": {
+            "access_token": "old-token", "token_type": "bearer",
+            "expires_in": 3600, "refresh_token": "refresh-0",
+        },
+        "token_received_at": 1_000_000,
+        "issuer": base,
+    });
+    std::fs::write(&stored, tokens.to_string()).unwrap();
+
+    let connects = (0..6).map(|_| {
+        let config = http_config_without_token(url.clone());
+        async move {
+            let mut client = McpClient::new("shared".into(), config);
+            connect_http(&mut client)
+                .await
+                .map_err(|e| format!("{e:#}"))
+        }
+    });
+    for connected in futures_util::future::join_all(connects).await {
+        connected.expect("each is signed in");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "renewed once");
+    let seen = seen.lock().unwrap();
+    let mut calls = seen.iter().filter(|s| s.rpc_method.is_some());
+    assert!(calls.all(|s| s.authorization.as_deref() == Some("Bearer renewed-token")));
 }
 
 /// A server that answers 401 to a client with no sign-in says how to sign in.

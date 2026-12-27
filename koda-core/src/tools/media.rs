@@ -10,6 +10,7 @@
 
 use std::io::Cursor;
 
+use anyhow::Context as _;
 use base64::Engine;
 use image::{GenericImageView, ImageFormat, ImageReader};
 
@@ -85,7 +86,14 @@ pub fn prepare_mcp_images(images: Vec<(String, String)>) -> (Vec<ImageData>, usi
             base64::engine::general_purpose::STANDARD
                 .decode(&base64)
                 .map_err(anyhow::Error::from)
-                .and_then(|bytes| prepare_image(bytes, &media_type))
+                .and_then(|bytes| {
+                    // By the bytes, as for Read: a provider refuses a request
+                    // for a type that isn't the image's, and each one after it.
+                    let kind = super::file_tools::image_media_type(&bytes).with_context(|| {
+                        format!("{media_type} isn't a PNG, JPEG, GIF or WebP image")
+                    })?;
+                    prepare_image(bytes, kind)
+                })
                 .inspect_err(|e| tracing::warn!("an MCP server's image can't be read: {e:#}"))
                 .ok()
         })
@@ -93,6 +101,16 @@ pub fn prepare_mcp_images(images: Vec<(String, String)>) -> (Vec<ImageData>, usi
         .collect();
     let unread = given - ready.len();
     (ready, unread)
+}
+
+/// [`prepare_mcp_images`], with a note for the model about those left out.
+pub fn mcp_images(images: Vec<(String, String)>) -> (Vec<ImageData>, String) {
+    let (ready, unread) = prepare_mcp_images(images);
+    let note = match unread {
+        0 => String::new(),
+        n => format!("\n[{n} image(s) couldn't be read and were left out]"),
+    };
+    (ready, note)
 }
 
 fn encoded(media_type: &str, bytes: &[u8]) -> ImageData {
@@ -158,5 +176,25 @@ mod tests {
         let size = image::load_from_memory(&bytes).unwrap();
         assert_eq!((size.width(), size.height()), (1568, 980));
         assert_eq!(unread, 1);
+    }
+
+    /// A provider refuses a type that isn't the image's, in this request and in
+    /// each one after it.
+    #[test]
+    fn an_mcp_image_has_the_type_its_bytes_say() {
+        for said in ["image/jpeg", "image/jpg", "application/octet-stream", ""] {
+            let sent = (said.to_string(), encoded("", &png(4, 3)).base64);
+            let (ready, note) = mcp_images(vec![sent]);
+            assert_eq!(ready[0].media_type, "image/png", "{said}");
+            assert_eq!(note, "");
+        }
+        // One that no provider takes.
+        let mut bmp = Cursor::new(Vec::new());
+        let image = image::RgbImage::new(4, 3);
+        if image.write_to(&mut bmp, ImageFormat::Bmp).is_ok() {
+            let sent = ("image/png".to_string(), encoded("", bmp.get_ref()).base64);
+            let (ready, note) = mcp_images(vec![sent]);
+            assert_eq!((ready.len(), note.contains("1 image(s)")), (0, true));
+        }
     }
 }

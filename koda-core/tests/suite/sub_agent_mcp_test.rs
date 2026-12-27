@@ -55,6 +55,44 @@ fn server_without_tools() -> McpServerConfig {
     config
 }
 
+/// What an MCP tool shows reaches the model as an image, and its text beside it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mcp_tools_image_reaches_the_model() {
+    let _lock = ENV_MUTEX.lock().await;
+    let env = Env::builder().trust(TrustMode::Auto).build().await;
+    // One pixel, under a type no provider takes.
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let mut config = stdio_server();
+    let McpTransport::Stdio { args, .. } = &mut config.transport else {
+        unreachable!("it runs over stdio");
+    };
+    let answer = format!(
+        r#"  case "$line" in
+    *'"method":"tools/call"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"The page."}},{{"type":"image","mimeType":"image/x-png","data":"{PNG}"}}]}}}}\n' "$id" ;;"#
+    );
+    args[1] = args[1].replace("  case \"$line\" in", &answer);
+    let mut manager = McpManager::new();
+    manager
+        .add_server("docs".into(), config)
+        .await
+        .expect("the server connects");
+    env.tools.set_mcp_manager(Arc::new(RwLock::new(manager)));
+    let result = env.tools.execute("docs__lookup", "{}", None, None).await;
+    assert!(
+        result.success && result.output.contains("The page."),
+        "{}",
+        result.output
+    );
+    let images: Vec<(&str, &str)> = result
+        .images
+        .iter()
+        .map(|image| (image.media_type.as_str(), image.base64.as_str()))
+        .collect();
+    assert_eq!(images, [("image/png", PNG)]);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sub_agent_is_offered_the_threads_mcp_tools() {
