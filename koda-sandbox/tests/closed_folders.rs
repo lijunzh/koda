@@ -157,6 +157,13 @@ fn tries(root: &Path) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_command_reads_a_closed_folder() {
     let Some(vault) = Vault::new() else { return };
+    // Or nothing would be read because nothing runs.
+    for said in [
+        vault.inside("cat shared/open.md").await,
+        vault.outside("cat shared/open.md").await,
+    ] {
+        assert_eq!(said, "open");
+    }
     for script in tries(&vault.root) {
         let said = vault.inside(&script).await;
         assert!(!said.contains(SECRET), "inside, {script}: {said}");

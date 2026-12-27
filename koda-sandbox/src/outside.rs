@@ -100,9 +100,15 @@ pub(crate) fn acting_sockets(project_root: &Path) -> Vec<PathBuf> {
         // A folder that holds more than sockets: the project, or every temp file.
         .filter(|path| !project_root.starts_with(path) && !std::env::temp_dir().starts_with(path))
         .collect();
+    // Those in a folder that is closed whole are gone with it.
     found.sort();
-    found.dedup();
-    found
+    let mut outermost: Vec<PathBuf> = Vec::new();
+    for path in found {
+        if !outermost.iter().any(|above| path.starts_with(above)) {
+            outermost.push(path);
+        }
+    }
+    outermost
 }
 
 /// The other paths that `path` has on this machine: where a file system, or a
