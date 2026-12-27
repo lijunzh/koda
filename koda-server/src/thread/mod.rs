@@ -1772,6 +1772,26 @@ impl ThreadTask {
             )));
             return Next::Idle;
         }
+        // A thread doesn't work in a folder that is closed to it.
+        let folder = &self.thread.agent.project_root;
+        let closed = match self.thread.agent.tools.closed_folders().await {
+            Ok(closed) => closed.is_some_and(|closed| closed.closes(folder)),
+            // One that was deleted meanwhile is told so where its message is
+            // saved.
+            Err(_) if self.is_gone().await => false,
+            Err(e) => {
+                let _ = reply.send(Err(internal(format!("{e:#}"))));
+                return Next::Idle;
+            }
+        };
+        if closed {
+            let _ = reply.send(Err(invalid(format!(
+                "the folder {} is closed to this thread. Move the thread to a project that opens \
+                 it, or change folder_access",
+                folder.display()
+            ))));
+            return Next::Idle;
+        }
         // A scheduled job's prompt or another thread's message.
         let untyped = by_itself(&input).is_some();
         if untyped && input.len() > 1 {
@@ -1900,6 +1920,12 @@ impl ThreadTask {
             false => Work::Prompt(images),
         };
         self.run_turn(turn_id, work).await
+    }
+
+    /// Whether the thread isn't stored any more.
+    async fn is_gone(&self) -> bool {
+        use koda_state::thread_store::ThreadStore;
+        matches!(self.thread.db.get_thread(&self.thread.id).await, Ok(None))
     }
 
     /// Run a turn to its end, reading the client's commands meanwhile.

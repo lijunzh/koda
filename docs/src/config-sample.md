@@ -224,6 +224,15 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # [sandbox.commands]
 # "/home/you/project" = ["git commit *", "git push"]
 
+# ── Private folders ────────────────────────────────────────────────────
+
+# Folders and files closed to every thread whose project doesn't open them:
+# "ask" for one a thread may be let into now and then, "deny" for never, and
+# "open" for one inside a closed folder.
+# [folder_access]
+# "~/notes/family" = "ask"
+# "~/notes/passwords.md" = "deny"
+
 # ── Memory from past threads ──────────────────────────────────────────
 # Experimental and unfinished: nothing uses the summaries yet.
 

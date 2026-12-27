@@ -125,6 +125,12 @@ impl FolderRules {
         }
     }
 
+    /// The closed files and folders that aren't there.
+    pub fn missing(&self) -> impl Iterator<Item = &Path> {
+        let there = |path: &&PathBuf| !path.exists();
+        self.closed().filter(there).map(PathBuf::as_path)
+    }
+
     fn closed(&self) -> impl Iterator<Item = &PathBuf> {
         let closed = |(_, access): &(&PathBuf, &FolderAccess)| **access != FolderAccess::Open;
         self.rules.iter().filter(closed).map(|(path, _)| path)

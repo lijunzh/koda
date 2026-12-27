@@ -301,6 +301,10 @@ pub struct ConfigToml {
     /// What sandboxed commands may do beyond Koda's defaults.
     #[serde(default, skip_serializing_if = "SandboxToml::is_empty")]
     pub sandbox: SandboxToml,
+    /// `[folder_access]`: private folders and files by their path (`~/` is the
+    /// home folder), closed to every thread whose project doesn't open them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_access: BTreeMap<String, FolderAccess>,
     /// A folder for a log file, `koda.log`, as Codex's `log_dir`: set, Koda
     /// also writes its log there, at `RUST_LOG`'s level. `~/` is the home
     /// folder; a relative path is under Koda's config folder. Unset, the

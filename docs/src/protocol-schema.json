@@ -1754,6 +1754,26 @@
       ],
       "type": "object"
     },
+    "FolderAccess": {
+      "description": "What the threads of a project may do with a folder.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "As any folder, though it is closed to other projects.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "Closed. The user can let a thread read in it now and then.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Closed for good.",
+          "type": "string"
+        }
+      ]
+    },
     "FsChangedNotification": {
       "description": "`fs/changed`: what changed under a watch, gathered over a moment (200 ms).",
       "properties": {
@@ -3591,6 +3611,13 @@
             "null"
           ]
         },
+        "folder_access": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "`[folder_access]`: folders and files closed to every thread whose\nproject doesn't open them, by path.",
+          "type": "object"
+        },
         "goals": {
           "description": "Whether Koda keeps an active goal going (`goals`, on when unset), as\nCodex's goals feature.",
           "type": [
@@ -4898,6 +4925,13 @@
           "format": "int64",
           "type": "integer"
         },
+        "folderAccess": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "Which folders and files are open and closed to its threads, by absolute\npath, over the user's own list (`[folder_access]` in `config.toml`). It\nopens none that the user's list closes for good. Koda's own; Codex keeps\nsuch a list in a permission profile.",
+          "type": "object"
+        },
         "id": {
           "description": "Its id.",
           "type": "string"
@@ -4998,6 +5032,13 @@
       "additionalProperties": false,
       "description": "`project/create`: make a project, last in the order. `project/changed`\nfollows. Without Codex's `idempotencyKey`: a client that asks twice makes\ntwo.",
       "properties": {
+        "folderAccess": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "Which folders are open and closed to its threads.",
+          "type": "object"
+        },
         "instructions": {
           "description": "What its threads are told: up to 32,768 characters.",
           "type": [
@@ -5159,6 +5200,16 @@
       "additionalProperties": false,
       "description": "`project/update`: change what is given. `project/changed` follows if\nanything did change.",
       "properties": {
+        "folderAccess": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "Which folders are open and closed to its threads, in place of all it\nsaid. It holds from their next call on.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "instructions": {
           "description": "Other instructions; empty for none. A thread that is open keeps the\nones it opened with.",
           "type": [
@@ -6783,6 +6834,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "fromOpenFolders": {
+          "description": "Whether the sending thread could read folders that are closed to the\nreceiving one, so that something from them may be in the text. Koda then\nalways asks.",
+          "type": "boolean"
         },
         "fromProjectName": {
           "description": "The sending thread's project, by name, which goes along too.",

@@ -42,6 +42,9 @@ pub struct NewProject {
     pub metadata: BTreeMap<String, String>,
     /// Whether the models of threads outside it may read its threads.
     pub open_to_others: bool,
+    /// Which folders are open and closed to its threads: each path to `open`,
+    /// `ask` or `deny`.
+    pub folder_access: BTreeMap<String, String>,
 }
 
 /// A change to a project. What is `None` stays as it is.
@@ -57,6 +60,8 @@ pub struct ProjectUpdate {
     pub metadata: Option<BTreeMap<String, String>>,
     /// Open to the threads outside it, or closed.
     pub open_to_others: Option<bool>,
+    /// Other folders open and closed.
+    pub folder_access: Option<BTreeMap<String, String>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -66,6 +71,7 @@ struct ProjectRow {
     instructions: Option<String>,
     metadata: String,
     open_to_others: bool,
+    folder_access: String,
     created_at: i64,
     updated_at: i64,
     recency_at: Option<i64>,
@@ -75,7 +81,8 @@ struct ProjectRow {
 macro_rules! select_projects {
     ($rest:literal) => {
         concat!(
-            "SELECT id, name, instructions, metadata, open_to_others, created_at, updated_at, \
+            "SELECT id, name, instructions, metadata, open_to_others, folder_access, \
+               created_at, updated_at, \
                (SELECT MAX(CAST(strftime('%s', COALESCE(s.last_accessed_at, s.created_at)) \
                            AS INTEGER)) \
                   FROM sessions s \
@@ -101,6 +108,7 @@ async fn read(conn: &mut SqliteConnection, row: ProjectRow) -> Result<Project> {
             roots: roots.into_iter().map(|(path,)| path).collect(),
             metadata: serde_json::from_str(&row.metadata)?,
             open_to_others: row.open_to_others,
+            folder_access: serde_json::from_str(&row.folder_access)?,
         },
         id: row.id,
         created_at: row.created_at,
@@ -184,6 +192,35 @@ impl Database {
         Ok(())
     }
 
+    /// Version 16: which folders are open and closed to a project's threads, and
+    /// which were closed to a thread in all its turns. Nothing is known of the
+    /// threads from before it.
+    pub(crate) async fn folder_access(conn: &mut SqliteConnection) -> Result<()> {
+        for (table, column, add) in [
+            (
+                "projects",
+                "folder_access",
+                "ALTER TABLE projects ADD COLUMN folder_access TEXT NOT NULL DEFAULT '{}'",
+            ),
+            (
+                "sessions",
+                "folder_rules",
+                "ALTER TABLE sessions ADD COLUMN folder_rules TEXT",
+            ),
+        ] {
+            let present: Option<(String,)> =
+                sqlx::query_as("SELECT name FROM pragma_table_info(?) WHERE name = ?")
+                    .bind(table)
+                    .bind(column)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            if present.is_none() {
+                sqlx::query(add).execute(&mut *conn).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Version 14: whether other threads may read a project's. The projects from
     /// before it are closed, as a new one is.
     pub(crate) async fn projects_open_to_others(conn: &mut SqliteConnection) -> Result<()> {
@@ -227,15 +264,16 @@ impl Database {
         let mut tx = self.pool.begin_immediate().await?;
         sqlx::query(
             "INSERT INTO projects \
-               (id, name, instructions, metadata, open_to_others, position, created_at, \
-                updated_at) \
-             VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM projects), ?, ?)",
+               (id, name, instructions, metadata, open_to_others, folder_access, position, \
+                created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM projects), ?, ?)",
         )
         .bind(&id)
         .bind(&new.name)
         .bind(&new.instructions)
         .bind(serde_json::to_string(&new.metadata)?)
         .bind(new.open_to_others)
+        .bind(serde_json::to_string(&new.folder_access)?)
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
@@ -270,19 +308,21 @@ impl Database {
             roots: change.roots.unwrap_or(was.roots),
             metadata: change.metadata.unwrap_or(was.metadata),
             open_to_others: change.open_to_others.unwrap_or(was.open_to_others),
+            folder_access: change.folder_access.unwrap_or(was.folder_access),
         };
         if project == before.project {
             return Ok(Some((before, false)));
         }
         sqlx::query(
             "UPDATE projects SET name = ?, instructions = ?, metadata = ?, open_to_others = ?, \
-               updated_at = ? \
+               folder_access = ?, updated_at = ? \
              WHERE id = ?",
         )
         .bind(&project.name)
         .bind(&project.instructions)
         .bind(serde_json::to_string(&project.metadata)?)
         .bind(project.open_to_others)
+        .bind(serde_json::to_string(&project.folder_access)?)
         .bind(now)
         .bind(id)
         .execute(&mut *tx)
@@ -416,6 +456,7 @@ mod tests {
             roots: vec!["/work/b".into(), "/work/a".into()],
             metadata: BTreeMap::from([("icon".into(), "leaf".into())]),
             open_to_others: false,
+            folder_access: BTreeMap::new(),
         }
     }
 

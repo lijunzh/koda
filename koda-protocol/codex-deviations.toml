@@ -132,6 +132,9 @@
 "Project.openToOthers" = "Whether threads outside the project may read its threads; Codex's read_thread has no such limit, Claude's projects are closed to each other until opened"
 "ProjectCreateParams.openToOthers" = "Project.openToOthers"
 "ProjectUpdateParams.openToOthers" = "Project.openToOthers"
+"Project.folderAccess" = "Folders open and closed to a project's threads; Codex keeps this in a named permission profile that a thread runs under, which has no closed-unless-asked state"
+"ProjectCreateParams.folderAccess" = "Project.folderAccess"
+"ProjectUpdateParams.folderAccess" = "Project.folderAccess"
 # Search: Codex's thread/search answers with the thread and a snippet, from
 # user and assistant messages, across every folder.
 #
