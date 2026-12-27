@@ -105,7 +105,10 @@ function editorSurface(editor: EditorView): Surface {
     },
     show(start, length) {
       const effects: StateEffect<unknown>[] = [];
-      foldedRanges(editor.state).between(start, start + length, (from, to) => void effects.push(unfoldEffect.of({ from, to })));
+      foldedRanges(editor.state).between(start, start + length, (from, to) => {
+        // One that only touches the match hides none of it.
+        if (from < start + length && to > start) effects.push(unfoldEffect.of({ from, to }));
+      });
       effects.push(EditorView.scrollIntoView(start, { y: 'nearest', yMargin: TOP + 20, x: 'nearest', xMargin: 60 }));
       editor.dispatch({ effects });
       went = { start, cursor: editor.state.selection };

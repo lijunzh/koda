@@ -1,6 +1,6 @@
 // Finding words in a file or the conversation, and a long note's contents.
 import { describe, expect, it } from 'vitest';
-import { lastUpTo, matchesIn, movedTo } from '../src/renderer/findText';
+import { changedPart, lastUpTo, matchesIn, movedTo } from '../src/renderer/findText';
 import { contentsOf } from '../src/renderer/NoteContents';
 
 describe('words found in a text', () => {
@@ -32,6 +32,14 @@ describe('words found in a text', () => {
     expect(movedTo(was, 'A picture. Snow.', second)).toBe(11);
     expect(movedTo('aaaa', 'aa', 1)).toBe(1);
     expect(movedTo('abc', '', 2)).toBe(0);
+  });
+
+  it('are kept in place by changing only the part that differs', () => {
+    for (const [was, now] of [['one two three', 'one 2 three'], ['aaaa', 'aa'], ['', 'new'], ['old', ''], ['same', 'same'], ['ab', 'abab'], ['x\r\ny', 'x\ny']]) {
+      const { from, to, insert } = changedPart(was, now);
+      expect(was.slice(0, from) + insert + was.slice(to), `${was} -> ${now}`).toBe(now);
+    }
+    expect(changedPart('one two three', 'one 2 three')).toEqual({ from: 4, to: 7, insert: '2' });
   });
 
   it('are looked up by where they begin', () => {

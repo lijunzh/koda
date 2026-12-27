@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **A file that changes on disk leaves what you selected in it alone.** In the desktop app's Files the selection became the whole file, and the next key would have replaced all of it.
 - **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
 - **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.
 

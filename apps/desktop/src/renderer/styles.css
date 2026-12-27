@@ -4428,7 +4428,8 @@ button.link {
   color: inherit;
   outline: none;
 }
-.find-bar button[aria-disabled='true'] {
+.find-bar button[aria-disabled='true'],
+.find-bar button[aria-disabled='true']:hover:not(:disabled) {
   opacity: 0.4;
   cursor: default;
   background: none;

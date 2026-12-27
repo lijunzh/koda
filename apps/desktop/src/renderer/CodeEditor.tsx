@@ -22,12 +22,12 @@ import {
   syntaxHighlighting,
 } from '@codemirror/language';
 import { languages } from '@codemirror/language-data';
-import { Annotation, Compartment, EditorState, type Extension, StateEffect, StateField } from '@codemirror/state';
+import { Annotation, Compartment, EditorState, type Extension, StateEffect, StateField, type TransactionSpec } from '@codemirror/state';
 import { Decoration, type DecorationSet, drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 import { useEffect, useRef, useState } from 'react';
 import { FileComments } from './CommentLayer';
-import { lastUpTo } from './findText';
+import { changedPart, lastUpTo } from './findText';
 
 /** The colours of code: the same as the conversation's code blocks, and more kinds. */
 export const codeColours = HighlightStyle.define([
@@ -148,6 +148,24 @@ const foundMarks = ViewPlugin.fromClass(
 
 const tabs = (size: number): Extension => [EditorState.tabSize.of(size), indentUnit.of(' '.repeat(size))];
 
+/**
+ * The change to `text`, read again from disk. Only what differs is replaced,
+ * and a cursor or a selection in it becomes a cursor at the same line and
+ * column: mapped through, a selection became all that was replaced, for the
+ * next key to type over.
+ */
+export function readAgain(state: EditorState, text: string): TransactionSpec {
+  const part = changedPart(state.doc.toString(), text);
+  const changes = state.changes(part);
+  const { from, to, head } = state.selection.main;
+  const apart = to < part.from || from > part.to || (from < part.from && to > part.to);
+  if (apart) return { changes, annotations: fromDisk.of(true) };
+  const was = state.doc.lineAt(head);
+  const doc = changes.apply(state.doc);
+  const line = doc.line(Math.min(was.number, doc.lines));
+  return { changes, selection: { anchor: Math.min(line.from + head - was.from, line.to) }, annotations: fromDisk.of(true) };
+}
+
 interface Props {
   /** The file's path in the thread's folder: a new path starts a new editor (and a new undo history). */
   path: string;
@@ -250,7 +268,7 @@ export function CodeEditor({ path, text, wrap, tabSize, onChange, commentBox, on
     const v = view.current;
     if (!v) return;
     const now = v.state.doc.toString();
-    if (now !== text) v.dispatch({ changes: { from: 0, to: now.length, insert: text }, annotations: fromDisk.of(true) });
+    if (now !== text) v.dispatch(readAgain(v.state, text));
   }, [text]);
 
   useEffect(() => {

@@ -188,6 +188,8 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
         const to = { ArrowDown: on + 1, ArrowUp: on - 1, Home: 0, End: rows.length - 1 }[e.key];
         if (to === undefined) return;
         e.preventDefault();
+        // The keyboard is in it now: it stays when the pointer goes.
+        setOpen('keys');
         rows[Math.max(0, Math.min(rows.length - 1, to))]?.focus();
       }}
     >
