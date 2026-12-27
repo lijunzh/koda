@@ -283,12 +283,7 @@ impl TuiContext {
     /// The choice holds for this thread, and the next one won't have it: as
     /// where `config.toml` is a link into a folder nobody may write.
     fn say_unsaved(&mut self, saved: Result<(), String>) {
-        if let Err(why) = saved {
-            crate::tui_output::warn_msg(
-                &mut self.scroll_buffer,
-                format!("Koda couldn't save this for new threads: {why}"),
-            );
-        }
+        say_unsaved(&mut self.scroll_buffer, saved);
     }
 
     /// ` at <address>` when the thread's isn't its provider's usual one: a
@@ -409,17 +404,28 @@ pub(crate) async fn save_choice(
     }
 }
 
+/// Say that a choice for new threads couldn't be saved, if it couldn't.
+pub(crate) fn say_unsaved(
+    buffer: &mut crate::scroll_buffer::ScrollBuffer,
+    saved: Result<(), String>,
+) {
+    if let Err(why) = saved {
+        let message = format!("Koda couldn't save this for new threads: {why}");
+        crate::tui_output::warn_msg(buffer, message);
+    }
+}
+
 /// Save the view new threads start in, `[tui] view_mode`; `None` removes
 /// it, for the default view.
 pub(crate) async fn save_view_mode(
     client: &koda_client::InProcessClient,
     mode: Option<koda_config::ViewMode>,
-) {
+) -> Result<(), String> {
     use koda_client::protocol::config::{ConfigBatchWriteParams, ConfigEdit, MergeStrategy};
     let value = mode
         .and_then(|mode| serde_json::to_value(mode).ok())
         .unwrap_or(serde_json::Value::Null);
-    let saved = client
+    client
         .request::<methods::ConfigBatchWrite>(ConfigBatchWriteParams {
             edits: vec![ConfigEdit {
                 key_path: "tui.view_mode".into(),
@@ -428,10 +434,9 @@ pub(crate) async fn save_view_mode(
             }],
             expected_version: None,
         })
-        .await;
-    if let Err(e) = saved {
-        tracing::warn!("couldn't save the view: {e}");
-    }
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Store provider `provider`'s API key through the host

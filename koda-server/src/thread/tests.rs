@@ -287,6 +287,79 @@ async fn dont_ask_again_saves_the_host_for_good() {
     koda_core::network_approval::remember_hosts([]);
 }
 
+/// What was answered for good and can't be saved is said, with why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_for_good_that_isnt_saved_is_said() {
+    use koda_core::approval_flow::Approver;
+    let dir = tempfile::tempdir().unwrap();
+    // Its folder is a file, so nobody can write it, whoever runs the test.
+    std::fs::write(dir.path().join("koda"), "").unwrap();
+    let (sink, mut events) = sink(None);
+    let sink = Arc::new(sink);
+    let approver = HostApprover {
+        sink: Arc::downgrade(&sink),
+        config_file: Some(koda_config::ConfigFile::new(
+            dir.path().join("koda/config.toml"),
+        )),
+    };
+    assert!(!approver.save_commands(dir.path(), vec!["git push".into()]));
+    let warned = |events: &[Outgoing], what: &str| {
+        events.iter().any(|m| {
+            matches!(m, Outgoing::Notification(ServerNotification::Warning(w))
+                if w.message.contains(&format!("couldn't save {what}")))
+        })
+    };
+    let said = drain(&mut events);
+    assert!(
+        warned(&said, "the commands allowed in this repository"),
+        "{said:?}"
+    );
+
+    sink.emit(EngineEvent::TurnStart {
+        turn_id: "t1".into(),
+    });
+    let approver = Arc::new(approver);
+    for (action, holds) in [
+        (
+            "allow",
+            "that unsaved.example is always allowed. It is in this",
+        ),
+        (
+            "deny",
+            "that unsaved.example is always refused. Koda will ask",
+        ),
+    ] {
+        let asking = Arc::clone(&approver);
+        let asking = tokio::spawn(async move {
+            asking
+                .approve_network(koda_core::network_approval::NetworkApproval {
+                    tool_call_id: None,
+                    command: None,
+                    host: "unsaved.example".into(),
+                    port: 443,
+                    protocol: koda_sandbox::NetworkProtocol::Https,
+                })
+                .await
+        });
+        let id = loop {
+            if let Outgoing::Request(ServerRequest::ToolCallApproval { id, .. }) =
+                events.recv().await.unwrap()
+            {
+                break id;
+            }
+        };
+        let answer = serde_json::json!({"decision": {"applyNetworkPolicyAmendment": {
+            "networkPolicyAmendment": {"host": "unsaved.example", "action": action}
+        }}});
+        sink.answer(&id, Ok(answer));
+        let decision = asking.await.unwrap();
+        let allowed = decision == Some(ApprovalDecision::ApproveForSession);
+        assert_eq!(allowed, action == "allow", "{decision:?}");
+        let said = drain(&mut events);
+        assert!(warned(&said, holds), "{said:?}");
+    }
+}
+
 /// With nobody to ask (`koda exec`), Koda answers a sub-agent as it does
 /// the main agent: commands go ahead where the sandbox holds them, and
 /// are refused on a machine with none; an edit that asks (Koda's

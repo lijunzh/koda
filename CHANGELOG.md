@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Gemini: a limit per minute is waited out,** for as long as Google says. It ended the turn, as only a limit per day should.
 - **DeepSeek's default model is `deepseek-flash`,** since `deepseek-chat` was to be discontinued, and its current models have their window of 1M tokens on DeepSeek's own API.
 - **`/model` and `/provider` say when the choice couldn't be saved** for new threads.
+- **`/focus`, and an answer for good to a website or a repository's commands, say when they couldn't be saved** and why, as where `config.toml` is a link into a folder nobody may write. What was allowed is allowed in that thread.
 - **Koda says when `model` in `config.toml` is ignored** for want of a `model_provider`, and when `model_provider` there isn't one it knows. A wrong `-c model_provider` is refused also beside `--base-url`.
 - **`[model_providers.llama.cpp]` gets one warning that names `llama-cpp`,** instead of two confusing ones.
 - **For programs that speak to `koda serve`:** a mistake in `thread/start`'s `config` is an invalid request (-32600) that names `config`, not `-c`, and `config/batchWrite` can remove a provider's table with a wrong name.

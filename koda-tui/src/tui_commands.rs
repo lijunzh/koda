@@ -132,13 +132,14 @@ pub async fn handle_slash_command(
             };
             buffer.set_turns_folded(on);
             let mode = on.then_some(koda_config::ViewMode::Focus);
-            crate::tui_context::settings::save_view_mode(client, mode).await;
+            let saved = crate::tui_context::settings::save_view_mode(client, mode).await;
             let text = if on {
                 "Focus view on: a finished turn shows as one line between its prompt and answer. /focus again to turn it off."
             } else {
                 "Focus view off."
             };
             tui_output::dim_msg(buffer, text.into());
+            crate::tui_context::settings::say_unsaved(buffer, saved);
             SlashAction::Continue
         }
 
