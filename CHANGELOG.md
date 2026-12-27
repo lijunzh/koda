@@ -27,6 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A command that prints one very long line no longer fills Koda's memory.** It grew by about 30 MB a second, with `base64` of a large file on macOS for example.
 - **Changes in the desktop app opens at once with many new files.** 1,500 of them took 26 seconds. It shows up to 2,000 new files, or 4 MiB of them, and says how many it leaves out.
 - **New files have their path from the repository's top** in Changes, `/diff` and `/diff review`, wherever in the repository the thread works. Those outside the thread's folder were missing.
+- **The mouse copies what it marks in the terminal.** Below a long paragraph, or a line with wide characters such as Chinese, it copied text from a few rows away. The rows of one wrapped line are copied as one line, and only what is selected is marked. Clicks on folded rows and scrolling go by the same rows.
+- **The terminal's scroll bar no longer covers the last column** of the conversation.
+- **Code under a numbered step is shown as code in the terminal,** also when its fence is indented or follows the item's mark, and a longer fence may hold a shorter one.
+- **`*.rs and *.toml` keeps its stars in the terminal,** and so do `src/**/*.rs`, `2*3*4` and `x**2`. Bold or italic text may hold code.
+- **Tabs show in the terminal,** as four spaces: in code, diffs and what commands print. `/copy` keeps them.
 - **`kill` on a background command sends the signal it names.** Any of them ended the command at once; now `kill -USR1` lets a server load its settings again, and a plain `kill` lets a database shut down cleanly. A command that still runs three seconds after it was asked to stop is said to.
 - **The model is told how many lines a command printed,** not how many of them were kept, when the output is shortened.
 - **`kill $(cat app.pid)` finds the file in the thread's folder,** also when Koda was started in another one.

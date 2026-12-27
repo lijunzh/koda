@@ -424,21 +424,38 @@ fn render_history(
     }
     let scroll_pos = buffer.paragraph_scroll(height, width);
 
-    // Apply selection highlighting if active
-    if let Some(sel) = selection {
-        lines =
-            crate::mouse_select::apply_selection_highlight(lines, sel, scroll_pos.0, width, area.y);
-    }
-
+    // The last column is the scroll bar's.
+    let text_area = ratatui::layout::Rect {
+        width: (crate::scroll_buffer::text_width(width) as u16).min(area.width),
+        ..area
+    };
+    let selected = selection.map(|selection| {
+        let gutters: Vec<u16> = buffer.gutter_widths().collect();
+        crate::mouse_select::selected_rows(&lines, &gutters, text_area.width.into(), selection)
+    });
     let paragraph = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
         .scroll(scroll_pos);
-    frame.render_widget(paragraph, area);
+    frame.render_widget(paragraph, text_area);
+    if let Some(selected) = &selected {
+        crate::mouse_select::highlight(frame.buffer_mut(), text_area, scroll_pos.0, selected);
+    }
 
     // Post-render: turn cyan+underlined PATH cells into clickable OSC 8
     // hyperlinks. Pure cell-symbol mutation — zero impact on layout.
     // See `crate::hyperlink` for the why.
-    crate::hyperlink::link_paths_in_buffer(frame.buffer_mut(), area, project_root);
+    // Not on a row that is being selected: a link is one cell to the terminal,
+    // and part of it can't be marked.
+    for y in 0..area.height {
+        let is_selected = |rows: &Vec<crate::mouse_select::SelectedRow>| {
+            rows.iter()
+                .any(|row| row.row == scroll_pos.0.saturating_add(y))
+        };
+        if !selected.as_ref().is_some_and(is_selected) {
+            let row = ratatui::layout::Rect::new(area.x, area.y + y, area.width, 1);
+            crate::hyperlink::link_paths_in_buffer(frame.buffer_mut(), row, project_root);
+        }
+    }
 
     // Scrollbar — uses visual line counts for accurate thumb position
     let total_visual = buffer.total_visual_lines(width);
@@ -1962,5 +1979,103 @@ mod question_tests {
                 assert!(screen.contains("explore"), "{screen}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::mouse_select::{Selection, VisualPos};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    const WIDTH: u16 = 20;
+    const HEIGHT: u16 = 4;
+
+    /// The history on screen, a string for each row.
+    fn drawn(lines: &[&str], selection: Option<&Selection>) -> (Vec<String>, Vec<String>) {
+        let mut buffer = ScrollBuffer::new(100);
+        buffer.push_lines(lines.iter().map(|line| Line::raw(line.to_string())));
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_history(frame, &buffer, area, selection, std::path::Path::new("/"));
+            })
+            .unwrap();
+        let screen = terminal.backend().buffer();
+        let row = |y: u16, marked: bool| {
+            (0..WIDTH)
+                .filter(|x| !marked || screen[(*x, y)].bg != Color::Reset)
+                .map(|x| screen[(x, y)].symbol())
+                .collect()
+        };
+        (
+            (0..HEIGHT).map(|y| row(y, false)).collect(),
+            (0..HEIGHT).map(|y| row(y, true)).collect(),
+        )
+    }
+
+    /// The scroll bar has a column of its own: a line that would reach it is
+    /// wrapped one column earlier, whether or not the bar shows.
+    #[test]
+    fn the_scroll_bar_covers_no_text() {
+        let line = "abcdefghijklmnopqrst";
+        let (rows, _) = drawn(&[line], None);
+        assert_eq!(rows[..2], ["abcdefghijklmnopqrs ", "t                   "]);
+        let (rows, _) = drawn(&["1", "2", "3", "4", "answer the questions", line], None);
+        for (row, text) in rows.iter().zip([
+            "answer the         ",
+            "questions          ",
+            "abcdefghijklmnopqrs",
+            "t                  ",
+        ]) {
+            let bar = row.strip_prefix(text);
+            assert!(matches!(bar, Some("│" | "█")), "{rows:?}");
+        }
+    }
+
+    /// Part of a path can be marked: its row has no links meanwhile.
+    #[test]
+    fn part_of_a_path_can_be_marked() {
+        let mut buffer = ScrollBuffer::new(100);
+        for _ in 0..2 {
+            buffer.push(Line::from(Span::styled("src/main.rs", crate::theme::PATH)));
+        }
+        let selection = Selection {
+            anchor: VisualPos { row: 1, col: 4 },
+            cursor: VisualPos { row: 1, col: 10 },
+            scroll_from_top: 0,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let root = std::path::Path::new("/p");
+                render_history(frame, &buffer, area, Some(&selection), root);
+            })
+            .unwrap();
+        let screen = terminal.backend().buffer();
+        assert!(screen[(0, 0)].symbol().contains("file:///p/src/main.rs"));
+        let marked: String = (0..WIDTH)
+            .filter(|x| screen[(*x, 1)].bg != Color::Reset)
+            .map(|x| screen[(x, 1)].symbol())
+            .collect();
+        assert_eq!(marked, "main.rs");
+    }
+
+    /// What is marked is what the mouse went over, below a wrapped line too.
+    #[test]
+    fn the_marking_is_where_the_mouse_was() {
+        let selection = Selection {
+            anchor: VisualPos { row: 5, col: 6 },
+            cursor: VisualPos { row: 6, col: 0 },
+            scroll_from_top: 3,
+        };
+        let (rows, marked) = drawn(
+            &["1", "2", "3", "answer the questions", "right here", "x"],
+            Some(&selection),
+        );
+        assert!(rows[2].starts_with("right here "), "{rows:?}");
+        assert_eq!(marked, ["", "", "here", "x"]);
     }
 }
