@@ -5,7 +5,7 @@
 // so what stands in code stays as written.
 import type { NoteNames, Vault } from '../main/files';
 import { MARKDOWN } from '../openedFiles';
-import { linkSyntax, markSyntax, noteTree } from './noteSyntax';
+import { noteSyntax, noteTree } from './noteSyntax';
 
 // --- Properties -----------------------------------------------------------
 
@@ -338,6 +338,13 @@ function lineBreaks(html: string): MdNode[] | null {
 /** Whether `node` is `<br>`. */
 const isBreak = (node: MdNode | undefined) => node?.type === 'html' && /^<br\s*\/?>$/i.test(node.value ?? '');
 
+/** Whether what is drawn before the comment at `all[i - 1]` ends in a space, or is nothing. */
+function spaceBefore(all: readonly MdNode[], i: number): boolean {
+  let last = i - 1;
+  while (last >= 0 && all[last].type === 'noteComment') last--;
+  return last < 0 || isBreak(all[last]) || /\s$/.test(textOf(all[last]));
+}
+
 /** `text` with a line break at each line's end. */
 const broken = (text: MdNode): MdNode[] =>
   text.type === 'text' && text.value!.includes('\n')
@@ -351,7 +358,7 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
   node.children = node.children.flatMap((child, i, all) => {
     if (child.type === 'text') {
       // One space where a comment stood between two, and none beside a break: as they are drawn, for Find.
-      if (i && /^[ \t]/.test(child.value!) && (isBreak(all[i - 1]) || (all[i - 1].type === 'noteComment' && /\s$/.test(all[i - 2]?.value ?? ' ')))) child = { ...child, value: child.value!.replace(/^[ \t]+/, '') };
+      if (i && /^[ \t]/.test(child.value!) && (isBreak(all[i - 1]) || (all[i - 1].type === 'noteComment' && spaceBefore(all, i)))) child = { ...child, value: child.value!.replace(/^[ \t]+/, '') };
       if (isBreak(all[i + 1])) child = { ...child, value: child.value!.replace(/[ \t]+$/, '') };
       const words = inLink ? [child] : linksIn(child.value ?? '');
       return breaks ? words.flatMap(broken) : words;
@@ -386,7 +393,9 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
  */
 export function remarkNote(this: unknown, { vault }: { vault?: Vault } = {}) {
   const data = (this as { data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } }).data();
-  (data.micromarkExtensions ??= []).push(linkSyntax, ...(vault ? [markSyntax] : []));
-  (data.fromMarkdownExtensions ??= []).push(noteTree);
+  if (vault) {
+    (data.micromarkExtensions ??= []).push(noteSyntax);
+    (data.fromMarkdownExtensions ??= []).push(noteTree);
+  }
   return (tree: unknown) => walk(tree as MdNode, vault === 'breaks', false);
 }

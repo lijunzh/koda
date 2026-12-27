@@ -22,7 +22,7 @@ interface Effects {
 interface Context {
   /** Whether it is only asked if a paragraph ends here. */
   interrupt?: boolean;
-  now(): { line: number };
+  now(): { line: number; offset: number };
   parser: { lazy: Record<number, boolean | undefined> };
 }
 interface Construct {
@@ -42,8 +42,8 @@ const lineEnd = (code: Code) => code !== null && code < -2;
 /** A space of any kind, a line's end or the text's. */
 const blank = (code: Code) => code === null || code < 0 || /\s/.test(String.fromCharCode(code));
 
-/** The texts in which no `==` ends a highlight from some place on: each further one isn't looked for to the end again. */
-const unmarked = new WeakSet<Context>();
+/** Up to where in a text no `==` ends a highlight, once one was looked for in vain: those between aren't looked for again. */
+const unmarked = new WeakMap<Context, number>();
 
 /** `==words==`, with no space inside its ends; a mark in it is read as in any text. */
 const highlight: Construct = {
@@ -56,7 +56,7 @@ const highlight: Construct = {
     /** How many `[` in it wait for their `]`. */
     let open = 0;
     const start: State = (code) => {
-      if (unmarked.has(text)) return nok(code);
+      if (text.now().offset < (unmarked.get(text) ?? 0)) return nok(code);
       effects.enter('noteMark');
       effects.enter('noteMarkSign');
       effects.consume(code);
@@ -81,13 +81,16 @@ const highlight: Construct = {
     };
     const words: State = (code) => {
       if (code === null) {
-        unmarked.add(text);
+        unmarked.set(text, Infinity);
         return nok(code);
       }
       if (code === EQUALS && !blank(before)) return effects.check(sign, end, one)(code);
       if (code === OPEN) open++;
       // It began in a link's words, which end here: the link is one.
-      if (code === CLOSE && open-- === 0) return nok(code);
+      if (code === CLOSE && open-- === 0) {
+        unmarked.set(text, text.now().offset);
+        return nok(code);
+      }
       return one(code);
     };
     const one: State = (code) => {
@@ -366,14 +369,18 @@ const formula: Construct = {
   },
 };
 
-/** The same over several lines, from one that begins with `$$` to the next `$$`. */
+/**
+ * The same over several lines, from one that begins with `$$` to the next
+ * `$$`, with one of the marks or without. An empty line ends the search,
+ * unless a mark came before it: a `$$` can also be how dear a place is.
+ */
 const formulaBlock: Construct = {
   name: 'noteFormula',
-  concrete: true,
   tokenize(effects, ok, nok) {
     const { interrupt } = this;
     const marked = marks();
     let has = false;
+    let first = true;
     let signs = 0;
     const opens: State = (code) => {
       if (code !== DOLLAR) return signs === 2 ? words(code) : nok(code);
@@ -388,6 +395,7 @@ const formulaBlock: Construct = {
         // A paragraph ends here, whether or not one of the marks follows.
         if (interrupt) return ok(code);
         effects.exit('noteFormulaLine');
+        first = false;
         return effects.check(nextLine, begins, nok)(code);
       }
       has = marked(code);
@@ -403,14 +411,16 @@ const formulaBlock: Construct = {
     };
     const line: State = (code) => {
       if (code === null) return nok(code);
-      if (lineEnd(code)) return effects.check(nextLine, begins, nok)(code);
+      if (lineEnd(code)) return has ? effects.check(nextLine, begins, nok)(code) : nok(code);
       effects.enter('noteFormulaLine');
       return words(code);
     };
     const last: State = (code) => {
       if (code !== DOLLAR) return words(code);
+      // In one line it is among other words (`formula`).
+      if (first) return nok(code);
       effects.consume(code);
-      return has && !interrupt ? rest : nok;
+      return rest;
     };
     const rest: State = (code) => {
       if (code !== null && !lineEnd(code)) {
@@ -429,12 +439,10 @@ const formulaBlock: Construct = {
   },
 };
 
-/** For micromark: links between notes, which any file can have. */
-export const linkSyntax = { text: { [OPEN]: link, [BANG]: link } };
-/** For micromark: Obsidian's marks, by where each can begin. */
-export const markSyntax = {
+/** For micromark: Obsidian's marks, and what keeps them as written, by where each can begin. */
+export const noteSyntax = {
   flow: { [PERCENT]: commentBlock, [DOLLAR]: formulaBlock },
-  text: { [EQUALS]: highlight, [PERCENT]: comment, [DOLLAR]: formula },
+  text: { [EQUALS]: highlight, [PERCENT]: comment, [DOLLAR]: formula, [OPEN]: link, [BANG]: link },
 };
 
 interface Token {
@@ -476,7 +484,7 @@ export const noteTree = {
     noteCommentBlock: exits,
     noteText(this: Building, token: Token) {
       // A table's cell has its bars behind a backslash.
-      (this.stack.at(-1) as { value: string }).value = this.sliceSerialize(token).replaceAll('\\|', '|');
+      (this.stack.at(-1) as { value: string }).value = this.sliceSerialize(token).replaceAll('\\|', '|').replaceAll('&amp;', '&');
       this.exit(token);
     },
     noteFormulaLine(this: Building, token: Token) {

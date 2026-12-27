@@ -168,6 +168,8 @@ describe("Obsidian's comments", () => {
     const cases: Array<[string, string]> = [
       ['a %%b%% c', '<p>a c</p>'],
       ['a%%%%b', '<p>ab</p>'],
+      ['**a**%%b%% c', '<p><strong>a</strong> c</p>'],
+      ['a%%b%%%%c%% d', '<p>a d</p>'],
       ['==a %%b%% c==', '<p><mark>a c</mark></p>'],
       ['%%\nb\n\n- c\n%%\n\nd', '<p>d</p>'],
       ['a\n%%\nb\n%%\nc', '<p>a</p><p>c</p>'],
@@ -197,6 +199,10 @@ describe('what keeps the marks as written', () => {
     }
     expect(html(`> ${block.replaceAll('\n', '\n> ')}\n\nafter`)).toMatch(/%% first.*<\/blockquote><p>after<\/p>/);
     for (const text of ['$a==b$ and $c==d$', '$x%%y$ z%% w', '$$a==b==c$$']) expect(html(text), text).toBe(`<p>${text}</p>`);
+    // Any formula ends where it does, and what follows is as ever.
+    expect(html('$$\nx\n$$\n\n**b** ==c==\n\n- l\n\n$$\ny\n$$')).toBe('<p>$$x$$</p><p><strong>b</strong> <mark>c</mark></p><ul><li>l</li></ul><p>$$y$$</p>');
+    expect(html('- $$ Cafe\n  - one\n\n$$ Bar\n\n> q')).toBe('<ul><li>$$ Cafe<ul><li>one</li></ul></li></ul><p>$$ Bar</p><blockquote><p>q</p></blockquote>');
+    expect(html('$$a==b$$ and **c**')).toBe('<p>$$a==b$$ and <strong>c</strong></p>');
     // Prices aren't one.
     expect(html('from $5 ==to $10== or **$20**')).toBe('<p>from $5 <mark>to $10</mark> or <strong>$20</strong></p>');
   });
@@ -211,7 +217,9 @@ describe('what keeps the marks as written', () => {
   });
 
   it('is any file outside a vault', () => {
-    for (const text of ['Needs numpy==1.24 and pandas==2.0 to run.', '%%time measures a cell.']) expect(renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkNote] }, text))).toBe(`<p>${text}</p>`);
+    const plain = (text: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkNote] }, text));
+    expect(plain('see [[1]]\n\n[1]: https://x.y')).toBe('<p>see [<a href="https://x.y">1</a>]</p>');
+    for (const text of ['Needs numpy==1.24 and pandas==2.0 to run.', '%%time measures a cell.']) expect(plain(text)).toBe(`<p>${text}</p>`);
   });
 });
 
