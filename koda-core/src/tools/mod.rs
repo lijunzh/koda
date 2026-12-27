@@ -841,6 +841,12 @@ impl ToolRegistry {
         self.folder_access.read().ok().and_then(|g| g.clone())
     }
 
+    /// The same for a sub-agent of this thread.
+    pub fn folder_access_for_agent(&self) -> Option<crate::closed_folders::SharedSource> {
+        self.folder_access()
+            .map(crate::closed_folders::for_sub_agent)
+    }
+
     /// What is closed to this thread now; `None` for nothing.
     ///
     /// # Errors

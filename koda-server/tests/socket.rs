@@ -7921,6 +7921,70 @@ async fn the_user_opens_a_closed_file_to_one_thread() {
     }
 }
 
+/// What is open for a turn closes with it when the user stops it, too. And the tool
+/// is there only where something can be asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_closes_what_was_open_for_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = closed_note(dir.path());
+    let ask = json!({"paths": [note], "reason": "It has the date."});
+    let model = model(vec![
+        tool_call("a1", "RequestFolderAccess", ask),
+        tool_call("b1", "Bash", json!({"command": "echo on; sleep 30"})),
+        tool_call("r1", "Read", json!({"file_path": note})),
+        text("Closed."),
+        text("Nothing is private now."),
+    ])
+    .await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let turn = |text: &str| {
+        json!({
+            "threadId": thread, "input": [{"type": "text", "typed": true, "text": text}],
+        })
+    };
+    let started = client
+        .request("turn/start", turn("When is it?"))
+        .await
+        .unwrap();
+    let lines = client.until_method("item/toolCall/requestApproval").await;
+    let asked = lines.last().unwrap()["id"].clone();
+    client.answer(&asked, json!({"decision": "accept"})).await;
+    let sleeps = |l: &Value| l["method"] == "item/started" && l["params"]["item"]["id"] == "b1";
+    client.until(sleeps).await;
+    let stop = json!({"threadId": thread, "turnId": started["turn"]["id"]});
+    client.request("turn/interrupt", stop).await.unwrap();
+    client.until_method("turn/completed").await;
+    client
+        .request("turn/start", turn("And now?"))
+        .await
+        .unwrap();
+    client.until_method("turn/completed").await;
+    std::fs::write(dir.path().join("config/config.toml"), "").unwrap();
+    client
+        .request("turn/start", turn("And now?"))
+        .await
+        .unwrap();
+    client.until_method("turn/completed").await;
+    let requests = chat_requests(&model).await;
+    let read = requests[3]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(read.contains("closed to this thread"), "{read}");
+    let offered = |at: usize| {
+        requests[at]["tools"]
+            .to_string()
+            .contains("RequestFolderAccess")
+    };
+    assert!(offered(3) && !offered(4));
+    koda.stop().await;
+}
+
 /// A thread that could read a folder closed to another asks the user before it
 /// writes to that, in one project too and though they asked for the message:
 /// something from the folder may be in it.

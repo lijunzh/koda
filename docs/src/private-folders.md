@@ -77,7 +77,8 @@ scheduled job or `koda exec`, it stays closed.
 
 Either way it is read-only, and a command you let out of the sandbox doesn't get it, as that can
 send it anywhere. In an opened folder, a folder that your list closes by itself stays closed, and
-so does a `.git`. From then on the thread counts as one that could read it, so threads that can't
+so does any `.git`. Sub-agents don't get it. If you switch the thread to another model, that one
+reads on. From then on the thread counts as one that could read it, so threads that can't
 don't read that thread. What it writes elsewhere, such as a summary in an open folder, any
 thread can read.
 

@@ -97,6 +97,13 @@ impl Vault {
         self.list.0.lock().unwrap().insert(path, access);
     }
 
+    /// Open `path` as the user's yes does.
+    async fn open(&self, path: &str, once: bool) {
+        let closed = self.tools.closed_folders().await.unwrap().unwrap();
+        let asked = closed.ask_for(&self.root, path).unwrap();
+        self.list.opened().open(&[asked], once);
+    }
+
     /// Run a call as if the user had approved it.
     async fn call(&self, name: &str, args: Value) -> ToolResult {
         self.call_on(&self.tools, name, args).await
@@ -756,7 +763,7 @@ async fn a_yes_opens_what_was_asked_for_and_no_more() {
         "file_path": "private/deep/note.md", "old_string": SECRET, "new_string": "x",
     });
     for once in [true, false] {
-        vault.list.opened().open([file.clone()], once);
+        vault.open("private/deep/note.md", once).await;
         let said = read("private/deep/note.md").await;
         assert!(
             said.success && said.output.contains(SECRET),
@@ -810,9 +817,16 @@ async fn a_yes_opens_what_was_asked_for_and_no_more() {
             .output;
         assert_eq!(found.contains(SECRET), !once, "{found}");
     }
-    // Closed for good since.
-    vault.set("private", FolderAccess::Deny);
-    assert!(!read("private/deep/note.md").await.success);
+    // Closed for good since, or listed by itself.
+    for (folder, access) in [
+        ("private", FolderAccess::Deny),
+        ("private/deep", FolderAccess::Ask),
+    ] {
+        assert!(read("private/deep/note.md").await.success);
+        vault.set(folder, access);
+        assert!(!read("private/deep/note.md").await.success, "{folder}");
+        vault.set("private", FolderAccess::Ask);
+    }
 }
 
 /// A folder is opened but for what is closed in it by itself: a folder with an
@@ -824,15 +838,29 @@ async fn an_opened_folder_keeps_what_is_closed_in_it() {
     }
     let vault = Vault::new();
     let private = vault.root.join("private");
-    git(&private, &["init", "-q"]);
-    std::fs::write(private.join(".git/SECRET"), SECRET).unwrap();
+    let below = private.join("team");
+    std::fs::create_dir(&below).unwrap();
+    for repository in [&private, &below] {
+        git(repository, &["init", "-q"]);
+        std::fs::write(repository.join(".git/SECRET"), SECRET).unwrap();
+    }
     vault.set("private/deep", FolderAccess::Ask);
-    vault.list.opened().open([private], false);
+    vault.open("private", false).await;
+    let late = private.join("late");
+    std::fs::create_dir(&late).unwrap();
+    git(&late, &["init", "-q"]);
+    let read = json!({"file_path": "private/late/.git/HEAD"});
+    assert!(!vault.call("Read", read).await.success);
+    let new = json!({"file_path": "private/new.md", "content": "x"});
+    vault.call("Write", new).await;
+    vault.bash("echo x > private/new.md", false).await;
+    assert!(!private.join("new.md").exists());
     for (path, open) in [
         ("private/note.md", true),
         ("private/work/plan.md", true),
         ("private/deep/note.md", false),
         ("private/.git/SECRET", false),
+        ("private/team/.git/SECRET", false),
     ] {
         let read = vault.call("Read", json!({"file_path": path})).await;
         assert_eq!(read.success, open, "{path}: {}", read.output);
@@ -868,6 +896,7 @@ async fn only_what_the_list_lets_be_opened_is_asked_for() {
         ("private/work/plan.md", "isn't closed"),
         ("sealed/keys.md", "for good"),
         (".git/config", "for good"),
+        ("private/team/.git/config", "for good"),
         (history.to_str().unwrap(), "for good"),
     ] {
         let refused = ask(path).unwrap_err();
@@ -960,6 +989,14 @@ async fn a_sub_agent_opens_nothing() {
         let list = BTreeMap::from([(private, FolderAccess::Ask)]);
         let list = List(Mutex::new(list), Opened::default());
         env.tools.set_folder_access(Some(Arc::new(list)));
+        // Not what the user opened to its thread either.
+        let closed = env.tools.closed_folders().await.unwrap().unwrap();
+        let note = closed.ask_for(&root, "private/note.md").unwrap();
+        env.tools
+            .folder_access()
+            .unwrap()
+            .opened()
+            .open(&[note], false);
 
         let server = FakeLlmServer::spawn().await;
         env.config.base_url = server.url();

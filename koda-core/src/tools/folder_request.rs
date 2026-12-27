@@ -163,6 +163,13 @@ pub(crate) fn in_words(request: &FolderAccessRequest) -> String {
 /// What the model reads after a yes. A folder's files are named, as a command
 /// that would list them gets nothing that is open for the turn alone.
 pub(crate) fn opened(asked: &[AskedFor], once: bool, closed: Option<&Closed>) -> String {
+    let shut = |one: &&AskedFor| closed.is_some_and(|closed| closed.closes(&one.path));
+    if let Some(one) = asked.iter().find(shut) {
+        return format!(
+            "{} stays closed: the user's list has changed since. Go on without it.",
+            one.path.display()
+        );
+    }
     let (until, how) = match once {
         true => (
             "this turn ends",
@@ -174,7 +181,8 @@ pub(crate) fn opened(asked: &[AskedFor], once: bool, closed: Option<&Closed>) ->
         ),
     };
     let mut said = format!(
-        "The user opened this until {until}, to read only, with {how}. What it says is private: \
+        "The user opened this until {until}, to read only, with {how}. Only you have it, no \
+         sub-agent does. What it says is private: \
          use it for this task, and quote no more of it than the user needs."
     );
     for one in asked {

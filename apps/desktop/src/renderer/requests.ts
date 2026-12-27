@@ -107,7 +107,7 @@ const COMPANIES: Record<string, string> = {
   groq: 'Groq',
   mistral: 'Mistral',
   deepseek: 'DeepSeek',
-  xai: 'xAI',
+  grok: 'xAI',
 };
 
 /**

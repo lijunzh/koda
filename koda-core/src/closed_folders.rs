@@ -21,10 +21,12 @@
 //!
 //! **What the user opens for one thread** ([`Opened`]), to read: a closed file or
 //! folder the model asked for by name, for the turn that runs or for as long as
-//! the thread is open. It stays read-only. What is open for the turn is open to
-//! Koda's own file tools alone, since a command can run on after it; and a command
-//! let out of the sandbox, which reaches any host, gets neither. Codex's grants (`request_permissions`) end the same way; that only
-//! a person gives one is Claude Code's, whose `ask` rules prompt in every mode.
+//! the thread is open. It stays read-only, and any `.git` in it closed. What is
+//! open for the turn is open to Koda's own file tools alone, since a command can
+//! run on after it; a command let out of the sandbox, which reaches any host, gets
+//! neither. Nor does a sub-agent, whose model may be another than the user was
+//! told of. Codex's grants (`request_permissions`) end the same way; that only a
+//! person gives one is Claude Code's, whose `ask` rules prompt in every mode.
 //!
 //! **What this doesn't hold:** MCP servers, which run as the user; copies of a
 //! file elsewhere, a hard link among them; what a thread has read already; and
@@ -61,6 +63,10 @@ pub struct FolderRules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Opening {
     path: PathBuf,
+    /// The entry of the list that closed it. Another one closes it anew.
+    rule: PathBuf,
+    /// The histories of the repositories in it, which stay closed.
+    histories: Vec<PathBuf>,
     /// Only until the turn ends.
     once: bool,
 }
@@ -75,20 +81,57 @@ impl Opened {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Open `paths`, resolved, until the turn ends or, without `once`, the thread
-    /// closes. Whether they may be was asked before ([`Closed::ask_for`]), and
-    /// each call asks again ([`FolderRules::opening`]).
-    pub fn open(&self, paths: impl IntoIterator<Item = PathBuf>, once: bool) {
-        let mut opened = self.lock();
-        for path in paths {
-            opened.retain(|was| was.path != path || !was.once);
-            opened.push(Opening { path, once });
+    /// Open what was `asked` for ([`Closed::ask_for`]) until the turn ends or,
+    /// without `once`, the thread closes. Each call checks again that it may be
+    /// ([`FolderRules::opening`]). Looks through a folder for repositories.
+    pub fn open(&self, asked: &[AskedFor], once: bool) {
+        for AskedFor { path, rule, .. } in asked {
+            let mut histories = Vec::new();
+            histories_in(path, &mut histories);
+            let opening = Opening {
+                path: path.clone(),
+                rule: rule.clone(),
+                histories,
+                once,
+            };
+            let mut opened = self.lock();
+            opened.retain(|was| was.path != *path || !was.once);
+            opened.push(opening);
         }
     }
 
     /// The turn is over, and with it what was open for it alone.
     pub fn end_turn(&self) {
         self.lock().retain(|opening| !opening.once);
+    }
+}
+
+/// The `.git` of each repository in `folder`, no link followed.
+fn histories_in(folder: &Path, found: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    for entry in entries {
+        if entry.file_name() == ".git" {
+            found.push(entry.path());
+        } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            histories_in(&entry.path(), found);
+        }
+    }
+}
+
+/// `source` for a sub-agent: without what the user opened to its thread.
+pub fn for_sub_agent(source: SharedSource) -> SharedSource {
+    Arc::new(ForSubAgent(source, Opened::default()))
+}
+
+struct ForSubAgent(SharedSource, Opened);
+
+#[async_trait]
+impl FolderAccessSource for ForSubAgent {
+    async fn rules(&self) -> Result<FolderRules> {
+        Ok(self.0.rules().await?.opening(&self.1))
+    }
+    fn opened(&self) -> &Opened {
+        &self.1
     }
 }
 
@@ -157,8 +200,8 @@ impl FolderRules {
     /// they have closed for good since.
     pub fn opening(mut self, opened: &Opened) -> Self {
         let opened = opened.lock().clone();
-        let may = opened.into_iter().filter(|o| self.may_open(&o.path));
-        self.opened = may.collect();
+        let may = |o: &Opening| self.nearest(&o.path) == Some((&o.rule, FolderAccess::Ask));
+        self.opened = opened.into_iter().filter(may).collect();
         self
     }
 
@@ -179,12 +222,6 @@ impl FolderRules {
         let mut above = path.ancestors();
         let nearest = above.find_map(|folder| self.rules.get_key_value(folder));
         nearest.map(|(at, access)| (at, *access))
-    }
-
-    /// Whether the user may be asked to open `path`, resolved.
-    fn may_open(&self, path: &Path) -> bool {
-        let nearest = self.nearest(path);
-        nearest.is_some_and(|(_, access)| access == FolderAccess::Ask)
     }
 
     /// Whether `path`, resolved, is closed.
@@ -370,6 +407,8 @@ pub enum Reader {
 pub struct AskedFor {
     /// Where it is, links resolved.
     pub path: PathBuf,
+    /// The entry of the list that closes it.
+    pub rule: PathBuf,
     /// `None` when nothing is there.
     pub is_folder: Option<bool>,
 }
@@ -463,6 +502,7 @@ impl Closed {
             }
             closed.push(home);
         }
+        closed.extend(rules.opened.iter().flat_map(|o| o.histories.clone()));
         // On Linux a folder can be mounted under a second name, with what is open in it.
         let names = |path: &Path| {
             let names = koda_sandbox::outside::names_now(path);
@@ -475,9 +515,12 @@ impl Closed {
         }
         // By its name alone: a copy in another worktree wasn't asked for. Read-only.
         let mut opened = rules.opened.clone();
-        for Opening { path, once } in &rules.opened {
-            let once = *once;
-            opened.extend(names(path)?.into_iter().map(|path| Opening { path, once }));
+        for opening in &rules.opened {
+            let named = |path| Opening {
+                path,
+                ..opening.clone()
+            };
+            opened.extend(names(&opening.path)?.into_iter().map(named));
         }
         held.extend(opened.iter().map(|opening| opening.path.clone()));
         for list in [&mut closed, &mut open, &mut held] {
@@ -557,23 +600,27 @@ impl Closed {
             return Err(format!("{shown} isn't closed to this thread: read it."));
         }
         // Of what the list closes, a repository's history goes on being closed.
+        let is_git = |part: std::path::Component<'_>| part.as_os_str() == ".git";
         let deepest = |list: &[koda_sandbox::PathPattern]| {
             let above = list.iter().map(koda_sandbox::PathPattern::as_path);
             let above = above.filter(|closed| real.starts_with(closed));
             above.map(|closed| closed.components().count()).max()
         };
-        let by_the_list = self.rules.nearest(&real).is_some_and(|(at, access)| {
+        let by_the_list = self.rules.nearest(&real).filter(|(at, access)| {
             let depth = Some(at.components().count());
-            access == FolderAccess::Ask && depth == deepest(&self.listed.deny_read)
+            *access == FolderAccess::Ask
+                && depth == deepest(&self.listed.deny_read)
+                && !real.components().any(is_git)
         });
-        if !by_the_list {
+        let Some((rule, _)) = by_the_list else {
             return Err(format!(
                 "{shown} is closed for good: the user isn't asked for it. Go on without it."
             ));
-        }
+        };
         let found = std::fs::metadata(&real).ok();
         Ok(AskedFor {
             is_folder: found.map(|found| found.is_dir()),
+            rule: rule.clone(),
             path: real,
         })
     }
@@ -584,7 +631,19 @@ impl Closed {
         let Ok(real) = resolved(path) else {
             return true;
         };
-        self.fs.closes(path) || self.fs.closes(&real) || self.is_a_closed_place(&real)
+        self.fs.closes(path)
+            || self.fs.closes(&real)
+            || self.is_a_closed_place(&real)
+            || self.is_newer_history(&real)
+    }
+
+    /// Whether `real` is in a `.git` that came into an opened folder since.
+    fn is_newer_history(&self, real: &Path) -> bool {
+        let below = |opening: &Opening| {
+            let below = real.strip_prefix(&opening.path);
+            below.is_ok_and(|below| below.iter().any(|part| part == ".git"))
+        };
+        self.opened.iter().any(below)
     }
 
     /// Whether `real` is in a closed folder by a name that isn't its usual one,

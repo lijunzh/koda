@@ -1280,13 +1280,14 @@ async fn answer_folder_request(
             return skip;
         }
     };
-    let paths: Vec<_> = asked.iter().map(|one| one.path.clone()).collect();
     tracing::info!(
-        "the user opened to thread {}, once: {once}: {paths:?}",
+        "the user opened to thread {}, once: {once}: {asked:?}",
         ctx.thread_id
     );
-    source.opened().open(paths, once);
-    let told = match ctx.tools.closed_folders().await {
+    let opening = asked.clone();
+    tokio::task::spawn_blocking(move || source.opened().open(&opening, once)).await?;
+    let closed = ctx.tools.closed_folders().await;
+    let told = match closed {
         Ok(closed) => {
             let told = move || folder_request::opened(&asked, once, closed.as_ref());
             tokio::task::spawn_blocking(told).await?

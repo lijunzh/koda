@@ -74,7 +74,11 @@ pub(crate) fn show_request(
                 .map(|agent| format!("{} asks: ", agent.name))
                 .unwrap_or_default();
             crate::notifications::notify(Notification::ApprovalRequested {
-                subject: format!("{asker}{}: {}", params.tool, params.detail),
+                // Without the paths, which can say what is private.
+                subject: match params.folder_access {
+                    Some(_) => "reading something in a private folder".into(),
+                    None => format!("{asker}{}: {}", params.tool, params.detail),
+                },
             });
             renderer.approval(&params.item_id, &params.changes, buffer);
             if let Some(folders) = &params.folder_access {

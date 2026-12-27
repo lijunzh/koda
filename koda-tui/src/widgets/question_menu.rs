@@ -50,6 +50,8 @@ pub(crate) struct QuestionMenu {
     /// What is typed in that row. The input box isn't used, so a message
     /// begun there before the question came is still there after it.
     text: TextArea,
+    /// Whether the rows last drawn left out what is asked about: no yes counts then.
+    cut: Cell<bool>,
     /// How wide that text was last drawn, which says where its rows end.
     text_width: Cell<u16>,
 }
@@ -78,6 +80,7 @@ impl QuestionMenu {
             facts: Vec::new(),
             selected: 0,
             text: TextArea::new(),
+            cut: Cell::new(false),
             text_width: Cell::new(u16::MAX),
         }
     }
@@ -185,6 +188,12 @@ impl QuestionMenu {
 
     /// Take a key: the answer, if it gives one.
     pub fn key(&mut self, key: KeyEvent) -> Option<String> {
+        let answer = self.picked(key)?;
+        let no = self.options.last().is_some_and(|no| no.label == answer);
+        (no || !self.cut.get()).then_some(answer)
+    }
+
+    fn picked(&mut self, key: KeyEvent) -> Option<String> {
         let rows = self.choices();
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         match key.code {
@@ -289,9 +298,11 @@ impl QuestionMenu {
             }
             lines.extend(self.hint(width));
             if lines.len() <= usize::from(most) {
+                self.cut.set(false);
                 return Rows { lines, text };
             }
         }
+        self.cut.set(self.choices_only());
         self.cut_rows(width, most)
     }
 
@@ -308,7 +319,7 @@ impl QuestionMenu {
         let mut lines = match self.choices_only() {
             // Not without what it is about.
             true => vec![Line::styled(
-                "  Make the window taller to see which files",
+                "  Make the window taller to see what to open",
                 BOLD,
             )],
             false => self.question_rows(width, for_question),
@@ -414,7 +425,14 @@ impl QuestionMenu {
             "\u{2191}/\u{2193} or a number"
         };
         let hint = match self.choices_only() {
-            true => "Only you can answer this, in Auto too \u{00b7} read only \u{00b7} Esc keeps it closed".into(),
+            true => {
+                let no = self.options.last().map_or("", |no| no.label.as_str());
+                let them = if no.contains("them") { "them" } else { "it" };
+                format!(
+                    "Only you can answer this, in Auto too \u{00b7} read only \u{00b7} Esc keeps \
+                     {them} closed"
+                )
+            }
             false => format!("{keys} to choose \u{00b7} enter to answer \u{00b7} esc to stop"),
         };
         let rows = wrap(&hint, "  ", "  ", width).into_iter();
@@ -436,6 +454,9 @@ fn company(provider: &str) -> &str {
         "groq" => "Groq",
         "mistral" => "Mistral",
         "deepseek" => "DeepSeek",
+        "together" => "Together",
+        "fireworks" => "Fireworks",
+        "grok" => "xAI",
         other => other,
     }
 }
@@ -459,6 +480,7 @@ fn to_u16(n: usize) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koda_client::protocol::folders::PrivatePath;
 
     fn menu() -> QuestionMenu {
         let option = |label: &str, description: &str| UserInputOption {
@@ -643,6 +665,39 @@ mod tests {
                 Some("Leave it"),
                 "{typed:?}"
             );
+        }
+    }
+
+    /// On a screen too small for the paths no key says yes: only no counts, until
+    /// they are seen.
+    #[test]
+    fn nothing_is_opened_unseen() {
+        let path = |n: usize| PrivatePath {
+            path: format!("/private/{n}/{}", "a long name ".repeat(8)),
+            kind: PrivatePathKind::File,
+        };
+        let request = FolderAccessRequest {
+            paths: (0..10).map(path).collect(),
+            reason: "It has the date.".into(),
+            model: "stub".into(),
+            model_provider: "lm-studio".into(),
+            local_model: true,
+        };
+        let mut menu = QuestionMenu::folders(RequestId::Integer(1), &request);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (rows, seen) in [(12, false), (60, true)] {
+            let text: Vec<String> = menu
+                .rows(80, rows)
+                .lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect();
+            let text = text.join("\n");
+            assert_eq!(text.contains("/private/9/"), seen, "{text}");
+            assert_eq!(text.contains("window taller"), !seen, "{text}");
+            assert_eq!(menu.key(key(KeyCode::Enter)).is_some(), seen);
+            assert_eq!(menu.key(key(KeyCode::Char('2'))).is_some(), seen);
+            assert!(menu.key(key(KeyCode::Char('3'))).is_some());
         }
     }
 }

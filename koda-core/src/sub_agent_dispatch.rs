@@ -243,7 +243,7 @@ impl<'a> Parent<'a> {
             approver: turn.tools.approver(),
             network: Inherited::of(turn.tools),
             notes_vault: turn.tools.notes_vault(),
-            folder_access: turn.tools.folder_access(),
+            folder_access: turn.tools.folder_access_for_agent(),
             mcp: turn.tools.mcp_manager(),
         }
     }
@@ -1626,7 +1626,7 @@ pub(crate) async fn run_reviewer(
         None,
         None,
         notes_vault,
-        parent_tools.folder_access(),
+        parent_tools.folder_access_for_agent(),
         sink,
         sub_agent_cache,
         &policy,
@@ -2056,7 +2056,7 @@ fn spawn_run(
     let approver = turn.tools.approver();
     let network = Inherited::of(turn.tools);
     let notes_vault = turn.tools.notes_vault();
-    let folder_access = turn.tools.folder_access();
+    let folder_access = turn.tools.folder_access_for_agent();
     let mcp = turn.tools.mcp_manager();
     let thread_sink = turn.tools.thread_sink();
     // The thread's "allow for thread" set, shared.
