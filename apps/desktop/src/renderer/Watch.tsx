@@ -5,8 +5,9 @@ import { useReconnects } from './reconnects';
 /**
  * Calls `onChange` when `path` ('' is the thread's folder) changes on disk:
  * a folder's entries, or the file. One per path watched; renders nothing.
+ * With `atStart`, also once it is watched: it may have changed just before.
  */
-export function Watch({ threadId, path, onChange }: { threadId: string; path: string; onChange(): void }) {
+export function Watch({ threadId, path, onChange, atStart = false }: { threadId: string; path: string; onChange(): void; atStart?: boolean }) {
   const latest = useRef(onChange);
   latest.current = onChange;
   // The server ends a connection's watches with it: watch again after a
@@ -26,7 +27,10 @@ export function Watch({ threadId, path, onChange }: { threadId: string; path: st
     window.koda.filesWatch({ threadId, path }).then(
       (id) => {
         if (gone) void window.koda.filesUnwatch(id).catch(() => {});
-        else watchId = id;
+        else {
+          watchId = id;
+          if (atStart) latest.current();
+        }
       },
       () => {},
     );
@@ -35,7 +39,7 @@ export function Watch({ threadId, path, onChange }: { threadId: string; path: st
       stop();
       if (watchId) void window.koda.filesUnwatch(watchId).catch(() => {});
     };
-  }, [threadId, path, reconnects]);
+  }, [threadId, path, reconnects, atStart]);
   return null;
 }
 
@@ -65,16 +69,20 @@ export function Watches({ threadId, children }: { threadId: string; children: Re
     [],
   );
   const many = paths.length > MAX_WATCHED;
+  // In the window the pane is drawn in, which may be one of its own.
+  const here = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    if (!many) return;
+    const win = here.current?.ownerDocument.defaultView;
+    if (!many || !win) return;
     const back = () => heard.current.forEach((those) => those.forEach((tell) => tell()));
-    window.addEventListener('focus', back);
-    return () => window.removeEventListener('focus', back);
+    win.addEventListener('focus', back);
+    return () => win.removeEventListener('focus', back);
   }, [many]);
   return (
     <WatchFile.Provider value={add}>
+      <span ref={here} hidden />
       {paths.slice(-MAX_WATCHED).map((path) => (
-        <Watch key={path} threadId={threadId} path={path} onChange={() => heard.current.get(path)?.forEach((tell) => tell())} />
+        <Watch key={path} atStart threadId={threadId} path={path} onChange={() => heard.current.get(path)?.forEach((tell) => tell())} />
       ))}
       {children}
     </WatchFile.Provider>

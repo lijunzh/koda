@@ -5,7 +5,7 @@
 // links, so the page can't reach a file outside the folder the thread
 // works in. Pictures alone it reads itself (`pictureBytes`), past the same check.
 import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { type FileHandle, lstat, open, readlink, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { opensOutside } from '../openedFiles';
 import { folderFor, type FolderDeps } from './folders';
@@ -129,23 +129,35 @@ function pictureType(bytes: Buffer): string | null {
 /** A picture in the thread's folder: which state of it there is, and why it can't be drawn if it can't. */
 export type Picture = { version: string | null; problem?: 'missing' | 'tooLarge' | 'unread' | 'notPicture' };
 
-/** Doesn't wait for a pipe's other end, and opens no link put in the file's place. */
-const PLAIN = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
+/**
+ * Doesn't wait for a pipe's other end, and follows no link: on macOS none
+ * anywhere in the path (`O_NOFOLLOW_ANY`, which Node has no name for),
+ * elsewhere not at its end.
+ */
+const PLAIN = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (process.platform === 'darwin' ? 0x20000000 : (constants.O_NOFOLLOW ?? 0));
+
+/** Whether `file`, opened by the path `full`, is what stands there with no link on the way. */
+async function openedAt(file: FileHandle, full: string): Promise<boolean> {
+  // `open` saw to it.
+  if (process.platform === 'darwin') return true;
+  // Where the kernel has the opened file, whatever the path leads to by now.
+  if (process.platform === 'linux') return (await readlink(`/proc/self/fd/${file.fd}`)) === full;
+  const [opened, now, there] = await Promise.all([file.stat(), realpath(full), lstat(full)]);
+  return now === full && there.ino === opened.ino && there.dev === opened.dev;
+}
 
 /**
  * The state of the file at `full`, which `within` found, and its bytes up to
  * `most`, none if it is larger than `limit`. A command can put something else
- * in its place after that check (a pipe, a link that leads out, a larger
- * file), so all that is said here is of the file as opened, and it is one only
- * if it is still what stands at that path. Null when it isn't a file.
+ * or a folder above it in its place after that check (a pipe, a link that
+ * leads out, a larger file), so all that is said here is of the file as
+ * opened, by a path without links. Null when it isn't such a file.
  */
 async function readChecked(full: string, most: number, limit: number): Promise<{ version: string; large: boolean; bytes: Buffer } | null> {
   const file = await open(full, PLAIN);
   try {
     const opened = await file.stat();
-    if (!opened.isFile()) return null;
-    const [now, there] = await Promise.all([realpath(full), lstat(full)]);
-    if (now !== full || there.ino !== opened.ino || there.dev !== opened.dev) return null;
+    if (!opened.isFile() || !(await openedAt(file, full))) return null;
     const version = `${Math.round(opened.mtimeMs)}-${opened.size}`;
     if (opened.size > limit) return { version, large: true, bytes: Buffer.alloc(0) };
     // As large as it was then: one still being written ends there.
