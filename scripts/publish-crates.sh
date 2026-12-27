@@ -17,10 +17,18 @@
 # upload itself, the same thing `cargo publish` checks; cargo still waits for
 # the index before publishing the crates that depend on one.
 #
-# Usage: scripts/publish-crates.sh            publish what's missing
-#        scripts/publish-crates.sh --list     print what's missing, publish nothing
-# Needs CARGO_REGISTRY_TOKEN to publish, plus jq and curl.
-# Exit codes: 0 every crate is on crates.io (or --list), 1 some still aren't.
+# Building and publishing are separate steps. To check a package, cargo
+# compiles it with all its dependencies, whose build scripts and macros run
+# with whatever the step's environment holds. So `--verify` does that without
+# the token, in a job of its own, and publishing uploads without a build.
+#
+# Usage: scripts/publish-crates.sh --verify   package and build what's missing, publish nothing
+#        scripts/publish-crates.sh            publish what's missing, build nothing
+#        scripts/publish-crates.sh --list     print what's missing
+# Needs jq and curl, and CARGO_REGISTRY_TOKEN to publish; --verify refuses to
+# run with it.
+# Exit codes: 0 every crate is on crates.io (or is ready for it, or --list),
+# 1 some still aren't (or don't build).
 
 set -euo pipefail
 
@@ -46,10 +54,39 @@ missing() {
         done
 }
 
-if [ "${1:-}" = "--list" ]; then
-    missing
-    exit 0
-fi
+# cargo's `-p` arguments for the crates named in $1, in `args`.
+select_crates() {
+    args=()
+    for crate in $1; do
+        args+=(-p "$crate")
+    done
+}
+
+case "${1:-}" in
+    "") ;;
+    --list)
+        missing
+        exit 0
+        ;;
+    --verify)
+        if [ -n "${CARGO_REGISTRY_TOKEN:-}" ]; then
+            echo "--verify builds the dependencies: run it without CARGO_REGISTRY_TOKEN." >&2
+            exit 1
+        fi
+        crates=$(missing)
+        if [ -z "$crates" ]; then
+            echo "Every crate is on crates.io; nothing to verify."
+            exit 0
+        fi
+        select_crates "$crates"
+        cargo publish --dry-run "${args[@]}"
+        exit 0
+        ;;
+    *)
+        echo "Unknown argument: $1" >&2
+        exit 1
+        ;;
+esac
 
 for attempt in $(seq 1 "$ATTEMPTS"); do
     crates=$(missing)
@@ -58,11 +95,8 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
         exit 0
     fi
     echo "Attempt $attempt of $ATTEMPTS: publishing $(echo "$crates" | tr '\n' ' ')"
-    args=()
-    for crate in $crates; do
-        args+=(-p "$crate")
-    done
-    if cargo publish "${args[@]}"; then
+    select_crates "$crates"
+    if cargo publish --no-verify "${args[@]}"; then
         continue
     fi
     echo "cargo publish stopped; waiting ${WAIT_SECS}s for the index before trying again."
