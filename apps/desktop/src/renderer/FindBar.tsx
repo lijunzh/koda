@@ -25,7 +25,31 @@ export const stepKey = (e: { key: string; metaKey: boolean; ctrlKey: boolean; al
 
 export function FindBar({ label, testId, query, count, current, box, onQuery, onStep, onClose }: Props) {
   return (
-    <div className="find-bar" role="search" data-testid={testId}>
+    <div
+      className="find-bar"
+      role="search"
+      data-testid={testId}
+      // A click on its buttons leaves the keyboard in the box.
+      onMouseDown={(e) => {
+        if (e.target !== box.current) e.preventDefault();
+      }}
+      // Anywhere in the bar: an Esc that went on would answer an approval.
+      onKeyDown={(e) => {
+        // Ends the letter being put together, and goes no further either.
+        if (e.nativeEvent.isComposing) return e.stopPropagation();
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+          return;
+        }
+        // Cmd+G may be done with: the pane the bar is in hears it first. Enter on a button is its click.
+        const step = e.defaultPrevented ? null : e.key === 'Enter' && e.target === box.current ? (e.shiftKey ? -1 : 1) : stepKey(e);
+        if (!step) return;
+        e.preventDefault();
+        onStep(step);
+      }}
+    >
       <SearchIcon />
       <input
         ref={box}
@@ -35,19 +59,6 @@ export function FindBar({ label, testId, query, count, current, box, onQuery, on
         spellCheck={false}
         value={query}
         onChange={(e) => onQuery(e.target.value)}
-        onKeyDown={(e) => {
-          // Cmd+G may be done with: the pane the bar is in hears it first.
-          const step = e.defaultPrevented || e.nativeEvent.isComposing ? null : e.key === 'Enter' ? (e.shiftKey ? -1 : 1) : stepKey(e);
-          if (step) {
-            e.preventDefault();
-            onStep(step);
-          }
-          if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            e.stopPropagation();
-            onClose();
-          }
-        }}
       />
       <span className="meta" role="status" data-testid={`${testId}-count`}>
         {!query ? '' : count ? `${current + 1} of ${count}` : 'No results'}

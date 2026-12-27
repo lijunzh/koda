@@ -416,6 +416,10 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
   const [finding, setFinding] = useState<number | null>(null);
   const canFind = Boolean(file && !file.readOnly);
   const find = () => setFinding((n) => (n ?? 0) + 1);
+  // A picture opened: the next text doesn't bring the bar back by itself.
+  useEffect(() => {
+    if (!canFind) setFinding(null);
+  }, [canFind]);
   const [editor, setEditor] = useState<EditorView | null>(null);
   const shownFile = useRef<HTMLDivElement>(null);
   const [contents, setContents] = useState<(() => void) | null>(null);

@@ -314,8 +314,10 @@ interface Props {
   onContents?(open: (() => void) | null): void;
 }
 
+/** Sent to the page by what moves it for the user from outside, as Find does. */
+export const MOVED = 'koda-moved';
 /** What the user does that says the page is where they want it. */
-const ACTS = ['wheel', 'pointerdown', 'keydown', 'touchmove'];
+const ACTS = ['wheel', 'pointerdown', 'keydown', 'touchmove', MOVED];
 
 /** How long what a link had to say stays. */
 const SAID_MS = 2600;

@@ -108,7 +108,7 @@ threads, in the TUI too. The rest of Koda's settings are in
 | ⇧⌘F | Open Files |
 | ⌘J | Open the Terminal |
 | ⌘; | Open a side chat |
-| ⌘F | Find in the conversation; in a side pane (Changes, Terminal), find there |
+| ⌘F | Find in the conversation; in a side pane (Changes, Files, Terminal), find there |
 | ⇧⌘Y | Show or hide the Changes pane's file list |
 | ↑ ↓ | Go through the projects, from one in the sidebar |
 | ⇧↑ ⇧↓ | Move that project up or down |

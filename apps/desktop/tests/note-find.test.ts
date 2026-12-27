@@ -1,6 +1,6 @@
 // Finding words in a file or the conversation, and a long note's contents.
 import { describe, expect, it } from 'vitest';
-import { lastUpTo, matchesIn } from '../src/renderer/findText';
+import { lastUpTo, matchesIn, movedTo } from '../src/renderer/findText';
 import { contentsOf } from '../src/renderer/NoteContents';
 
 describe('words found in a text', () => {
@@ -15,6 +15,23 @@ describe('words found in a text', () => {
     const text = 'İzmir and İstanbul';
     expect(matchesIn(text, 'STANBUL').map((at) => text.slice(at, at + 7))).toEqual(['stanbul']);
     expect(matchesIn('😀 Frost', 'frost')).toEqual([3]);
+  });
+
+  it('are found with any kind of space between them', () => {
+    expect(matchesIn('about 28\u00a0°F', '28 °f')).toEqual([6]);
+    expect(matchesIn('about 28 °F', '28\u00a0°F')).toEqual([6]);
+    expect(matchesIn('one\ntwo', 'one two')).toEqual([]);
+  });
+
+  it('are followed as the text around them changes', () => {
+    const was = 'A picture. Frost, then frost.';
+    const second = was.lastIndexOf('frost');
+    for (const now of [was, '. Frost, then frost.', 'More. A picture. Frost, then frost.', 'A picture. Frost, then frost. More.']) {
+      expect(now.slice(movedTo(was, now, second)), now).toMatch(/^frost\./);
+    }
+    expect(movedTo(was, 'A picture. Snow.', second)).toBe(11);
+    expect(movedTo('aaaa', 'aa', 1)).toBe(1);
+    expect(movedTo('abc', '', 2)).toBe(0);
   });
 
   it('are looked up by where they begin', () => {

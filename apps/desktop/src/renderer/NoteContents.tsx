@@ -63,20 +63,31 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
   /** The heading just gone to, while the page is still there: at the page's end it can't be at the top. */
   const gone = useRef<{ index: number; top: number } | null>(null);
 
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const close = useCallback(() => {
+    clearTimeout(timer.current);
+    setOpen(false);
+  }, []);
+
   // Before the page goes to its place, which the room for the marks moves.
   useLayoutEffect(() => {
     const el = rail.current!.closest('.note-page')!;
+    // The list was the one before's. Its rows go, and the keyboard isn't left on nothing.
+    if (list.current?.contains(el.ownerDocument.activeElement)) (el as HTMLElement).focus({ preventScroll: true });
+    close();
     const found = headingsIn(el.querySelector('.note')!);
     elements.current = found.map((h) => h.el);
     el.classList.toggle('with-contents', found.length > 0);
     setHeadings((was) => (was.length === found.length && was.every((h, i) => h.text === found[i].text && h.level === found[i].level) ? was : found.map(({ text, level }) => ({ text, level }))));
     gone.current = null;
-  }, [note]);
+  }, [note, close]);
 
   const some = headings.length > 0;
   useEffect(() => {
     const el = page.current;
-    if (!some || !el) return;
+    const view = el?.ownerDocument.defaultView;
+    if (!some || !el || !view) return;
     let frame = 0;
     const look = () => {
       frame = 0;
@@ -91,7 +102,7 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
       }
       setAt(now);
     };
-    const later = () => (frame ||= requestAnimationFrame(look));
+    const later = () => (frame ||= view.requestAnimationFrame(look));
     look();
     el.addEventListener('scroll', later, { passive: true });
     // Pictures come in, callouts fold, and the pane is made wider.
@@ -99,7 +110,7 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
     sized.observe(el);
     sized.observe(el.querySelector('.note')!);
     return () => {
-      cancelAnimationFrame(frame);
+      view.cancelAnimationFrame(frame);
       sized.disconnect();
       el.removeEventListener('scroll', later);
     };
@@ -127,14 +138,20 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const close = useCallback(() => {
-    clearTimeout(timer.current);
-    setOpen(false);
-  }, []);
-  // Another note, or one without contents now: the list was the one before's.
-  useEffect(close, [note, close]);
+  // Esc closes the list wherever the keyboard is, before anything under it hears the key.
+  useEffect(() => {
+    const view = rail.current?.ownerDocument.defaultView;
+    if (!open || !view) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (list.current?.contains(view.document.activeElement)) marks.current?.focus();
+      close();
+    };
+    view.addEventListener('keydown', onKey, true);
+    return () => view.removeEventListener('keydown', onKey, true);
+  }, [open, close]);
 
   const go = (index: number) => {
     const el = page.current;
@@ -166,13 +183,6 @@ export function NoteContents({ page, note, onGo, onList }: Props) {
       }}
       onKeyDown={(e) => {
         if (!open) return;
-        if (e.key === 'Escape') {
-          e.preventDefault();
-          e.stopPropagation();
-          close();
-          marks.current?.focus();
-          return;
-        }
         const rows = [...list.current!.querySelectorAll('button')];
         const on = rows.indexOf(e.target as HTMLButtonElement);
         const to = { ArrowDown: on + 1, ArrowUp: on - 1, Home: 0, End: rows.length - 1 }[e.key];

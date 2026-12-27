@@ -8,9 +8,12 @@ function lower(text: string): string {
   return Array.from(text, (c) => (c.toLowerCase().length === c.length ? c.toLowerCase() : c)).join('');
 }
 
+/** `text` with every kind of space as the plain one: they look the same. */
+const plain = (text: string) => (/[^\S\n ]/.test(text) ? text.replace(/[^\S\n]/g, ' ') : text);
+
 /** Where `query` begins in `text`, in order; letters in either case. */
 export function matchesIn(text: string, query: string): number[] {
-  const [all, needle] = [lower(text), lower(query)];
+  const [all, needle] = [lower(plain(text)), lower(plain(query))];
   const starts: number[] = [];
   if (!needle) return starts;
   for (let at = all.indexOf(needle); at >= 0; at = all.indexOf(needle, at + needle.length)) starts.push(at);
@@ -28,12 +31,24 @@ export function lastUpTo(sorted: readonly number[], most: number): number {
   return low - 1;
 }
 
+/** Where `at` in `was` is in `now`, the same text but for one part of it; in that part, where that begins. */
+export function movedTo(was: string, now: string, at: number): number {
+  if (was === now) return at;
+  const least = Math.min(was.length, now.length);
+  let start = 0;
+  while (start < least && was.charCodeAt(start) === now.charCodeAt(start)) start++;
+  if (at < start) return at;
+  let end = 0;
+  while (end < least - start && was.charCodeAt(was.length - 1 - end) === now.charCodeAt(now.length - 1 - end)) end++;
+  return at >= was.length - end ? at + now.length - was.length : start;
+}
+
 /** What begins a line of its own: words don't go on from one into the next. */
 const BLOCKS = new Set(
   'ADDRESS ARTICLE ASIDE BLOCKQUOTE BUTTON DD DETAILS DIV DL DT FIGCAPTION FIGURE FOOTER FORM H1 H2 H3 H4 H5 H6 HEADER LI MAIN NAV OL P PRE SECTION SUMMARY TABLE TD TH TR UL'.split(' '),
 );
-function blockOf(node: Node, root: Node): Node {
-  let at = node.parentNode;
+function blockOf(parent: Node, root: Node): Node {
+  let at: Node | null = parent;
   while (at && at !== root && !BLOCKS.has((at as Element).tagName)) at = at.parentNode;
   return at ?? root;
 }
@@ -54,21 +69,26 @@ export function drawnText(root: Node): DrawnText {
   const parts: string[] = [];
   let length = 0;
   let block: Node | null = null;
+  let parent: Node | null = null;
   const walker = root.ownerDocument!.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
     // The button on a block of code isn't part of what it says.
-    if (node.parentElement?.classList.contains('copy')) continue;
-    const now = blockOf(node, root);
-    if (block && now !== block) {
-      parts.push('\n');
-      length++;
+    if (node.parentElement?.className === 'copy') continue;
+    if (node.parentNode !== parent) {
+      parent = node.parentNode!;
+      const now = blockOf(parent, root);
+      if (block && now !== block) {
+        parts.push('\n');
+        length++;
+      }
+      block = now;
     }
-    block = now;
     nodes.push(node);
     starts.push(length);
-    // Drawn as one space, but in code, where nobody looks for a line's end either.
-    parts.push(node.data.replace(/\s/g, ' '));
-    length += node.data.length;
+    // A line's end is drawn as a space, but in code, where nobody looks for one either.
+    const { data } = node;
+    parts.push(data.includes('\n') ? data.replaceAll('\n', ' ') : data);
+    length += data.length;
   }
   return {
     text: parts.join(''),

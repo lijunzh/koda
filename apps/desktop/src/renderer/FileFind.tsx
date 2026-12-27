@@ -6,7 +6,8 @@ import { EditorView } from '@codemirror/view';
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { setFound } from './CodeEditor';
 import { FindBar, stepKey } from './FindBar';
-import { type DrawnText, drawnText, lastUpTo, markFound, matchesIn } from './findText';
+import { type DrawnText, drawnText, lastUpTo, markFound, matchesIn, movedTo } from './findText';
+import { MOVED } from './NoteView';
 
 /** What is looked in: its text, and how a match of it shows. */
 interface Surface {
@@ -81,6 +82,7 @@ function pageSurface(page: HTMLElement, note: HTMLElement, bar: object, unfolded
       }
       const [box, match] = [page.getBoundingClientRect(), range.getBoundingClientRect()];
       if (match.top < box.top + TOP || match.bottom > box.bottom - BOTTOM) page.scrollTop += match.top - box.top - page.clientHeight * 0.4;
+      page.dispatchEvent(new Event(MOVED));
     },
     focus: () => page.focus({ preventScroll: true }),
   };
@@ -129,6 +131,8 @@ export function FileFind({ around, editor, path, text, asked, onClose }: Props) 
   const starts = useRef<number[]>([]);
   /** Where the current match begins, to stay near it as the words or the text change. */
   const at = useRef<number | null>(null);
+  /** The text it was in. */
+  const was = useRef('');
   const unfolded = useRef(new Set<HTMLDetailsElement>());
 
   const asking = useRef(query);
@@ -145,6 +149,8 @@ export function FileFind({ around, editor, path, text, asked, onClose }: Props) 
     (go: boolean) => {
       const on = surface.current;
       const all = on ? matchesIn(on.text, asking.current) : [];
+      if (on && at.current !== null) at.current = movedTo(was.current, on.text, at.current);
+      was.current = on?.text ?? '';
       starts.current = all;
       if (!on || !all.length) return take(-1, false);
       const near = at.current === null ? on.first(all, asking.current.length) : lastUpTo(all, at.current - 1) + 1;
@@ -154,19 +160,21 @@ export function FileFind({ around, editor, path, text, asked, onClose }: Props) 
   );
 
   // What shows is another file, the same one with other text, or its other view.
-  const file = useRef<unknown[]>([]);
   useLayoutEffect(() => {
-    const now = [path, editor];
-    if (now.some((v, i) => v !== file.current[i])) at.current = null;
-    file.current = now;
-    if (editor) {
-      surface.current = editorSurface(editor);
-      look(false);
-      return () => {
-        // Its view goes with the pane.
-        if (editor.dom.isConnected) editor.dispatch({ effects: setFound.of(null) });
-      };
-    }
+    at.current = null;
+  }, [path, editor]);
+  // Not before the paint: the editor takes the text in an effect of its own, ahead of this one.
+  useEffect(() => {
+    if (!editor) return;
+    surface.current = editorSurface(editor);
+    look(false);
+    return () => {
+      // Its view goes with the pane.
+      if (editor.dom.isConnected) editor.dispatch({ effects: setFound.of(null) });
+    };
+  }, [editor, path, text, look]);
+  useLayoutEffect(() => {
+    if (editor) return;
     const page = around.current?.querySelector<HTMLElement>('.note-page');
     const note = page?.querySelector<HTMLElement>('.note');
     if (!page || !note) {
@@ -181,15 +189,16 @@ export function FileFind({ around, editor, path, text, asked, onClose }: Props) 
     };
     read();
     // Pictures' names and links come in after the text.
+    const view = page.ownerDocument.defaultView!;
     let frame = 0;
     const changes = new MutationObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(read);
+      view.cancelAnimationFrame(frame);
+      frame = view.requestAnimationFrame(read);
     });
     changes.observe(note, { childList: true, characterData: true, subtree: true });
     return () => {
       changes.disconnect();
-      cancelAnimationFrame(frame);
+      view.cancelAnimationFrame(frame);
       markFound(unfolded, null);
       folds.clear();
     };

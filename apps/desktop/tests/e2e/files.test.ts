@@ -2,7 +2,7 @@
 // the thread's folder as a tree; a file picked opens beside it, code in
 // colour, and what is typed is saved to it; "?" searches the folder.
 import type { Locator } from 'playwright-core';
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -167,7 +167,17 @@ describe.skipIf(!koda)('the files pane', () => {
     await find.fill('start');
     await find.press('Enter');
     await expect.poll(() => pane.getByTestId('code-editor').locator('.cm-found-current').textContent()).toBe('Start');
-    await find.press('Escape');
+    // Still there for the next file, whose text it looks through; and for what changes on disk.
+    await find.fill('beds');
+    await pane.getByRole('button', { name: 'Back' }).click();
+    await expect.poll(() => count.textContent()).toBe('1 of 2');
+    appendFileSync(path.join(project, 'Home', 'Garden Plan (Spring).md'), '\nTwo more beds.\n');
+    await expect.poll(() => count.textContent(), { timeout: 15_000 }).toBe('1 of 3');
+    await expect.poll(() => pane.getByTestId('code-editor').locator('.cm-found, .cm-found-current').count()).toBe(3);
+    // Esc puts away the bar from any part of it.
+    await pane.getByRole('button', { name: 'Next match' }).click();
+    await expect.poll(() => count.textContent()).toBe('2 of 3');
+    await page.keyboard.press('Escape');
     await expect.poll(() => pane.getByTestId('file-find').count()).toBe(0);
   });
 
