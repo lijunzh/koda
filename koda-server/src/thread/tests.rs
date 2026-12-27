@@ -31,6 +31,7 @@ fn approval(id: &str, effect: ToolEffect, detail: &str) -> EngineEvent {
         detail: detail.into(),
         command: None,
         message: None,
+        folders: None,
         preview: None,
         effect,
         allow_for_session: false,

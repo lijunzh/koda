@@ -64,6 +64,7 @@ pub use tool_trait::{DynTool, Tool, ToolExecCtx, boxed};
 pub mod bg_agents;
 /// File CRUD tools (`Read`, `Write`, `Edit`, `Delete`, `List`).
 pub mod file_tools;
+pub mod folder_request;
 pub mod fuzzy;
 /// Glob pattern search tool (`Glob`).
 pub mod glob_tool;
@@ -121,6 +122,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::closed_folders::Reader;
 use crate::output_caps::OutputCaps;
 
 use crate::providers::ToolDefinition;
@@ -1176,7 +1178,14 @@ impl ToolRegistry {
         {
             return Some(failed(&format!("Error: {refused}")));
         }
-        let closing = closed.as_ref().map(|closed| closed.close_in(policy));
+        let reader = match name {
+            "Bash" if shell::wants_outside_sandbox(args) => Reader::Outside,
+            _ if FILE_TOOLS.contains(&name) => Reader::Tool,
+            _ => Reader::Command,
+        };
+        let closing = closed
+            .as_ref()
+            .map(|closed| closed.close_in(policy, reader));
         let policy = closing.as_ref().unwrap_or(policy);
         // Write and Edit write inside this call's sandbox, or, once
         // approved for a place it keeps out, in one widened for the

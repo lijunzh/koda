@@ -994,6 +994,7 @@ impl HostSink {
                 // The policy reads whether it asks to leave the sandbox.
                 command: request.command.map(Box::new),
                 message: None,
+                folders: None,
                 preview: None,
                 effect: request.effect,
                 allow_for_session: false,

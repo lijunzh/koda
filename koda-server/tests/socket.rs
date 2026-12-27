@@ -7781,7 +7781,9 @@ async fn a_jobs_run_reads_no_closed_folder() {
     let read = |id: &str| tool_call(id, "Read", json!({"file_path": note}));
     let cat = json!({"command": format!("cat {}", note.display())});
     let cat = tool_call("c1", "Bash", cat);
-    let model = model(vec![read("r1"), cat, text("I couldn't.")]).await;
+    let ask = json!({"paths": [note], "reason": "The job needs it."});
+    let ask = tool_call("a1", "RequestFolderAccess", ask);
+    let model = model(vec![read("r1"), cat, ask, text("I couldn't.")]).await;
     let clock = TestClock::at("2026-12-26T08:59:00-06:00");
     let config = config(&model);
     let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
@@ -7791,8 +7793,13 @@ async fn a_jobs_run_reads_no_closed_folder() {
     clock.set("2026-12-26T09:00:05-06:00");
     run_that_is(&mut client, "completed").await;
     let requests = chat_requests(&model).await;
-    assert_eq!(requests.len(), 3, "both calls were answered");
+    assert_eq!(
+        requests.len(),
+        4,
+        "the calls were answered, with nobody asked"
+    );
     let sent = requests.last().unwrap()["messages"].to_string();
+    assert!(sent.contains("Nobody is here to open"), "{sent}");
     assert!(sent.contains("closed to this thread"), "{sent}");
     assert!(!sent.contains(SECRET), "{sent}");
     koda.stop().await;
@@ -7827,6 +7834,91 @@ async fn a_jobs_run_is_as_closed_as_the_thread_that_made_it() {
         assert_eq!(rules.contains("\"ask\""), kept == closed, "{rules}");
     }
     koda.stop().await;
+}
+
+/// The model asks the user to open a closed file, and only they answer, in Auto
+/// too. A yes for the turn ends with it, one for the thread doesn't; a no opens
+/// nothing. A thread that was let in counts as one that could read it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_user_opens_a_closed_file_to_one_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = closed_note(dir.path());
+    for (decision, in_turn, after) in [
+        (json!("accept"), true, false),
+        (json!("acceptForSession"), true, true),
+        (json!("decline"), false, false),
+        (
+            json!({"declineWithFeedback": {"feedback": "Ask me later."}}),
+            false,
+            false,
+        ),
+    ] {
+        let read = |id: &str| tool_call(id, "Read", json!({"file_path": note}));
+        let ask = json!({"paths": [note], "reason": "It has the  date."});
+        let model = model(vec![
+            tool_call("a1", "RequestFolderAccess", ask),
+            read("r1"),
+            text("One."),
+            read("r2"),
+            text("Two."),
+        ])
+        .await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let turn = |text: &str| {
+            json!({
+                "threadId": thread, "input": [{"type": "text", "typed": true, "text": text}],
+            })
+        };
+        client
+            .request("turn/start", turn("When is it?"))
+            .await
+            .unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let asked = lines.last().unwrap();
+        let wanted = &asked["params"]["folderAccess"];
+        let real = note.canonicalize().unwrap();
+        assert_eq!(wanted["paths"], json!([{"path": real, "kind": "file"}]));
+        assert_eq!(wanted["reason"], "It has the date.");
+        assert_eq!(asked["params"]["allowForSession"], true);
+        client
+            .answer(&asked["id"], json!({"decision": decision}))
+            .await;
+        client.until_method("turn/completed").await;
+        client
+            .request("turn/start", turn("And now?"))
+            .await
+            .unwrap();
+        client.until_method("turn/completed").await;
+
+        let requests = chat_requests(&model).await;
+        assert!(
+            requests[0]["tools"]
+                .to_string()
+                .contains("RequestFolderAccess")
+        );
+        let given = |at: usize| {
+            let messages = requests[at]["messages"].as_array().unwrap();
+            messages
+                .iter()
+                .rfind(|m| m["role"] == "tool")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            given(2).contains(SECRET),
+            in_turn,
+            "{decision}: {}",
+            given(2)
+        );
+        assert_eq!(given(4).contains(SECRET), after, "{decision}: {}", given(4));
+        let db = Database::init(&dir.path().join("config")).await.unwrap();
+        let rules = db.get_thread(&thread).await.unwrap().unwrap().folder_rules;
+        assert_eq!(rules.unwrap().contains("note.md"), in_turn, "{decision}");
+        koda.stop().await;
+    }
 }
 
 /// A thread that could read a folder closed to another asks the user before it

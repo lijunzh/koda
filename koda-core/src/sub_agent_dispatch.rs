@@ -1026,6 +1026,9 @@ fn withheld_tools() -> Vec<String> {
     // Other threads are reached through the main agent, whose
     // registry the host gave the way to them; a sub-agent's has none.
     names.extend(["SearchThreads", "ReadThread"]);
+    // The user opens a closed folder to the thread they talk to; a sub-agent
+    // has what that has.
+    names.push(crate::tools::folder_request::NAME);
     // The user's jobs are kept where they talk to Koda.
     names.push(crate::tools::jobs::NAME);
     // So is what goes to their other threads.

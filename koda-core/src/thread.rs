@@ -311,6 +311,17 @@ pub struct CarriedAgent {
     pub mode: TrustMode,
 }
 
+/// Closes what is open for the turn alone, when dropped.
+struct OpenForTheTurn(Option<crate::closed_folders::SharedSource>);
+
+impl Drop for OpenForTheTurn {
+    fn drop(&mut self) {
+        if let Some(source) = &self.0 {
+            source.opened().end_turn();
+        }
+    }
+}
+
 impl KodaThread {
     /// Continue background `agent` of this thread, which an earlier
     /// process ran until it stopped (a server making way for an update), in
@@ -706,7 +717,7 @@ impl KodaThread {
             "{base_prompt}{}{}",
             parts.mcp_instructions, parts.deferred_note
         );
-        let tool_defs = self.agent.turn_tool_defs(config, mcp.tool_defs);
+        let mut tool_defs = self.agent.turn_tool_defs(config, mcp.tool_defs);
         // `memory::load_in` re-reads only files whose mtime or size changed.
         // The global file is in the thread's folder (`koda_home`), as the
         // agent's startup copy was read.
@@ -714,6 +725,11 @@ impl KodaThread {
         // Without those in a folder that is closed to the thread; none at all
         // when that can't be told.
         let closed = self.agent.tools.closed_folders().await;
+        // Only where there is something to ask for.
+        let can_be_asked = |closed: &crate::closed_folders::Closed| closed.can_be_asked();
+        if !matches!(&closed, Ok(Some(closed)) if can_be_asked(closed)) {
+            tool_defs.retain(|tool| tool.name != crate::tools::folder_request::NAME);
+        }
         let open = |path: &std::path::Path| {
             closed
                 .as_ref()
@@ -810,6 +826,8 @@ impl KodaThread {
         sink.emit(crate::engine::EngineEvent::TurnStart {
             turn_id: turn_id.clone(),
         });
+        // What the user opens for a turn closes with it, however it ends.
+        let _open_for_the_turn = OpenForTheTurn(self.agent.tools.folder_access());
         // "Run the reviewer again, I fixed it" is a new question: what a
         // sub-agent answered before this turn may be about files as they were.
         self.sub_agent_cache.invalidate();

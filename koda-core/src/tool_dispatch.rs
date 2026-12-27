@@ -36,7 +36,7 @@ use crate::inference_helpers::finish_unless_cancelled;
 use crate::preview;
 use crate::providers::ToolCall;
 use crate::sub_agent_dispatch;
-use crate::tools::{self, thread_messages};
+use crate::tools::{self, folder_request, thread_messages};
 use crate::trust::{self, ToolApproval, TrustMode};
 use crate::turn_context::{ToolExecutionContext, TurnContext};
 use koda_state::db::Role;
@@ -156,7 +156,7 @@ fn truncate_for_history(output: &str, max_chars: usize) -> String {
 /// `request_user_input`, `apply_patch` and such an MCP call take the reply's tool
 /// lock exclusively, while commands and reads share it.
 pub(crate) fn runs_alone(name: &str, catalog: &tools::ToolCatalog) -> bool {
-    matches!(name, "AskUser" | "Write" | "Edit")
+    matches!(name, "AskUser" | "Write" | "Edit" | folder_request::NAME)
         || (crate::mcp::is_mcp_tool_name(name)
             && catalog.is_mutating_call(name, &serde_json::Value::Null))
 }
@@ -191,7 +191,7 @@ const SUB_AGENT_CANT_ASK: &str = "AskUser is not available inside a sub-agent. S
 pub(crate) fn handled_by_dispatch(name: &str) -> bool {
     matches!(
         name,
-        "InvokeAgent" | "SpawnAgent" | "SendMessage" | "AskUser"
+        "InvokeAgent" | "SpawnAgent" | "SendMessage" | "AskUser" | folder_request::NAME
     )
 }
 
@@ -921,6 +921,9 @@ async fn admit(
     if let ControlFlow::Break(exit) = answer_ask_user(call, cmd_rx).await? {
         return Ok(ControlFlow::Break(exit));
     }
+    if let ControlFlow::Break(exit) = answer_folder_request(call, cmd_rx).await? {
+        return Ok(ControlFlow::Break(exit));
+    }
     if let ControlFlow::Break(exit) = validate_call(call).await? {
         return Ok(ControlFlow::Break(exit));
     }
@@ -1207,6 +1210,91 @@ async fn answer_ask_user(
         return Ok(ControlFlow::Break(Exit::Skip));
     }
     Ok(ControlFlow::Continue(()))
+}
+
+/// `RequestFolderAccess`: ask the person, and open what they say yes to. Nobody and
+/// nothing answers in their place, in any mode. Continues for any other tool.
+async fn answer_folder_request(
+    call: &Call<'_, '_>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit>> {
+    let Call { tc, args, ctx, .. } = call;
+    if tc.function_name != folder_request::NAME {
+        return Ok(ControlFlow::Continue(()));
+    }
+    let skip = Ok(ControlFlow::Break(Exit::Skip));
+    let source = ctx.tools.folder_access();
+    let attended = ctx.tools.asking_agent().is_none()
+        && ctx.sink.can_ask()
+        && !ctx.tools.reviews().unattended();
+    let Some(source) = source.filter(|_| attended) else {
+        record_unrun_call(tc, folder_request::NOBODY, ToolOutcome::Declined, ctx).await?;
+        return skip;
+    };
+    let closed = ctx.tools.closed_folders().await;
+    let asked = closed
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|closed| folder_request::parse(args, closed.as_ref(), ctx.project_root));
+    let (asked, reason) = match asked {
+        Ok(asked) => asked,
+        Err(why) => {
+            record_tool_result(tc, &why, false, None, &[], Ran::default(), ctx).await?;
+            return skip;
+        }
+    };
+    let request = folder_request::request(&asked, reason, ctx.config);
+    let question = folder_request::in_words(&request);
+    let decision = request_approval(
+        ctx.sink,
+        cmd_rx,
+        &ctx.cancel,
+        &tc.id,
+        &tc.function_name,
+        &question,
+        None,
+        Some(crate::approval_flow::About::Folders(request)),
+        None,
+        tools::ToolEffect::ReadOnly,
+        true,
+        None,
+    );
+    let once = match decision.await {
+        Some(ApprovalDecision::Approve) => true,
+        Some(ApprovalDecision::ApproveForSession) => false,
+        Some(ApprovalDecision::Cancel) | None => return Ok(ControlFlow::Break(Exit::Stopped)),
+        Some(ApprovalDecision::RejectAuto { .. }) => {
+            record_unrun_call(tc, folder_request::NOBODY, ToolOutcome::Declined, ctx).await?;
+            return skip;
+        }
+        Some(ApprovalDecision::RejectWithFeedback { feedback }) => {
+            let no = format!("The user keeps it closed, and says: {feedback}");
+            hear(ctx, true, format!("No. {feedback}"), question).await;
+            record_unrun_call(tc, &no, ToolOutcome::Declined, ctx).await?;
+            return skip;
+        }
+        // Any other answer isn't one to this question.
+        Some(_) => {
+            hear(ctx, true, "No, keep it closed.".into(), question).await;
+            let no = "The user keeps it closed. Go on without it, and don't ask for it again.";
+            record_unrun_call(tc, no, ToolOutcome::Declined, ctx).await?;
+            return skip;
+        }
+    };
+    let paths: Vec<_> = asked.iter().map(|one| one.path.clone()).collect();
+    tracing::info!(
+        "the user opened to thread {}, once: {once}: {paths:?}",
+        ctx.thread_id
+    );
+    source.opened().open(paths, once);
+    let told = match ctx.tools.closed_folders().await {
+        Ok(closed) => {
+            let told = move || folder_request::opened(&asked, once, closed.as_ref());
+            tokio::task::spawn_blocking(told).await?
+        }
+        Err(e) => format!("{e:#}"),
+    };
+    record_unrun_call(tc, &told, ToolOutcome::Success, ctx).await?;
+    skip
 }
 
 /// Pre-flight validation: catch errors before bothering the user
@@ -1551,7 +1639,7 @@ async fn ask_decision(
             &tc.function_name,
             &detail,
             command,
-            message,
+            message.map(crate::approval_flow::About::Message),
             diff_preview.clone(),
             effect,
             allow_for_session,

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules};
+use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules, Opened};
 use koda_core::tools::{CallApproval, ToolRegistry, ToolResult};
 use koda_core::trust::TrustMode;
 use koda_test_utils::network::FakeLlmServer;
@@ -17,12 +17,16 @@ const SECRET: &str = "SECRET-MARKER-731";
 
 /// The user's list, which a test can change under a running thread.
 #[derive(Default)]
-struct List(Mutex<BTreeMap<String, FolderAccess>>);
+struct List(Mutex<BTreeMap<String, FolderAccess>>, Opened);
 
 #[async_trait::async_trait]
 impl FolderAccessSource for List {
     async fn rules(&self) -> anyhow::Result<FolderRules> {
-        FolderRules::new(&self.0.lock().unwrap(), &BTreeMap::new())
+        let rules = FolderRules::new(&self.0.lock().unwrap(), &BTreeMap::new())?;
+        Ok(rules.opening(&self.1))
+    }
+    fn opened(&self) -> &Opened {
+        &self.1
     }
 }
 
@@ -736,6 +740,149 @@ async fn without_a_sandbox_no_command_runs() {
     }
 }
 
+/// What the user opens for a turn, one file: the file tools read it, and only it;
+/// no command does, nobody changes it, and it closes with the turn. What they open
+/// for the thread, commands in the sandbox read too, but none let out of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_opens_what_was_asked_for_and_no_more() {
+    if !sandboxed() {
+        return;
+    }
+    let vault = Vault::new();
+    let file = vault.root.join("private/deep/note.md");
+    let read = async |path: &str| vault.call("Read", json!({"file_path": path})).await;
+    let grep = |path: &str| json!({"pattern": "SECRET", "path": path, "output_mode": "content"});
+    let change = json!({
+        "file_path": "private/deep/note.md", "old_string": SECRET, "new_string": "x",
+    });
+    for once in [true, false] {
+        vault.list.opened().open([file.clone()], once);
+        let said = read("private/deep/note.md").await;
+        assert!(
+            said.success && said.output.contains(SECRET),
+            "{}",
+            said.output
+        );
+        assert!(!read("private/note.md").await.success);
+        assert!(!read(".git/logs/HEAD").await.success);
+        let found = vault
+            .call("Grep", grep("private/deep/note.md"))
+            .await
+            .output;
+        assert!(found.contains(SECRET), "{found}");
+        for closed in [".", "private", "private/note.md"] {
+            let found = vault.call("Grep", grep(closed)).await.output;
+            assert!(!found.contains("private/note.md:"), "{closed}: {found}");
+        }
+        assert_eq!(
+            vault
+                .bash("cat private/deep/note.md", false)
+                .await
+                .contains(SECRET),
+            !once
+        );
+        for (command, outside) in [
+            ("cat private/deep/note.md", true),
+            ("cat private/note.md; ls private/deep/..", false),
+            ("git show HEAD:private/deep/note.md", false),
+        ] {
+            let said = vault.bash(command, outside).await;
+            assert!(!said.contains(SECRET), "{once} {command}: {said}");
+        }
+        let said = vault.call("Edit", change.clone()).await;
+        assert!(
+            !said.success && said.output.contains("only to read"),
+            "{}",
+            said.output
+        );
+        for outside in [false, true] {
+            let write = "echo x > private/deep/note.md; rm -f private/deep/note.md; \
+                         mv private/deep shared/";
+            vault.bash(write, outside).await;
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), SECRET);
+
+        vault.list.opened().end_turn();
+        assert_eq!(read("private/deep/note.md").await.success, !once);
+        let found = vault
+            .call("Grep", grep("private/deep/note.md"))
+            .await
+            .output;
+        assert_eq!(found.contains(SECRET), !once, "{found}");
+    }
+    // Closed for good since.
+    vault.set("private", FolderAccess::Deny);
+    assert!(!read("private/deep/note.md").await.success);
+}
+
+/// A folder is opened but for what is closed in it by itself: a folder with an
+/// entry of its own, and a repository's history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_folder_keeps_what_is_closed_in_it() {
+    if !sandboxed() {
+        return;
+    }
+    let vault = Vault::new();
+    let private = vault.root.join("private");
+    git(&private, &["init", "-q"]);
+    std::fs::write(private.join(".git/SECRET"), SECRET).unwrap();
+    vault.set("private/deep", FolderAccess::Ask);
+    vault.list.opened().open([private], false);
+    for (path, open) in [
+        ("private/note.md", true),
+        ("private/work/plan.md", true),
+        ("private/deep/note.md", false),
+        ("private/.git/SECRET", false),
+    ] {
+        let read = vault.call("Read", json!({"file_path": path})).await;
+        assert_eq!(read.success, open, "{path}: {}", read.output);
+        let said = vault
+            .bash(&format!("cat {path} && echo got it"), false)
+            .await;
+        assert_eq!(said.contains("got it"), open, "{path}: {said}");
+    }
+}
+
+/// What the user can be asked for: what their list closes until they open it, by
+/// where it really is. Not what is open, closed for good, or closed along with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_what_the_list_lets_be_opened_is_asked_for() {
+    let vault = Vault::new();
+    vault.set("sealed", FolderAccess::Deny);
+    let closed = vault.tools.closed_folders().await.unwrap().unwrap();
+    assert!(closed.can_be_asked());
+    let ask = |path: &str| closed.ask_for(&vault.root, path);
+    let note = vault.root.join("private/note.md");
+    for (path, is_folder) in [
+        ("shared/link/note.md", Some(false)),
+        ("private", Some(true)),
+    ] {
+        assert_eq!(ask(path).unwrap().is_folder, is_folder, "{path}");
+    }
+    assert_eq!(ask("shared/link/note.md").unwrap().path, note);
+    // The user is asked about it like any other, or the model could try names.
+    assert_eq!(ask("private/no such.md").unwrap().is_folder, None);
+    let history = vault.home.join("history.jsonl");
+    for (path, why) in [
+        ("shared/open.md", "isn't closed"),
+        ("private/work/plan.md", "isn't closed"),
+        ("sealed/keys.md", "for good"),
+        (".git/config", "for good"),
+        (history.to_str().unwrap(), "for good"),
+    ] {
+        let refused = ask(path).unwrap_err();
+        assert!(refused.contains(why), "{path}: {refused}");
+    }
+    vault
+        .list
+        .0
+        .lock()
+        .unwrap()
+        .retain(|_, access| *access == FolderAccess::Deny);
+    let closed = vault.tools.closed_folders().await.unwrap().unwrap();
+    assert!(!closed.can_be_asked());
+}
+
 /// A list that can't be read closes everything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_that_cant_be_read_stops_every_call() {
@@ -810,7 +957,8 @@ async fn a_sub_agent_opens_nothing() {
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "init"]);
         let private = root.join("private").to_string_lossy().into_owned();
-        let list = List(Mutex::new(BTreeMap::from([(private, FolderAccess::Ask)])));
+        let list = BTreeMap::from([(private, FolderAccess::Ask)]);
+        let list = List(Mutex::new(list), Opened::default());
         env.tools.set_folder_access(Some(Arc::new(list)));
 
         let server = FakeLlmServer::spawn().await;

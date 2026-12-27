@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::sync::Weak;
 
-use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules};
+use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules, Opened};
 use koda_state::db::Database;
 use koda_state::db::projects::Project;
 use koda_state::thread_store::{ThreadInfo, ThreadStore as _};
@@ -27,11 +27,16 @@ use super::Host;
 pub(super) struct HostFolders {
     host: Weak<Host>,
     thread_id: String,
+    opened: Opened,
 }
 
 impl HostFolders {
     pub(super) fn new(host: Weak<Host>, thread_id: String) -> Self {
-        Self { host, thread_id }
+        Self {
+            host,
+            thread_id,
+            opened: Opened::default(),
+        }
     }
 }
 
@@ -44,14 +49,20 @@ impl FolderAccessSource for HostFolders {
         let stored = db.get_thread(&self.thread_id).await?;
         let stored = stored.ok_or_else(|| anyhow::anyhow!("this thread isn't stored"))?;
         let rules = host.folder_rules_in(stored.project_id.as_deref()).await?;
+        let rules = rules.opening(&self.opened);
         // Before the call, whose result may be the first thing it reads there.
+        let can_read = rules.as_read();
         if let Some(before) = ran_under(&stored)
-            && !rules.close_all_of(&before)
+            && !can_read.close_all_of(&before)
         {
-            host.keep_rules(&self.thread_id, &before.both(&rules))
+            host.keep_rules(&self.thread_id, &before.both(&can_read))
                 .await?;
         }
         Ok(rules)
+    }
+
+    fn opened(&self) -> &Opened {
+        &self.opened
     }
 }
 

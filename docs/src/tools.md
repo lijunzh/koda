@@ -20,6 +20,7 @@ needs your approval is in [Trust modes](./approval.md#what-asks-in-auto).
 | `ListSkills`, `ActivateSkill` | Find and load a [skill](./skills.md) |
 | `TodoWrite` | Keep the plan you see during a turn |
 | `AskUser` | Ask you a question |
+| `RequestFolderAccess` | Ask you to open something in a [private folder](./private-folders.md#opening-one-thing-to-one-thread) to this thread, where you have any |
 | `WrapUp` | Leave a recap and [one next step](./desktop-conversation.md#the-next-step) at the end of a turn |
 | `RecallContext` | Search this thread's earlier messages |
 | `SearchThreads`, `ReadThread` | Search and read [your other threads](#other-threads) |
