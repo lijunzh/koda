@@ -354,7 +354,7 @@ describe.skipIf(!koda)('requests', () => {
     await page.keyboard.press('c');
     expect(await card.getByRole('textbox', { name: 'Your answer' }).evaluate((el) => el === document.activeElement)).toBe(true);
     await card.getByRole('button', { name: 'red' }).focus();
-    await card.getByRole('button', { name: /Open it for this thread/ }).click();
+    await page.keyboard.press('b');
     await page.getByTestId('agent-message').filter({ hasText: 'Done.' }).waitFor({ timeout: 30_000 });
     expect(model!.bodies().at(-1)).toMatch(/blue(?!-green)/);
   });
