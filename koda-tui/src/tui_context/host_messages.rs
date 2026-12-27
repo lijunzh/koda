@@ -99,6 +99,10 @@ impl TuiContext {
             ServerEvent::Notification(ServerNotification::ConfigWarning(w)) => {
                 crate::tui_output::warn_msg(&mut self.scroll_buffer, w.summary);
             }
+            // As a thread opens: how full it was left.
+            ServerEvent::Notification(usage @ ServerNotification::ThreadTokenUsageUpdated(_)) => {
+                self.observe_tokens(&usage)
+            }
             _ => {}
         }
     }

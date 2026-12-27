@@ -106,8 +106,14 @@ impl TuiContext {
     /// Put `image` in the input box as an `[Image #N]` marker at the
     /// cursor; it goes with the prompt while the marker stays.
     pub(crate) fn attach_image(&mut self, image: input::ImageData) {
-        self.image_count += 1;
-        let marker = format!("[Image #{}]", self.image_count);
+        // A prompt recalled from an earlier run may have this number's marker.
+        let marker = loop {
+            self.image_count += 1;
+            let marker = format!("[Image #{}]", self.image_count);
+            if !self.textarea.text().contains(&marker) {
+                break marker;
+            }
+        };
         self.textarea.insert_element(&marker);
         self.pasted_images.push((marker, image));
     }
@@ -526,11 +532,11 @@ impl TuiContext {
             self.input_history
                 .push_with_pastes(&self.thread.id, &text, &self.pastes.list);
             self.history_idx = None;
+            let images = self.pasted_images.clone();
+            self.keep_images(&text, images);
             let icon = crate::mode::icon(self.mode);
-            self.scroll_buffer.push(Line::from(vec![
-                Span::styled(format!("{icon}> "), Style::default().fg(Color::Cyan)),
-                Span::raw(text.clone()),
-            ]));
+            self.scroll_buffer
+                .push_lines(crate::tui_output::sent_prompt(icon, &text));
             self.pending_command = Some(text);
         }
         Ok(true)
@@ -694,6 +700,55 @@ impl TuiContext {
         let text = self.history[idx].clone();
         let pastes = self.history_pastes.get(idx).cloned().unwrap_or_default();
         self.pastes.restore(&mut self.textarea, &text, pastes);
+        // Only its own: two runs both have an `[Image #1]`, and an entry of the
+        // earlier one mustn't be sent with this one's.
+        let images = self.history_images.get(&idx).cloned().unwrap_or_default();
+        for (marker, _) in &images {
+            if let Some(at) = text.find(marker.as_str()) {
+                self.textarea.add_element_range(at..at + marker.len());
+            }
+        }
+        self.pasted_images = images;
+    }
+
+    /// Keep the `images` whose markers `text` holds with its entry in the
+    /// history, so that a recalled prompt is sent with them again.
+    pub(crate) fn keep_images(&mut self, text: &str, mut images: Vec<(String, input::ImageData)>) {
+        images.retain(|(marker, _)| text.contains(marker.as_str()));
+        if !images.is_empty()
+            && let Some(entry) = self.history.iter().rposition(|typed| typed == text)
+        {
+            self.history_images.insert(entry, images);
+        }
+    }
+
+    /// Empty the input box where a recalled prompt was in it.
+    pub(crate) fn empty_box(&mut self) {
+        self.pastes.restore(&mut self.textarea, "", Vec::new());
+        self.pasted_images.clear();
+    }
+
+    /// Say which of the image markers in `text` have no image among `images`:
+    /// the model gets only the words.
+    pub(crate) fn warn_of_missing_images(
+        &mut self,
+        text: &str,
+        images: &[(String, input::ImageData)],
+    ) {
+        let missing: Vec<String> = input::image_markers(text)
+            .filter(|marker| !images.iter().any(|(m, _)| m == marker))
+            .map(str::to_string)
+            .collect();
+        if !missing.is_empty() {
+            crate::tui_output::warn_msg(
+                &mut self.scroll_buffer,
+                format!(
+                    "Sent without {}: Koda keeps the images of earlier prompts only until it \
+                     exits. Paste it again if the model should see it.",
+                    missing.join(" and ")
+                ),
+            );
+        }
     }
 
     fn history_down(&mut self) {
@@ -702,7 +757,7 @@ impl TuiContext {
         self.history_idx = next;
         match next {
             Some(idx) => self.recall(idx),
-            None => self.pastes.restore(&mut self.textarea, "", Vec::new()),
+            None => self.empty_box(),
         }
     }
 

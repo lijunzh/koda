@@ -65,6 +65,8 @@ pub(crate) struct SideState {
     /// back: the side conversation's or the agent's box is its own, as
     /// Codex's.
     pub(crate) main_vim: crate::composer::textarea::VimState,
+    /// How much of the main thread's context is left, for the meter.
+    pub(crate) main_context_left: u32,
 }
 
 impl SideState {
@@ -86,6 +88,7 @@ impl SideState {
             fork: None,
             agent: None,
             main_vim: Default::default(),
+            main_context_left: 100,
         }
     }
 }
@@ -226,6 +229,8 @@ impl TuiContext {
         state.main_archived = archived;
         state.fork = Some(forked.id.clone());
         state.main_vim = self.textarea.vim_state();
+        // The copy starts as full as the thread it is one of.
+        state.main_context_left = self.context_left;
         self.side = Some(state);
         self.input_box_for(&forked.id);
         if let Some(mode) = forked.mode {
@@ -305,6 +310,13 @@ impl TuiContext {
             ServerEvent::Notification(ServerNotification::ThreadSettingsUpdated(updated)) => {
                 side.main_settings = updated.thread_settings.clone();
                 side.main_mode = updated.thread_settings.mode;
+            }
+            ServerEvent::Notification(ServerNotification::ThreadTokenUsageUpdated(updated)) => {
+                let usage = &updated.token_usage;
+                if let Some(window) = usage.model_context_window {
+                    side.main_context_left =
+                        crate::tui_render::context_left(usage.last.total_tokens, window);
+                }
             }
             // Another client archived it: the host has closed it.
             ServerEvent::Notification(ServerNotification::ThreadArchived(_)) => {
@@ -410,6 +422,7 @@ impl TuiContext {
         }
         self.thread = side.main.clone();
         self.textarea.restore_vim_state(side.main_vim);
+        self.context_left = side.main_context_left;
         self.input_thread = side.main.id.clone();
         let fork = side.fork.take();
         Some((side, fork))

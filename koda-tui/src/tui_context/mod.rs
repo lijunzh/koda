@@ -136,6 +136,9 @@ pub(crate) struct TuiContext {
     pub history: Vec<String>,
     /// The pastes behind each history entry's markers, by entry.
     pub history_pastes: Vec<Vec<(String, String)>>,
+    /// The images behind the entries typed in this run, by entry. The file
+    /// keeps none, so an entry of an earlier run has none either.
+    pub(crate) history_images: std::collections::HashMap<usize, Vec<(String, input::ImageData)>>,
     pub history_idx: Option<usize>,
     /// Where [`Self::history`] is kept: a file the TUI owns, as Codex's TUI
     /// keeps `history.jsonl`.
@@ -918,6 +921,7 @@ impl TuiContext {
             learned_context_window: None,
             history: history.iter().map(|(text, _)| text.clone()).collect(),
             history_pastes: history.into_iter().map(|(_, pastes)| pastes).collect(),
+            history_images: Default::default(),
             input_history,
             history_idx: None,
             completer,
@@ -1202,10 +1206,8 @@ impl TuiContext {
             waited = message.waited;
             if !waited {
                 let icon = crate::mode::icon(self.mode);
-                self.scroll_buffer.push(Line::from(vec![
-                    Span::styled(format!("{icon}> "), Style::default().fg(Color::Cyan)),
-                    Span::raw(message.text.clone()),
-                ]));
+                self.scroll_buffer
+                    .push_lines(crate::tui_output::sent_prompt(icon, &message.text));
             }
             draft = Some((
                 std::mem::replace(&mut self.pastes.list, message.pastes),
@@ -1669,6 +1671,7 @@ impl TuiContext {
         let mut images = input::images_by_marker(input, &pasted_images);
         images.append(&mut processed.images);
         processed.images = images;
+        self.warn_of_missing_images(input, &pasted_images);
 
         for (i, _img) in processed.images.iter().enumerate() {
             self.scroll_buffer.push(Line::from(vec![

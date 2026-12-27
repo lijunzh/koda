@@ -114,6 +114,17 @@ enum Piece {
     Pasted(String),
 }
 
+/// The `[Image #N]` markers in `text`, in their order.
+pub(crate) fn image_markers(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices("[Image #").filter_map(|(at, start)| {
+        let rest = text.get(at + start.len()..)?;
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0 && rest.get(digits..)?.starts_with(']'))
+            .then(|| text.get(at..at + start.len() + digits + 1))
+            .flatten()
+    })
+}
+
 /// Shell-aware tokenizer that keeps backslash-escaped and quoted paths intact.
 ///
 /// Unlike `split_whitespace()`, this handles:
@@ -156,17 +167,11 @@ fn split_shell_aware(input: &str) -> Vec<Piece> {
                 }
             }
             // ── Quoted string: consume until matching close quote ──
-            '"' | '\'' => {
-                let quote = c;
-                current.push(quote);
-                chars.next(); // consume opening quote
-                while let Some(&inner) = chars.peek() {
-                    current.push(inner);
-                    chars.next();
-                    if inner == quote {
-                        break;
-                    }
-                }
+            // The apostrophe of "what's in @README.md" is a letter of the word,
+            // and opens none.
+            '"' | '\'' if quoted_len(&current, chars.clone()).is_some() => {
+                let len = quoted_len(&current, chars.clone()).unwrap_or(1);
+                current.extend(chars.by_ref().take(len));
             }
             // ── Regular character ──
             _ => {
@@ -179,6 +184,26 @@ fn split_shell_aware(input: &str) -> Vec<Piece> {
         pieces.push(Piece::Token(current));
     }
     pieces
+}
+
+/// How many characters the quoted text has that `rest` starts with, its quotes
+/// included, after `word`; `None` where the quote mark opens none. It has to be
+/// closed. A single one is an apostrophe between letters: such a one opens
+/// nothing, and closes nothing.
+fn quoted_len(word: &str, rest: impl Iterator<Item = char>) -> Option<usize> {
+    let mut rest = rest.enumerate().peekable();
+    let (_, quote) = rest.next()?;
+    let single = quote == '\'';
+    if single && word.ends_with(char::is_alphanumeric) {
+        return None;
+    }
+    while let Some((at, c)) = rest.next() {
+        let within_a_word = single && rest.peek().is_some_and(|(_, next)| next.is_alphanumeric());
+        if c == quote && !within_a_word {
+            return Some(at + 1);
+        }
+    }
+    None
 }
 
 /// The pieces of `input`, each marked paste as one of its own.
@@ -308,6 +333,28 @@ pub(crate) fn images_by_marker(text: &str, pasted: &[(String, ImageData)]) -> Ve
         .collect();
     found.sort_by_key(|(at, _)| *at);
     found.into_iter().map(|(_, image)| image.clone()).collect()
+}
+
+/// The markers of a prompt that was sent as `text` with `images`, each with its
+/// image: what [`images_by_marker`] put in order, the images dragged in as paths
+/// after them. None at all when they don't add up, as after a prompt that was
+/// sent without one of its images: a wrong image is worse than none.
+pub(crate) fn images_by_their_markers(
+    text: &str,
+    images: Vec<ImageData>,
+) -> Vec<(String, ImageData)> {
+    let mut markers: Vec<&str> = Vec::new();
+    for marker in image_markers(text) {
+        if !markers.contains(&marker) {
+            markers.push(marker);
+        }
+    }
+    let dragged_in = process_input(text).images.len();
+    if images.len() != markers.len() + dragged_in {
+        return Vec::new();
+    }
+    let markers = markers.into_iter().map(str::to_string);
+    markers.zip(images).collect()
 }
 
 /// The path an `@` token names: unquoted and unescaped, without the
@@ -618,6 +665,64 @@ mod tests {
         let result = process_input("explain @test.rs");
         assert_eq!(result.prompt, "explain @test.rs");
         assert_eq!(result.mentions, ["test.rs"]);
+    }
+
+    /// An apostrophe opens no quote, so what is mentioned after it is found.
+    #[test]
+    fn a_mention_after_an_apostrophe_is_found() {
+        for (prompt, mentions) in [
+            ("what's in @README.md", &["README.md"][..]),
+            ("the files' sizes: @a.txt and @b.txt", &["a.txt", "b.txt"]),
+            ("'tis in @README.md", &["README.md"]),
+            (
+                "don't read @\"my notes.md\" but it's @b.txt",
+                &["my notes.md", "b.txt"],
+            ),
+            ("'tis in @README.md and don't ask", &["README.md"]),
+            ("the '90s file @a.rs isn't here", &["a.rs"]),
+            ("why does 'a @b.txt c' fail", &[]),
+            ("why does 'it's @b.txt' fail", &[]),
+            ("run it with --message=\"fix @README.md\"", &[]),
+            ("run it with --message='fix @README.md'", &[]),
+        ] {
+            assert_eq!(process_input(prompt).mentions, mentions, "{prompt}");
+        }
+    }
+
+    #[test]
+    fn a_sent_prompts_images_go_back_behind_their_markers() {
+        let image = |data: &str| ImageData {
+            media_type: "image/png".into(),
+            base64: data.into(),
+        };
+        let back = |text: &str, images: &[&str]| -> Vec<(String, String)> {
+            let images = images.iter().map(|data| image(data)).collect();
+            images_by_their_markers(text, images)
+                .into_iter()
+                .map(|(marker, image)| (marker, image.base64))
+                .collect()
+        };
+        let pair = |marker: &str, data: &str| (marker.to_string(), data.to_string());
+        let text = "[Image #4] and [Image #2], again [Image #4]";
+        let both = [pair("[Image #4]", "a"), pair("[Image #2]", "b")];
+        assert_eq!(back(text, &["a", "b"]), both);
+        // One wasn't sent, and nothing says which.
+        assert!(back(text, &["a"]).is_empty());
+        // One was dragged in, and its marker's wasn't sent.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dragged.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let text = format!("[Image #1] {}", path.display());
+        assert_eq!(process_input(&text).images.len(), 1);
+        assert!(back(&text, &["dragged"]).is_empty());
+        assert_eq!(back(&text, &["a", "dragged"]), [pair("[Image #1]", "a")]);
+    }
+
+    #[test]
+    fn image_markers_are_read_in_their_order() {
+        let found: Vec<&str> =
+            image_markers("[Image #2] and [Image #10], not [Image #] or [Image #3").collect();
+        assert_eq!(found, ["[Image #2]", "[Image #10]"]);
     }
 
     #[test]

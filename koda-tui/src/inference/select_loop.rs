@@ -244,6 +244,8 @@ impl TuiContext {
         }
         self.input_box_for(&opened.id);
         self.thread = opened;
+        // Until the host says how full it was left.
+        self.context_left = 100;
         self.mcp_stale = true;
         self.archived_in.clear();
         self.reopen_archived = false;
@@ -390,12 +392,13 @@ impl TuiContext {
 
                 match self.next_select_arm(prefer_input, cmd_rx).await {
                     SelectArm::Draw => self.draw_inference_frame(),
-                    // In a sub-agent's thread opened mid-turn, Ctrl+C on an
-                    // empty prompt goes back to the main thread, as it does
-                    // once the agent has finished; the agent and the turn
-                    // that called it go on. Esc still stops the agent.
+                    // In a side conversation, or a sub-agent's thread opened
+                    // mid-turn, Ctrl+C on an empty prompt goes back to the main
+                    // thread, as it does once the answer is there. The agent
+                    // and the turn that called it go on; the side
+                    // conversation goes with its turn. Esc stops either.
                     SelectArm::Crossterm(crossterm::event::Event::Key(key))
-                        if self.leaves_agent_view(key) =>
+                        if self.leaves_side(key) =>
                     {
                         self.leave_side_requested = true;
                         break false;
@@ -1123,12 +1126,25 @@ impl TuiContext {
         self.renderer.render(notification, &mut self.scroll_buffer);
     }
 
+    /// The message `text` typed during a turn, with the pastes and images
+    /// behind its markers, which its entry in the history keeps too.
+    fn take_message(&mut self, text: String) -> QueuedMessage {
+        let message = QueuedMessage::take(text, &mut self.pastes.list, &mut self.pasted_images);
+        self.keep_images(&message.text, message.images.clone());
+        self.warn_of_missing_images(&message.text, &message.images);
+        message
+    }
+
     /// The status bar's context meter, from `thread/tokenUsage/updated`:
-    /// the last call's tokens against the window, as Codex reads it.
-    fn observe_tokens(&mut self, notification: &ServerNotification) {
+    /// the last call's tokens against the window, as Codex reads it. The host
+    /// also sends what it has stored as a thread opens.
+    pub(crate) fn observe_tokens(&mut self, notification: &ServerNotification) {
         let ServerNotification::ThreadTokenUsageUpdated(updated) = notification else {
             return;
         };
+        if updated.thread_id != self.thread.id {
+            return;
+        }
         let usage = &updated.token_usage;
         let Some(window) = usage.model_context_window else {
             return;
@@ -1209,17 +1225,14 @@ impl TuiContext {
                 }
                 return;
             }
-            TurnCommand::Steer { text } => {
-                QueuedMessage::take(text, &mut self.pastes.list, &mut self.pasted_images)
-            }
+            TurnCommand::Steer { text } => self.take_message(text),
             TurnCommand::PasteImage => {
                 self.paste_clipboard_image();
                 self.frame_requester.schedule_frame();
                 return;
             }
             TurnCommand::Queue { text } => {
-                let message =
-                    QueuedMessage::take(text, &mut self.pastes.list, &mut self.pasted_images);
+                let message = self.take_message(text);
                 self.queued.push(message);
                 return;
             }

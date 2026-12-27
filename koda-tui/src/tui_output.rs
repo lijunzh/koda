@@ -10,7 +10,9 @@
 //! See #472 for the fullscreen migration.
 
 use crate::scroll_buffer::ScrollBuffer;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 // Re-export semantic styles so existing imports keep working. New call
 // sites should reach for `crate::theme::*` directly.
@@ -111,6 +113,24 @@ pub fn interrupted_turn_banner(unanswered: Option<&str>) -> Vec<Line<'static>> {
     ));
     lines.push(Line::default());
     lines
+}
+
+/// A prompt as it is sent, in the conversation: its first line behind the mode's
+/// icon, the others below it.
+pub(crate) fn sent_prompt(icon: &str, text: &str) -> Vec<Line<'static>> {
+    let mark = format!("{icon}> ");
+    let indent = " ".repeat(mark.width());
+    text.split('\n')
+        .enumerate()
+        .map(|(i, line)| {
+            let start = if i == 0 {
+                Span::styled(mark.clone(), Style::default().fg(Color::Cyan))
+            } else {
+                Span::raw(indent.clone())
+            };
+            Line::from(vec![start, Span::raw(line.to_string())])
+        })
+        .collect()
 }
 
 #[cfg(test)]

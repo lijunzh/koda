@@ -262,6 +262,8 @@ pub enum MenuContent {
     HistorySearch {
         /// What the input box had, with its pastes, back with Esc.
         draft: (String, crate::input::PasteList),
+        /// And its images.
+        images: Vec<(String, crate::input::ImageData)>,
         /// Current search query (updated on each keystroke).
         query: String,
         /// Matching history entries, newest first (pre-computed on each keystroke).

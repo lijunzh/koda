@@ -26,6 +26,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Opening a thread just as its turn starts no longer freezes it for a quarter of a minute.** What the turn had said until then could also be missing when the thread was opened again.
 - **A command that prints one very long line no longer fills Koda's memory.** It grew by about 30 MB a second, with `base64` of a large file on macOS for example.
 - **Changes in the desktop app opens at once with many new files.** 1,500 of them took 26 seconds. It shows up to 2,000 new files, or 4 MiB of them, and says how many it leaves out.
+- **A prompt recalled with `↑` in the terminal is sent with its image.** Only its text went out, and nothing said so. An image of an earlier run is gone, and Koda says that.
+- **`what's in @README.md` attaches the file.** In the terminal, an apostrophe ahead of an `@` file hid it.
+- **A long message in the terminal's input box scrolls,** with the cursor in sight. The box takes at most the lower half of the screen, and its rules say how many more lines there are.
+- **The terminal's context meter is right as soon as a thread opens,** after `/resume` and at the start. It said 100% until the next reply.
+- **`/copy 2` finds the reply before the last in the terminal,** also one of an earlier turn or of a resumed thread.
+- **A prompt of several lines is shown on several lines in the terminal** as you send it, not only after `/resume`.
+- **The terminal's list of agents and commands shows the row you are on,** past the fifth too, so `x` and Enter act on what you see.
+- **Ctrl+C on an empty prompt leaves a side conversation in the terminal at once,** also while it answers. It stopped the answer and stayed.
 - **New files have their path from the repository's top** in Changes, `/diff` and `/diff review`, wherever in the repository the thread works. Those outside the thread's folder were missing.
 - **The mouse copies what it marks in the terminal.** Below a long paragraph, or a line with wide characters such as Chinese, it copied text from a few rows away. The rows of one wrapped line are copied as one line, and only what is selected is marked. Clicks on folded rows and scrolling go by the same rows.
 - **The terminal's scroll bar no longer covers the last column** of the conversation.

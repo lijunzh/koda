@@ -442,15 +442,27 @@ impl TuiRenderer {
         self.replies.clear();
     }
 
+    /// The thread has these turns now, oldest first: its replies are theirs.
+    pub fn take_replies_of<'a>(&mut self, turns: impl Iterator<Item = &'a Turn>) {
+        let mut read = Self::new();
+        let mut unseen = ScrollBuffer::new(1);
+        for turn in turns {
+            read.replay_turn(turn, &mut unseen);
+        }
+        self.replies = read.replies;
+    }
+
     /// Forget the last turn's state as a new one starts.
     pub fn start_turn(&mut self) {
         let tool_history = std::mem::take(&mut self.tool_history);
         let model = std::mem::take(&mut self.model);
         let root = std::mem::take(&mut self.root);
+        let replies = std::mem::take(&mut self.replies);
         *self = Self {
             tool_history,
             model,
             root,
+            replies,
             ..Self::new()
         };
     }
@@ -3462,6 +3474,25 @@ mod tests {
     }
 
     /// Codex's meter: the baseline is left out, so a first call reads 100%.
+    #[test]
+    fn copy_knows_the_replies_of_earlier_turns() {
+        let mut renderer = TuiRenderer::new();
+        let mut buffer = ScrollBuffer::new(100);
+        for reply in ["one", "two"] {
+            let message = Item::AgentMessage {
+                id: reply.into(),
+                text: reply.into(),
+                phase: None,
+            };
+            let turn = turn(vec![stored(message, None)], TurnStatus::Completed, None);
+            renderer.replay_turn(&turn, &mut buffer);
+        }
+        renderer.start_turn();
+        assert_eq!(renderer.replies(), ["one", "two"]);
+        renderer.forget_replies();
+        assert!(renderer.replies().is_empty());
+    }
+
     #[test]
     fn context_left_reads_as_codex_reads_it() {
         assert_eq!(context_left(0, 100_000), 100);

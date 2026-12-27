@@ -27,17 +27,18 @@ impl TuiContext {
         self.side.as_ref().is_some_and(|side| side.agent.is_some())
     }
 
-    /// Whether `key`, pressed while the viewed sub-agent runs, goes back to
-    /// the main thread: Ctrl+C on an empty prompt with no dialog or panel
-    /// row taking it, as it does once the agent has finished. The running
-    /// turn's keys took it before, where Ctrl+C stopped the agent as Esc
-    /// does, so there was no way back while it ran short of stopping it.
-    pub(crate) fn leaves_agent_view(&self, key: crossterm::event::KeyEvent) -> bool {
+    /// Whether `key`, pressed while the viewed sub-agent or the side
+    /// conversation runs, goes back to the main thread: Ctrl+C on an empty
+    /// prompt with no dialog or panel row taking it, as it does once the
+    /// answer is there. The running turn's keys took it before, where Ctrl+C
+    /// stopped the turn as Esc does, so there was no way back while it ran
+    /// short of stopping it.
+    pub(crate) fn leaves_side(&self, key: crossterm::event::KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
         key.code == KeyCode::Char('c')
             && key.modifiers == KeyModifiers::CONTROL
             && key.kind != KeyEventKind::Release
-            && self.in_agent_view()
+            && self.side.is_some()
             && self.menu.is_none()
             && !self.child_activity.panel_focused()
             && self.textarea.text().trim().is_empty()
@@ -107,6 +108,7 @@ impl TuiContext {
         state.main_mode = self.mode;
         state.agent = Some(name.clone());
         state.main_vim = self.textarea.vim_state();
+        state.main_context_left = std::mem::replace(&mut self.context_left, 100);
         self.side = Some(state);
         let shown = self.thread.id.clone();
         match self.agent_vim.get(&shown).copied() {

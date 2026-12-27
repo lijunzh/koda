@@ -164,6 +164,9 @@ impl TuiContext {
         }
         self.mcp_stale = true;
         if draw {
+            // Until the host says how full the copy is. After `/fork` it is as
+            // full as the thread it is one of.
+            self.context_left = 100;
             self.renderer.forget_replies();
             super::replay_turns(&mut self.renderer, &forked.turns, &mut self.scroll_buffer);
         }
@@ -314,7 +317,10 @@ impl TuiContext {
             return;
         };
         let prompt = target.items.iter().find_map(|item| match &item.item {
-            Item::UserMessage { content, .. } => Some(crate::widgets::rewind_menu::typed(content)),
+            Item::UserMessage { content, .. } => {
+                use crate::widgets::rewind_menu::{images_of, typed};
+                Some((typed(content), images_of(content)))
+            }
             _ => None,
         });
         let target = target.id.clone();
@@ -376,8 +382,13 @@ impl TuiContext {
 
     /// Take turn `turn_id` and the rest after it (`count` in all) out of the
     /// conversation (`thread/revert`), and put `prompt` back in an empty
-    /// input box.
-    pub(crate) async fn rewind_to(&mut self, turn_id: &str, count: usize, prompt: Option<String>) {
+    /// input box, with the images it was sent with.
+    pub(crate) async fn rewind_to(
+        &mut self,
+        turn_id: &str,
+        count: usize,
+        prompt: Option<(String, Vec<crate::input::ImageData>)>,
+    ) {
         use koda_client::protocol::thread::ThreadRevertParams;
         if let Err(e) = self
             .client
@@ -399,9 +410,16 @@ impl TuiContext {
             &mut self.scroll_buffer,
             format!("Took {what} out of the conversation. Files they changed are as they were."),
         );
-        if let Some(prompt) = prompt.filter(|_| self.textarea.text().trim().is_empty()) {
-            self.textarea.set_text_clearing_elements("");
-            self.textarea.insert_str(&prompt);
+        // `/copy` counts the replies that are left.
+        match self.newest_turns(100).await {
+            Some(turns) => self.renderer.take_replies_of(turns.iter().rev()),
+            None => self.renderer.forget_replies(),
+        }
+        if let Some((prompt, images)) = prompt.filter(|_| self.textarea.text().trim().is_empty()) {
+            self.empty_box();
+            self.pasted_images = crate::input::images_by_their_markers(&prompt, images);
+            let markers = self.markers();
+            self.mark_in_box(&prompt, markers);
             tui_output::dim_msg(
                 &mut self.scroll_buffer,
                 "Its prompt is back in the input box: edit it, or send it again.".into(),

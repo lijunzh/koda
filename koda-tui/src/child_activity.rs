@@ -364,7 +364,10 @@ impl ChildActivityTracker {
         let mut all: Vec<ActivityRow> = agents.chain(background_agents).chain(processes).collect();
         let total = all.len();
         if let Some(at) = self.focus.filter(|_| total > 0) {
-            all[at.min(total - 1)].selected = true;
+            let at = at.min(total - 1);
+            all[at].selected = true;
+            // The rows up to it, so that what Enter and `x` act on shows.
+            all.drain(..(at + 1).saturating_sub(MAX_VISIBLE));
         }
         all.truncate(MAX_VISIBLE);
         (all, total)
@@ -587,6 +590,28 @@ mod tests {
         let (rows, total) = t.build_rows();
         assert_eq!(rows.len(), MAX_VISIBLE);
         assert_eq!(total, 7);
+    }
+
+    /// The row the panel's focus is on is among those that show: Enter and `x`
+    /// act on it.
+    #[test]
+    fn the_focused_row_shows_past_the_cap() {
+        use crossterm::event::KeyCode;
+        let mut t = ChildActivityTracker::default();
+        t.set_processes((1..=7).map(|pid| process(pid, "sleep 30", 1)).collect());
+        t.focus_panel();
+        for pressed in 1..=8 {
+            t.panel_key(key(KeyCode::Down));
+            let at = (pressed + 1).min(7);
+            let (rows, total) = t.build_rows();
+            let selected: Vec<&str> = rows
+                .iter()
+                .filter(|row| row.selected)
+                .map(|row| row.label.as_str())
+                .collect();
+            assert_eq!(selected, [format!("process:{at}")]);
+            assert_eq!((rows.len(), total), (MAX_VISIBLE, 7));
+        }
     }
 
     /// A thread is listed once, when the TUI comes to it; its `changed`
