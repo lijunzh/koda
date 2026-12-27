@@ -3,8 +3,9 @@
 // Codex's `fs/*`, as the user; the main process lets the page name only a
 // thread and a path inside its folder, which it checks after following
 // links, so the page can't reach a file outside the folder the thread
-// works in.
-import { lstat, open, readFile, realpath } from 'node:fs/promises';
+// works in. Pictures alone it reads itself (`pictureBytes`), past the same check.
+import { constants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { opensOutside } from '../openedFiles';
 import { folderFor, type FolderDeps } from './folders';
@@ -62,7 +63,7 @@ async function threadRoot(deps: FilesDeps, threadId: unknown): Promise<string> {
 
 /**
  * `sent` below `root`, a thread's folder: the one check that every file and
- * folder the page names passes before the server is asked for it.
+ * folder the page names passes before anything is asked or read of it.
  */
 async function within(deps: FilesDeps, root: string, sent: unknown, mustExist: boolean): Promise<{ folder: string; full: string; rel: string }> {
   const real = deps.realpath ?? realpath;
@@ -128,12 +129,34 @@ function pictureType(bytes: Buffer): string | null {
 /** A picture in the thread's folder: which state of it there is, and why it can't be drawn if it can't. */
 export type Picture = { version: string | null; problem?: 'missing' | 'tooLarge' | 'unread' | 'notPicture' };
 
-/** The first `most` bytes of the file at `full`, checked by the caller. */
-async function firstBytes(full: string, most: number): Promise<Buffer> {
-  const file = await open(full, 'r');
+/** Doesn't wait for a pipe's other end, and opens no link put in the file's place. */
+const PLAIN = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
+
+/**
+ * The state of the file at `full`, which `within` found, and its bytes up to
+ * `most`, none if it is larger than `limit`. A command can put something else
+ * in its place after that check (a pipe, a link that leads out, a larger
+ * file), so all that is said here is of the file as opened, and it is one only
+ * if it is still what stands at that path. Null when it isn't a file.
+ */
+async function readChecked(full: string, most: number, limit: number): Promise<{ version: string; large: boolean; bytes: Buffer } | null> {
+  const file = await open(full, PLAIN);
   try {
-    const { buffer, bytesRead } = await file.read(Buffer.alloc(most), 0, most, 0);
-    return buffer.subarray(0, bytesRead);
+    const opened = await file.stat();
+    if (!opened.isFile()) return null;
+    const [now, there] = await Promise.all([realpath(full), lstat(full)]);
+    if (now !== full || there.ino !== opened.ino || there.dev !== opened.dev) return null;
+    const version = `${Math.round(opened.mtimeMs)}-${opened.size}`;
+    if (opened.size > limit) return { version, large: true, bytes: Buffer.alloc(0) };
+    // As large as it was then: one still being written ends there.
+    const bytes = Buffer.alloc(Math.min(most, opened.size));
+    let read = 0;
+    while (read < bytes.length) {
+      const { bytesRead } = await file.read(bytes, read, bytes.length - read, read);
+      if (!bytesRead) break;
+      read += bytesRead;
+    }
+    return { version, large: false, bytes: bytes.subarray(0, read) };
   } finally {
     await file.close();
   }
@@ -143,14 +166,14 @@ async function firstBytes(full: string, most: number): Promise<Buffer> {
 export async function pictureAt(deps: FilesDeps, sent: unknown): Promise<Picture> {
   try {
     const { full } = await inside(deps, sent, 'path', true);
-    const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number; modifiedAtMs?: number };
-    if (!meta.isFile) return { version: null, problem: 'missing' };
-    const version = `${meta.modifiedAtMs ?? 0}-${meta.sizeBytes ?? 0}`;
-    if ((meta.sizeBytes ?? 0) > MAX_PICTURE_BYTES) return { version, problem: 'tooLarge' };
-    return pictureType(await firstBytes(full, 32)) ? { version } : { version, problem: 'notPicture' };
+    const file = await readChecked(full, 32, MAX_PICTURE_BYTES);
+    if (!file) return { version: null, problem: 'missing' };
+    const { version, large, bytes } = file;
+    if (large) return { version, problem: 'tooLarge' };
+    return pictureType(bytes) ? { version } : { version, problem: 'notPicture' };
   } catch (e) {
     // Any other: the server is away for a moment, or the file can't be read.
-    return { version: null, problem: /ENOENT|ENOTDIR|refused/.test((e as Error).message) ? 'missing' : 'unread' };
+    return { version: null, problem: /ENOENT|ENOTDIR|ELOOP|refused/.test((e as Error).message) ? 'missing' : 'unread' };
   }
 }
 
@@ -169,12 +192,13 @@ export async function pictureBytes(deps: FilesDeps, query: URLSearchParams): Pro
   if (reading >= PICTURES_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve));
   else reading++;
   try {
-    const sent = { threadId: query.get('thread'), path: query.get('path') };
-    if ((await pictureAt(deps, sent)).problem) return null;
-    const { full } = await inside(deps, sent, 'path', true);
-    const bytes = await readFile(full);
-    const type = pictureType(bytes);
-    return type === null ? null : { type, bytes };
+    const { full } = await inside(deps, { threadId: query.get('thread'), path: query.get('path') }, 'path', true);
+    const file = await readChecked(full, MAX_PICTURE_BYTES, MAX_PICTURE_BYTES);
+    const type = file && pictureType(file.bytes);
+    return file && type ? { type, bytes: file.bytes } : null;
+  } catch {
+    // Gone since, or out of the folder.
+    return null;
   } finally {
     const next = waiting.shift();
     // Its place goes to the next one.

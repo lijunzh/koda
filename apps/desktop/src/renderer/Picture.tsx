@@ -86,7 +86,8 @@ interface PictureProps {
 export function Picture({ threadId, path, label, width, height, inLink, instead }: PictureProps) {
   const key = `${threadId}\n${path}`;
   const [found, setFound] = useState<{ key: string; answer: Answer } | null>(null);
-  const [failed, setFailed] = useState<{ version: string; times: number } | null>(null);
+  // The state that didn't come or couldn't be drawn, though it is a picture.
+  const [failed, setFailed] = useState<string | null>(null);
   const [, resized] = useState(0);
   // Only near the part on screen is it held: a note can have many, and large ones.
   const [near, setNear] = useState(false);
@@ -94,12 +95,10 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
   const place = useRef<HTMLSpanElement>(null);
   const watchFile = useContext(WatchFile);
   const { version, problem: said } = found?.key === key ? found.answer : ({ version: null } as Answer);
-  // It is a picture, and didn't come or couldn't be drawn: asked for again.
-  const [again, setAgain] = useState(0);
-  const problem: Problem | undefined = said ?? (failed && failed.version === version && failed.times > again ? 'unread' : undefined);
+  const problem: Problem | undefined = said ?? (version !== null && failed === version ? 'unread' : undefined);
+  const address = version === null ? null : new URL(`/picture?${new URLSearchParams({ thread: threadId, path, v: version })}`, location.href).href;
 
   const look = useCallback(() => {
-    setAgain((n) => n + 1);
     ask(threadId, path).then((answer) =>
       setFound((was) => (was?.key === key && was.answer.version === answer.version && was.answer.problem === answer.problem ? was : { key, answer })),
     );
@@ -116,7 +115,18 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
   }, [near, look]);
   const there = version !== null;
   useEffect(() => (near && there ? watchFile(path, look) : undefined), [near, there, watchFile, path, look]);
-  useLookAgain(near && (problem === 'missing' || problem === 'unread'), look, place);
+  useLookAgain(
+    near && (problem === 'missing' || problem === 'unread'),
+    () => {
+      look();
+      if (failed === null || failed !== version) return;
+      // Out of sight, so that the text stays put: drawn once it comes.
+      const again = new Image();
+      again.onload = () => setFailed((was) => (was === failed ? null : was));
+      again.src = address!;
+    },
+    place,
+  );
 
   const size = sizes.get(key);
   const loaded = (e: SyntheticEvent<HTMLImageElement>) => {
@@ -125,10 +135,7 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
     sizes.set(key, { width: naturalWidth, height: naturalHeight });
     resized((n) => n + 1);
   };
-  const src =
-    version !== null && !problem
-      ? new URL(`/picture?${new URLSearchParams({ thread: threadId, path, v: version, ...(failed?.version === version ? { again: String(failed.times) } : {}) })}`, location.href).href
-      : null;
+  const src = problem ? null : address;
   // Gone while it was shown large: not shown again by itself when it is back.
   useEffect(() => {
     if (!src) setLarge(false);
@@ -144,7 +151,7 @@ export function Picture({ threadId, path, label, width, height, inLink, instead 
       // The shape asked for, also where the text is narrower.
       style={width && height ? { aspectRatio: `${width} / ${height}` } : undefined}
       onLoad={loaded}
-      onError={() => setFailed({ version: version!, times: again + 1 })}
+      onError={() => setFailed(version)}
     />
   );
   const room = <span className="picture-room" style={size && { width: width ?? size.width, aspectRatio: `${size.width} / ${size.height}` }} />;

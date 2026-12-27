@@ -105,7 +105,8 @@ function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
   const web = src && URL.canParse(src) && new URL(src).host ? new URL(src) : null;
   const local = web || !src ? null : src;
   useEffect(() => {
-    if (!local || !links) return;
+    // Found: from here on it is the picture's own to follow.
+    if (!local || !links || (found?.src === local && found.path)) return;
     let current = true;
     links.beside(local).then(
       (path) => current && setFound({ src: local, path }),

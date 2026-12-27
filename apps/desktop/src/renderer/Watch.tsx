@@ -42,10 +42,10 @@ export function Watch({ threadId, path, onChange }: { threadId: string; path: st
 /** Hear of changes to a file near the part on screen, until the answer is called. */
 export const WatchFile = createContext<(path: string, onChange: () => void) => () => void>(() => () => {});
 
-/** So many files at once: the system has a limit for all programs together. */
+/** So many files at once, those asked for last: the system has a limit for all programs together. */
 const MAX_WATCHED = 64;
 
-/** Watches the files that `children` ask for through [`WatchFile`]: each once, however often it is shown. */
+/** Watches the files that `children` ask for through [`WatchFile`]: each once, however often it is shown. Past the limit, a change is heard when the window comes back. */
 export function Watches({ threadId, children }: { threadId: string; children: ReactNode }) {
   const [paths, setPaths] = useState<readonly string[]>([]);
   const heard = useRef(new Map<string, Set<() => void>>());
@@ -64,9 +64,16 @@ export function Watches({ threadId, children }: { threadId: string; children: Re
     },
     [],
   );
+  const many = paths.length > MAX_WATCHED;
+  useEffect(() => {
+    if (!many) return;
+    const back = () => heard.current.forEach((those) => those.forEach((tell) => tell()));
+    window.addEventListener('focus', back);
+    return () => window.removeEventListener('focus', back);
+  }, [many]);
   return (
     <WatchFile.Provider value={add}>
-      {paths.slice(0, MAX_WATCHED).map((path) => (
+      {paths.slice(-MAX_WATCHED).map((path) => (
         <Watch key={path} threadId={threadId} path={path} onChange={() => heard.current.get(path)?.forEach((tell) => tell())} />
       ))}
       {children}

@@ -22,11 +22,11 @@ function run([ending]) {
 
 /** Runs a program of the system's and gives what it printed. */
 export type Run = (program: string, args: string[]) => Promise<string>;
-const run: Run = (program, args) =>
+export const run: Run = (program, args) =>
   new Promise((resolve, reject) => execFile(program, args, { timeout: 15_000 }, (error, out) => (error ? reject(error) : resolve(out))));
 
-/** Where a command in the sandbox can't put one. */
-const INSTALLED = /^\/(?:Applications|System)\/.+\.app$/;
+/** Where a command in the sandbox can't put one: `/System/Volumes/Data` is the whole disk again, and `~/Applications` the user's. */
+const INSTALLED = /^\/(?:Applications|System\/(?!Volumes\/)[^/]+)\/.+\.app$/;
 
 /** The app for files that end in `ending`: null when there is none. */
 export async function appFor(ending: string, runs: Run = run): Promise<string | null> {

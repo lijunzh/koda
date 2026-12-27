@@ -180,8 +180,8 @@ written, to edit it or comment on its lines.
 - **Pictures** in the thread's folder show in place (`![[Plan.png]]`, or `|300` after the name
   for its width). Click one to see it larger. One on the web is a link that opens in your browser:
   a note loads nothing by itself. An SVG is a card, like other files.
-- **Other files** (`![[Report.pdf]]`) are a card. A click opens a document, video or sound in its
-  own app, and shows anything else in Finder.
+- **Other files** (`![[Report.pdf]]`) are a card. A click opens a document, video or sound in the
+  app you have for it in Applications, and shows anything else in Finder.
 - Math, diagrams and HTML show as they are written.
 
 ### What the Browser keeps

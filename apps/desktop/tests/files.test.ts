@@ -1,11 +1,12 @@
 // The Files pane's reads and writes: only inside the thread's folder,
 // links followed; text files edited, others shown as what they are.
-import { mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fileExists, FileWatches, type FilesDeps, listFolder, MAX_PICTURE_BYTES, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, relative, writeFileIn } from '../src/main/files';
-import { appFor, openByKind, type Run } from '../src/main/open-file';
+import { appFor, openByKind, run, type Run } from '../src/main/open-file';
 import { languageFor } from '../src/renderer/CodeEditor';
 import { filterTree, restored, visited } from '../src/renderer/FilesPane';
 
@@ -188,33 +189,79 @@ describe('pictures and other files in a note', () => {
   it('tells a changed picture from the one before, and one too large or not read just now from one that is gone', async () => {
     const { deps, folder } = setup();
     writeFileSync(path.join(folder, 'a.png'), PNG);
-    let meta: unknown = { isFile: true, sizeBytes: 10, modifiedAtMs: 1 };
+    let away = false;
     const asked: string[] = [];
     const told: FilesDeps = {
       ...deps,
       request: async (method, params) => {
         asked.push(method);
-        if (method !== 'fs/getMetadata') return deps.request(method, params);
-        if (meta instanceof Error) throw meta;
-        return meta;
+        if (away) throw new Error('Koda is not connected');
+        return deps.request(method, params);
       },
     };
     const at = () => pictureAt(told, { threadId: 's', path: 'a.png' });
     const before = await at();
-    meta = { isFile: true, sizeBytes: 10, modifiedAtMs: 2 };
+    utimesSync(path.join(folder, 'a.png'), 1, 1);
     const after = await at();
     expect([before.problem, after.problem]).toEqual([undefined, undefined]);
     expect(after.version).not.toBe(before.version);
-    meta = new Error('Koda is not connected');
+    away = true;
     expect(await at()).toEqual({ version: null, problem: 'unread' });
-    meta = { isFile: true, sizeBytes: MAX_PICTURE_BYTES + 1 };
+    away = false;
+    // The server's connection carries no picture: replies and approvals wait behind what it carries.
+    expect(await pictureBytes(told, new URLSearchParams({ thread: 's', path: 'a.png' }))).not.toBeNull();
+    expect(asked).not.toContain('fs/readFile');
+    truncateSync(path.join(folder, 'a.png'), MAX_PICTURE_BYTES + 1);
     // Its state too, to see it change.
     expect(await at()).toMatchObject({ version: expect.any(String), problem: 'tooLarge' });
     expect(await pictureBytes(told, new URLSearchParams({ thread: 's', path: 'a.png' }))).toBeNull();
-    // The server's connection carries no picture: replies and approvals wait behind what it carries.
-    meta = { isFile: true, sizeBytes: 10 };
-    expect(await pictureBytes(told, new URLSearchParams({ thread: 's', path: 'a.png' }))).not.toBeNull();
-    expect(asked).not.toContain('fs/readFile');
+  });
+
+  it("shows nothing that takes the file's place after the check, and waits for no pipe", async () => {
+    const { deps, folder } = setup();
+    const file = path.join(folder, 'a.png');
+    writeFileSync(path.join(folder, '..', 'secret.png'), PNG);
+    mkdirSync(path.join(folder, '..', 'outside'));
+    writeFileSync(path.join(folder, '..', 'outside', 'a.png'), PNG);
+    const swaps: Record<string, () => void> = {
+      pipe: () => execFileSync('mkfifo', [file]),
+      link: () => symlinkSync(path.join(folder, '..', 'secret.png'), file),
+      folder: () => mkdirSync(file),
+      large: () => (writeFileSync(file, PNG), truncateSync(file, MAX_PICTURE_BYTES + 1)),
+    };
+    for (const [name, swap] of Object.entries(swaps)) {
+      const swapped = (at: string, change: () => void): FilesDeps => ({
+        ...deps,
+        // As the check ends, which is the last to resolve the path.
+        realpath: async (p) => {
+          const real = realpathSync(p);
+          if (p === at) change();
+          return real;
+        },
+      });
+      for (const ask of [pictureAt, (d: FilesDeps, s: unknown) => pictureBytes(d, new URLSearchParams({ thread: 's', path: (s as { path: string }).path }))]) {
+        rmSync(file, { recursive: true, force: true });
+        writeFileSync(file, PNG);
+        const answer = await ask(swapped(file, () => (rmSync(file), swap())), { threadId: 's', path: 'a.png' });
+        expect(answer === null || 'problem' in answer, name).toBe(true);
+      }
+    }
+    // The folder it is in, too.
+    mkdirSync(path.join(folder, 'in'));
+    writeFileSync(path.join(folder, 'in', 'a.png'), PNG);
+    const inner = path.join(folder, 'in', 'a.png');
+    const moved: FilesDeps = {
+      ...deps,
+      realpath: async (p) => {
+        const real = realpathSync(p);
+        if (p === inner) {
+          rmSync(path.join(folder, 'in'), { recursive: true });
+          symlinkSync(path.join(folder, '..', 'outside'), path.join(folder, 'in'));
+        }
+        return real;
+      },
+    };
+    expect(await pictureBytes(moved, new URLSearchParams({ thread: 's', path: 'in/a.png' }))).toBeNull();
   });
 
   it('reads two pictures at a time, and goes on after one that fails', async () => {
@@ -225,7 +272,7 @@ describe('pictures and other files in a note', () => {
     const counted: FilesDeps = {
       ...deps,
       request: async (method, params) => {
-        if (method !== 'fs/getMetadata') return deps.request(method, params);
+        if (method !== 'thread/read') return deps.request(method, params);
         most = Math.max(most, ++now);
         await new Promise((resolve) => setTimeout(resolve, 1));
         now--;
@@ -264,7 +311,7 @@ describe('pictures and other files in a note', () => {
     expect(calls[0][1].join(' ')).not.toContain('Report');
     expect(calls[1]).toEqual(['/usr/bin/open', ['-a', '/System/Applications/Preview.app', '/p/-Report.PDF']]);
     // None, or one that isn't where apps are installed: not opened.
-    for (const app of ['', '/p/Evil.app', '/Applications/../p/Evil.app', '/Users/me/Applications/x.app']) {
+    for (const app of ['', '/p/Evil.app', '/Applications/../p/Evil.app', '/Users/me/Applications/x.app', '/System/Volumes/Data/p/Evil.app']) {
       calls.length = 0;
       expect(await openByKind('/p/a.odt', runs(app)), app).toBe(false);
       expect(calls).toHaveLength(1);
@@ -272,8 +319,12 @@ describe('pictures and other files in a note', () => {
   });
 
   it.runIf(process.platform === 'darwin')('finds the app for a PDF on this Mac, and none for an ending nobody has', async () => {
-    expect(await appFor('pdf')).toMatch(/^\/.*\.app$/);
-    expect(await appFor('nobody-has-this')).toBeNull();
+    // What it says, wherever that app is on this Mac.
+    const said: string[] = [];
+    const runs: Run = async (program, args) => (said.push((await run(program, args)).trim()), said.at(-1)!);
+    await appFor('pdf', runs);
+    await appFor('nobody-has-this', runs);
+    expect(said).toEqual([expect.stringMatching(/^\/.*\.app$/), '']);
   });
 });
 
