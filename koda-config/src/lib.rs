@@ -1099,7 +1099,10 @@ impl ConfigFile {
             path: self.path.clone(),
             error,
         };
-        let parent = match self.path.parent() {
+        // A link stays, as in Codex: the file may be kept in a folder of
+        // dotfiles.
+        let target = link_target(&self.path).map_err(io)?;
+        let parent = match target.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
@@ -1109,9 +1112,30 @@ impl ConfigFile {
         let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
         tmp.write_all(text.as_bytes()).map_err(io)?;
         tmp.as_file().sync_all().map_err(io)?;
-        tmp.persist(&self.path).map_err(|e| io(e.error))?;
+        tmp.persist(&target).map_err(|e| io(e.error))?;
         Ok(())
     }
+}
+
+/// Where `path` leads through links, whether or not a file is there yet; `path`
+/// itself when it is no link.
+fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    let mut target = path.to_path_buf();
+    // As many as Linux follows.
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_symlink() => {
+                let to = std::fs::read_link(&target)?;
+                target = match target.parent() {
+                    Some(folder) => folder.join(to),
+                    None => to,
+                };
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => return Ok(target),
+        }
+    }
+    Err(std::io::Error::other("too many links"))
 }
 
 /// `sha256:` of the values as canonical JSON (keys sorted), as Codex's

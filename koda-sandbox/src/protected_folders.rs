@@ -3,7 +3,8 @@
 //! `.koda/agents` and `.koda/skills` decide what the next thread runs, so they
 //! are kept from commands, and a file tool asks before it writes there. Either
 //! can be a link, or be reached through one, and the kernel sees only where a
-//! path leads: closing the name alone would leave the folder open.
+//! path leads: closing the name alone would leave the folder open. The same
+//! goes for Koda's own `config.toml` (`linked_configs`).
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -53,6 +54,46 @@ pub(crate) fn passed_folders(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Koda's own folder and `config.toml` where a link leads to them, as in a
+/// repository of dotfiles: whoever writes the file at the end decides what the
+/// next thread runs outside the sandbox. A thread that works there may write
+/// everything else.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LinkedConfig {
+    /// The links on the way, and the file at the end.
+    pub closed: Vec<PathBuf>,
+    /// The folders those links are in or lead through.
+    pub passed: Vec<PathBuf>,
+    /// Koda's folder, if that is behind a link: closed as well, its worktrees
+    /// apart.
+    pub folder: Option<PathBuf>,
+}
+
+/// [`LinkedConfig`] of each config folder ([`crate::defaults::config_folders`])
+/// that has a link on the way.
+pub(crate) fn linked_configs(home: &str) -> Vec<LinkedConfig> {
+    let home = Path::new(home);
+    let real_home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    crate::defaults::config_folders(&home.to_string_lossy())
+        .into_iter()
+        .filter_map(|config| {
+            let (start, rel) = match config.strip_prefix(home) {
+                Ok(rel) => (real_home.clone(), rel.to_path_buf()),
+                Err(_) => (PathBuf::from("/"), config),
+            };
+            let koda = rel.join(crate::defaults::KODA_CONFIG_SUBDIR);
+            let linked = |way: &Way| way.shut || !way.passed.is_empty();
+            let folder = Way::from(&start, &koda);
+            let file = Way::from(&start, koda.join("config.toml"));
+            linked(&file).then(|| LinkedConfig {
+                folder: folder.closed.last().filter(|_| linked(&folder)).cloned(),
+                closed: file.closed,
+                passed: file.passed,
+            })
+        })
+        .collect()
+}
+
 /// The way to a protected folder, link by link.
 #[derive(Default)]
 struct Way {
@@ -65,7 +106,7 @@ struct Way {
 }
 
 impl Way {
-    fn from(root: &Path, rel: &str) -> Self {
+    fn from(root: &Path, rel: impl AsRef<Path>) -> Self {
         let parts = |path: &Path| -> Vec<OsString> {
             let part = |c: Component| match c {
                 Component::CurDir => None,
@@ -76,7 +117,7 @@ impl Way {
         };
         let mut way = Self::default();
         let mut at = root.to_path_buf();
-        let mut left = parts(Path::new(rel));
+        let mut left = parts(rel.as_ref());
         while let Some(part) = left.pop() {
             if part == ".." {
                 way.passed.push(at.clone());
@@ -199,6 +240,41 @@ mod tests {
         let paths = protected_paths(&root);
         mode(0o755);
         assert!(!shut || paths.contains(&root.join(".koda")), "{paths:?}");
+    }
+
+    /// `~/.config/koda` or `config.toml` as links into a folder of dotfiles.
+    #[test]
+    fn a_linked_config_is_known_with_every_link() {
+        let (_dir, home) = project();
+        let config = home.join(".config/koda");
+        let dotfiles = home.join("dotfiles");
+        std::fs::create_dir_all(dotfiles.join("v1/koda")).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("config.toml"), "").unwrap();
+        let linked = || {
+            let mut linked = linked_configs(&home.to_string_lossy());
+            linked.retain(|l| l.closed.iter().any(|p| p.starts_with(&home)));
+            linked.pop()
+        };
+        assert_eq!(linked(), None);
+
+        std::fs::remove_file(config.join("config.toml")).unwrap();
+        symlink("v1", dotfiles.join("current")).unwrap();
+        let through = dotfiles.join("current/koda/config.toml");
+        symlink(through, config.join("config.toml")).unwrap();
+        let found = linked().unwrap();
+        assert_eq!(found.folder, None);
+        for path in ["current", "v1/koda/config.toml"] {
+            assert!(found.closed.contains(&dotfiles.join(path)), "{found:?}");
+        }
+        assert!(found.passed.contains(&dotfiles), "{found:?}");
+
+        std::fs::remove_dir_all(&config).unwrap();
+        symlink("../dotfiles/v1/koda", &config).unwrap();
+        let found = linked().unwrap();
+        assert_eq!(found.folder, Some(dotfiles.join("v1/koda")));
+        assert!(found.closed.contains(&config), "{found:?}");
+        assert!(found.closed.contains(&dotfiles.join("v1/koda/config.toml")));
     }
 
     #[test]

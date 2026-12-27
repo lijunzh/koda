@@ -86,12 +86,15 @@ async fn handle(fs: &LocalFileSystem, req: Request) -> Response {
 fn fs_err_to_resp(e: FsError) -> Response {
     let (code, message) = match e {
         // What the sandbox refuses comes back as EPERM or EACCES (Seatbelt)
-        // or EROFS (bwrap's read-only binds); the host needs to know it was
-        // refused rather than failed.
+        // or EROFS (bwrap's read-only binds), or as EBUSY where such a bind is
+        // on the file itself, which a rename can't replace; the host needs to
+        // know it was refused rather than failed.
         FsError::Io(e)
             if matches!(
                 e.kind(),
-                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::ReadOnlyFilesystem
+                    | std::io::ErrorKind::ResourceBusy
             ) =>
         {
             (ErrorCode::PermissionDenied, e.to_string())

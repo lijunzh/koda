@@ -332,6 +332,37 @@ fn the_file_is_written_owner_only() {
     assert_eq!(mode(&file), 0o600);
 }
 
+/// A file kept in a folder of dotfiles is written there, and the link to it
+/// stays: also through another link, a relative one, and before the file is
+/// there.
+#[cfg(unix)]
+#[test]
+fn a_linked_file_is_written_where_the_link_leads() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let dotfiles = dir.path().join("dotfiles");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let link = config.join("config.toml");
+    symlink("../between.toml", &link).unwrap();
+    symlink("dotfiles/koda/config.toml", dir.path().join("between.toml")).unwrap();
+    let file = ConfigFile::new(&link);
+    for model in ["one", "two"] {
+        file.edit(None, &[edit("model", json!(model))]).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let written = dotfiles.join("koda/config.toml");
+        let text = std::fs::read_to_string(&written).unwrap();
+        assert_eq!(text, format!("model = \"{model}\"\n"));
+        let mode = std::fs::metadata(&written).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // A link to itself is an error, and stays.
+    std::fs::remove_file(&link).unwrap();
+    symlink("config.toml", &link).unwrap();
+    file.edit(None, &[edit("model", json!("m"))]).unwrap_err();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+}
+
 #[test]
 fn servers_written_inline_by_hand_take_an_edit() {
     let (_dir, file) = file_with("mcp_servers = { a = { command = \"a\" } }\n");

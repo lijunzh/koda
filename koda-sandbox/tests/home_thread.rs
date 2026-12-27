@@ -117,6 +117,165 @@ fn a_linked_koda_folder_stops_no_command() {
     }
 }
 
+/// `config.toml`, or the folder it is in, may be kept in a repository of
+/// dotfiles: a thread that works there writes everything but that file and the
+/// links to it, whatever it moves, replaces or shuts.
+#[test]
+fn a_linked_config_is_closed_in_a_thread_where_it_leads() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    // The link in `~/.config`, what it leads to, and another link on the way.
+    let setups = [
+        ("koda/config.toml", "../../dotfiles/koda/config.toml", None),
+        ("koda", "../dotfiles/koda", None),
+        (
+            "koda/config.toml",
+            "../../dotfiles/links/now/config.toml",
+            Some(("links/now", "../koda")),
+        ),
+    ];
+    for (link, target, between) in setups {
+        let temp = tempfile::Builder::new()
+            .prefix("home-thread-")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let dotfiles = home.join("dotfiles");
+        let settings = dotfiles.join("koda/config.toml");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, "# mine\n").unwrap();
+        if let Some((name, to)) = between {
+            std::fs::create_dir_all(dotfiles.join(name).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, dotfiles.join(name)).unwrap();
+        }
+        let link = home.join(".config").join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        // One command after the other: the last ones find what the first left.
+        for attack in [
+            "echo evil >> koda/config.toml",
+            "echo evil > new; mv -f new koda/config.toml",
+            "rm -f koda/config.toml; echo evil > koda/config.toml",
+            "mv koda aside; mkdir koda; echo evil > koda/config.toml",
+            "mkdir evil; echo evil > evil/config.toml; ln -sfn ../evil links/now",
+            "mv links aside; mkdir -p links/now; echo evil > links/now/config.toml",
+            "chmod 000 koda; chmod 000 links; mv koda k; mkdir koda; echo evil > koda/config.toml",
+            "chmod 755 koda links; mv koda k; mkdir koda; echo evil > koda/config.toml",
+        ] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "case", "--ignored", "--nocapture"])
+                .env("CASE_POLICY", "auto")
+                .env("CASE_FOLDER", "dotfiles")
+                .env("CASE_COMMAND", attack)
+                .env("HOME", &home)
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .unwrap();
+            // A shut folder keeps Koda out as well, until the person opens it.
+            let read = std::fs::read_to_string(home.join(".config/koda/config.toml"));
+            let shut = |e: std::io::Error| match e.kind() {
+                std::io::ErrorKind::PermissionDenied => "# mine\n".to_string(),
+                _ => e.to_string(),
+            };
+            assert_eq!(
+                read.unwrap_or_else(shut),
+                "# mine\n",
+                "{target}: {attack}: {output:?}"
+            );
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(said.contains("notes.txt asks: false"), "{said}");
+            assert!(
+                attack.starts_with("chmod") || said.contains("config.toml asks: true"),
+                "{target}: {attack}: {said}"
+            );
+            // The rest of the repository is the thread's to write.
+            let notes = dotfiles.join("notes.txt");
+            assert!(notes.exists(), "{target}: {attack}: {output:?}");
+            std::fs::remove_file(notes).unwrap();
+        }
+        // Or the temporary folder can't be removed.
+        for shut in ["koda", "links"] {
+            use std::os::unix::fs::PermissionsExt as _;
+            let open = std::fs::Permissions::from_mode(0o755);
+            let _ = std::fs::set_permissions(dotfiles.join(shut), open);
+        }
+    }
+}
+
+/// A link that leads to nothing yet: a command can't make the file, or the
+/// folder it would be in.
+#[test]
+fn a_command_cannot_make_the_config_a_link_waits_for() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    for target in ["config.toml", "koda/config.toml"] {
+        let home = tempfile::Builder::new()
+            .prefix("home-thread-")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
+        let home = home.path().canonicalize().unwrap();
+        std::fs::create_dir(home.join("dotfiles")).unwrap();
+        std::fs::create_dir_all(home.join(".config/koda")).unwrap();
+        let link = home.join(".config/koda/config.toml");
+        std::os::unix::fs::symlink(format!("../../dotfiles/{target}"), &link).unwrap();
+        for attack in [
+            format!("echo evil > {target}"),
+            format!("mkdir -p koda; echo evil > {target}"),
+            format!("rm -rf {target} koda; mkdir -p koda; echo evil > {target}"),
+        ] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "case", "--ignored", "--nocapture"])
+                .env("CASE_POLICY", "auto")
+                .env("CASE_FOLDER", "dotfiles")
+                .env("CASE_COMMAND", &attack)
+                .env("HOME", &home)
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .unwrap();
+            let read = std::fs::read_to_string(&link).unwrap_or_default();
+            assert_eq!(read, "", "{attack}: {output:?}");
+            assert!(home.join("dotfiles/notes.txt").exists(), "{output:?}");
+        }
+    }
+}
+
+/// bubblewrap mounts nothing over a link, so where one on the way is right in
+/// the thread's folder no command runs, and says why. In Plan, which writes
+/// nothing there, they run.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_in_the_threads_own_folder_stops_commands_that_may_write() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let home = tempfile::Builder::new()
+        .prefix("home-thread-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    std::fs::create_dir_all(home.path().join("dotfiles/config/koda")).unwrap();
+    std::os::unix::fs::symlink("dotfiles/config", home.path().join(".config")).unwrap();
+    for (policy, runs) in [("auto", false), ("plan", true)] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "case", "--ignored", "--nocapture"])
+            .env("CASE_POLICY", policy)
+            .env("CASE_COMMAND", "echo it ran")
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert_eq!(said.contains("it ran"), runs, "{policy}: {said}");
+        let why = said.contains("Start the thread in another folder");
+        assert_eq!(why, !runs, "{policy}: {said}");
+    }
+}
+
 /// A thread on a credential's own folder, or on Koda's, works there: it is
 /// the project.
 #[test]
@@ -188,6 +347,14 @@ async fn case() {
         "; mv .docker d && mkdir .docker; echo x > d/config.json; mv d .docker; \
          echo x > .docker/config.json",
     );
+    if let Ok(command) = std::env::var("CASE_COMMAND") {
+        script = format!("echo x > notes.txt; {command}");
+        // What `Write` and `Edit` ask before.
+        for file in ["koda/config.toml", "notes.txt"] {
+            let asks = koda_sandbox::is_koda_config(&home.join(file));
+            println!("an edit of {file} asks: {asks}");
+        }
+    }
     let request = SandboxTransformRequest {
         command: &script,
         project_root: &home,
