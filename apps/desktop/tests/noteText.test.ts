@@ -198,13 +198,19 @@ describe("Obsidian's comments", () => {
 describe('what keeps the marks as written', () => {
   it('is a formula, where `%%` is a comment of its own', () => {
     const marked = (text: string) => html(text).replace(/<\/?(?:mark)>/g, '=');
-    const formulas = ['$$\n\\begin{a}\n%% why\nx ==y== z\n$$', 'Before: $$\nx\n%% why\n$$', '$$ x\n%% why\ny $$', '> $$\n> %% why\n> $$', '- $$\n  %% why\n  $$', '1. a\n   $$\n%% why\n$$', '$$$\n%% why\n$$$', '$$\nx\n\n> 1\n%% why\n$$'];
+    const formulas = ['$$\n\\begin{a}\n%% why\nx ==y== z\n$$', 'Before: $$\nx\n%% why\n$$', '$$ x\n%% why\ny $$', '> $$\n> %% why\n> $$', '- $$\n  %% why\n  $$', '1. a\n   $$\n%% why\n$$', '$$$\n%% why\n$$$'];
     for (const text of formulas) {
       // A stray `$$` or `%%` before it, and a comment behind it, change nothing.
       for (const stray of ['', '```sql\nDO $$\n$$;\n```\n\n', '- $$ Cafe\n\n', '$$ Bar\n\n', '%%\n$$ todo\n%%\n\n']) {
         const drawn = marked(`${stray}${text}\n\n# After ==m==\n\n- b\n\n%%\nc\n%%`);
         expect(drawn, stray + text).toMatch(/%% why[^]*<h1>After =m=<\/h1><ul><li>b<\/li><\/ul>$/);
       }
+    }
+    // Nor does a `$$` that is no formula's keep a comment from being one.
+    for (const text of ['Use `$$` for one.\n%%\nold: `$$`\n%%', 'For $x$ we have $$ y\n= 2 $$\n\n%%\nold:\n$$\ny\n$$\n%%', 'Thai $$\n%%\nold $$ last\n%%', '- Thai $$ good\n- Pizza %%old $$ in May%% fine', '- Thai $$\n- Pizza %%old%% $$', '| a $$ |\n|---|\n| %%old%% b $$ |']) {
+      const drawn = html(`${text}\n\nafter %%c%% d`);
+      expect(drawn, text).not.toContain('old');
+      expect(drawn, text).toContain('<p>after d</p>');
     }
     // Drawn as in any file: what follows it in a list is the list's.
     expect(html('> - a\n>   $$\n>   x\n> $$\n> - [[N]]\n\n$$\ny\n$$')).toBe(html('> - a\n>   $$\n>   x\n>   $$\n> - [[N]]\n\n$$\ny\n$$'));

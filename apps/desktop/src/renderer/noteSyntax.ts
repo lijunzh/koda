@@ -172,6 +172,20 @@ const unquoted = (line: string) => line.replace(/^[ \t>]+/, '');
 const quotes = (line: string) => /^[ \t>]*/.exec(line)![0].split('>').length;
 
 /**
+ * The `$$` in `line`, whose words begin at `begin`; null with none, or with a
+ * formula of its own. Only at an edge of the words can it be a longer one's:
+ * in the middle it says how dear a place is. Code and a table's row have none.
+ */
+function formulaSign(line: string, begin: number): { index: number; edge: boolean } | null {
+  if (!line.includes('$$') || line[begin] === '|') return null;
+  const words = line.replace(/(`+)[^`]*\1/g, (code) => '`'.repeat(code.length));
+  const index = words.indexOf('$$');
+  const behind = words.slice(index).replace(/^\$+/, '');
+  if (index < 0 || behind.includes('$$')) return null;
+  return { index, edge: index === begin || !behind.trim() };
+}
+
+/**
  * A note's text, for what the parser can't see from where it is: whether a
  * comment that begins has an end below, and what is in a formula. A mistake
  * here only leaves a mark as written: nothing else is drawn by it.
@@ -186,34 +200,33 @@ export class NoteLines {
   constructor(text: string) {
     this.lines = text.split(/\r\n?|\n/);
     let offset = 0;
-    /**
-     * Behind the `$$` that waits for another. An empty line ends the wait, as
-     * it would the formula in LaTeX; when the `$$` is alone in its line, the
-     * next heading or the quote's end does.
-     */
+    /** Behind the `$$` that waits for another, or -1; and how far in the words of its line begin. */
     let open = -1;
-    let alone = false;
-    let depth = 0;
+    let column = 0;
     let code: string | null = null;
     for (const [i, line] of this.lines.entries()) {
       if (line.includes('%%')) this.lastComment = i + 1;
-      const words = unquoted(line);
-      const fence = /^(?:(?:[-*+]|\d+[.)])[ \t]+)*(```|~~~)/.exec(words)?.[1];
-      if (fence && (!code || code === fence)) code = code ? null : fence;
-      const at = code || fence ? -1 : line.indexOf('$$');
-      if (open >= 0 && (at >= 0 || (alone ? /^#{1,6}\s/.test(words) || quotes(line) < depth : !words))) {
-        if (at >= 0) {
+      // Behind the signs of quotes and lists.
+      const begin = /^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t])*/.exec(line)![0].length;
+      const words = line.slice(begin);
+      const marker = /[-*+\d]/.exec(line.slice(0, begin));
+      const fence = /^(?:(```)[^`]*|(~~~).*)$/.exec(words);
+      const sign = fence && (fence[1] ?? fence[2]);
+      if (sign && (!code || code === sign)) code = code ? null : sign;
+      // An empty line ends the wait, as it would the formula in LaTeX; so do a comment's own line and the next list item.
+      if (code || sign || !words || /^%%[ \t]*$/.test(words) || (marker && marker.index < column)) open = -1;
+      const at = code || sign ? null : formulaSign(line, begin);
+      if (at) {
+        if (open >= 0 && at.edge) {
           this.begins.push(open);
-          this.ends.push(offset + at);
+          this.ends.push(offset + at.index);
+          open = -1;
+        } else {
+          open = at.edge ? offset + at.index + 2 : -1;
+          column = begin;
         }
-        open = -1;
-      } else if (at >= 0 && !/\$/.test(line.slice(0, at) + line.slice(at).replace(/^\$+/, ''))) {
-        open = offset + at + 2;
-        alone = /^(?:(?:[-*+]|\d+[.)])[ \t]+)*\$+\s*$/.test(words);
-        depth = quotes(line);
       }
-      offset += line.length;
-      offset += text.startsWith('\r\n', offset) ? 2 : 1;
+      offset += line.length + (text.startsWith('\r\n', offset + line.length) ? 2 : 1);
     }
   }
 
