@@ -85,13 +85,27 @@ included.
 
 As of December 2026.
 
+## Why Koda exists
+
+Koda began as a way to run coding agents on local models and learn how they work.
+It is also meant to be an agent that no model company controls: use their APIs if
+you like, and switch when you want to, with your threads and settings still on your
+own machine.
+
 ## Help build it
 
-Koda is looking for contributors. [Good first
-issues](https://github.com/lijunzh/koda/labels/good%20first%20issue) mostly name the
-file to start in and the test to add. No test needs an API key.
-[CONTRIBUTING.md](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md) has
-the rest.
+Koda has one maintainer, and both a terminal UI and a desktop app to keep up with. It
+won't get there without help:
+
+- **Use it, and [report what
+  breaks](https://github.com/lijunzh/koda/issues/new?template=bug_report.md).** That
+  helps as much as code.
+- **Pick up a [good first
+  issue](https://github.com/lijunzh/koda/labels/good%20first%20issue).** Most name the
+  file to start in and the test to add, and no test needs an API key.
+
+[CONTRIBUTING.md](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md) has the
+rest.
 
 ## Documentation
 
