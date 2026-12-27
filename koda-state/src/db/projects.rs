@@ -40,6 +40,8 @@ pub struct NewProject {
     pub roots: Vec<String>,
     /// What clients keep with it.
     pub metadata: BTreeMap<String, String>,
+    /// Whether the models of threads outside it may read its threads.
+    pub open_to_others: bool,
 }
 
 /// A change to a project. What is `None` stays as it is.
@@ -53,6 +55,8 @@ pub struct ProjectUpdate {
     pub roots: Option<Vec<String>>,
     /// Other metadata.
     pub metadata: Option<BTreeMap<String, String>>,
+    /// Open to the threads outside it, or closed.
+    pub open_to_others: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -61,6 +65,7 @@ struct ProjectRow {
     name: String,
     instructions: Option<String>,
     metadata: String,
+    open_to_others: bool,
     created_at: i64,
     updated_at: i64,
     recency_at: Option<i64>,
@@ -70,7 +75,7 @@ struct ProjectRow {
 macro_rules! select_projects {
     ($rest:literal) => {
         concat!(
-            "SELECT id, name, instructions, metadata, created_at, updated_at, \
+            "SELECT id, name, instructions, metadata, open_to_others, created_at, updated_at, \
                (SELECT MAX(CAST(strftime('%s', COALESCE(s.last_accessed_at, s.created_at)) \
                            AS INTEGER)) \
                   FROM sessions s \
@@ -95,6 +100,7 @@ async fn read(conn: &mut SqliteConnection, row: ProjectRow) -> Result<Project> {
             instructions: row.instructions,
             roots: roots.into_iter().map(|(path,)| path).collect(),
             metadata: serde_json::from_str(&row.metadata)?,
+            open_to_others: row.open_to_others,
         },
         id: row.id,
         created_at: row.created_at,
@@ -178,6 +184,24 @@ impl Database {
         Ok(())
     }
 
+    /// Version 14: whether other threads may read a project's. The projects from
+    /// before it are closed, as a new one is.
+    pub(crate) async fn projects_open_to_others(conn: &mut SqliteConnection) -> Result<()> {
+        let present: Option<(String,)> = sqlx::query_as(
+            "SELECT name FROM pragma_table_info('projects') WHERE name = 'open_to_others'",
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        if present.is_none() {
+            sqlx::query(
+                "ALTER TABLE projects ADD COLUMN open_to_others INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(())
+    }
+
     /// Every project, in the user's order.
     pub async fn list_projects(&self) -> Result<Vec<Project>> {
         let mut tx = self.pool.begin().await?;
@@ -203,13 +227,15 @@ impl Database {
         let mut tx = self.pool.begin_immediate().await?;
         sqlx::query(
             "INSERT INTO projects \
-               (id, name, instructions, metadata, position, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM projects), ?, ?)",
+               (id, name, instructions, metadata, open_to_others, position, created_at, \
+                updated_at) \
+             VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM projects), ?, ?)",
         )
         .bind(&id)
         .bind(&new.name)
         .bind(&new.instructions)
         .bind(serde_json::to_string(&new.metadata)?)
+        .bind(new.open_to_others)
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
@@ -243,17 +269,20 @@ impl Database {
             instructions: change.instructions.unwrap_or(was.instructions),
             roots: change.roots.unwrap_or(was.roots),
             metadata: change.metadata.unwrap_or(was.metadata),
+            open_to_others: change.open_to_others.unwrap_or(was.open_to_others),
         };
         if project == before.project {
             return Ok(Some((before, false)));
         }
         sqlx::query(
-            "UPDATE projects SET name = ?, instructions = ?, metadata = ?, updated_at = ? \
+            "UPDATE projects SET name = ?, instructions = ?, metadata = ?, open_to_others = ?, \
+               updated_at = ? \
              WHERE id = ?",
         )
         .bind(&project.name)
         .bind(&project.instructions)
         .bind(serde_json::to_string(&project.metadata)?)
+        .bind(project.open_to_others)
         .bind(now)
         .bind(id)
         .execute(&mut *tx)
@@ -386,6 +415,7 @@ mod tests {
             instructions: Some("Be brief.".into()),
             roots: vec!["/work/b".into(), "/work/a".into()],
             metadata: BTreeMap::from([("icon".into(), "leaf".into())]),
+            open_to_others: false,
         }
     }
 
@@ -406,6 +436,7 @@ mod tests {
         let change = ProjectUpdate {
             instructions: Some(None),
             roots: Some(vec!["/work/c".into()]),
+            open_to_others: Some(true),
             ..Default::default()
         };
         let (changed, did) = db
@@ -420,6 +451,7 @@ mod tests {
             NewProject {
                 instructions: None,
                 roots: vec!["/work/c".into()],
+                open_to_others: true,
                 ..named("One")
             }
         );

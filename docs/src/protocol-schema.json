@@ -4880,6 +4880,11 @@
           "description": "What it is called.",
           "type": "string"
         },
+        "openToOthers": {
+          "default": false,
+          "description": "Whether the models of threads outside the project may search and read\nits threads (`SearchThreads`, `ReadThread`). Koda's own; Claude's projects\nhave such a setting, off by default as this is.",
+          "type": "boolean"
+        },
         "recencyAt": {
           "description": "When one of its threads that aren't archived was last written, in Unix\nseconds; absent when it has none.",
           "format": "int64",
@@ -4973,6 +4978,10 @@
         "name": {
           "description": "What it is called: up to 100 characters.",
           "type": "string"
+        },
+        "openToOthers": {
+          "description": "Whether other threads' models may read its threads; not, without it.",
+          "type": "boolean"
         },
         "roots": {
           "description": "Its folders, the main one first: absolute paths to folders that exist.",
@@ -5131,6 +5140,13 @@
           "description": "Another name.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "openToOthers": {
+          "description": "Open its threads to other threads' models, or close them. It holds\nfrom their next call on.",
+          "type": [
+            "boolean",
             "null"
           ]
         },

@@ -111,7 +111,11 @@ When you refer to earlier work, the model can search your other threads, in ever
 and read them. It finds what you typed, what the model answered and which commands ran, and
 archived threads if asked. [Threads](./threads.md) says how the search matches.
 
-So a thread on a hosted model can read what was said in one on a local model.
+The threads of a [project](./projects.md#what-other-threads-can-read) are read only from
+threads of the same project, unless you open it to the others.
+
+So a thread on a hosted model can read what was said in one on a local model, unless a
+project keeps them apart.
 
 ## External content
 

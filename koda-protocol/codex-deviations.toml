@@ -129,6 +129,9 @@
 "Project.instructions" = "What a project's threads are told: several projects can share a folder, so its AGENTS.md, which Codex uses, can't tell them apart; Claude's projects have such a field"
 "ProjectCreateParams.instructions" = "Project.instructions"
 "ProjectUpdateParams.instructions" = "Project.instructions; empty for none"
+"Project.openToOthers" = "Whether threads outside the project may read its threads; Codex's read_thread has no such limit, Claude's projects are closed to each other until opened"
+"ProjectCreateParams.openToOthers" = "Project.openToOthers"
+"ProjectUpdateParams.openToOthers" = "Project.openToOthers"
 # Search: Codex's thread/search answers with the thread and a snippet, from
 # user and assistant messages, across every folder.
 #

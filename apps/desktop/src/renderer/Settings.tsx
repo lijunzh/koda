@@ -118,7 +118,7 @@ function Choice<T extends string>({
   );
 }
 
-function Switch({ label, on, onToggle }: { label: string; on: boolean; onToggle(on: boolean): void }) {
+export function Switch({ label, on, onToggle }: { label: string; on: boolean; onToggle(on: boolean): void }) {
   return (
     <button className="switch" role="switch" aria-checked={on} aria-label={label} onClick={() => onToggle(!on)}>
       <span />

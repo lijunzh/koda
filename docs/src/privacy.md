@@ -14,7 +14,9 @@ Koda has **no telemetry**. It collects no usage data, crash reports or analytics
 Two things you may not expect:
 
 - **The model can read your other threads** (`SearchThreads`, `ReadThread`). So a thread on
-  a hosted provider can send there what was said in one on a local model.
+  a hosted provider can send there what was said in one on a local model. Threads in a
+  [project](./projects.md#what-other-threads-can-read) are closed to those outside it, unless
+  you open it.
 - **`[memories] generate_memories`,** off by default, sends the text of earlier threads to the
   provider of the current one ([Memory from past
   threads](./memory.md#memory-from-past-threads)).
