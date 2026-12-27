@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A file that changes on disk no longer ends up selected as a whole.** With text selected in the desktop app's Files, it did, and the next key would have replaced all of it.
 - **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
 - **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.
+- **More ways of writing a destructive command are seen as destructive in Auto:** a script piped into a shell named by its path or given options before its arguments, as in `curl … | /bin/bash -s -- --yes`; a variable set before the command inside `if`, `while` or `for`, as in `then FOO=1 rm -rf build`; `time` before a group in brackets; and a write to a device spelled `>|` or with its name in quotes. They ran without the second model's check.
 - **An empty `NO_PROXY` counts as not set,** so the hosts in `no_proxy` are still reached without the proxy. Thanks to [jay23606](https://github.com/jay23606).
 
 ## [0.10.4] - 2026-12-27
