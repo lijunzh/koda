@@ -7,6 +7,18 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// What the threads of a project may do with a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderAccess {
+    /// As any folder, though it is closed to other projects.
+    Open,
+    /// Closed, but another project can open it.
+    Ask,
+    /// Closed for good.
+    Deny,
+}
+
 /// A folder of a project. Codex's `ProjectRoot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -38,6 +50,12 @@ pub struct Project {
     /// have such a setting, off by default as this is.
     #[serde(default)]
     pub open_to_others: bool,
+    /// Which folders and files are open and closed to its threads, by absolute
+    /// path, over the user's own list (`[folder_access]` in `config.toml`). It
+    /// opens none that the user's list closes for good. Koda's own; Codex keeps
+    /// such a list in a permission profile.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_access: BTreeMap<String, FolderAccess>,
     /// When it was made, in Unix seconds.
     pub created_at: i64,
     /// When it last changed, in Unix seconds. A thread's turn isn't a change.
@@ -97,6 +115,9 @@ pub struct ProjectCreateParams {
     /// Whether other threads' models may read its threads; not, without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open_to_others: bool,
+    /// Which folders are open and closed to its threads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_access: BTreeMap<String, FolderAccess>,
 }
 
 /// The answer to `project/create`.
@@ -131,6 +152,10 @@ pub struct ProjectUpdateParams {
     /// from their next call on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_to_others: Option<bool>,
+    /// Which folders are open and closed to its threads, in place of all it
+    /// said. It holds from their next call on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_access: Option<BTreeMap<String, FolderAccess>>,
 }
 
 /// The answer to `project/update`.

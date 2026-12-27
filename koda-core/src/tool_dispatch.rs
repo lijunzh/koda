@@ -1118,6 +1118,7 @@ async fn check_message(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolAppr
     let from_plan =
         ctx.mode == TrustMode::Plan && message.mode == koda_protocol::state::TrustMode::Auto;
     let asked_for = !message.to_other_project
+        && !message.from_open_folders
         && !from_plan
         && crate::auto_review::message_asked_for(
             ctx.config,

@@ -130,6 +130,10 @@ pub async fn validate_with_registry(
     args: &serde_json::Value,
     project_root: &Path,
 ) -> Option<String> {
+    // Before anything is said about the file, and before the user is asked.
+    if let Some(refused) = registry.refuses_path(tool_name, args).await {
+        return Some(refused);
+    }
     let read_cache = registry.file_read_cache();
     let last_writer = registry.last_writer_cache();
     let last_bash = registry.last_bash_cache();

@@ -56,6 +56,7 @@ pub mod ipc;
 pub mod monitor;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod nested_git;
+pub mod outside;
 pub mod path_defense;
 pub mod policy;
 pub mod policy_check;

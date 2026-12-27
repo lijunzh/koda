@@ -41,6 +41,7 @@ use crate::thread::{
     self, GoalRequest, OpenRequests, ThreadCommand, ThreadContext, ThreadHandles, internal, invalid,
 };
 
+pub(crate) mod folder_access;
 mod job_keeper;
 mod memories;
 mod thread_archive;
@@ -302,6 +303,9 @@ struct Host {
     context: ThreadContext,
     /// Set by `initialize`; until then every other request is refused.
     client: OnceLock<ClientInfo>,
+    /// Whether the config last read had a `[folder_access]` list
+    /// ([`folder_access`]).
+    has_folder_list: std::sync::atomic::AtomicBool,
     /// Sent once, right after `initialize` is answered.
     config_warnings: std::sync::Mutex<Vec<koda_protocol::config::ConfigWarningNotification>>,
     /// Open threads, by id.
@@ -537,6 +541,7 @@ impl Host {
             },
             handles: HandleMap::default(),
             client: OnceLock::new(),
+            has_folder_list: std::sync::atomic::AtomicBool::new(false),
             config_warnings: std::sync::Mutex::new(args.config_warnings),
             threads: Mutex::new(HashMap::new()),
             tasks: Mutex::new(JoinSet::new()),
@@ -3024,6 +3029,14 @@ impl Host {
                 "couldn't record thread {id} for {}: {e}",
                 made.root.display()
             );
+        }
+        // Before anything runs in it. A new thread has read nothing yet; one that
+        // can't be told of counts as having read everything.
+        opened.handles.agent.tools.set_folder_access(Some(Arc::new(
+            folder_access::HostFolders::new(self.me.clone(), id.clone()),
+        )));
+        if !resuming && let Err(e) = self.keep_first_rules(&id).await {
+            tracing::warn!("which folders are closed to thread {id} wasn't kept: {e:#}");
         }
         // Its model reaches the other threads through the host, as this
         // thread may see them.

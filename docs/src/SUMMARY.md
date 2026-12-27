@@ -20,6 +20,7 @@
 - [Slash commands](./commands.md)
 - [Trust modes](./approval.md)
 - [Sandbox](./sandbox.md)
+- [Private folders](./private-folders.md)
 
 # The desktop app
 

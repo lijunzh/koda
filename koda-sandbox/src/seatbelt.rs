@@ -240,22 +240,82 @@ fn build_command_inner(
     profile.push_str(&secret_deny_rules(&home));
     // Outside the cache: a socket may be protected at any time.
     profile.push_str(&server_socket_rules(&home)?);
+    profile.push_str(&closed_folder_rules(&policy.fs));
     // A closed path may be a link to a device, or lead through one.
     profile.push_str(DEVICE_RULES);
+    Ok(shell_under(profile, command, project_root))
+}
 
+/// `command` in a shell that `profile` holds, in the folder `cwd`.
+fn shell_under(profile: String, command: &str, cwd: &Path) -> Command {
     let mut cmd = Command::new(SANDBOX_EXEC);
     cmd.arg("-p")
         .arg(profile)
         .arg("sh")
         .arg("-c")
         .arg(command)
-        .current_dir(project_root);
+        .current_dir(cwd);
     // #1228: scrub the LLM-bound shell's env down to the allowlist.
     // Seatbelt's SBPL profile gates filesystem access but does NOT touch
     // env vars — without this call, a prompt-injected `env | grep KEY`
     // exfiltrates OPENAI_API_KEY etc. straight into the LLM transcript.
     crate::env::scrub(&mut cmd, command);
-    Ok(cmd)
+    cmd
+}
+
+/// `command` as the user let it out of the sandbox, held to what `policy`
+/// closes ([`crate::outside`]): it may write everywhere else, reach every
+/// host and signal every process.
+///
+/// It asks no other program to act for it, which would run outside these
+/// rules and read a closed folder for it: the Mach services are the list
+/// every command has, so no Apple events, `launchctl` or `open`, and the Unix
+/// sockets those of the user's keys and of names. Docker's isn't among them.
+/// Codex's approved commands keep its list of services as well.
+pub fn build_outside(
+    command: &str,
+    project_root: &Path,
+    policy: &SandboxPolicy,
+) -> Result<Command> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users".into());
+    validate_seatbelt_path(&home)?;
+    let mut profile = build_profile_string_with_network("/private/tmp", &network_open_rules());
+    profile.push_str("(allow file-write*)\n(allow signal)\n");
+    // Terminals of its own, which a test suite needs.
+    profile.push_str(
+        "(allow pseudo-tty)\n\
+         (allow file-read* file-read-data file-ioctl (literal \"/dev/ptmx\"))\n\
+         (allow file-read* file-read-data file-ioctl (require-all \
+         (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n",
+    );
+    profile.push_str(&trustd_mach_lookup_rules());
+    // By its path, so nothing else takes its place: another program's socket,
+    // moved there, would be reached. That's also why none in the project is open.
+    // The agent loads a key provider only from these folders.
+    if let Some(socket) = crate::outside::ssh_agent() {
+        let at = quoted(&socket.to_string_lossy());
+        profile.push_str(&format!(
+            "(allow network-outbound (remote unix-socket (path-literal \"{at}\")))\n\
+             (deny file-write* (literal \"{at}\") (regex #\"^/usr/local/lib\"))\n"
+        ));
+        for folder in socket.ancestors().skip(1) {
+            let folder = quoted(&folder.to_string_lossy());
+            profile.push_str(&format!(
+                "(deny file-write-unlink (literal \"{folder}\"))\n"
+            ));
+        }
+    }
+    profile.push_str(&koda_settings_rules(&home));
+    let configs = crate::protected_folders::linked_configs(&home);
+    for path in configs.iter().flat_map(|linked| &linked.closed) {
+        let path = quoted(&path.to_string_lossy());
+        profile.push_str(&format!("(deny file-write* (subpath \"{path}\"))\n"));
+    }
+    profile.push_str(&secret_deny_rules(&home));
+    profile.push_str(&server_socket_rules(&home)?);
+    profile.push_str(&closed_folder_rules(&policy.fs));
+    profile.push_str(DEVICE_RULES);
+    Ok(shell_under(profile, command, project_root))
 }
 
 /// Whether a command can run in a sandbox here. Cached.
@@ -696,7 +756,15 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
         rules.push_str(&format!("(deny file-write* (literal \"{p}\"))\n"));
     }
 
-    // Koda's own settings, which decide what the next thread runs.
+    rules.push_str(&koda_settings_rules(home));
+    rules.push_str(&secret_deny_rules(home));
+    rules
+}
+
+/// Keep commands from changing Koda's own settings, which decide what the next
+/// thread runs.
+fn koda_settings_rules(home: &str) -> String {
+    let mut rules = String::new();
     for config in crate::defaults::config_folders(home) {
         let koda = home_path(
             &config.to_string_lossy(),
@@ -710,8 +778,6 @@ pub(crate) fn credential_deny_rules(home: &str) -> String {
              (require-not (subpath \"{worktrees}\"))))\n"
         ));
     }
-
-    rules.push_str(&secret_deny_rules(home));
     rules
 }
 
@@ -722,13 +788,20 @@ fn secret_deny_rules(home: &str) -> String {
     let mut rules = String::from(
         "; \u{2500}\u{2500} strict: full deny for koda-internal secrets \u{2500}\u{2500}\n",
     );
+    let mut above = std::collections::BTreeSet::new();
     for config in crate::defaults::config_folders(home) {
         for rel in CREDENTIAL_CONFIG_FULL_DENY {
-            let p = quoted(&home_path(&config.to_string_lossy(), rel));
+            let path = home_path(&config.to_string_lossy(), rel);
+            above.extend(Path::new(&path).ancestors().skip(1).map(Path::to_path_buf));
+            let p = quoted(&path);
             rules.push_str(&format!(
                 "(deny file-read* file-write* (subpath \"{p}\"))\n"
             ));
         }
+    }
+    for folder in above {
+        let p = quoted(&folder.to_string_lossy());
+        rules.push_str(&format!("(deny file-clone (literal \"{p}\"))\n"));
     }
     rules
 }
@@ -966,41 +1039,27 @@ pub(crate) fn protected_ancestor_rules(
 /// seatbelt (last match wins), so within each layer we emit denies
 /// *before* their carve-out allows:
 ///
-///   1. `deny_read`                 — carve denies into broad allow.
-///   2. `allow_read_within_deny`    — carve allows back into the denies.
-///   3. `allow_write`               — widen the writable set.
-///   4. `deny_write_within_allow`   — protect spots inside the writes.
+///   1. `allow_write`               — widen the writable set.
+///   2. `deny_write_within_allow`   — protect spots inside the writes.
+///
+/// `deny_read` and `allow_read_within_deny` come after everything else
+/// ([`closed_folder_rules`]).
 ///
 /// Each path is validated through [`validate_seatbelt_path`], or escaped, to prevent
-/// S-expression injection — `deny_read: vec!["foo\")(allow file-write*"]`
+/// S-expression injection — `allow_write: vec!["foo\")(allow file-write*"]`
 /// would otherwise let a caller punch through their own sandbox.
 ///
 /// Returns the empty string for an all-default policy, which keeps the
 /// pre-#934 byte-identical behavior promised by [`build_command`].
 pub(crate) fn policy_overlay_rules(policy: &SandboxPolicy) -> Result<String> {
     let fs = &policy.fs;
-    if fs.deny_read.is_empty()
-        && fs.allow_read_within_deny.is_empty()
-        && fs.allow_write.is_empty()
-        && fs.deny_write_within_allow.is_empty()
-        && fs.terminal.is_none()
-    {
+    if fs.allow_write.is_empty() && fs.deny_write_within_allow.is_empty() && fs.terminal.is_none() {
         return Ok(String::new());
     }
 
     let mut rules =
         String::from("; \u{2500}\u{2500} policy overlay (Phase 1b of #934) \u{2500}\u{2500}\n");
 
-    for p in &fs.deny_read {
-        let s = p.as_path().to_string_lossy();
-        validate_seatbelt_path(&s)?;
-        rules.push_str(&format!("(deny file-read* (subpath \"{s}\"))\n"));
-    }
-    for p in &fs.allow_read_within_deny {
-        let s = p.as_path().to_string_lossy();
-        validate_seatbelt_path(&s)?;
-        rules.push_str(&format!("(allow file-read* (subpath \"{s}\"))\n"));
-    }
     for p in &fs.allow_write {
         let s = p.as_path().to_string_lossy();
         validate_seatbelt_path(&s)?;
@@ -1016,6 +1075,70 @@ pub(crate) fn policy_overlay_rules(policy: &SandboxPolicy) -> Result<String> {
         rules.push_str(&terminal_rules(&terminal.to_string_lossy())?);
     }
     Ok(rules)
+}
+
+/// Close what the policy closes ([`crate::FsPolicy::deny_read`]), after every
+/// rule that opens something.
+///
+/// - **Closed whole,** to reads and writes, but for what is open in it, which
+///   the rules before go on deciding.
+/// - **It stays where it is.** The rules name paths, so a command that moves a
+///   folder above a closed one has it under a name that no rule has, and so
+///   has the next command. Nor can such a folder be cloned, which copies all
+///   that is in it and is judged by its own name alone, or shut (`chmod 000`):
+///   Koda looks for repositories in it, whose `.git` it closes.
+/// - **So does what is open in it,** and what decides what is closed
+///   ([`crate::FsPolicy::held`]): a link in the place of an open folder would
+///   open what it leads to.
+/// - **That it is there may be read,** or `ls -l` of the folder it is in
+///   would fail, and programs that look at each folder on the way to an open
+///   one in it.
+pub(crate) fn closed_folder_rules(fs: &crate::FsPolicy) -> String {
+    let borders = fs.borders();
+    if borders.is_empty() && fs.held.is_empty() {
+        return String::new();
+    }
+    let mut rules = String::from("; \u{2500}\u{2500} closed folders \u{2500}\u{2500}\n");
+    let mut above = std::collections::BTreeSet::new();
+    for held in fs.held.iter().map(crate::PathPattern::as_path) {
+        above.extend(held.ancestors().skip(1).map(Path::to_path_buf));
+        let p = quoted(&held.to_string_lossy());
+        rules.push_str(&format!("(deny file-write* (subpath \"{p}\"))\n"));
+    }
+    for (path, closed) in &borders {
+        above.extend(path.ancestors().skip(1).map(Path::to_path_buf));
+        if !closed {
+            let p = quoted(&path.to_string_lossy());
+            rules.push_str(&format!("(deny file-write-unlink (literal \"{p}\"))\n"));
+            continue;
+        }
+        let open: String = borders
+            .iter()
+            .filter(|(inside, closed)| !closed && inside.starts_with(path))
+            .map(|(inside, _)| {
+                format!(
+                    " (require-not (subpath \"{}\"))",
+                    quoted(&inside.to_string_lossy())
+                )
+            })
+            .collect();
+        let p = quoted(&path.to_string_lossy());
+        rules.push_str(&format!(
+            "(deny file-read* file-write* (require-all (subpath \"{p}\"){open}))\n\
+             (deny network-outbound (remote unix-socket (subpath \"{p}\")))\n\
+             (allow file-read-metadata (literal \"{p}\"))\n"
+        ));
+    }
+    for folder in above {
+        let p = quoted(&folder.to_string_lossy());
+        rules.push_str(&format!(
+            "(deny file-write-unlink file-write-mode file-write-acl \
+             (require-all (vnode-type DIRECTORY) (literal \"{p}\")))\n\
+             (deny file-clone (literal \"{p}\"))\n\
+             (allow file-read-metadata (literal \"{p}\"))\n"
+        ));
+    }
+    rules
 }
 
 /// The command's own terminal (`device`, a `/dev/ttys…` path) and
@@ -1260,27 +1383,6 @@ mod tests {
     }
 
     #[test]
-    fn policy_overlay_rules_emit_deny_read_first_then_allow_within() {
-        // Two-layer semantics: deny rules must precede their carve-out
-        // allows so seatbelt's last-match-wins makes the allows win.
-        let mut policy = SandboxPolicy::strict_default();
-        policy.fs.deny_read = vec!["/secrets".into()];
-        policy.fs.allow_read_within_deny = vec!["/secrets/public".into()];
-        let overlay = policy_overlay_rules(&policy).unwrap();
-
-        let deny_pos = overlay
-            .find(r#"(deny file-read* (subpath "/secrets"))"#)
-            .expect("deny rule expected");
-        let allow_pos = overlay
-            .find(r#"(allow file-read* (subpath "/secrets/public"))"#)
-            .expect("allow rule expected");
-        assert!(
-            deny_pos < allow_pos,
-            "deny must come before allow-within: {overlay}"
-        );
-    }
-
-    #[test]
     fn policy_overlay_rules_emit_allow_write_then_deny_within() {
         let mut policy = SandboxPolicy::strict_default();
         policy.fs.allow_write = vec!["/work".into()];
@@ -1305,7 +1407,7 @@ mod tests {
         // before producing a profile string. Otherwise a caller could
         // punch through their own sandbox via crafted paths.
         let mut policy = SandboxPolicy::strict_default();
-        policy.fs.deny_read = vec![r#"/foo")(allow file-write*"#.into()];
+        policy.fs.allow_write = vec![r#"/foo")(allow file-write*"#.into()];
         let result = policy_overlay_rules(&policy);
         assert!(result.is_err(), "injection-y path must be rejected");
     }
@@ -1313,11 +1415,9 @@ mod tests {
     #[test]
     fn policy_overlay_rules_is_appended_after_baseline_in_build_command() {
         // Behavioral check: the overlay rules must come *after* the
-        // hardcoded credential denies so the user's policy can override
-        // (e.g. user explicitly allow_read_within_deny on ~/.ssh would
-        // override the credential read-deny if we ever had one).
+        // hardcoded credential denies.
         let mut policy = SandboxPolicy::strict_default();
-        policy.fs.allow_read_within_deny = vec!["/etc/koda-marker".into()];
+        policy.fs.allow_write = vec!["/etc/koda-marker".into()];
 
         let cmd = build_command("true", Path::new("/tmp"), &policy).unwrap();
         let args: Vec<String> = cmd
@@ -2127,5 +2227,45 @@ mod tests {
         assert_eq!(linked_folder_rules(&configs, &koda), "");
         let own_checkout = linked_folder_rules(&configs, &koda.join("worktrees/w"));
         assert!(!runs(&own_checkout, &koda, "echo x > agent.json"));
+    }
+
+    /// A closed folder with an open one in it: the rules of the sandbox, and of
+    /// what a command let out of it runs in, which has them last.
+    #[test]
+    fn closed_folders_are_closed_in_both_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut policy = SandboxPolicy::default();
+        let fs = &mut policy.fs;
+        fs.deny_read = vec![root.join("private").into()];
+        fs.allow_read_within_deny = vec![root.join("private/work").into()];
+        fs.held = vec![root.join("settings").into()];
+        let rules = closed_folder_rules(&policy.fs);
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for rule in [
+            format!(
+                "(deny file-read* file-write* (require-all (subpath \"{}\") (require-not (subpath \"{}\"))))",
+                at("private"),
+                at("private/work")
+            ),
+            format!(
+                "(deny file-write-unlink (literal \"{}\"))",
+                at("private/work")
+            ),
+            format!("(deny file-write* (subpath \"{}\"))", at("settings")),
+            format!("(deny file-clone (literal \"{}\"))", root.display()),
+        ] {
+            assert!(rules.contains(&rule), "{rule}\n{rules}");
+        }
+        let profile = |command: Command| {
+            let mut args = command.as_std().get_args();
+            args.nth(1).unwrap().to_string_lossy().into_owned()
+        };
+        let inside = profile(build_command("true", &root, &policy).unwrap());
+        assert!(inside.contains(&rules), "{inside}");
+        let outside = profile(build_outside("true", &root, &policy).unwrap());
+        let anywhere = outside.find("(allow file-write*)").unwrap();
+        assert!(anywhere < outside.find(&rules).unwrap(), "{outside}");
+        assert_eq!(closed_folder_rules(&crate::FsPolicy::default()), "");
     }
 }

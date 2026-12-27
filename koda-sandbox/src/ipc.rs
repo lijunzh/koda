@@ -67,6 +67,34 @@ pub enum Request {
         #[serde(with = "base64_bytes")]
         content: Vec<u8>,
     },
+
+    /// [`crate::fs::FileSystem::glob`]. Worker replies [`Response::Paths`].
+    Glob {
+        /// The pattern.
+        pattern: String,
+        /// The folder to search.
+        root: PathBuf,
+    },
+
+    /// [`crate::fs::FileSystem::grep`]. Worker replies [`Response::Matches`].
+    Grep {
+        /// The regular expression.
+        pattern: String,
+        /// The folder or file to search.
+        root: PathBuf,
+        /// Only files whose name this pattern matches.
+        include: Option<String>,
+    },
+
+    /// [`crate::fs::FileSystem::list`]. Worker replies [`Response::Entries`].
+    List {
+        /// The folder.
+        path: PathBuf,
+        /// Also what is below it.
+        recursive: bool,
+        /// At most so many entries.
+        most: usize,
+    },
 }
 
 /// Worker → host message. Always matches the kind of the originating
@@ -81,6 +109,24 @@ pub enum Response {
     Write {
         /// Bytes successfully written to disk.
         bytes_written: usize,
+    },
+
+    /// Reply to [`Request::Glob`].
+    Paths {
+        /// The paths that match.
+        paths: Vec<PathBuf>,
+    },
+
+    /// Reply to [`Request::Grep`].
+    Matches {
+        /// The lines that match.
+        matches: Vec<crate::fs::GrepMatch>,
+    },
+
+    /// Reply to [`Request::List`].
+    Entries {
+        /// What is in the folder.
+        entries: Vec<crate::fs::Entry>,
     },
 
     /// Anything that didn't go right — policy denial, IO error, malformed
@@ -110,6 +156,8 @@ pub enum ErrorCode {
     PermissionDenied,
     /// Payload exceeded [`MAX_PAYLOAD_BYTES`] or otherwise malformed.
     Protocol,
+    /// A glob or regular expression that isn't one.
+    InvalidPattern,
 }
 
 /// Serde for file contents as a base64 string.

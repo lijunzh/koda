@@ -189,6 +189,10 @@ pub struct KodaConfigValues {
     /// What sandboxed commands may do beyond Koda's defaults.
     #[serde(default, skip_serializing_if = "SandboxConfigValue::is_empty")]
     pub sandbox: SandboxConfigValue,
+    /// `[folder_access]`: folders and files closed to every thread whose
+    /// project doesn't open them, by path.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_access: BTreeMap<String, crate::project::FolderAccess>,
 }
 
 /// `[tui]`: settings a TUI reads from its own machine's file.

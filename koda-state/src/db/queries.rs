@@ -463,7 +463,7 @@ macro_rules! thread_info_select {
         s.project_root, s.provider, s.base_url, s.model,
         s.source, s.originator, s.forked_from_id, s.parent_session_id, s.ephemeral,
         CAST(strftime('%s', s.archived_at) AS INTEGER) as archived_unix,
-        s.project_id, s.summary, s.summary_needs_user,
+        s.project_id, s.summary, s.summary_needs_user, s.folder_rules,
         s.rowid as sequence
      FROM sessions s"
     };
@@ -688,6 +688,18 @@ pub(super) fn stored_text_patterns(term: &str) -> Option<StoredTextPatterns> {
 }
 
 impl Database {
+    /// Keep `rules` as the folders that were closed to thread `thread_id` in all
+    /// its turns ([`crate::thread_store::ThreadInfo::folder_rules`]); `None` when
+    /// that isn't known.
+    pub async fn set_folder_rules(&self, thread_id: &str, rules: Option<&str>) -> Result<()> {
+        sqlx::query("UPDATE sessions SET folder_rules = ? WHERE id = ?")
+            .bind(rules)
+            .bind(thread_id)
+            .execute_write(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Keep `line` as thread `thread_id` in one line, or none.
     pub async fn set_thread_summary(
         &self,
@@ -753,9 +765,10 @@ impl ThreadStore for Database {
         let copied = sqlx::query(
             "INSERT INTO sessions \
                (id, agent_name, project_root, last_accessed_at, title, mode, provider, base_url, model, \
-                preview, forked_from_id, source, originator, koda_version, ephemeral, project_id) \
+                preview, forked_from_id, source, originator, koda_version, ephemeral, project_id, \
+                folder_rules) \
              SELECT ?, agent_name, ?, datetime('now'), ?, mode, provider, base_url, model, \
-                preview, id, ?, ?, ?, ?, project_id \
+                preview, id, ?, ?, ?, ?, project_id, folder_rules \
              FROM sessions WHERE id = ?",
         )
         .bind(&id)

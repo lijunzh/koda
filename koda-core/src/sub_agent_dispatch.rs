@@ -177,6 +177,8 @@ pub(crate) struct Parent<'a> {
     /// The thread's notes vault: a sub-agent's edits there ask as the
     /// main agent's do.
     pub notes_vault: Option<std::path::PathBuf>,
+    /// Which folders are closed to it: its parent's.
+    pub folder_access: Option<crate::closed_folders::SharedSource>,
     /// The thread's MCP servers, which a sub-agent's tools include.
     pub mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 }
@@ -241,6 +243,7 @@ impl<'a> Parent<'a> {
             approver: turn.tools.approver(),
             network: Inherited::of(turn.tools),
             notes_vault: turn.tools.notes_vault(),
+            folder_access: turn.tools.folder_access(),
             mcp: turn.tools.mcp_manager(),
         }
     }
@@ -424,6 +427,7 @@ pub(crate) async fn prepare(
     resume_thread: Option<String>,
     background: Option<&Background>,
     notes_vault: Option<std::path::PathBuf>,
+    folder_access: Option<crate::closed_folders::SharedSource>,
     sink: &dyn crate::engine::EngineSink,
     sub_agent_cache: &crate::sub_agent_cache::SubAgentCache,
     parent_sandbox_policy: &koda_sandbox::SandboxPolicy,
@@ -462,6 +466,12 @@ pub(crate) async fn prepare(
     db.insert_message(&sub_thread, &Role::User, Some(prompt), None, None, None)
         .await?;
 
+    let closed = crate::closed_folders::now(
+        folder_access.as_ref(),
+        project_root,
+        sub_config.koda_home.as_deref(),
+    )
+    .await?;
     // The same blocks the main agent's request opens with, the
     // instruction files' and the notes vault's, unless the agent skips
     // memory.
@@ -469,7 +479,11 @@ pub(crate) async fn prepare(
         None
     } else {
         crate::prompt::memory_context_with_vault(
-            &memory::load_in(project_root, sub_config.koda_home.as_deref())?,
+            &memory::load_open(
+                project_root,
+                sub_config.koda_home.as_deref(),
+                &crate::closed_folders::opens(&closed),
+            )?,
             notes_vault.as_deref(),
         )
     };
@@ -510,6 +524,7 @@ pub(crate) async fn prepare(
         network,
         parent_cache,
         notes_vault,
+        folder_access: folder_access.clone(),
         mcp,
     }
     .build(&sub_config, &effective_root, provider.as_ref());
@@ -898,6 +913,7 @@ struct ToolWiring<'a> {
     network: Inherited,
     parent_cache: Option<crate::tools::FileReadCache>,
     notes_vault: Option<std::path::PathBuf>,
+    folder_access: Option<crate::closed_folders::SharedSource>,
     mcp: Option<std::sync::Arc<tokio::sync::RwLock<crate::mcp::McpManager>>>,
 }
 
@@ -944,6 +960,7 @@ impl ToolWiring<'_> {
             crate::tools::web_fetch::ModelPageReader::new(sub_config),
         )));
         registry.set_notes_vault(self.notes_vault.clone());
+        registry.set_folder_access(self.folder_access.clone());
         // The thread's MCP servers, as Codex's and Claude Code's
         // sub-agents have them: their tools, with each server's
         // instructions in the system prompt.
@@ -1156,6 +1173,7 @@ fn run_sub_agent<'a>(
             approver,
             network,
             notes_vault,
+            folder_access,
             mcp,
         } = parent;
         // A background agent being continued works in its own thread again.
@@ -1281,6 +1299,7 @@ fn run_sub_agent<'a>(
             resume_thread,
             background,
             notes_vault.clone(),
+            folder_access.clone(),
             sink,
             sub_agent_cache,
             parent_sandbox_policy,
@@ -1604,6 +1623,7 @@ pub(crate) async fn run_reviewer(
         None,
         None,
         notes_vault,
+        parent_tools.folder_access(),
         sink,
         sub_agent_cache,
         &policy,
@@ -2033,6 +2053,7 @@ fn spawn_run(
     let approver = turn.tools.approver();
     let network = Inherited::of(turn.tools);
     let notes_vault = turn.tools.notes_vault();
+    let folder_access = turn.tools.folder_access();
     let mcp = turn.tools.mcp_manager();
     let thread_sink = turn.tools.thread_sink();
     // The thread's "allow for thread" set, shared.
@@ -2088,6 +2109,7 @@ fn spawn_run(
                 approver: approver.clone(),
                 network: network.clone(),
                 notes_vault: notes_vault.clone(),
+                folder_access: folder_access.clone(),
                 mcp: mcp.clone(),
             };
             let result = execute_sub_agent(

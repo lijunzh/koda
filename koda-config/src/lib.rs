@@ -301,6 +301,10 @@ pub struct ConfigToml {
     /// What sandboxed commands may do beyond Koda's defaults.
     #[serde(default, skip_serializing_if = "SandboxToml::is_empty")]
     pub sandbox: SandboxToml,
+    /// `[folder_access]`: private folders and files by their path (`~/` is the
+    /// home folder), closed to every thread whose project doesn't open them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_access: BTreeMap<String, FolderAccess>,
     /// A folder for a log file, `koda.log`, as Codex's `log_dir`: set, Koda
     /// also writes its log there, at `RUST_LOG`'s level. `~/` is the home
     /// folder; a relative path is under Koda's config folder. Unset, the
@@ -698,6 +702,20 @@ impl SandboxToml {
     fn is_empty(&self) -> bool {
         self == &Self::default()
     }
+}
+
+/// What threads may do with a folder (`[folder_access]`, and a project's own
+/// list): `"open"`, `"ask"` or `"deny"`. Later ones are stricter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderAccess {
+    /// As any folder: for one inside a closed folder, or in a project that
+    /// works with one that is closed to the others.
+    Open,
+    /// Closed, but a project can open it.
+    Ask,
+    /// Closed for good: no project opens it, and nobody is asked.
+    Deny,
 }
 
 /// One `-c key=value` from the command line: a dotted key and its value,

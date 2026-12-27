@@ -224,6 +224,15 @@ pub fn load(project_root: &Path) -> Result<Memory> {
 
 /// [`load`] with an explicit config directory, `None` for none.
 pub fn load_in(project_root: &Path, config: Option<&Path>) -> Result<Memory> {
+    load_open(project_root, config, &|_| true)
+}
+
+/// [`load_in`] of those files that `open` says may be read.
+pub fn load_open(
+    project_root: &Path,
+    config: Option<&Path>,
+    open: &dyn Fn(&Path) -> bool,
+) -> Result<Memory> {
     let read = |path: &Path, what: &str| -> Result<Option<String>> {
         let (content, was_hit) = match read_through_cache(path) {
             Ok(read) => read,
@@ -246,7 +255,8 @@ pub fn load_in(project_root: &Path, config: Option<&Path>) -> Result<Memory> {
     };
 
     let mut instructions: Vec<String> = Vec::new();
-    for path in instruction_files_in(project_root, config) {
+    let files = instruction_files_in(project_root, config);
+    for path in files.into_iter().filter(|path| open(path)) {
         instructions.extend(read(&path, "instructions")?);
     }
     Ok(Memory {

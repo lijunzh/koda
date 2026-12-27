@@ -30,6 +30,7 @@ Using Koda:
 - https://lijunzh.github.io/koda/commands.html — slash commands
 - https://lijunzh.github.io/koda/approval.html — trust modes and approvals
 - https://lijunzh.github.io/koda/sandbox.html — the sandbox and the network proxy
+- https://lijunzh.github.io/koda/private-folders.html — folders that threads can't read
 
 The desktop app:
 

@@ -518,6 +518,7 @@ fn only_a_thread_a_person_attends_starts_a_pass() {
         archived_unix: None,
         project_id: None,
         summary: None,
+        folder_rules: None,
         sequence: 0,
     };
     let sub_agent = ThreadOrigin {

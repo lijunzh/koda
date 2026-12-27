@@ -147,6 +147,19 @@ pub(crate) fn values(loaded: &Loaded) -> KodaConfigValues {
         tui: TuiConfigValue {
             syntax_highlight: config.tui.syntax_highlight,
         },
+        folder_access: config
+            .folder_access
+            .iter()
+            .map(|(path, access)| {
+                use koda_protocol::project::FolderAccess as Wire;
+                let access = match access {
+                    koda_config::FolderAccess::Open => Wire::Open,
+                    koda_config::FolderAccess::Ask => Wire::Ask,
+                    koda_config::FolderAccess::Deny => Wire::Deny,
+                };
+                (path.clone(), access)
+            })
+            .collect(),
         sandbox: SandboxConfigValue {
             allow_local_binding: config.sandbox.allow_local_binding,
             commands: config.sandbox.commands.clone(),
@@ -843,6 +856,26 @@ pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningN
             });
         }
     }
+    // One that isn't there closes nothing, which a misspelt path would hide.
+    let list = &loaded.config.folder_access;
+    let folders = koda_core::closed_folders::FolderRules::new(list, &Default::default());
+    let wrong = match &folders {
+        Err(e) => vec![format!("No thread can run anything: {e:#}.")],
+        Ok(rules) => {
+            let missing = |path: &std::path::Path| {
+                format!(
+                    "There is no {}, which folder_access closes.",
+                    path.display()
+                )
+            };
+            rules.missing().map(missing).collect()
+        }
+    };
+    warnings.extend(wrong.into_iter().map(|summary| ConfigWarningNotification {
+        summary,
+        details: None,
+        path: path.clone(),
+    }));
     let (allowed, denied) = loaded.config.sandbox.network.split();
     if let Err(e) =
         koda_sandbox::Filter::new::<_, &str>([]).and_then(|f| f.with_domains(&allowed, &denied))

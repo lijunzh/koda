@@ -505,6 +505,11 @@ pub struct ThreadInfo {
     pub project_id: Option<String>,
     /// The thread in one line. A fork starts without its source's.
     pub summary: Option<ThreadLine>,
+    /// The folders that were closed to it in all its turns, as
+    /// [`crate::db::Database::set_folder_rules`] was given them. `None` when that
+    /// isn't known, as for a thread from before it was kept. A fork has its
+    /// source's.
+    pub folder_rules: Option<String>,
     /// Its place in the order threads were made, which orders the
     /// threads of one second in a list.
     pub sequence: i64,

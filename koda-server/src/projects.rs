@@ -1,9 +1,12 @@
 //! Projects, as clients see and change them (`project/*`): the store's rows
 //! put on the wire, and a client's change checked before it is written.
 
+use std::collections::BTreeMap;
+
 use koda_core::tools::jobs::one_line;
 use koda_protocol::project::{
-    Project, ProjectCreateParams, ProjectListResponse, ProjectRoot, ProjectUpdateParams,
+    FolderAccess, Project, ProjectCreateParams, ProjectListResponse, ProjectRoot,
+    ProjectUpdateParams,
 };
 use koda_protocol::rpc::ErrorObject;
 use koda_state::db::Database;
@@ -45,6 +48,7 @@ pub(crate) async fn create(
         roots: roots(params.roots)?,
         metadata: params.metadata.unwrap_or_default(),
         open_to_others: params.open_to_others,
+        folder_access: folder_access(params.folder_access)?,
     };
     let made = db.create_project(new, now()).await;
     made.map(on_wire)
@@ -66,6 +70,7 @@ pub(crate) async fn update(
         roots: params.roots.map(roots).transpose()?,
         metadata: params.metadata,
         open_to_others: params.open_to_others,
+        folder_access: params.folder_access.map(folder_access).transpose()?,
     };
     let updated = db.update_project(&params.project_id, change, now()).await;
     updated
@@ -149,7 +154,33 @@ fn roots(roots: Vec<ProjectRoot>) -> Result<Vec<String>, ErrorObject> {
     Ok(folders)
 }
 
+/// A list of folders as the store keeps it, if threads can be held to it.
+fn folder_access(
+    list: BTreeMap<String, FolderAccess>,
+) -> Result<BTreeMap<String, String>, ErrorObject> {
+    use koda_core::closed_folders as core;
+    let word = |access: FolderAccess| match access {
+        FolderAccess::Open => ("open", core::FolderAccess::Open),
+        FolderAccess::Ask => ("ask", core::FolderAccess::Ask),
+        FolderAccess::Deny => ("deny", core::FolderAccess::Deny),
+    };
+    let checked = list
+        .iter()
+        .map(|(path, access)| (path.clone(), word(*access).1));
+    core::FolderRules::new(&BTreeMap::new(), &checked.collect())
+        .map_err(|e| invalid(format!("{e:#}")))?;
+    let kept = list
+        .into_iter()
+        .map(|(path, access)| (path, word(access).0.to_string()));
+    Ok(kept.collect())
+}
+
 fn on_wire(project: store::Project) -> Project {
+    let access = |word: &str| match word {
+        "open" => FolderAccess::Open,
+        "ask" => FolderAccess::Ask,
+        _ => FolderAccess::Deny,
+    };
     let made = project.project;
     Project {
         id: project.id,
@@ -162,6 +193,11 @@ fn on_wire(project: store::Project) -> Project {
             .collect(),
         metadata: made.metadata,
         open_to_others: made.open_to_others,
+        folder_access: made
+            .folder_access
+            .into_iter()
+            .map(|(path, word)| (path, access(&word)))
+            .collect(),
         created_at: project.created_at,
         updated_at: project.updated_at,
         recency_at: project.recency_at,
