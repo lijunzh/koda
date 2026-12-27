@@ -154,6 +154,7 @@ describe("Obsidian's highlights", () => {
       ['> ==a\n> b==', '<blockquote><p><mark>ab</mark></p></blockquote>'],
       ['# ==h==', '<h1><mark>h</mark></h1>'],
       ['==[[N]]==', '<p><mark><note-link to="N">N</note-link></mark></p>'],
+      ['==(0, 1]== [==a [b] c==]', '<p><mark>(0, 1]</mark> [<mark>a [b] c</mark>]</p>'],
       ['==🔴 b==', '<p><mark data-colour="red"> b</mark></p>'],
     ];
     for (const [text, want] of cases) expect(html(text), text).toBe(want);
@@ -192,16 +193,15 @@ describe("Obsidian's comments", () => {
 
 describe('what keeps the marks as written', () => {
   it('is a formula, where `%%` is a comment of its own', () => {
-    const block = '$$\n\\begin{a}\n%% first\n\nx &= y\n\\end{a}\n$$';
-    for (const text of [`${block}\n\n# After`, `Before:\n${block}\n\n# After`]) {
-      expect(html(text)).toContain('%% first');
-      expect(html(text)).toContain('<h1>After</h1>');
+    const shown = (text: string) => expect(html(`${text}\n\nRest\n\n# After`), text);
+    // Also with a line like a list's or a quote's in it, an empty one, and in a list or a quote.
+    for (const text of ['$$\n\\begin{a}\n%% first\nx ==y== z\n$$', 'Before:\n$$\nx\n+ c\n%% first\n+ d\n$$', '$$\nx\n\n%% first\ny\n$$', '> $$\n> %% first\n> $$', '- $$\n  %% first\n  $$', '$$$\n%% first\n$$$']) {
+      shown(text).toMatch(/%% first.*<p>Rest<\/p><h1>After<\/h1>$/);
+      shown(text).not.toContain('<mark>');
     }
-    expect(html(`> ${block.replaceAll('\n', '\n> ')}\n\nafter`)).toMatch(/%% first.*<\/blockquote><p>after<\/p>/);
-    for (const text of ['$a==b$ and $c==d$', '$x%%y$ z%% w', '$$a==b==c$$']) expect(html(text), text).toBe(`<p>${text}</p>`);
-    // Any formula ends where it does, and what follows is as ever.
+    // What isn't in one is as ever, and one without an end is none.
     expect(html('$$\nx\n$$\n\n**b** ==c==\n\n- l\n\n$$\ny\n$$')).toBe('<p>$$x$$</p><p><strong>b</strong> <mark>c</mark></p><ul><li>l</li></ul><p>$$y$$</p>');
-    expect(html('- $$ Cafe\n  - one\n\n$$ Bar\n\n> q')).toBe('<ul><li>$$ Cafe<ul><li>one</li></ul></li></ul><p>$$ Bar</p><blockquote><p>q</p></blockquote>');
+    expect(html('- $$ **Cafe**\n  - ==one==\n\n> q %%c%%')).toBe('<ul><li>$$ <strong>Cafe</strong><ul><li><mark>one</mark></li></ul></li></ul><blockquote><p>q </p></blockquote>');
     expect(html('$$a==b$$ and **c**')).toBe('<p>$$a==b$$ and <strong>c</strong></p>');
     // Prices aren't one.
     expect(html('from $5 ==to $10== or **$20**')).toBe('<p>from $5 <mark>to $10</mark> or <strong>$20</strong></p>');

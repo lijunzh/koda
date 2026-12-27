@@ -5,7 +5,7 @@
 // so what stands in code stays as written.
 import type { NoteNames, Vault } from '../main/files';
 import { MARKDOWN } from '../openedFiles';
-import { noteSyntax, noteTree } from './noteSyntax';
+import { formulaLines, noteSyntax, noteTree } from './noteSyntax';
 
 // --- Properties -----------------------------------------------------------
 
@@ -335,6 +335,13 @@ function lineBreaks(html: string): MdNode[] | null {
   return parts.flatMap((words, i) => [...(i ? [{ type: 'break' }] : []), ...(words.trim() ? [{ type: 'text', value: words.trim() }] : [])]);
 }
 
+/** `text` without the spaces at its end; a pattern would try each run of them in it from every place. */
+function withoutEnd(text: string): string {
+  let end = text.length;
+  while (end && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--;
+  return text.slice(0, end);
+}
+
 /** Whether `node` is `<br>`. */
 const isBreak = (node: MdNode | undefined) => node?.type === 'html' && /^<br\s*\/?>$/i.test(node.value ?? '');
 
@@ -359,7 +366,7 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
     if (child.type === 'text') {
       // One space where a comment stood between two, and none beside a break: as they are drawn, for Find.
       if (i && /^[ \t]/.test(child.value!) && (isBreak(all[i - 1]) || (all[i - 1].type === 'noteComment' && spaceBefore(all, i)))) child = { ...child, value: child.value!.replace(/^[ \t]+/, '') };
-      if (isBreak(all[i + 1])) child = { ...child, value: child.value!.replace(/[ \t]+$/, '') };
+      if (isBreak(all[i + 1])) child = { ...child, value: withoutEnd(child.value!) };
       const words = inLink ? [child] : linksIn(child.value ?? '');
       return breaks ? words.flatMap(broken) : words;
     }
@@ -369,7 +376,6 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
       child = { type: 'paragraph', children: child.children };
     }
     if (child.type === 'html' && /^<!--[\s\S]*-->$/.test((child.value ?? '').trim())) return [];
-    if (child.type === 'noteFormula') child = { ...child, type: 'paragraph' };
     if (child.type === 'html') {
       const lines = lineBreaks(child.value ?? '');
       // By itself it is a block, else among words.
@@ -392,9 +398,16 @@ function walk(node: MdNode, breaks: boolean, linked: boolean, depth = 0) {
  * be one on the page too (`breaks`); Markdown joins the lines.
  */
 export function remarkNote(this: unknown, { vault }: { vault?: Vault } = {}) {
-  const data = (this as { data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } }).data();
   if (vault) {
-    (data.micromarkExtensions ??= []).push(noteSyntax);
+    const self = this as { parser?: (text: string, file: unknown) => unknown; data(): { micromarkExtensions?: unknown[]; fromMarkdownExtensions?: unknown[] } };
+    let formulas: ReadonlySet<number> = new Set();
+    const { parser } = self;
+    self.parser = (text, file) => {
+      formulas = formulaLines(text);
+      return parser!(text, file);
+    };
+    const data = self.data();
+    (data.micromarkExtensions ??= []).push(noteSyntax(() => formulas));
     (data.fromMarkdownExtensions ??= []).push(noteTree);
   }
   return (tree: unknown) => walk(tree as MdNode, vault === 'breaks', false);

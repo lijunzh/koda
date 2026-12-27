@@ -55,6 +55,8 @@ const highlight: Construct = {
     let piece: Piece | undefined;
     /** How many `[` in it wait for their `]`. */
     let open = 0;
+    /** Whether the last was a `]` without one. */
+    let closed = false;
     const start: State = (code) => {
       if (text.now().offset < (unmarked.get(text) ?? 0)) return nok(code);
       effects.enter('noteMark');
@@ -85,12 +87,14 @@ const highlight: Construct = {
         return nok(code);
       }
       if (code === EQUALS && !blank(before)) return effects.check(sign, end, one)(code);
-      if (code === OPEN) open++;
-      // It began in a link's words, which end here: the link is one.
-      if (code === CLOSE && open-- === 0) {
+      // It began in a link's words, which ended here: the link is one.
+      if (closed && (code === 40 || code === OPEN)) {
         unmarked.set(text, text.now().offset);
         return nok(code);
       }
+      closed = code === CLOSE && !open;
+      if (code === OPEN) open++;
+      if (code === CLOSE && open) open--;
       return one(code);
     };
     const one: State = (code) => {
@@ -369,80 +373,45 @@ const formula: Construct = {
   },
 };
 
+/** A line that begins with `$$`, in a list or a quote too. */
+const FORMULA = /^(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*\$\$/;
+
 /**
- * The same over several lines, from one that begins with `$$` to the next
- * `$$`, with one of the marks or without. An empty line ends the search,
- * unless a mark came before it: a `$$` can also be how dear a place is.
+ * The lines of `text` that are in a formula of several: from one that begins
+ * with `$$` to the next with a `$$`. They are looked for ahead of the parser:
+ * a line of one can look like a list's or a quote's, which ends all else.
+ * Without an end it is none: a `$$` can also be how dear a place is.
  */
-const formulaBlock: Construct = {
-  name: 'noteFormula',
-  tokenize(effects, ok, nok) {
-    const { interrupt } = this;
-    const marked = marks();
-    let has = false;
-    let first = true;
-    let signs = 0;
-    const opens: State = (code) => {
-      if (code !== DOLLAR) return signs === 2 ? words(code) : nok(code);
-      if (signs === 2) return nok(code);
-      signs++;
-      effects.consume(code);
-      return opens;
-    };
-    const words: State = (code) => {
-      if (code === null) return nok(code);
-      if (lineEnd(code)) {
-        // A paragraph ends here, whether or not one of the marks follows.
-        if (interrupt) return ok(code);
-        effects.exit('noteFormulaLine');
-        first = false;
-        return effects.check(nextLine, begins, nok)(code);
-      }
-      has = marked(code);
-      effects.consume(code);
-      return code === DOLLAR ? last : words;
-    };
-    const begins: State = (code) => {
-      effects.enter('lineEnding');
-      effects.consume(code);
-      effects.exit('lineEnding');
-      marked(null);
-      return line;
-    };
-    const line: State = (code) => {
-      if (code === null) return nok(code);
-      if (lineEnd(code)) return has ? effects.check(nextLine, begins, nok)(code) : nok(code);
-      effects.enter('noteFormulaLine');
-      return words(code);
-    };
-    const last: State = (code) => {
-      if (code !== DOLLAR) return words(code);
-      // In one line it is among other words (`formula`).
-      if (first) return nok(code);
-      effects.consume(code);
-      return rest;
-    };
-    const rest: State = (code) => {
-      if (code !== null && !lineEnd(code)) {
-        effects.consume(code);
-        return rest;
-      }
-      effects.exit('noteFormulaLine');
-      effects.exit('noteFormula');
-      return ok(code);
-    };
-    return (code) => {
-      effects.enter('noteFormula');
-      effects.enter('noteFormulaLine');
-      return opens(code);
-    };
-  },
-};
+export function formulaLines(text: string): ReadonlySet<number> {
+  const found = new Set<number>();
+  if (!text.includes('$$')) return found;
+  const lines = text.split(/\r\n?|\n/);
+  let begin = -1;
+  for (const [i, line] of lines.entries()) {
+    if (begin < 0) {
+      if (FORMULA.test(line) && !line.slice(line.indexOf('$$') + 2).includes('$$')) begin = i;
+    } else if (line.includes('$$')) {
+      for (let at = begin; at <= i; at++) found.add(at + 1);
+      begin = -1;
+    }
+  }
+  return found;
+}
 
 /** For micromark: Obsidian's marks, and what keeps them as written, by where each can begin. */
-export const noteSyntax = {
-  flow: { [PERCENT]: commentBlock, [DOLLAR]: formulaBlock },
-  text: { [EQUALS]: highlight, [PERCENT]: comment, [DOLLAR]: formula, [OPEN]: link, [BANG]: link },
+export const noteSyntax = (formulas: () => ReadonlySet<number>) => {
+  /** `construct`, but for those that would begin in a formula. */
+  const outside = (construct: Construct): Construct => ({
+    ...construct,
+    tokenize(effects, ok, nok) {
+      const start = construct.tokenize.call(this, effects, ok, nok);
+      return (code) => (formulas().has(this.now().line) ? nok(code) : start(code));
+    },
+  });
+  return {
+    flow: { [PERCENT]: outside(commentBlock) },
+    text: { [EQUALS]: outside(highlight), [PERCENT]: outside(comment), [DOLLAR]: formula, [OPEN]: link, [BANG]: link },
+  };
 };
 
 interface Token {
@@ -464,7 +433,7 @@ function exits(this: Building, token: Token) {
   this.exit(token);
 }
 
-/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line in it; a `noteFormula` holds its lines as they are. */
+/** For the parsed tree: a highlight is a `noteMark`; a comment a `noteComment`, with what stands behind it on its last line in it. */
 export const noteTree = {
   canContainEols: ['noteMark'],
   enter: {
@@ -474,9 +443,6 @@ export const noteTree = {
     noteComment: enterComment,
     noteCommentBlock: enterComment,
     noteText: enterText,
-    noteFormula(this: Building, token: Token) {
-      this.enter({ type: 'noteFormula', children: [{ type: 'text', value: '' }] }, token);
-    },
   },
   exit: {
     noteMark: exits,
@@ -487,10 +453,5 @@ export const noteTree = {
       (this.stack.at(-1) as { value: string }).value = this.sliceSerialize(token).replaceAll('\\|', '|').replaceAll('&amp;', '&');
       this.exit(token);
     },
-    noteFormulaLine(this: Building, token: Token) {
-      const [text] = (this.stack.at(-1) as { children: Array<{ value: string }> }).children;
-      text.value += `${text.value && '\n'}${this.sliceSerialize(token)}`;
-    },
-    noteFormula: exits,
   },
 };
