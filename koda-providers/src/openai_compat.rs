@@ -146,6 +146,20 @@ impl std::fmt::Debug for OpenAiCompatProvider {
     }
 }
 
+/// Returns true for OpenAI and Azure OpenAI endpoints, which require
+/// `max_completion_tokens` instead of the deprecated `max_tokens`.
+fn is_openai_endpoint(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    host == "api.openai.com"
+        || host.ends_with(".api.openai.com")
+        || host.ends_with(".openai.azure.com")
+}
+
 impl OpenAiCompatProvider {
     /// Create a new OpenAI-compatible provider with the given base URL and optional API key.
     pub fn new(base_url: &str, api_key: Option<String>) -> Self {
@@ -165,7 +179,7 @@ impl OpenAiCompatProvider {
             api_key,
             reasoning_plain: Arc::new(AtomicBool::new(false)),
             default_max_tokens: None,
-            is_openai: base_url.starts_with("https://api.openai.com/"),
+            is_openai: is_openai_endpoint(base_url),
             missing_key_hint: None,
         }
     }
@@ -1274,7 +1288,13 @@ mod tests {
         };
         let cap = Some(serde_json::json!(4_096));
         assert_eq!(sent("https://api.openai.com/v1"), (None, cap.clone()));
-        assert_eq!(sent("https://api.groq.com/openai/v1"), (cap, None));
+        assert_eq!(sent("https://eu.api.openai.com/v1"), (None, cap.clone()));
+        assert_eq!(
+            sent("https://my-resource.openai.azure.com/openai/deployments/o3"),
+            (None, cap.clone())
+        );
+        assert_eq!(sent("https://api.groq.com/openai/v1"), (cap.clone(), None));
+        assert_eq!(sent("https://api.openai.com.evil.example/v1"), (cap, None));
     }
 
     #[test]
