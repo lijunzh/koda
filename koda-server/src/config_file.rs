@@ -26,9 +26,14 @@ use serde_json::{Value, json};
 use crate::thread::internal;
 
 /// Read the file; an unreadable or invalid file is an error naming the
-/// line.
+/// line. A mistake in a client's own `config` makes its request invalid.
 pub(crate) fn load(file: &ConfigFile) -> Result<Loaded, ErrorObject> {
-    load_config(file).map_err(|e| internal(e.to_string()))
+    load_config(file).map_err(|e| match e {
+        ConfigError::Override(message) if file.has_client_overrides() => {
+            ErrorObject::new(codes::INVALID_REQUEST, message)
+        }
+        e => internal(e.to_string()),
+    })
 }
 
 /// Read the config file, and refuse a `-c` value for a provider Koda
@@ -41,13 +46,45 @@ pub fn load_config(file: &ConfigFile) -> Result<Loaded, ConfigError> {
     // Before the keys, so that `llama.cpp`, which a key path splits at the
     // dot, gets the providers' ids rather than "unknown field".
     let flags = file.flags()?;
-    let named = flags.get(PROVIDERS_KEY).and_then(|v| v.as_table());
-    for id in named.into_iter().flat_map(|table| table.keys()) {
-        crate::settings::provider(id).map_err(|e| {
-            ConfigError::Override(format!("-c {PROVIDERS_KEY}.{id}: {}", e.message))
-        })?;
+    if let Some((id, why)) = unknown_providers(&flags).into_iter().next() {
+        return Err(file.override_error(Some(&format!("{PROVIDERS_KEY}.{id}")), why));
+    }
+    // Another provider named for the run would hide a mistake here.
+    if let Some(id) = flags.get("model_provider").and_then(|v| v.as_str()) {
+        crate::settings::provider(id)
+            .map_err(|e| file.override_error(Some("model_provider"), e.message))?;
     }
     file.load()
+}
+
+/// The names under `model_providers` in `values` that are no provider's id, each
+/// with what is wrong with it. TOML and `-c` split a name at its dots, so what
+/// is written `llama.cpp` is a table `cpp` in `llama`: it goes by the whole name
+/// here if that is one people give a provider.
+fn unknown_providers(values: &koda_config::Table) -> Vec<(String, String)> {
+    let mut unknown = Vec::new();
+    let providers = values.get(PROVIDERS_KEY).and_then(|v| v.as_table());
+    for (id, settings) in providers.into_iter().flatten() {
+        let Err(why) = crate::settings::provider(id) else {
+            continue;
+        };
+        let settings = settings.as_table();
+        let split: Vec<String> = settings
+            .into_iter()
+            .flatten()
+            .filter(|(_, value)| value.is_table())
+            .map(|(rest, _)| format!("{id}.{rest}"))
+            .filter(|name: &String| koda_core::config::ProviderType::from_name(name).is_some())
+            .collect();
+        if split.is_empty() || settings.is_some_and(|table| table.len() > split.len()) {
+            unknown.push((id.clone(), why.message));
+        }
+        unknown.extend(split.into_iter().filter_map(|name| {
+            let why = crate::settings::provider(&name).err()?;
+            Some((name, why.message))
+        }));
+    }
+    unknown
 }
 
 /// The file's settings in the protocol's shape.
@@ -482,12 +519,17 @@ pub(crate) fn write(
                 None => Value::Null,
             }
         } else if let Some((id, field)) = provider_key(&key_path) {
-            crate::settings::provider(id)?;
+            // What is there under a wrong name can be removed.
+            if !edit.value.is_null() {
+                crate::settings::provider(id)?;
+            }
             if field == "base_url" {
                 string_or_null(&key_path, edit.value).map_err(invalid)?
             } else {
                 edit.value
             }
+        } else if edit.value.is_null() && key_path.starts_with(&format!("{PROVIDERS_KEY}.")) {
+            Value::Null
         } else if key_path == "model" || key_path == "model_provider" {
             let value = string_or_null(&key_path, edit.value).map_err(invalid)?;
             let slot = if key_path == "model" {
@@ -734,9 +776,17 @@ fn string_or_null(key_path: &str, value: Value) -> Result<Value, String> {
 /// have, and servers it can't start.
 pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningNotification> {
     let path = Some(file.path().display().to_string());
+    let providers = unknown_providers(&loaded.values);
     let mut warnings: Vec<_> = loaded
         .unknown_keys
         .iter()
+        // `llama.cpp` is told once, as a provider.
+        .filter(|key| {
+            let name = key
+                .strip_prefix(PROVIDERS_KEY)
+                .and_then(|k| k.strip_prefix('.'));
+            !providers.iter().any(|(id, _)| Some(id.as_str()) == name)
+        })
         .map(|key| ConfigWarningNotification {
             summary: format!(
                 "Unknown key `{key}` in {}; Koda ignores it.",
@@ -746,18 +796,33 @@ pub(crate) fn warnings(file: &ConfigFile, loaded: &Loaded) -> Vec<ConfigWarningN
             path: path.clone(),
         })
         .collect();
-    for id in loaded.config.model_providers.keys() {
-        if let Err(e) = crate::settings::provider(id) {
-            warnings.push(ConfigWarningNotification {
-                summary: format!(
-                    "[{PROVIDERS_KEY}.{id}] in {} is ignored: {}",
-                    file.path().display(),
-                    e.message
-                ),
-                details: None,
-                path: path.clone(),
-            });
-        }
+    for (id, why) in providers {
+        warnings.push(ConfigWarningNotification {
+            summary: format!(
+                "[{PROVIDERS_KEY}.{id}] in {} is ignored: {why}",
+                file.path().display(),
+            ),
+            details: None,
+            path: path.clone(),
+        });
+    }
+    // The model choice ([`crate::settings::with_saved`]).
+    let choice = match (&loaded.config.model_provider, &loaded.config.model) {
+        (Some(id), _) => crate::settings::provider(id)
+            .err()
+            .map(|e| format!("model_provider in {}: {}", file.path().display(), e.message)),
+        (None, Some(model)) => Some(format!(
+            "`model = {model:?}` is ignored: it needs `model_provider` beside it, the provider \
+             whose model it is."
+        )),
+        (None, None) => None,
+    };
+    if let Some(summary) = choice {
+        warnings.push(ConfigWarningNotification {
+            summary,
+            details: None,
+            path: path.clone(),
+        });
     }
     // The file's own folder, which is the host's.
     if let Err(e) = notes_vault(loaded, file.path().parent()) {
@@ -1299,22 +1364,28 @@ mod tests {
             }
             std::fs::remove_file(file.path()).unwrap();
         }
-        // A dot splits a key path, so in `-c` this names "llama", which gets
-        // the list. The file can quote it.
+        // A dot splits a name in `-c` and in the file alike; it is told as it
+        // was written, and once.
+        let says = "unknown provider \"llama.cpp\"; did you mean \"llama-cpp\"?";
         let run = file.clone().with_overrides(vec![
             koda_config::parse_override("model_providers.llama.cpp.request_max_retries=0").unwrap(),
         ]);
         let refused = load(&run).unwrap_err().message;
-        assert!(
-            refused.contains("Koda offers lm-studio, ollama, llama-cpp"),
-            "{refused}"
-        );
-        std::fs::write(file.path(), "[model_providers.\"llama.cpp\"]\n").unwrap();
-        let quoted = warnings(&file, &load(&file).unwrap());
-        assert!(
-            quoted[0].summary.contains("did you mean \"llama-cpp\"?"),
-            "{quoted:?}"
-        );
+        assert_eq!(refused, format!("-c model_providers.llama.cpp: {says}"));
+        for header in ["llama.cpp", "\"llama.cpp\""] {
+            let table = format!("[model_providers.{header}]\nrequest_max_retries = 0\n");
+            std::fs::write(file.path(), table).unwrap();
+            let told = warnings(&file, &load(&file).unwrap());
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].summary.ends_with(says), "{told:?}");
+        }
+        // What is beside it isn't passed over.
+        std::fs::write(
+            file.path(),
+            "[model_providers.llama]\nrequest_max_retries = 0\ncpp = {}\n",
+        )
+        .unwrap();
+        assert_eq!(warnings(&file, &load(&file).unwrap()).len(), 2);
         std::fs::remove_file(file.path()).unwrap();
 
         for id in ProviderType::OFFERED {
@@ -1328,6 +1399,110 @@ mod tests {
             apply_settings(&mut config, &loaded);
             assert_eq!(config.request_max_retries, 0, "{id}");
         }
+    }
+
+    /// A client can remove what stands under a wrong name, and set nothing there.
+    #[tokio::test]
+    async fn a_misnamed_provider_table_can_be_removed() {
+        use koda_protocol::config::{ConfigEdit, MergeStrategy};
+        let (_dir, _db, file) = scratch().await;
+        let edit = |key_path: &str, value: Value| {
+            let edits = vec![ConfigEdit {
+                key_path: key_path.into(),
+                value,
+                merge_strategy: MergeStrategy::Replace,
+            }];
+            write(
+                &file,
+                ConfigBatchWriteParams {
+                    edits,
+                    expected_version: None,
+                },
+            )
+        };
+        for (header, key) in [
+            ("lmstudio", "lmstudio.base_url"),
+            ("lmstudio", "lmstudio"),
+            ("llama.cpp", "llama.cpp.base_url"),
+            ("\"llama.cpp\"", "llama.cpp.base_url"),
+        ] {
+            let key = format!("model_providers.{key}");
+            let table = format!("[model_providers.{header}]\nbase_url = \"http://x\"\n");
+            std::fs::write(file.path(), &table).unwrap();
+            edit(&key, json!("http://y")).expect_err("no such provider");
+            assert_eq!(std::fs::read_to_string(file.path()).unwrap(), table);
+            edit(&key, Value::Null).unwrap_or_else(|e| panic!("{key}: {e:?}"));
+            assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "", "{key}");
+        }
+    }
+
+    /// A model without its provider is ignored, and an unknown provider would be
+    /// when the run names another: both are said.
+    #[tokio::test]
+    async fn a_model_choice_that_doesnt_count_is_warned_about() {
+        let (_dir, _db, file) = scratch().await;
+        for (text, says) in [
+            ("model = \"my-model\"\n", Some("needs `model_provider`")),
+            ("model = \"m\"\nmodel_provider = \"ollama\"\n", None),
+            ("model_provider = \"ollama\"\n", None),
+            (
+                "model = \"m\"\nmodel_provider = \"lmstudio\"\n",
+                Some("did you mean \"lm-studio\"?"),
+            ),
+        ] {
+            std::fs::write(file.path(), text).unwrap();
+            let told = warnings(&file, &load(&file).unwrap());
+            assert_eq!(told.len(), usize::from(says.is_some()), "{text}: {told:?}");
+            if let Some(says) = says {
+                assert!(told[0].summary.contains(says), "{told:?}");
+            }
+        }
+        std::fs::remove_file(file.path()).unwrap();
+        let run = file.with_overrides(vec![
+            koda_config::parse_override("model_provider=nope").unwrap(),
+        ]);
+        let refused = load(&run).unwrap_err().message;
+        assert!(
+            refused.starts_with("-c model_provider: unknown provider \"nope\"; Koda offers"),
+            "{refused}"
+        );
+    }
+
+    /// A mistake in a client's `config` is the client's: an invalid request that
+    /// says `config`. One in the file isn't.
+    #[tokio::test]
+    async fn a_mistake_in_a_clients_config_is_named_as_its_own() {
+        let (_dir, _db, file) = scratch().await;
+        let with = |key: &str, value: Value| {
+            let given = koda_config::Override::from_json(key, &value).unwrap();
+            file.clone().with_client_overrides(vec![given])
+        };
+        for (key, value, says) in [
+            (
+                "model_providers.lmstudio.base_url",
+                json!("http://x"),
+                "config model_providers.lmstudio: unknown provider",
+            ),
+            (
+                "model_provider",
+                json!("nope"),
+                "config model_provider: unknown provider",
+            ),
+            (
+                "modle",
+                json!("m"),
+                "unknown configuration field `modle` in config",
+            ),
+            ("model_context_window", json!("wide"), "config: "),
+        ] {
+            let refused = load(&with(key, value)).expect_err(key);
+            assert_eq!(refused.code, codes::INVALID_REQUEST, "{refused:?}");
+            assert!(refused.message.starts_with(says), "{refused:?}");
+            assert!(!refused.message.contains("-c "), "{refused:?}");
+        }
+        std::fs::write(file.path(), "model = \n").unwrap();
+        let broken = load(&with("model", json!("m"))).unwrap_err();
+        assert_eq!(broken.code, codes::INTERNAL_ERROR, "{broken:?}");
     }
 
     /// `developer_instructions` reaches the thread's config, trimmed; an

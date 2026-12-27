@@ -758,8 +758,6 @@ struct RouterState {
     /// Bumped whenever a thread gains a subscriber or a turn, so a pending
     /// unload knows it's stale.
     activity: HashMap<String, u64>,
-    /// The config file's warnings, for each connection after `initialize`.
-    warnings: Vec<String>,
     /// Threads open in the host.
     open: HashSet<String>,
     /// Each thread's requests nobody has answered yet: their ids and
@@ -978,12 +976,31 @@ impl Router {
     /// the connection initialized with nothing between, on the one queue
     /// its messages leave by.
     fn admit(&self, connection: u64, outbox: &Arc<Outbox>, answer: String) {
+        let warnings = self.config_warnings();
         let mut state = self.lock();
         state.connections.insert(connection, Arc::clone(outbox));
         outbox.push(answer);
-        for warning in &state.warnings {
-            outbox.push(warning.clone());
+        for warning in warnings {
+            outbox.push(warning);
         }
+    }
+
+    /// The config file's warnings as it is now: a server may run for days, and
+    /// what it warned of at its start is often put right through it. None for a
+    /// file that can't be read, which opening a thread reports.
+    fn config_warnings(&self) -> Vec<String> {
+        let Ok(loaded) = crate::config_file::load_config(&self.config_file) else {
+            return Vec::new();
+        };
+        crate::config_file::warnings(&self.config_file, &loaded)
+            .into_iter()
+            .map(koda_protocol::ServerNotification::ConfigWarning)
+            .filter_map(|warning| {
+                crate::events::Outgoing::Notification(warning)
+                    .to_json()
+                    .ok()
+            })
+            .collect()
     }
 
     /// Note what a message of `thread` changes: a request waiting for an
@@ -1051,7 +1068,8 @@ impl Router {
         let mut state = self.lock();
         let Some(thread) = thread else {
             match method {
-                "configWarning" => state.warnings.push(line.clone()),
+                // Each client has its own as it is admitted.
+                "configWarning" => return,
                 "job/updated" | "job/deleted" => {
                     self.jobs.tell(crate::scheduler::Heard::Changed);
                 }
@@ -2697,8 +2715,8 @@ mod tests {
                 commands,
                 next_id: Arc::default(),
             },
-            // Never read: these tests run no commands.
-            config_file: koda_config::ConfigFile::new(std::env::temp_dir().join("config.toml")),
+            // Not there: these tests run no commands.
+            config_file: koda_config::ConfigFile::new("/no/such/config.toml"),
             unload_delay,
             approval_wait: Duration::from_secs(60),
             update_grace: UPDATE_GRACE,
@@ -2768,8 +2786,11 @@ mod tests {
     /// neither: this holds the state's lock over that moment.
     #[test]
     fn a_connection_is_counted_before_its_initialize_answer_is_out() {
-        let router = router();
-        router.deliver(r#"{"jsonrpc":"2.0","method":"configWarning","params":{}}"#.to_string());
+        let dir = tempfile::tempdir().unwrap();
+        let mut router = router();
+        let file = koda_config::ConfigFile::in_dir(dir.path());
+        std::fs::write(file.path(), "modle = \"m\"\n").unwrap();
+        Arc::get_mut(&mut router).unwrap().config_file = file;
         let outbox = Arc::new(Outbox::bounded(8));
         let state = router.lock();
         std::thread::scope(|scope| {

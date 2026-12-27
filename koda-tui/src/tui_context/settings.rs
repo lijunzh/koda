@@ -149,20 +149,22 @@ impl TuiContext {
             Ok(()) => {
                 // Saved as chosen: the host resolves an alias again at the
                 // next start.
+                let mut saved = Ok(());
                 if scope == ModelScope::Default {
                     let mut chosen = self.settings.clone();
                     chosen.model = model.to_string();
                     chosen.alias = None;
-                    save_choice(&self.client, &chosen, &self.providers).await;
+                    saved = save_choice(&self.client, &chosen, &self.providers).await;
                 }
                 let scope = match scope {
-                    ModelScope::Default => "default",
-                    ModelScope::Thread => "this thread",
+                    ModelScope::Default if saved.is_ok() => "default",
+                    _ => "this thread",
                 };
                 crate::tui_output::ok_msg(
                     &mut self.scroll_buffer,
                     format!("Model: {model} \u{00b7} {scope}"),
                 );
+                self.say_unsaved(saved);
             }
             Err(e) => {
                 let mut why = format!("{e:#}");
@@ -265,7 +267,7 @@ impl TuiContext {
         self.context_left = 100;
         self.opened(started.thread.settings).await;
         // Saved by the alias the host says it follows, if any.
-        save_choice(&self.client, &self.settings, &self.providers).await;
+        let saved = save_choice(&self.client, &self.settings, &self.providers).await;
         let at = self.other_address();
         crate::tui_output::ok_msg(
             &mut self.scroll_buffer,
@@ -275,6 +277,18 @@ impl TuiContext {
                 self.settings.model
             ),
         );
+        self.say_unsaved(saved);
+    }
+
+    /// The choice holds for this thread, and the next one won't have it: as
+    /// where `config.toml` is a link into a folder nobody may write.
+    fn say_unsaved(&mut self, saved: Result<(), String>) {
+        if let Err(why) = saved {
+            crate::tui_output::warn_msg(
+                &mut self.scroll_buffer,
+                format!("Koda couldn't save this for new threads: {why}"),
+            );
+        }
     }
 
     /// ` at <address>` when the thread's isn't its provider's usual one: a
@@ -354,7 +368,7 @@ pub(crate) async fn save_choice(
     client: &koda_client::InProcessClient,
     settings: &ThreadSettings,
     providers: &crate::providers::Providers,
-) {
+) -> Result<(), String> {
     use koda_client::protocol::config::{ConfigBatchWriteParams, ConfigEdit, MergeStrategy};
     use serde_json::Value;
     let edit = |key: String, value: Value| ConfigEdit {
@@ -386,8 +400,12 @@ pub(crate) async fn save_choice(
             expected_version: None,
         })
         .await;
-    if let Err(e) = saved {
-        tracing::warn!("couldn't save the model choice: {e}");
+    match saved {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            tracing::warn!("couldn't save the model choice: {e}");
+            Err(e.to_string())
+        }
     }
 }
 
