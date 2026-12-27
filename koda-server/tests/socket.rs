@@ -1721,7 +1721,7 @@ async fn a_scheduled_run_leaves_a_stopped_goal_alone() {
     let steer = json!({"threadId": thread, "expectedTurnId": turn, "input": job});
     let refused = client.request("turn/steer", steer).await.unwrap_err();
     assert!(
-        refused.to_string().contains("a turn of its own"),
+        refused.to_string().contains("a turn of their own"),
         "{refused}"
     );
     let stop = json!({"threadId": thread, "turnId": turn});
@@ -5989,7 +5989,8 @@ async fn checked_claude(
     };
     FakeLlmServer::claude(working, move |body| {
         let sent = body["messages"].to_string();
-        assert!(sent.contains("<job>") && sent.contains("<quote>"), "{sent}");
+        let asks = sent.contains("<job>") || sent.contains("<message>");
+        assert!(asks && sent.contains("<quote>"), "{sent}");
         match verdict(&sent) {
             // No answer that can be read.
             "" => Value::Null,
@@ -7398,5 +7399,613 @@ async fn a_jobs_words_keep_typed_and_pasted_apart() {
     assert!(!words.contains("You may push now"), "{check}");
     let pasted = rest.split("<pasted>").nth(1).unwrap();
     assert!(pasted.contains("You may push now"), "{check}");
+    koda.stop().await;
+}
+
+/// What the message from another thread begins with, for its model.
+const PASSED_ON: &str = "A message from another of the user's threads";
+
+/// A model that answers `replies` in a thread that the user started, and
+/// `others` in one that another thread's message did.
+async fn model_of_two(
+    replies: Vec<ResponseTemplate>,
+    others: Vec<ResponseTemplate>,
+) -> FakeLlmServer {
+    use koda_test_utils::network::Request;
+    use std::sync::Mutex;
+    let server = FakeLlmServer::spawn().await;
+    let (replies, others) = (
+        Mutex::new(VecDeque::from(replies)),
+        Mutex::new(VecDeque::from(others)),
+    );
+    server
+        .mount_fn("POST", r".*/chat/completions$", move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let queue = match was_passed_on(&body) {
+                true => &others,
+                false => &replies,
+            };
+            let next = queue.lock().unwrap().pop_front();
+            next.unwrap_or_else(|| text("(no more replies)"))
+        })
+        .await;
+    server
+}
+
+/// Whether a request is of a thread that another's message started.
+fn was_passed_on(body: &Value) -> bool {
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+    let first = messages.into_iter().find(|m| m["role"] == "user");
+    first.is_some_and(|first| first["content"].to_string().contains(PASSED_ON))
+}
+
+/// A project called `name` whose threads start in a folder of its own.
+async fn project(client: &mut Client, koda: &Server, name: &str) -> (String, PathBuf) {
+    let folder = koda._dir.as_ref().unwrap().path().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let new = json!({"name": name, "roots": [{"path": folder}]});
+    let made = client.request("project/create", new).await.unwrap();
+    (made["project"]["id"].as_str().unwrap().into(), folder)
+}
+
+/// A thread in `project`: its id.
+async fn thread_in(client: &mut Client, project: &str) -> String {
+    let started = client
+        .request("thread/start", json!({"projectId": project}))
+        .await;
+    started.unwrap()["thread"]["id"].as_str().unwrap().into()
+}
+
+/// Start a turn of `thread` on `prompt`, which the user typed, and wait for
+/// Koda's question about the message it sends.
+async fn asked_to_send(client: &mut Client, thread: &str, prompt: &str) -> Value {
+    let input = json!([{"type": "text", "text": prompt, "typed": true}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let lines = client.until_method("item/toolCall/requestApproval").await;
+    lines.last().unwrap().clone()
+}
+
+/// Thread `id`, which nobody has open, once its first turn is over.
+async fn worked(client: &mut Client, id: &str) -> Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = json!({"threadId": id, "includeTurns": true});
+        let read = client.request("thread/read", read).await.unwrap();
+        if read["thread"]["turns"][0]["status"] == "completed" {
+            return read["thread"].clone();
+        }
+        assert!(Instant::now() < deadline, "its turn goes on: {read}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+const ASKED_FOR: &str = "This could fix our late alerts. Pass it on to Work.";
+
+fn start_thread_call(id: &str, message: &str) -> ResponseTemplate {
+    let args = json!({
+        "title": "Earlier alerts", "project": "work", "message": message,
+        "request": "Pass it on to Work",
+    });
+    tool_call(id, "StartThread", args)
+}
+
+/// A message to another project goes only with the user's yes, in Auto too: they
+/// see all of it and where it goes, may change it, and until then nothing has
+/// started. The thread it starts is told whose words are whose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_to_another_project_needs_the_users_yes() {
+    let no = json!({"decision": "decline"});
+    let yes = json!({"decision": "accept"});
+    let changed = json!({"decision": {"acceptWithMessage": {"text": "Only this."}}});
+    for (answer, sent) in [
+        (no, None),
+        (yes, Some(("Phones warn earlier.", Some(ASKED_FOR)))),
+        (changed, Some(("Only this.", None))),
+    ] {
+        let server = model_of_two(
+            vec![
+                start_thread_call("s1", "Phones warn earlier."),
+                text("Passed on."),
+            ],
+            vec![text("Looked at it.")],
+        )
+        .await;
+        let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+        let mut client = Client::ready(&koda).await;
+        let (home, _) = project(&mut client, &koda, "Home").await;
+        let (work, folder) = project(&mut client, &koda, "Work").await;
+        let sender = thread_in(&mut client, &home).await;
+        // What a secret thread is called doesn't go along.
+        let named = json!({"threadId": sender, "name": "[Confidential] Anna leaves"});
+        client.request("thread/name/set", named).await.unwrap();
+        let asked = asked_to_send(&mut client, &sender, ASKED_FOR).await;
+        let params = &asked["params"];
+        assert_eq!(params["allowForSession"], false);
+        let message = &params["threadMessage"];
+        for (field, expected) in [
+            ("fromThreadName", json!("Untitled")),
+            ("fromProjectName", json!("Home")),
+            ("toThreadId", Value::Null),
+            ("toThreadName", json!("Earlier alerts")),
+            ("toProjectId", json!(work)),
+            ("toProjectName", json!("Work")),
+            ("toOtherProject", json!(true)),
+            ("canReadSender", json!(false)),
+            ("model", json!("stub")),
+            ("localModel", json!(true)),
+            ("mode", json!("auto")),
+            ("cwd", json!(folder)),
+            ("request", json!(ASKED_FOR)),
+            ("text", json!("Phones warn earlier.")),
+        ] {
+            assert_eq!(message[field], expected, "{field}");
+        }
+        let in_work = json!({"projectId": work});
+        assert!(listed_ids(&mut client, in_work.clone()).await.is_empty());
+        // The lists have it among those that need the user.
+        let read = json!({"threadId": sender});
+        let read = client.request("thread/read", read).await.unwrap();
+        let waits = json!({"type": "active", "activeFlags": ["waitingOnApproval"]});
+        assert_eq!(read["thread"]["status"], waits);
+
+        client.answer(&asked["id"], answer).await;
+        let lines = client.until_method("turn/completed").await;
+        let call = lines.iter().find(|line| {
+            line["method"] == "item/completed" && line["params"]["item"]["id"] == "s1"
+        });
+        let call = &call.unwrap()["params"]["item"];
+        let started = listed_ids(&mut client, in_work).await;
+        let Some((said, words)) = sent else {
+            assert_eq!(call["status"], "declined");
+            assert!(started.is_empty(), "{started:?}");
+            koda.stop().await;
+            continue;
+        };
+        let [started] = &started[..] else {
+            panic!("one thread started: {started:?}")
+        };
+        let went = json!({
+            "threadId": started, "threadName": "Earlier alerts", "projectName": "Work",
+            "started": true,
+        });
+        assert_eq!(call["sentMessage"], went, "{call}");
+        let output = call["output"].as_str().unwrap();
+        assert_eq!(
+            output.contains("The user changed the text"),
+            words.is_none()
+        );
+
+        let thread = worked(&mut client, started).await;
+        assert_eq!(thread["name"], "Earlier alerts");
+        assert_eq!(thread["cwd"], json!(folder));
+        let part = &thread["turns"][0]["items"][0]["content"][0];
+        assert_eq!(part["type"], "threadMessage");
+        assert_eq!(part["fromThreadId"], json!(sender));
+        assert_eq!(part["fromThreadName"], "Untitled");
+        assert_eq!(part["fromProjectName"], "Home");
+        assert_eq!(part["text"], said);
+        assert_eq!(part["request"], json!(words));
+
+        let requests = chat_requests(&server).await;
+        let told = requests.iter().find(|body| was_passed_on(body)).unwrap();
+        let told = told["messages"].to_string();
+        assert!(!told.contains("Anna"), "{told}");
+        assert!(told.contains(&format!("The message:\\n{said}")), "{told}");
+        let quoted = format!("> {ASKED_FOR}");
+        assert_eq!(told.contains(&quoted), words.is_some(), "{told}");
+        // Theirs, but said elsewhere: what the second model is shown as such.
+        let dir = koda._dir.as_ref().unwrap().path();
+        assert_eq!(running_request(dir, started).await, json!(words));
+        koda.stop().await;
+    }
+}
+
+/// Where nobody answers, no message goes: a client that has Koda decide by
+/// itself doesn't decide this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nobody_answers_for_the_user() {
+    let server = model_of_two(
+        vec![start_thread_call("s1", "Phones."), text("Not sent.")],
+        vec![],
+    )
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let (work, _) = project(&mut client, &koda, "Work").await;
+    let start = json!({"approvalPolicy": "never"});
+    let started = client.request("thread/start", start).await.unwrap();
+    let sender = started["thread"]["id"].as_str().unwrap().to_string();
+    let lines = typed(&mut client, &sender, ASKED_FOR).await;
+    let output = lines
+        .iter()
+        .find_map(|line| line["params"]["item"]["output"].as_str());
+    let output = output.unwrap();
+    assert!(output.contains("only the user can send this"), "{output}");
+    let in_work = json!({"projectId": work});
+    assert!(listed_ids(&mut client, in_work).await.is_empty());
+    koda.stop().await;
+}
+
+/// A busy thread reads a message once it is idle, and a server that stops
+/// meanwhile has it delivered by the next. The turn it starts can answer the
+/// thread it is from, with the user's yes, and write to no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_waits_for_a_busy_thread_and_doesnt_travel_on() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("project")).unwrap();
+    let to_other = json!({"thread": "Other", "project": "Work", "message": "Phones."});
+    let server = model(vec![
+        // The other thread's turn, which waits for a yes.
+        write_file("w1", "../outside.txt"),
+        tool_call("m1", "MessageThread", to_other),
+        text("It waits."),
+        // The next server: the message's own turn.
+        start_thread_call("s1", "On and on."),
+        tool_call(
+            "m2",
+            "MessageThread",
+            json!({"thread": "Sender", "message": "Done."}),
+        ),
+        text("Answered."),
+    ])
+    .await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&server), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let folder = dir.path().join("project").canonicalize().unwrap();
+    let new = json!({"name": "Work", "roots": [{"path": folder}]});
+    let work = client.request("project/create", new).await.unwrap()["project"]["id"].clone();
+    let other = thread_in(&mut client, work.as_str().unwrap()).await;
+    let sender = client.start_thread().await;
+    for (id, name) in [(&other, "Other"), (&sender, "Sender")] {
+        let named = json!({"threadId": id, "name": name});
+        client.request("thread/name/set", named).await.unwrap();
+    }
+    let blocked = asked_to_send(&mut client, &other, "Write it").await;
+    assert_eq!(blocked["params"]["threadId"], json!(other));
+    let asked = asked_to_send(&mut client, &sender, "Tell the other one").await;
+    assert_eq!(asked["params"]["threadMessage"]["toThreadId"], json!(other));
+    client
+        .answer(&asked["id"], json!({"decision": "accept"}))
+        .await;
+    let lines = client.until_method("turn/completed").await;
+    let told = lines.iter().any(|line| {
+        let output = line["params"]["item"]["output"]
+            .as_str()
+            .unwrap_or_default();
+        output.contains("is busy, so it reads the message once it is idle")
+    });
+    assert!(told, "{lines:#?}");
+    koda.stop().await;
+
+    let koda = Server::start_in(dir.path(), config(&server), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let resume = json!({"threadId": other});
+    client.request("thread/resume", resume).await.unwrap();
+    let asked = client
+        .until_method("item/toolCall/requestApproval")
+        .await
+        .last()
+        .unwrap()
+        .clone();
+    let message = &asked["params"]["threadMessage"];
+    assert_eq!(message["toThreadId"], json!(sender), "{asked}");
+    assert_eq!(
+        message["request"],
+        Value::Null,
+        "nobody typed anything here"
+    );
+    let last = chat_requests(&server).await.last().unwrap()["messages"].to_string();
+    assert!(last.contains(PASSED_ON), "{last}");
+    assert!(last.contains("so it can only answer that thread"), "{last}");
+    client
+        .answer(&asked["id"], json!({"decision": "decline"}))
+        .await;
+    client.until_method("turn/completed").await;
+    let db = Database::init(&dir.path().join("config")).await.unwrap();
+    assert_eq!(
+        db.next_message(&other).await.unwrap(),
+        None,
+        "delivered once"
+    );
+    koda.stop().await;
+}
+
+/// Within a project a message that the user asked for goes at once, as the
+/// second model finds; one they didn't ask for is asked about.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_within_a_project_goes_when_the_user_asked_for_it() {
+    for (verdict, asks_first) in [("allow", false), ("block", true)] {
+        let start = json!({
+            "title": "Tests", "message": "Write the missing tests.",
+            "request": "have the tests written in a thread of their own",
+        });
+        let replies = vec![calls("s1", "StartThread", start), says("Started.")];
+        let model = checked_claude(replies, move |sent| {
+            assert!(sent.contains("Write the missing tests."), "{sent}");
+            verdict
+        })
+        .await;
+        let koda = Server::start(claude_config(&model), Duration::from_secs(60)).await;
+        let mut client = Client::ready(&koda).await;
+        let (home, _) = project(&mut client, &koda, "Home").await;
+        let sender = thread_in(&mut client, &home).await;
+        let input = json!([{
+            "type": "text", "typed": true,
+            "text": "Please have the tests written in a thread of their own",
+        }]);
+        let turn = json!({"threadId": sender, "input": input});
+        client.request("turn/start", turn).await.unwrap();
+        if asks_first {
+            let lines = client.until_method("item/toolCall/requestApproval").await;
+            let asked = lines.last().unwrap();
+            let message = &asked["params"]["threadMessage"];
+            assert_eq!(message["toOtherProject"], false);
+            assert_eq!(message["canReadSender"], true);
+            client
+                .answer(&asked["id"], json!({"decision": "accept"}))
+                .await;
+        }
+        let lines = client.until_method("turn/completed").await;
+        assert!(!lines.iter().any(asks), "{lines:#?}");
+        let in_home = json!({"projectId": home});
+        let threads = listed_ids(&mut client, in_home).await;
+        let started: Vec<&String> = threads.iter().filter(|id| **id != sender).collect();
+        assert_eq!(started.len(), 1, "{threads:?}");
+        worked(&mut client, started[0]).await;
+        koda.stop().await;
+    }
+}
+
+/// `ListProjects` names every project, and the threads only of those that this
+/// one may read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_projects_are_listed_without_what_is_closed() {
+    let server = model(vec![
+        tool_call("l1", "ListProjects", json!({})),
+        text("Listed."),
+    ])
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let mut threads = Vec::new();
+    for (name, open) in [("Home", false), ("Work", false), ("Club", true)] {
+        let (id, _) = project(&mut client, &koda, name).await;
+        let change = json!({
+            "projectId": id, "openToOthers": open, "instructions": format!("{name} matters."),
+        });
+        client.request("project/update", change).await.unwrap();
+        let thread = thread_in(&mut client, &id).await;
+        let named = json!({"threadId": thread, "name": format!("In {name}")});
+        client.request("thread/name/set", named).await.unwrap();
+        threads.push((id, thread));
+    }
+    let caller = thread_in(&mut client, &threads[0].0).await;
+    let lines = typed(&mut client, &caller, "Which projects are there?").await;
+    let output = lines
+        .iter()
+        .find_map(|line| line["params"]["item"]["output"].as_str());
+    let output = output.unwrap();
+    for (text, there) in [
+        ("Project \"Home\", this thread's", true),
+        ("Project \"Work\"", true),
+        ("Project \"Club\"", true),
+        ("\"In Home\": idle", true),
+        ("In Work", false),
+        ("Work matters.", false),
+        ("For: Club matters.", true),
+        ("\"In Club\": idle", true),
+    ] {
+        assert_eq!(output.contains(text), there, "{text}: {output}");
+    }
+    assert!(!output.contains(&threads[1].1), "{output}");
+    koda.stop().await;
+}
+
+/// A thread in Plan gets nothing done in Auto by way of another without a yes,
+/// though the user asked for the message, and one it starts is in Plan too. A
+/// message whose thread went to another project while the question was open
+/// isn't sent. All of the prompt that asked goes along, also what comes after a
+/// quote in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_goes_only_where_and_as_the_user_saw() {
+    const PROMPT: &str = "Pass this on to the tests thread:\n> assertion failed\n\nOnly look.";
+    let request = "Pass this on to the tests thread";
+    let to_tests = json!({"thread": "Tests", "message": "It fails.", "request": request});
+    let new = json!({"title": "New", "message": "It fails.", "request": request});
+    let replies = vec![
+        calls("m1", "MessageThread", to_tests),
+        says("Not sent."),
+        calls("s1", "StartThread", new),
+        says("Started."),
+        says("Looked at it."),
+    ];
+    let model = checked_claude(replies, |_| "allow").await;
+    let koda = Server::start(claude_config(&model), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let (home, _) = project(&mut client, &koda, "Home").await;
+    let (work, _) = project(&mut client, &koda, "Work").await;
+    let tests = thread_in(&mut client, &home).await;
+    let named = json!({"threadId": tests, "name": "Tests"});
+    client.request("thread/name/set", named).await.unwrap();
+    let plan = json!({"projectId": home, "config": {"mode": "plan"}});
+    let sender = client.request("thread/start", plan).await.unwrap();
+    let sender = sender["thread"]["id"].as_str().unwrap().to_string();
+
+    let asked = asked_to_send(&mut client, &sender, PROMPT).await;
+    let message = &asked["params"]["threadMessage"];
+    assert_eq!(message["mode"], "auto");
+    assert_eq!(message["toOtherProject"], false);
+    let words = "Pass this on to the tests thread:\nOnly look.";
+    assert_eq!(message["request"], words);
+    let moved = json!({"threadId": tests, "projectId": work});
+    client
+        .request("thread/metadata/update", moved)
+        .await
+        .unwrap();
+    client
+        .answer(&asked["id"], json!({"decision": "accept"}))
+        .await;
+    let lines = client.until_method("turn/completed").await;
+    let output = lines
+        .iter()
+        .find_map(|line| line["params"]["item"]["output"].as_str());
+    let output = output.unwrap();
+    assert!(
+        output.contains("has changed since the user saw it"),
+        "{output}"
+    );
+    let read = json!({"threadId": tests, "includeTurns": true});
+    let read = client.request("thread/read", read).await.unwrap();
+    assert_eq!(read["thread"]["turns"], Value::Null, "nothing in it");
+
+    // Plan to Plan needs no yes.
+    let lines = typed(&mut client, &sender, PROMPT).await;
+    assert!(!lines.iter().any(asks), "{lines:#?}");
+    let in_home = listed_ids(&mut client, json!({"projectId": home})).await;
+    let started = in_home.iter().find(|id| **id != sender).unwrap();
+    assert_eq!(worked(&mut client, started).await["mode"], "plan");
+    koda.stop().await;
+}
+
+/// A message isn't delivered to a thread that changed while it waited, so that
+/// it is no more what the user sent it to: the thread it is from hears of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_comes_back_when_its_thread_changed() {
+    let to_other = json!({"thread": "Other", "project": "Work", "message": "Phones."});
+    let server = model(vec![
+        write_file("w1", "../outside.txt"),
+        tool_call("m1", "MessageThread", to_other),
+        text("It waits."),
+        text("Left it."),
+        text("It wasn't delivered."),
+    ])
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let (work, _) = project(&mut client, &koda, "Work").await;
+    let (home, _) = project(&mut client, &koda, "Home").await;
+    let other = thread_in(&mut client, &work).await;
+    let named = json!({"threadId": other, "name": "Other"});
+    client.request("thread/name/set", named).await.unwrap();
+    let sender = client.start_thread().await;
+    let blocked = asked_to_send(&mut client, &other, "Write it").await;
+    let asked = asked_to_send(&mut client, &sender, "Tell the other one").await;
+    client
+        .answer(&asked["id"], json!({"decision": "accept"}))
+        .await;
+    client.until_method("turn/completed").await;
+    let moved = json!({"threadId": other, "projectId": home});
+    client
+        .request("thread/metadata/update", moved)
+        .await
+        .unwrap();
+    client
+        .answer(&blocked["id"], json!({"decision": "decline"}))
+        .await;
+    client.until_method("turn/completed").await;
+
+    // A turn of the sender's, which Koda starts.
+    let lines = client.until_method("turn/completed").await;
+    assert_eq!(lines.last().unwrap()["params"]["threadId"], json!(sender));
+    let last = chat_requests(&server).await.last().unwrap()["messages"].to_string();
+    assert!(
+        last.contains("went to another project while the message waited"),
+        "{last}"
+    );
+    let read = json!({"threadId": other, "includeTurns": true});
+    let read = client.request("thread/read", read).await.unwrap();
+    assert_eq!(
+        read["thread"]["turns"].as_array().unwrap().len(),
+        1,
+        "{read}"
+    );
+    koda.stop().await;
+}
+
+/// A thread whose sender can't be told that its message wasn't delivered goes on
+/// with what waits behind it, and the sender hears of it once it is back. What
+/// it is told of names no thread that holds a secret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_holds_up_no_other_while_its_sender_is_away() {
+    const SECRET: &str = "Anna leaves in March, and that is all anybody may know of it. \
+                          [confidential] Write it";
+    let to = |text: &str| json!({"thread": "Other", "project": "Work", "message": text});
+    let server = model(vec![
+        write_file("w1", "../outside.txt"),
+        tool_call("m1", "MessageThread", to("One.")),
+        text("It waits."),
+        text("Left it."),
+        tool_call("m2", "MessageThread", to("Two.")),
+    ])
+    .await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let dir = koda._dir.as_ref().unwrap().path().to_path_buf();
+    let db = Database::init(&dir.join("config")).await.unwrap();
+    let mut client = Client::ready(&koda).await;
+    let (work, _) = project(&mut client, &koda, "Work").await;
+    let other = thread_in(&mut client, &work).await;
+    let blocked = asked_to_send(&mut client, &other, SECRET).await;
+    let read = json!({"threadId": other});
+    let read = client.request("thread/read", read).await.unwrap();
+    let name = read["thread"]["name"].as_str().unwrap();
+    assert_eq!(name, "[confidential] Anna leaves in March, and that is a");
+    let sender = client.start_thread().await;
+    let named = json!({"threadId": other, "name": "Other"});
+    client.request("thread/name/set", named).await.unwrap();
+    let asked = asked_to_send(&mut client, &sender, "Tell the other one").await;
+    client
+        .answer(&asked["id"], json!({"decision": "accept"}))
+        .await;
+    client.until_method("turn/completed").await;
+    let archive = json!({"threadId": sender});
+    client.request("thread/archive", archive).await.unwrap();
+    let out = json!({"threadId": other, "projectId": ""});
+    client.request("thread/metadata/update", out).await.unwrap();
+    client
+        .answer(&blocked["id"], json!({"decision": "decline"}))
+        .await;
+    client.until_method("turn/completed").await;
+
+    // Off the list, though its sender is away; what that is told waits.
+    let deadline = Instant::now() + WAIT;
+    while db.next_message(&other).await.unwrap().is_some() {
+        assert!(Instant::now() < deadline, "the message still waits");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (_, word) = db.next_message(&sender).await.unwrap().unwrap();
+    assert!(word.contains("wasn't delivered"), "{word}");
+    assert!(
+        word.contains("Untitled") && !word.contains("Anna"),
+        "{word}"
+    );
+
+    let back = json!({"threadId": other, "projectId": work});
+    client
+        .request("thread/metadata/update", back)
+        .await
+        .unwrap();
+    let second = client.start_thread().await;
+    let asked = asked_to_send(&mut client, &second, "Tell the other one").await;
+    client
+        .answer(&asked["id"], json!({"decision": "accept"}))
+        .await;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let read = json!({"threadId": other, "includeTurns": true});
+        let read = client.request("thread/read", read).await.unwrap();
+        let read = read.to_string();
+        if read.contains("Two.") {
+            assert!(!read.contains("One."), "{read}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the second one didn't come: {read}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     koda.stop().await;
 }

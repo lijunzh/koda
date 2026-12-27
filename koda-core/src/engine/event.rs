@@ -334,6 +334,9 @@ pub enum EngineEvent {
         /// The command it would run, for a `Bash` call.
         #[serde(default)]
         command: Option<Box<crate::tools::ApprovalCommand>>,
+        /// The message it would send to another thread, for a call that does.
+        #[serde(default)]
+        message: Option<Box<koda_protocol::message::ThreadMessageRequest>>,
         /// Structured diff preview (rendered by the client).
         preview: Option<crate::preview::DiffPreview>,
         /// The classified effect that triggered confirmation.
@@ -396,6 +399,15 @@ pub enum EngineEvent {
         id: String,
         /// The job before and after.
         change: Box<koda_protocol::job::JobChange>,
+    },
+
+    /// Where the message that call `id` sent to another thread went. Comes
+    /// before the call's result.
+    MessageSent {
+        /// Matches the `id` from `ToolCallStart`.
+        id: String,
+        /// Where it went.
+        sent: Box<koda_protocol::message::SentThreadMessage>,
     },
 
     /// The commands the second model held back that the user can still allow,
@@ -1017,6 +1029,14 @@ pub enum ApprovalDecision {
     /// request names ([`crate::saved_commands`]). Where it names none, it
     /// counts as [`ApprovalDecision::ApproveForSession`].
     ApproveForRepository,
+    /// Send the request's message to another thread as the user changed it. A
+    /// no to any other request.
+    ApproveMessage {
+        /// What goes in place of its text.
+        text: String,
+        /// What goes in place of the user's words, if any do.
+        request: Option<String>,
+    },
     /// Reject the action (interactive: a human said no).
     Reject,
     /// Reject, and stop: the turn's own call interrupts the turn, and a
@@ -1113,6 +1133,7 @@ mod tests {
             tool_name: "Bash".into(),
             detail: "rm -rf node_modules".into(),
             command: None,
+            message: None,
             preview: None,
             effect: crate::tools::ToolEffect::Destructive,
             allow_for_session: false,

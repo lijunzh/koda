@@ -182,6 +182,10 @@ impl ToolCallSummary {
             "WriteStdin" => ToolCallKind::Generic {
                 value: Some(write_stdin_summary(args)),
             },
+            // The thread it is for, by its name.
+            "StartThread" | "MessageThread" => ToolCallKind::Generic {
+                value: first_string(args, &["title", "thread"]),
+            },
             // `create "Check my pull requests"`: a job is meant by its id
             // otherwise.
             "ScheduleJob" => {

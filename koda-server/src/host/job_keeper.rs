@@ -443,7 +443,7 @@ impl Host {
 
     /// `folder`, or the same one in the repository for a thread that works in a
     /// worktree of its own: that goes when the thread is archived.
-    async fn lasting_folder(&self, thread_id: &str, folder: &Path) -> PathBuf {
+    pub(super) async fn lasting_folder(&self, thread_id: &str, folder: &Path) -> PathBuf {
         let own = self.own_worktree(thread_id, folder.to_str()).await;
         let Some(own) = own else {
             return folder.to_path_buf();

@@ -362,6 +362,8 @@ async fn handle_approval_key(
 ) {
     let MenuContent::Approval {
         id,
+        tool_name,
+        detail,
         about,
         allow_for_session,
         always,
@@ -401,7 +403,10 @@ async fn handle_approval_key(
             Some(ApprovalDecision::AcceptForRepository)
         }
         KeyCode::Char('c') | KeyCode::Char('C') => {
-            scroll_buffer.push_lines(about.as_mut().map(|a| a.print()).unwrap_or_default());
+            scroll_buffer.push_lines(match about {
+                Some(about) => about.print(),
+                None => crate::tui_viewport::whole_detail(tool_name, detail),
+            });
             None
         }
         KeyCode::Char('n') | KeyCode::Char('N') => Some(ApprovalDecision::Decline),

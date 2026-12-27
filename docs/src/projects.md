@@ -41,6 +41,37 @@ A [scheduled job](./scheduled-jobs.md) that you make in a thread of a project gi
 the project's instructions, until you delete that thread. The runs are on the job's page,
 not on the project's.
 
+## Messages between threads
+
+Ask Koda to pass something on, and it writes to another thread or starts one: "pass this on
+to the weather app", "have the tests written in a thread of their own". You can name a
+project or a thread; without one, a new thread starts in the same project.
+
+What goes is a short text that Koda writes, the message in which you asked for it, the
+paths of files with the details, and the names of your thread and its project. The rest of
+the conversation stays, and so does everything you allowed in it.
+
+- **To another project, Koda asks you every time,** in Auto too. The question shows all that
+  goes, where, and which model reads it there. You can change the text and take your own
+  words out before you send it.
+- **Within a project** a message goes at once when you asked for it, and Koda asks you when
+  that isn't clear. Threads without a project count as one here.
+- **A text with `[confidential]` in it isn't sent.** Put that beside something that mustn't
+  leave its thread.
+
+A new thread starts in the project's main folder, or in the same folder when it stays in the
+project. It has the model of the thread that started it and never a wider
+[mode](./approval.md). A thread that is busy reads its message once it is idle, also after a
+restart. If you archived it meanwhile, moved it to another project, or switched it to Auto or
+to another provider's model, the message isn't delivered, and the thread that sent it says so.
+
+The other thread sees whose words are whose. Your own words there count for what they plainly
+ask; what Koda wrote permits nothing, and what needs your yes is asked as usual. A message
+can be answered, but the thread that got it can't write to a third one until you write in it.
+
+This needs the [background server](./background-server.md), which the desktop app and the
+terminal use unless you turned it off.
+
 ## What other threads can read
 
 Koda can [search and read your other threads](./tools.md#other-threads). A project's

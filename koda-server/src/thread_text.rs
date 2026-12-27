@@ -26,7 +26,7 @@
 use std::borrow::Cow;
 
 use koda_protocol::item::Item;
-use koda_protocol::turn::{Turn, UserInput};
+use koda_protocol::turn::Turn;
 use serde_json::Value;
 
 /// What a [`Row`]'s text is.
@@ -63,13 +63,11 @@ pub(crate) fn rows(turns: &[Turn]) -> Vec<Row<'_>> {
                 Item::UserMessage { content, .. } => {
                     let typed = koda_protocol::turn::text_of(content);
                     push(&mut rows, turn, item, RowKind::User, typed.into());
-                    // A scheduled job's instructions, which the model wrote.
-                    if content
-                        .iter()
-                        .any(|part| matches!(part, UserInput::ScheduledJob { .. }))
-                    {
-                        let job = koda_protocol::turn::shown_of(content);
-                        push(&mut rows, turn, item, RowKind::Assistant, job.into());
+                    // A scheduled job's instructions or another thread's
+                    // message, which a model wrote.
+                    if koda_protocol::turn::is_untyped(content) {
+                        let shown = koda_protocol::turn::shown_of(content);
+                        push(&mut rows, turn, item, RowKind::Assistant, shown.into());
                     }
                 }
                 Item::AgentMessage { text, .. } => {
@@ -196,6 +194,7 @@ mod tests {
             progress: Vec::new(),
             receiver_thread_ids: Vec::new(),
             job_change: None,
+            sent_message: None,
         }
     }
 

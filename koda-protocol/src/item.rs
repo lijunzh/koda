@@ -145,6 +145,10 @@ pub enum Item {
         /// client's card. Absent when it changed none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         job_change: Option<Box<crate::job::JobChange>>,
+        /// Where a `StartThread` or `MessageThread` call's message went, on
+        /// completion, for the client's link. Absent when none was sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_message: Option<Box<crate::message::SentThreadMessage>>,
     },
     /// A review (`review/start`) began: the reviewer's tool calls follow in
     /// the turn, but not its own text. Codex's.
@@ -458,6 +462,12 @@ pub struct ToolCallApprovalParams {
     /// The file changes it would make, as on its item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<FileUpdateChange>,
+    /// The message a `StartThread` or `MessageThread` call would send, whole.
+    /// `detail` says the same in lines; this is for a client that lays the
+    /// question out itself. Only the user answers it: a client offers no answer
+    /// that covers the next one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_message: Option<Box<crate::message::ThreadMessageRequest>>,
     /// The command a `Bash` call would run, as Codex's command
     /// approval's `command`. `detail` says the same in a line; this is for
     /// a client that lays the dialog out itself.
@@ -630,7 +640,8 @@ pub struct ToolCallApprovalResponse {
 /// Koda's own `{"declineWithFeedback": {"feedback": "..."}}`, or for a
 /// network request Codex's `{"applyNetworkPolicyAmendment":
 /// {"networkPolicyAmendment": {"host": "...", "action": "allow"}}}`, which
-/// saves the host for good. In place of Codex's
+/// saves the host for good, or for a message to another thread
+/// `{"acceptWithMessage": {"text": "..."}}`. In place of Codex's
 /// `acceptWithExecpolicyAmendment`, which holds in every project, Koda's own
 /// `"acceptForRepository"` keeps a command's yes for one repository, as
 /// Claude Code does.
@@ -652,6 +663,15 @@ pub enum ApprovalDecision {
     #[serde(rename_all = "camelCase")]
     ApplyNetworkPolicyAmendment {
         network_policy_amendment: NetworkPolicyAmendment,
+    },
+    /// Send the request's `threadMessage` as the user changed it. Koda's own.
+    #[serde(rename_all = "camelCase")]
+    AcceptWithMessage {
+        /// What goes in place of its `text`.
+        text: String,
+        /// What goes in place of its `request`; nothing of it, without one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     /// Don't run it; the turn goes on.
     Decline,

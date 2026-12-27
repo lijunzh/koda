@@ -262,6 +262,11 @@ pub struct ToolExecCtx<'a> {
         crate::auto_review::Reviews,
     )>,
 
+    /// The way to the user's other threads, for
+    /// [`crate::tools::thread_messages`]; `None` outside the shared server, and
+    /// in a sub-agent. Other tools ignore this.
+    pub thread_post: Option<crate::tools::thread_messages::Post>,
+
     /// Skill registry for `ListSkills` / `ActivateSkill`. Other
     /// tools ignore this. Added in PR-8 of #1265 item 5.
     pub skill_registry: &'a crate::skills::SkillRegistry,
@@ -506,6 +511,7 @@ impl<'a> ToolExecCtx<'a> {
             thread: None,
             thread_archive: None,
             jobs: None,
+            thread_post: None,
             skill_registry,
             web_searcher: None,
             page_reader: None,
@@ -651,6 +657,7 @@ mod tests {
             thread: None,
             thread_archive: None,
             jobs: None,
+            thread_post: None,
             skill_registry: skills,
             takes_images: false,
             takes_pdfs: false,

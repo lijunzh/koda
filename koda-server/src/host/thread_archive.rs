@@ -67,7 +67,7 @@ impl Reach {
 /// kind its model may see. Not a sub-agent's thread or a `koda exec` run, whose
 /// words are their parent's or a script's, nor an ephemeral one, which its
 /// client deletes.
-fn a_persons(caller: &str, stored: &ThreadInfo) -> bool {
+pub(super) fn a_persons(caller: &str, stored: &ThreadInfo) -> bool {
     stored.id != caller
         && !stored.ephemeral
         && stored.parent_thread_id.is_none()
@@ -153,12 +153,19 @@ fn speaker(matched: ThreadSearchMatch) -> Speaker {
 impl Host {
     /// What thread `caller`'s model may read.
     pub(super) async fn reach_of(&self, caller: &str) -> anyhow::Result<Reach> {
-        let db = &self.context.db;
-        let failed = |e: anyhow::Error| anyhow::anyhow!("Couldn't read the projects: {e:#}");
-        let projects = db.list_projects().await.map_err(failed)?;
-        let caller = db.get_thread(caller).await.map_err(failed)?;
+        let caller = self.context.db.get_thread(caller).await;
+        let caller = caller.map_err(|e| anyhow::anyhow!("Couldn't read the thread: {e:#}"))?;
+        self.reach_from(caller.and_then(|caller| caller.project_id))
+            .await
+    }
+
+    /// What the models of `project`'s threads may read, or of those in none.
+    pub(super) async fn reach_from(&self, project: Option<String>) -> anyhow::Result<Reach> {
+        let projects = self.context.db.list_projects().await;
+        let projects =
+            projects.map_err(|e| anyhow::anyhow!("Couldn't read the projects: {e:#}"))?;
         Ok(Reach {
-            own: caller.and_then(|caller| caller.project_id),
+            own: project,
             closed: projects
                 .into_iter()
                 .filter(|project| !project.project.open_to_others)

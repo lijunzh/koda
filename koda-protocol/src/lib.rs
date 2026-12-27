@@ -42,6 +42,7 @@ pub mod initialize;
 pub mod item;
 pub mod job;
 pub mod mcp;
+pub mod message;
 pub mod model;
 pub mod pasted;
 pub mod project;

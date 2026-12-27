@@ -1011,6 +1011,8 @@ fn withheld_tools() -> Vec<String> {
     names.extend(["SearchThreads", "ReadThread"]);
     // The user's jobs are kept where they talk to Koda.
     names.push(crate::tools::jobs::NAME);
+    // So is what goes to their other threads.
+    names.extend(crate::tools::thread_messages::NAMES);
     names.into_iter().map(String::from).collect()
 }
 

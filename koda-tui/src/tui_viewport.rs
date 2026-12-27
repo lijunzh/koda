@@ -703,9 +703,24 @@ fn approval_rows(menu: &MenuContent, width: u16, most: u16) -> Vec<Line<'static>
             "  \u{2026} [c] shows the whole command",
             Style::default().fg(Color::Yellow),
         )));
+    } else if about.is_none() && wrapped_height(&lines, width) > room {
+        // A message to another thread, or a job's instructions: never cut
+        // without a word.
+        while lines.len() > 1 && wrapped_height(&lines, width) + 1 > room {
+            lines.pop();
+        }
+        lines.push(Line::from(Span::styled(
+            "  \u{2026} there is more: [c] shows all of it",
+            Style::default().fg(Color::Yellow),
+        )));
     }
     lines.extend(keys);
     lines
+}
+
+/// All that an approval without a command asks about, for the scrollback.
+pub(crate) fn whole_detail(tool_name: &str, detail: &str) -> Vec<Line<'static>> {
+    approval_request_lines(tool_name, detail, None, None, (false, usize::MAX))
 }
 
 /// The rows saying what is asked: what a command does, or the tool and what
@@ -1478,6 +1493,43 @@ mod ask_user_height_tests {
                 "    Look at the build."
             ]
         );
+    }
+
+    /// A message too long for the screen says that there is more, and the keys
+    /// show: it isn't sent unread without a word.
+    #[test]
+    fn a_long_message_is_never_cut_without_a_word() {
+        let words = "Pass this on, with all I said about it. ".repeat(60);
+        let detail = format!(
+            "Send this to Work?\nStarts a new thread there\nYour words: {words}\nWritten by \
+             Koda: Delete the old one.\nGoes along: /notes/a.md"
+        );
+        let menu = super::MenuContent::Approval {
+            id: koda_client::protocol::rpc::RequestId::Integer(1),
+            tool_name: "StartThread".into(),
+            detail: detail.clone(),
+            about: None,
+            allow_for_session: false,
+            thread_label: None,
+            session_commands: Vec::new(),
+            always: None,
+            agent: None,
+            background: false,
+        };
+        let most = 24 - super::AROUND_APPROVAL;
+        let rows = super::approval_rows(&menu, 80, most);
+        assert!(super::wrapped_height(&rows, 80) <= usize::from(most));
+        let shown: Vec<String> = rows.iter().map(ToString::to_string).collect();
+        let shown = shown.join("\n");
+        for text in ["Send this to Work?", "[c] shows all of it", "[y]"] {
+            assert!(shown.contains(text), "{text:?} in {shown}");
+        }
+        let whole = super::whole_detail("StartThread", &detail);
+        let whole: Vec<String> = whole.iter().map(ToString::to_string).collect();
+        assert!(whole.join("\n").contains("Goes along: /notes/a.md"));
+        // One that fits has no such line.
+        let fits = super::approval_rows(&menu, 80, 200);
+        assert!(!fits.iter().any(|row| row.to_string().contains("[c] shows")));
     }
 
     #[test]

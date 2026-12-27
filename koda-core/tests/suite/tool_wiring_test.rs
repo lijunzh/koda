@@ -128,6 +128,9 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         ("GetGoal", ToolEffect::ReadOnly),
         ("CreateGoal", ToolEffect::ReadOnly),
         ("ScheduleJob", ToolEffect::LocalMutation),
+        ("ListProjects", ToolEffect::ReadOnly),
+        ("StartThread", ToolEffect::LocalMutation),
+        ("MessageThread", ToolEffect::LocalMutation),
         ("UpdateGoal", ToolEffect::ReadOnly),
         // Pre-#1325 Phase 5b also pinned the bg-task management trio
         // (`ListBackgroundTasks`, `CancelTask`, `WaitTask`) here —

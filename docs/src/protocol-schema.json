@@ -101,7 +101,7 @@
       "type": "object"
     },
     "ApprovalDecision": {
-      "description": "Yes or no to a tool call, as Codex answers a command or file-change\napproval: `\"accept\"`, `\"acceptForSession\"`, `\"decline\"`, `\"cancel\"`, or\nKoda's own `{\"declineWithFeedback\": {\"feedback\": \"...\"}}`, or for a\nnetwork request Codex's `{\"applyNetworkPolicyAmendment\":\n{\"networkPolicyAmendment\": {\"host\": \"...\", \"action\": \"allow\"}}}`, which\nsaves the host for good. In place of Codex's\n`acceptWithExecpolicyAmendment`, which holds in every project, Koda's own\n`\"acceptForRepository\"` keeps a command's yes for one repository, as\nClaude Code does.",
+      "description": "Yes or no to a tool call, as Codex answers a command or file-change\napproval: `\"accept\"`, `\"acceptForSession\"`, `\"decline\"`, `\"cancel\"`, or\nKoda's own `{\"declineWithFeedback\": {\"feedback\": \"...\"}}`, or for a\nnetwork request Codex's `{\"applyNetworkPolicyAmendment\":\n{\"networkPolicyAmendment\": {\"host\": \"...\", \"action\": \"allow\"}}}`, which\nsaves the host for good, or for a message to another thread\n`{\"acceptWithMessage\": {\"text\": \"...\"}}`. In place of Codex's\n`acceptWithExecpolicyAmendment`, which holds in every project, Koda's own\n`\"acceptForRepository\"` keeps a command's yes for one repository, as\nClaude Code does.",
       "oneOf": [
         {
           "const": "accept",
@@ -136,6 +136,35 @@
           },
           "required": [
             "applyNetworkPolicyAmendment"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Send the request's `threadMessage` as the user changed it. Koda's own.",
+          "properties": {
+            "acceptWithMessage": {
+              "properties": {
+                "request": {
+                  "description": "What goes in place of its `request`; nothing of it, without one.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "text": {
+                  "description": "What goes in place of its `text`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "acceptWithMessage"
           ],
           "type": "object"
         },
@@ -2542,6 +2571,17 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "sentMessage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SentThreadMessage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where a `StartThread` or `MessageThread` call's message went, on\ncompletion, for the client's link. Absent when none was sent."
             },
             "status": {
               "$ref": "#/$defs/ToolCallStatus",
@@ -5525,6 +5565,36 @@
       ],
       "type": "object"
     },
+    "SentThreadMessage": {
+      "description": "Where a message went, on the `toolCall` item that sent it.",
+      "properties": {
+        "projectName": {
+          "description": "Its project's name then, if it was in one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "description": "Whether the message started the thread.",
+          "type": "boolean"
+        },
+        "threadId": {
+          "description": "The thread it went to.",
+          "type": "string"
+        },
+        "threadName": {
+          "description": "What that was called then.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "threadName",
+        "started"
+      ],
+      "type": "object"
+    },
     "ServeStopParams": {
       "additionalProperties": false,
       "description": "`serve/stop`: stop the shared server, as `claude daemon stop` stops\nClaude Code's supervisor. Only `koda serve` on a socket takes it;\n`koda serve --stdio` refuses it, since it has one client and ends when\nthat client closes stdin, as Codex's stdio app-server does, and so does a\nhost in the client's process.",
@@ -6690,6 +6760,108 @@
       },
       "required": [
         "data"
+      ],
+      "type": "object"
+    },
+    "ThreadMessageRequest": {
+      "description": "A message as the user is asked about it: all that goes, and where to. On\n`item/toolCall/requestApproval`.",
+      "properties": {
+        "canReadSender": {
+          "description": "Whether the receiving thread's model may read the sending thread\n(`Project.openToOthers`).",
+          "type": "boolean"
+        },
+        "cwd": {
+          "description": "The folder a new thread works in.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "description": "The files it points to, by their absolute paths. Only the paths go: the\nreceiving thread reads them under its own rules.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fromProjectName": {
+          "description": "The sending thread's project, by name, which goes along too.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fromThreadName": {
+          "description": "The sending thread's name, which goes along; \"Untitled\" in place of one\nmarked `[confidential]`.",
+          "type": "string"
+        },
+        "localModel": {
+          "description": "Whether that model runs on the user's own computer or network.",
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/TrustMode",
+          "description": "The receiving thread's mode."
+        },
+        "model": {
+          "description": "The model that will read it, by its id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "That model's provider, by its id.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The user's own words that go along: the whole of the message in which\nthey asked for this. Absent when they didn't type it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "What the model wrote.",
+          "type": "string"
+        },
+        "toOtherProject": {
+          "description": "Whether it goes to another project than the sending thread's, or out of\none. Koda then always asks.",
+          "type": "boolean"
+        },
+        "toProjectId": {
+          "description": "The project it goes to; absent for a thread in none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toProjectName": {
+          "description": "That project's name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toThreadId": {
+          "description": "The thread it goes to; without one, it starts a new thread.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "toThreadName": {
+          "description": "That thread's name, or the new one's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fromThreadName",
+        "toThreadName",
+        "toOtherProject",
+        "canReadSender",
+        "model",
+        "modelProvider",
+        "localModel",
+        "mode",
+        "text"
       ],
       "type": "object"
     },
@@ -7893,6 +8065,17 @@
           "description": "The thread.",
           "type": "string"
         },
+        "threadMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadMessageRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The message a `StartThread` or `MessageThread` call would send, whole.\n`detail` says the same in lines; this is for a client that lays the\nquestion out itself. Only the user answers it: a client offers no answer\nthat covers the next one."
+        },
         "tool": {
           "description": "The tool.",
           "type": "string"
@@ -8503,6 +8686,17 @@
               },
               "type": "array"
             },
+            "sentMessage": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SentThreadMessage"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where a `StartThread` or `MessageThread` call's message went, on\ncompletion, for the client's link. Absent when none was sent."
+            },
             "status": {
               "$ref": "#/$defs/ToolCallStatus",
               "description": "Where it stands."
@@ -9078,6 +9272,61 @@
             "jobId",
             "name",
             "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A message that another thread's model sent (its `StartThread` or\n`MessageThread`), which Koda delivers, alone in `turn/start` and never\nin `turn/steer`. Nobody typed it here: like a scheduled job's prompt it\nis never the answer to something the model asked. What needs a yes is\nasked as usual. Codex hands one over as a tool's output, never as a\nuser's message.",
+          "properties": {
+            "files": {
+              "description": "The files it points to, by their absolute paths.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "fromProjectName": {
+              "description": "Its project's name then, if it was in one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fromThreadId": {
+              "description": "The thread that sent it.",
+              "type": "string"
+            },
+            "fromThreadName": {
+              "description": "What that was called then.",
+              "type": "string"
+            },
+            "request": {
+              "description": "The user's own words there that asked for it. In Auto the turn may\ndo what they plainly say; the text permits nothing.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sentAt": {
+              "description": "When it was sent, in Unix seconds.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "text": {
+              "description": "What that thread's model wrote.",
+              "type": "string"
+            },
+            "type": {
+              "const": "threadMessage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "fromThreadId",
+            "fromThreadName",
+            "text",
+            "sentAt"
           ],
           "type": "object"
         }

@@ -336,12 +336,13 @@ async fn serve_on(
     .await?;
     let handle = launched.requests.clone();
     let pump = spawn_pump(Arc::clone(&router), launched.events);
-    if let Some(db) = launched.db {
+    let db = launched.db;
+    if let Some(db) = &db {
         let settings = crate::scheduler::Settings {
             clock: options.clock.clone(),
             tick: options.job_tick,
         };
-        crate::scheduler::start(&router, db, settings).await;
+        crate::scheduler::start(&router, db.clone(), settings).await;
     }
 
     // Before any client, for a while: a client resuming one of these as it
@@ -353,6 +354,13 @@ async fn serve_on(
         .is_err()
     {
         tracing::warn!("koda serve: an interrupted thread is still opening; taking clients");
+    }
+    // For the same reason: a message that waited opens its thread.
+    if let Some(db) = db {
+        let delivered = crate::courier::Courier::start(&router, db);
+        if tokio::time::timeout(REOPEN_WAIT, delivered).await.is_err() {
+            tracing::warn!("koda serve: a thread is still opening for its message");
+        }
     }
 
     tracing::info!("koda serve: listening at {}", socket.display());

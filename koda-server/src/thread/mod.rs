@@ -792,6 +792,18 @@ async fn claim_thread(
     Ok((id, writer))
 }
 
+/// What a thread is called by the first thing said in it: its start, with the
+/// mark on it if it has one further on. Other threads can be told the name.
+fn first_name(said: &str) -> String {
+    use koda_core::tools::thread_messages::{CONFIDENTIAL, is_marked};
+    let start = |most: usize| said.chars().take(most).collect::<String>();
+    let name = start(50);
+    match is_marked(said) && !is_marked(&name) {
+        true => format!("{CONFIDENTIAL} {}", start(50 - CONFIDENTIAL.len() - 1)),
+        false => name,
+    }
+}
+
 /// The instructions of the project thread `id` is in, as they are now: read as
 /// the thread opens, as its folder's instruction files are.
 async fn project_instructions(
@@ -1760,9 +1772,12 @@ impl ThreadTask {
             )));
             return Next::Idle;
         }
-        let job = scheduled(&input).is_some();
-        if job && input.len() > 1 {
-            let _ = reply.send(Err(invalid("a scheduled job's prompt comes alone")));
+        // A scheduled job's prompt or another thread's message.
+        let untyped = by_itself(&input).is_some();
+        if untyped && input.len() > 1 {
+            let _ = reply.send(Err(invalid(
+                "a scheduled job's prompt and another thread's message come alone",
+            )));
             return Next::Idle;
         }
         // The model is sent the text parts in order, then what the other
@@ -1813,7 +1828,7 @@ impl ThreadTask {
 
         // Their own turn, but not the one that an allowed command starts.
         let reviews = self.thread.agent.tools.reviews();
-        if !job && !allows_once(&as_sent) {
+        if !untyped && !allows_once(&as_sent) {
             reviews.end_run(&self.thread.db, &self.thread.id).await;
         }
         // The turn reads the conversation back from the database, so a
@@ -1848,7 +1863,7 @@ impl ThreadTask {
         if !text.trim().is_empty() {
             let _ = self.thread.db.preview_if_none(&thread_id, &message).await;
         }
-        let title: String = title_of(&text, &as_sent).chars().take(50).collect();
+        let title = first_name(&title_of(&text, &as_sent));
         if !self.thread.title_set && !title.is_empty() {
             self.thread.title_set = true;
             let _ = self.thread.db.set_thread_title(&thread_id, &title).await;
@@ -1870,7 +1885,7 @@ impl ThreadTask {
         }));
         // As Codex starts its memory pass: after a user's turn with input
         // has started. Off unless the config turns it on.
-        if !job
+        if !untyped
             && self.starts_memory_pass
             && self.config.memories.generate_memories
             && !input.is_empty()
@@ -1880,8 +1895,8 @@ impl ThreadTask {
         self.sink
             .begin_turn(input, client_user_message_id.into_iter().collect());
         self.mark_turn_start(&turn_id, boundary).await;
-        let work = match job {
-            true => Work::Scheduled,
+        let work = match untyped {
+            true => Work::ByItself,
             false => Work::Prompt(images),
         };
         self.run_turn(turn_id, work).await
@@ -1896,7 +1911,7 @@ impl ThreadTask {
         self.turns.turn_starting();
         // A prompt's turn, a job's and a goal's marked their start, taken
         // before their message was stored.
-        if !matches!(work, Work::Prompt(_) | Work::Scheduled | Work::Goal) {
+        if !matches!(work, Work::Prompt(_) | Work::ByItself | Work::Goal) {
             self.mark_turn_start(&turn_id, None).await;
         }
         let plan = self.plan_turn(&work).await;
@@ -2235,7 +2250,12 @@ async fn hear(
     input: &[UserInput],
 ) {
     use koda_state::thread_store::ThreadStore;
-    if let Some((text, request)) = scheduled(input) {
+    if let Some(ByItself {
+        text,
+        request,
+        from,
+    }) = by_itself(input)
+    {
         // What the user can still allow stays: they weren't here.
         let boundary = db.message_boundary(thread_id).await;
         let at = boundary.map_or(0, |boundary| boundary.messages);
@@ -2251,7 +2271,10 @@ async fn hear(
                 all
             });
         let own = said.as_ref().map(|said| said.text.as_str());
-        reviews.start_run(db, thread_id, own).await;
+        match from {
+            Some(from) => reviews.start_passed_on(db, thread_id, from, own).await,
+            None => reviews.start_run(db, thread_id, own).await,
+        }
         if let Some(said) = said {
             let said = koda_core::auto_review::Said {
                 typed: false,
@@ -2281,17 +2304,33 @@ async fn hear(
     hear_words(reviews, db, thread_id, input, before).await;
 }
 
-/// The instructions and the user's own words of the scheduled job whose run
-/// `input` starts, if it starts one.
-fn scheduled(input: &[UserInput]) -> Option<(&str, Option<&str>)> {
-    input.iter().find_map(|part| match part {
-        UserInput::ScheduledJob { text, request, .. } => Some((
-            text.as_str(),
-            request
-                .as_deref()
-                .filter(|request| !request.trim().is_empty()),
-        )),
+/// A prompt that nobody typed here: a scheduled job's, or another thread's
+/// message.
+struct ByItself<'a> {
+    /// The job's instructions, or the message: what a model wrote.
+    text: &'a str,
+    /// The user's own words that asked for it.
+    request: Option<&'a str>,
+    /// The thread that sent the message; `None` for a job.
+    from: Option<&'a str>,
+}
+
+/// The prompt in `input` that nobody typed here, if there is one.
+fn by_itself(input: &[UserInput]) -> Option<ByItself<'_>> {
+    let (text, request, from) = input.iter().find_map(|part| match part {
+        UserInput::ScheduledJob { text, request, .. } => Some((text, request, None)),
+        UserInput::ThreadMessage {
+            text,
+            request,
+            from_thread_id,
+            ..
+        } => Some((text, request, Some(from_thread_id.as_str()))),
         _ => None,
+    })?;
+    Some(ByItself {
+        text,
+        request: request.as_deref().filter(|words| !words.trim().is_empty()),
+        from,
     })
 }
 
@@ -2315,6 +2354,8 @@ async fn end_offers(
 }
 
 /// Keep a goal the user set as their words: what it asks for, they asked for.
+/// That it ends a job's run, or joins what a message started, is the caller's
+/// to say.
 async fn hear_goal(
     reviews: &koda_core::auto_review::Reviews,
     sink: &HostSink,
@@ -2323,7 +2364,6 @@ async fn hear_goal(
     objective: &str,
 ) {
     end_offers(reviews, sink, db, thread_id).await;
-    reviews.end_run(db, thread_id).await;
     let input = [UserInput::typed(objective)];
     hear_words(reviews, db, thread_id, &input, String::new()).await;
 }
@@ -2472,6 +2512,7 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
             typed,
             scheduled: false,
             cut: false,
+            follows: typed && !said.is_empty(),
             used: Vec::new(),
             text,
             pasted,
@@ -2765,8 +2806,13 @@ pub(crate) fn learn_addresses(
                     }
                 }
             }
-            // The user's own words, though from when they asked for the job.
+            // The user's own words, though from when they asked for the job, or
+            // for the message in another thread.
             UserInput::ScheduledJob {
+                request: Some(request),
+                ..
+            }
+            | UserInput::ThreadMessage {
                 request: Some(request),
                 ..
             } => {
@@ -2811,8 +2857,10 @@ pub(crate) fn steer_of(
 /// Whether a running turn can be sent `input`: something to say, and no image
 /// part that isn't one, which `turn/start` refuses too.
 pub(crate) fn steerable_input(input: &[UserInput]) -> Result<(), ErrorObject> {
-    if scheduled(input).is_some() {
-        return Err(invalid("a scheduled job's prompt starts a turn of its own"));
+    if by_itself(input).is_some() {
+        return Err(invalid(
+            "a scheduled job's prompt and another thread's message start a turn of their own",
+        ));
     }
     let says = |part: &UserInput| match part {
         UserInput::Text { text, .. } => !text.trim().is_empty(),
@@ -3026,6 +3074,11 @@ impl TurnLive<'_> {
             return;
         };
         hear(self.reviews, self.sink, self.db, self.thread_id, &as_sent).await;
+        // Words of their own, not only something they quoted.
+        let said = said_in(&as_sent, String::new());
+        if said.iter().any(|said| said.typed) {
+            self.reviews.joined(self.db, self.thread_id).await;
+        }
         self.sink.queue_steer(params.client_user_message_id.clone());
         // The engine reads what the parts name as the turn takes them.
         place.send(EngineCommand::QueueNext {
@@ -3056,6 +3109,11 @@ impl TurnLive<'_> {
         {
             let objective = &set.goal.objective;
             hear_goal(self.reviews, self.sink, self.db, self.thread_id, objective).await;
+            // Set in a message's turn, it is something they wrote into it.
+            match self.reviews.message_started() {
+                true => self.reviews.joined(self.db, self.thread_id).await,
+                false => self.reviews.end_run(self.db, self.thread_id).await,
+            }
         }
         if let Some(set) = set
             && set.objective_changed
@@ -3126,10 +3184,10 @@ fn start_work<'a>(
 enum Work {
     /// Answer the prompt just saved, with these images.
     Prompt(Option<Vec<ImageData>>),
-    /// Run a scheduled job, whose prompt was just saved. Not a turn of the
-    /// user's: it lifts no hold on the goal, and nothing is suggested to type
-    /// next.
-    Scheduled,
+    /// Run a scheduled job, or work on another thread's message, whose prompt
+    /// was just saved. Not a turn of the user's: it lifts no hold on the goal,
+    /// and nothing is suggested to type next.
+    ByItself,
     /// Go on with the thread's goal, as the message just saved says.
     Goal,
     /// Tell the model background commands it started have exited: the

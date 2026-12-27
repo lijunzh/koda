@@ -39,6 +39,7 @@ use koda_state::thread_store::ThreadStore as _;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::courier::told;
 use crate::events::Outgoing;
 use crate::jobs::schedule::{Schedule, moment};
 use crate::jobs::{SCHEDULER, no_job, on_wire, run_on_wire};
@@ -168,6 +169,8 @@ pub struct Jobs {
     /// The host's messages to clients, which the scheduler's go among, in
     /// order. Weak: what sends them ends once the host does.
     events: std::sync::OnceLock<mpsc::WeakUnboundedSender<Outgoing>>,
+    /// What delivers messages between threads, which has the same way to them.
+    pub(crate) courier: crate::courier::Courier,
 }
 
 impl Jobs {
@@ -1213,14 +1216,6 @@ async fn put_away(router: &Router, thread_id: String) {
     }
 }
 
-/// Why a request failed, without the protocol's part of it.
-fn told(e: crate::in_process::RequestError) -> String {
-    match e {
-        crate::in_process::RequestError::Server { error, .. } => error.message,
-        e => e.to_string(),
-    }
-}
-
 /// What the runs' threads say, of the host's messages, as the router hears
 /// them: `method` of `thread`, `message` whole. `has_run` says whether a run goes
 /// on in it.
@@ -1249,9 +1244,12 @@ pub(crate) fn overheard(
         let item = &params["item"];
         let theirs = method == "item/completed"
             && item["type"] == "userMessage"
-            && !item["content"]
-                .as_array()
-                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "scheduledJob"));
+            && !item["content"].as_array().is_some_and(|parts| {
+                let sent = |part: &Value| {
+                    part["type"] == "scheduledJob" || part["type"] == "threadMessage"
+                };
+                parts.iter().any(sent)
+            });
         return theirs.then(|| Heard::Here {
             thread_id: thread_id(),
         });
@@ -1285,6 +1283,7 @@ mod tests {
             |part: &str| json!({"item": {"type": "userMessage", "content": [{"type": part}]}});
         assert!(heard("item/completed", sent("text")));
         assert!(!heard("item/completed", sent("scheduledJob")));
+        assert!(!heard("item/completed", sent("threadMessage")));
         assert!(!heard("turn/started", json!({"turn": {"id": "u"}})));
     }
 
