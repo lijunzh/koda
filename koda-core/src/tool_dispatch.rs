@@ -1055,13 +1055,17 @@ async fn admit(
 async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval>> {
     let Call { tc, ctx, .. } = call;
     match describe_job(call).await {
+        // One that works in Auto isn't steered from a thread in Plan unasked.
+        Ok((_, job)) if job.in_auto && ctx.mode == TrustMode::Plan => {
+            Ok(ControlFlow::Continue(ToolApproval::NeedsConfirmation))
+        }
         Ok((ask, job)) => {
             let asked = crate::auto_review::job_asked_for(
                 ctx.config,
                 ctx.tools.reviews(),
                 &tc.id,
                 ask.request.as_deref(),
-                &job,
+                &job.text,
                 ctx.sink,
                 &ctx.cancel,
             );
@@ -1081,7 +1085,9 @@ async fn check_job(call: &Call<'_, '_>) -> Result<ControlFlow<Exit, ToolApproval
 /// A `ScheduleJob` call read, and what it would do, for the question about it:
 /// only its keeper knows the job it means and says its schedule in words. Or why
 /// it can't be done.
-async fn describe_job(call: &Call<'_, '_>) -> Result<(tools::jobs::JobAsk, String), String> {
+async fn describe_job(
+    call: &Call<'_, '_>,
+) -> Result<(tools::jobs::JobAsk, tools::jobs::Described), String> {
     let ask = tools::jobs::parse(&call.args)?;
     let ctx = call.ctx;
     let keeper = ctx.tools.job_keeper().ok_or(tools::jobs::NO_KEEPER)?;
@@ -1191,6 +1197,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
         typed,
         scheduled: false,
         cut: false,
+        used: Vec::new(),
         text,
         pasted: Vec::new(),
         before,
@@ -1202,6 +1209,17 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
 /// Let the second model know that the person said no to a command, and what
 /// else they said. Asked for again, that command goes to them, not to it.
 async fn refused(call: &Call<'_, '_>, feedback: Option<&str>) {
+    if call.tc.function_name == tools::jobs::NAME {
+        let job = describe_job(call).await;
+        let job = job.map_or(String::new(), |(_, job)| job.text);
+        call.ctx.tools.reviews().refuse_job();
+        let no = match feedback {
+            Some(feedback) => format!("No. {feedback}"),
+            None => "No, don't.".to_string(),
+        };
+        hear(call.ctx, true, no, format!("May I do this?\n{job}")).await;
+        return;
+    }
     let command = match call.args["command"].as_str() {
         Some(command) if call.tc.function_name == "Bash" => command,
         _ => return,
@@ -1397,7 +1415,7 @@ async fn ask_decision(
         ..
     } = **ctx;
     let detail = match tc.function_name.as_str() {
-        tools::jobs::NAME => describe_job(call).await.ok().map(|(_, job)| job),
+        tools::jobs::NAME => describe_job(call).await.ok().map(|(_, job)| job.text),
         _ => None,
     };
     let detail = detail.unwrap_or_else(|| tools::describe_action(&tc.function_name, parsed_args));

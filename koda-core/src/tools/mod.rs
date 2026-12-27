@@ -94,6 +94,7 @@ pub mod skill_tools;
 pub mod spawn_agent;
 /// A background command's terminal, which `WriteStdin` types into.
 pub mod terminal;
+/// Other threads' conversations (`SearchThreads`, `ReadThread`).
 pub mod thread_archive;
 /// Thread-scoped task list tool (`TodoWrite`).
 pub mod todo;

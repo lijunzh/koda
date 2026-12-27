@@ -5,6 +5,7 @@ pub(crate) mod schedule;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use koda_core::tools::jobs::one_line;
 use koda_protocol::job::{
     self as wire, JobListResponse, JobReadResponse, JobUpdateParams, JobUpdateResponse,
 };
@@ -73,10 +74,10 @@ pub(crate) async fn create(
     let next = next.ok_or_else(|| invalid("that time has passed; give the job a new one"))?;
     let (created_by, base_url) = made_in.unzip();
     let new = NewJob {
-        name: checked("a job's name", &params.name, MAX_NAME).map_err(invalid)?,
+        name: checked("a job's name", &one_line(&params.name), MAX_NAME).map_err(invalid)?,
         prompt: checked("a job's instructions", &params.prompt, MAX_PROMPT).map_err(invalid)?,
-        description: words("a job's description", params.description, MAX_WORDS)?,
-        until: words("a job's end", params.until, MAX_WORDS)?,
+        description: words("a job's description", line(params.description), MAX_WORDS)?,
+        until: words("a job's end", line(params.until), MAX_WORDS)?,
         request: words("the request", params.request, MAX_PROMPT)?,
         schedule: match read {
             // One space between the fields, however it was written.
@@ -98,6 +99,11 @@ pub(crate) async fn create(
     Ok(wire::JobCreateResponse {
         job: on_wire(job, now, &tz),
     })
+}
+
+/// [`one_line`] of a text there may be.
+fn line(text: Option<String>) -> Option<String> {
+    text.as_deref().map(one_line)
 }
 
 /// Whether as many jobs are active as may be.
@@ -413,7 +419,7 @@ fn changed(
 ) -> Result<JobUpdate, String> {
     let name = params
         .name
-        .map(|name| checked("a job's name", &name, MAX_NAME))
+        .map(|name| checked("a job's name", &one_line(&name), MAX_NAME))
         .transpose()?;
     let prompt = params
         .prompt
@@ -424,8 +430,8 @@ fn changed(
         None => Ok(None),
         text => words(what, text, most).map(Some).map_err(|e| e.message),
     };
-    let description = said("a job's description", params.description, MAX_WORDS)?;
-    let until = said("a job's end", params.until, MAX_WORDS)?;
+    let description = said("a job's description", line(params.description), MAX_WORDS)?;
+    let until = said("a job's end", line(params.until), MAX_WORDS)?;
     let request = said("the request", params.request, MAX_PROMPT)?;
     let new_schedule = params.schedule.map(stored);
     let read = Schedule::read(new_schedule.as_ref().unwrap_or(&job.job.schedule));

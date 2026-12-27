@@ -293,10 +293,11 @@ pub struct JobChange {
     pub after: Option<Job>,
 }
 
-/// `job/undo`: take back what a `ScheduleJob` call did to a job: a new one is
-/// removed, whatever was changed about it since, a changed one is as it was before, a removed one is made again,
-/// without its runs. Refused for a change when the job was changed since, and
-/// once it was taken back. `job/updated` or `job/deleted` follows.
+/// `job/undo`: take back what a `ScheduleJob` call did to a job. A new job is
+/// removed, whatever was changed about it since. A changed one is as it was
+/// before, unless it was changed again: then this is refused. A removed one is
+/// made again, without its runs. Refused, too, once it was taken back.
+/// `job/updated` or `job/deleted` follows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JobUndoParams {

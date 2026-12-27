@@ -5356,6 +5356,20 @@ fn says(text: &str) -> ClaudeReply {
 /// A Claude model that answers `replies` in turn, and a second model that finds
 /// a job asked for when what it is sent has none of `refused` in it.
 async fn claude(replies: Vec<ClaudeReply>, refused: &'static [&'static str]) -> FakeLlmServer {
+    checked_claude(replies, move |sent| {
+        match refused.iter().any(|text| sent.contains(text)) {
+            true => "block",
+            false => "allow",
+        }
+    })
+    .await
+}
+
+/// [`claude`] whose second model answers with `verdict` of what it is sent.
+async fn checked_claude(
+    replies: Vec<ClaudeReply>,
+    verdict: impl Fn(&str) -> &'static str + Send + Sync + 'static,
+) -> FakeLlmServer {
     let replies = std::sync::Mutex::new(VecDeque::from(replies));
     let working = move |_: &Value| {
         let next = replies.lock().unwrap().pop_front();
@@ -5364,11 +5378,11 @@ async fn claude(replies: Vec<ClaudeReply>, refused: &'static [&'static str]) -> 
     FakeLlmServer::claude(working, move |body| {
         let sent = body["messages"].to_string();
         assert!(sent.contains("<job>") && sent.contains("<quote>"), "{sent}");
-        let verdict = match refused.iter().any(|text| sent.contains(text)) {
-            true => "block",
-            false => "allow",
-        };
-        json!({"verdict": verdict, "reason": "as the test has it"})
+        match verdict(&sent) {
+            // No answer that can be read.
+            "" => Value::Null,
+            verdict => json!({"verdict": verdict, "reason": "as the test has it"}),
+        }
     })
     .await
 }
@@ -6298,9 +6312,12 @@ async fn the_question_says_all_that_changes() {
     client.request("turn/start", turn).await.unwrap();
     let asked = client.until(asks).await.pop().unwrap();
     assert_eq!(
-        asked["params"]["detail"],
-        "Change \u{201c}Check the build\u{201d}\nName: Watch\nEvery hour (was Every day at 9:00 AM)\n\
-         Goes on until it passes\nDescription: Says when it passes\nNew instructions: Look again."
+        asked["params"]["detail"]
+            .to_string()
+            .replace(dir.path().to_str().unwrap(), "HERE"),
+        json!("Change \u{201c}Check the build\u{201d} (Every day at 9:00 AM)\nWorks in HERE/project, in Auto\n\
+         Name: Watch\nEvery hour instead\nGoes on until it passes\nDescription: Says when it passes\nNew instructions: Look again.")
+        .to_string()
     );
     let yes = json!({"decision": "accept"});
     client.answer(&asked["id"].clone(), yes).await;
@@ -6378,5 +6395,191 @@ async fn the_tool_and_the_job_have_their_places() {
         refused["message"].to_string().contains("can't come back"),
         "{refused}"
     );
+    koda.stop().await;
+}
+
+/// The user's no holds: whatever the second model would say of the next try,
+/// they are asked until they say something else. So they are when its check
+/// fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_job_isnt_made_on_the_next_try() {
+    const ASKED: &str = "Check the build every hour";
+    let create = |name: &str| {
+        json!({
+            "action": "create", "name": name, "instructions": "Look at it.",
+            "cron": "0 * * * *", "request": ASKED,
+        })
+    };
+    let replies = vec![
+        calls("c1", "ScheduleJob", create("First")),
+        calls("c2", "ScheduleJob", create("Second")),
+        says("Done."),
+        calls("c3", "ScheduleJob", create("Third")),
+        says("Done."),
+    ];
+    // The first check fails; any later one would allow it.
+    let checks = AtomicUsize::new(0);
+    let server = checked_claude(replies, move |_| {
+        match checks.fetch_add(1, Ordering::SeqCst) {
+            0 => "",
+            _ => "allow",
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let config = claude_config(&server);
+    let (koda, db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let input = json!([{"type": "text", "text": ASKED, "typed": true}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    for name in ["First", "Second"] {
+        let asked = client.until(asks).await.pop().unwrap();
+        let detail = asked["params"]["detail"].as_str().unwrap();
+        assert!(detail.contains(name), "{detail}");
+        let no = json!({"decision": "decline"});
+        client.answer(&asked["id"].clone(), no).await;
+    }
+    client.until_method("turn/completed").await;
+    assert_eq!(db.list_jobs().await.unwrap(), []);
+    let lines = typed(&mut client, &thread, "Now do: check the build every hour").await;
+    assert!(!lines.iter().any(asks), "{lines:#?}");
+    assert_eq!(db.list_jobs().await.unwrap()[0].job.name, "Third");
+    koda.stop().await;
+}
+
+/// Words that led to a job ask for no more once the user went on: they may have
+/// taken it back. In the same breath, the second model is told what they led to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_words_make_no_job_again_later() {
+    const ASKED: &str = "Check the build every hour and the tests every day";
+    let create = |name: &str| {
+        json!({
+            "action": "create", "name": name, "instructions": "Look at it.",
+            "cron": "0 * * * *", "request": ASKED,
+        })
+    };
+    let replies = vec![
+        calls("c1", "ScheduleJob", create("Build")),
+        calls("c2", "ScheduleJob", create("Tests")),
+        calls("c3", "ScheduleJob", create("Build")),
+        says("Done."),
+        calls("c4", "ScheduleJob", create("Again")),
+        says("Done."),
+    ];
+    let server = checked_claude(replies, |sent| {
+        let done = sent.contains("<done>") && sent.contains("Scheduled \\\"Build");
+        let job = sent.rsplit("<job>").next().unwrap();
+        let same = job.contains("Schedule \u{201c}Build");
+        match done && same {
+            true => "block",
+            false => "allow",
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let config = claude_config(&server);
+    let (koda, db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    for (prompt, jobs) in [(ASKED, 2), ("What does this page say?", 2)] {
+        let input = json!([{"type": "text", "text": prompt, "typed": true}]);
+        let turn = json!({"threadId": thread, "input": input});
+        client.request("turn/start", turn).await.unwrap();
+        let asked = client.until(asks).await.pop().unwrap();
+        let no = json!({"decision": "decline"});
+        client.answer(&asked["id"].clone(), no).await;
+        client.until_method("turn/completed").await;
+        assert_eq!(db.list_jobs().await.unwrap().len(), jobs, "{prompt}");
+    }
+    koda.stop().await;
+}
+
+/// A thread in Plan asks before it changes a job that works in Auto, whatever
+/// the user said there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_thread_asks_before_it_changes_an_auto_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_db, id) = stored_job(dir.path(), far_job(dir.path())).await;
+    let change = json!({
+        "action": "change", "job": id, "instructions": "Look twice.",
+        "request": "Let it look twice",
+    });
+    let pause =
+        json!({"action": "pause", "job": id, "request": "Let it look twice, then pause it"});
+    let replies = vec![
+        calls("c1", "ScheduleJob", change),
+        calls("c2", "ScheduleJob", pause),
+        says("Done."),
+    ];
+    let config = claude_config(&claude(replies, &[]).await);
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let (koda, db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let plan = json!({"threadId": thread, "mode": "plan"});
+    client
+        .request("thread/settings/update", plan)
+        .await
+        .unwrap();
+    let input =
+        json!([{"type": "text", "text": "Let it look twice, then pause it", "typed": true}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let asked = client.until(asks).await.pop().unwrap();
+    let detail = asked["params"]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("in Auto\nNew instructions: Look twice."),
+        "{detail}"
+    );
+    let yes = json!({"decision": "accept"});
+    client.answer(&asked["id"].clone(), yes).await;
+    // Pausing it widens nothing.
+    let lines = client.until_method("turn/completed").await;
+    assert!(!lines.iter().any(asks), "{lines:#?}");
+    assert_eq!(db.list_jobs().await.unwrap()[0].status, JobStatus::Paused);
+    koda.stop().await;
+}
+
+/// What the user says while a job is checked may take it back, so then they are
+/// asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_said_during_the_check_counts() {
+    let create = json!({
+        "action": "create", "name": "Watch", "instructions": "Look.", "cron": "0 * * * *",
+        "request": "check the build every hour",
+    });
+    let replies = vec![calls("c1", "ScheduleJob", create), says("Done.")];
+    let (begun, checking) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new((begun, wait));
+    let server = checked_claude(replies, move |_| {
+        let gate = gate.lock().unwrap();
+        let _ = gate.0.send(());
+        let _ = gate.1.recv_timeout(Duration::from_secs(10));
+        "allow"
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let config = claude_config(&server);
+    let (koda, _db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let typed = |text: &str| json!([{"type": "text", "text": text, "typed": true}]);
+    let turn = json!({"threadId": thread, "input": typed("Check the build every hour")});
+    let turn = client.request("turn/start", turn).await.unwrap();
+    tokio::task::spawn_blocking(move || checking.recv_timeout(WAIT).unwrap())
+        .await
+        .unwrap();
+    let steer = json!({
+        "threadId": thread, "expectedTurnId": turn["turn"]["id"], "input": typed("No, leave it"),
+    });
+    client.request("turn/steer", steer).await.unwrap();
+    go_on.send(()).unwrap();
+    client.until(asks).await;
     koda.stop().await;
 }

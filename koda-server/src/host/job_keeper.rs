@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use koda_core::tools::jobs::{Asking, Found, JobAction, JobAsk, JobKeeper};
+use koda_core::tools::jobs::{Asking, Described, Found, JobAction, JobAsk, JobKeeper};
 use koda_core::trust::TrustMode as TurnMode;
 use koda_protocol::job::{
     Job, JobChange, JobCreateParams, JobSchedule, JobStatus, JobUpdateParams,
@@ -86,6 +86,15 @@ fn mode_of(mode: TurnMode) -> TrustMode {
     }
 }
 
+/// Where a job works and in which mode, for the question about it.
+fn works(folder: &str, mode: TrustMode) -> String {
+    let mode = match mode {
+        TrustMode::Plan => "Plan",
+        TrustMode::Auto => "Auto",
+    };
+    format!("Works in {folder}, in {mode}")
+}
+
 /// What `ask` changes about job `id`.
 fn update_of(ask: &JobAsk, id: &str) -> Result<JobUpdateParams, String> {
     let mut params = JobUpdateParams {
@@ -121,11 +130,7 @@ fn changes(job: &Job, params: &JobUpdateParams) -> Result<Vec<String>, String> {
         say(format!("Name: {name}"));
     }
     if let Some(schedule) = params.schedule.as_ref().filter(|new| **new != job.schedule) {
-        say(format!(
-            "{} (was {})",
-            checked_words(schedule)?,
-            job.schedule_text
-        ));
+        say(format!("{} instead", checked_words(schedule)?));
     }
     if let Some(until) = new(&params.until, job.until.as_deref()) {
         say(match until.is_empty() {
@@ -193,36 +198,45 @@ impl JobKeeper for HostJobs {
         ask: &JobAsk,
         mode: TurnMode,
         folder: &Path,
-    ) -> Result<String, String> {
+    ) -> Result<Described, String> {
         let schedule = schedule_of(ask)?;
         let words = schedule.as_ref().map(checked_words).transpose()?;
-        let until = ask.until.as_deref().filter(|until| !until.is_empty());
-        let until = until.map_or(String::new(), |until| format!(", until {until}"));
         if ask.action == JobAction::Create {
             let name = needed(ask.name.as_deref(), "name", "create")?;
             let instructions = needed(ask.instructions.as_deref(), "instructions", "create")?;
             let words = needed(words, "cron` or `at", "create")?;
             crate::jobs::check_new(name, instructions, &ask.description, &ask.until)?;
-            let (place, with) = match ask.in_this_thread {
-                Some(true) => ("in this thread", String::new()),
+            let until = ask.until.as_deref().filter(|until| !until.is_empty());
+            let until = until.map_or(String::new(), |until| format!(", until {until}"));
+            let mode = mode_of(mode);
+            let (place, works) = match ask.in_this_thread {
+                Some(true) => ("in this thread", None),
                 _ => {
-                    let folder = self.host()?.lasting_folder(&self.thread_id, folder).await;
-                    let mode = match mode {
-                        TurnMode::Plan => "Plan",
-                        TurnMode::Auto => "Auto",
-                    };
-                    (
-                        "in a new thread each time",
-                        format!("Works in {}, in {mode}\n", folder.display()),
-                    )
+                    let host = self.host()?;
+                    let folder = host.lasting_folder(&self.thread_id, folder).await;
+                    let works = works(&folder.to_string_lossy(), mode);
+                    ("in a new thread each time", Some(works))
                 }
             };
-            return Ok(format!(
-                "Schedule \u{201c}{name}\u{201d}: {words}{until}, {place}\n{with}{instructions}"
-            ));
+            let question = format!("Schedule \u{201c}{name}\u{201d}: {words}{until}, {place}");
+            let description = ask.description.as_deref().filter(|text| !text.is_empty());
+            let description = description.map(|text| format!("Description: {text}"));
+            let lines = [
+                Some(question),
+                works,
+                description,
+                Some(instructions.into()),
+            ];
+            return Ok(Described {
+                text: lines.into_iter().flatten().collect::<Vec<_>>().join("\n"),
+                in_auto: mode == TrustMode::Auto,
+            });
         }
         if matches!(ask.action, JobAction::List | JobAction::Report) {
-            return Ok(String::new());
+            return Ok(Described {
+                text: String::new(),
+                in_auto: false,
+            });
         }
         let id = needed(ask.job.as_deref(), "job", "every action on a job")?;
         let host = self.host()?;
@@ -237,16 +251,27 @@ impl JobKeeper for HostJobs {
             JobAction::Resume => "Resume",
             JobAction::Run => "Run now",
             JobAction::Remove => "Remove",
-            _ => {
-                let mut parts = vec![format!("Change \u{201c}{}\u{201d}", job.name)];
-                parts.extend(changes(&job, &params)?);
-                return Ok(parts.join("\n"));
-            }
+            _ => "Change",
         };
-        Ok(format!(
+        let mut lines = vec![format!(
             "{verb} \u{201c}{}\u{201d} ({})",
             job.name, job.schedule_text
-        ))
+        )];
+        lines.push(match job.thread_id.as_deref() {
+            None => works(&job.cwd, job.mode),
+            Some(thread) if thread == self.thread_id => "Comes back to this thread".into(),
+            Some(_) => "Comes back to another thread, in its mode".into(),
+        });
+        if ask.action == JobAction::Change {
+            lines.extend(changes(&job, &params)?);
+        }
+        // One that comes back to another thread takes that one's mode.
+        let here = job.thread_id.as_ref() == Some(&self.thread_id);
+        let ends = matches!(ask.action, JobAction::Pause | JobAction::Remove);
+        Ok(Described {
+            text: lines.join("\n"),
+            in_auto: !here && !ends && (job.thread_id.is_some() || job.mode == TrustMode::Auto),
+        })
     }
 
     async fn act(

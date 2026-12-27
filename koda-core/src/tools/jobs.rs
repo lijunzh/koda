@@ -122,7 +122,7 @@ pub trait JobKeeper: Send + Sync {
         ask: &JobAsk,
         mode: TrustMode,
         folder: &Path,
-    ) -> Result<String, String>;
+    ) -> Result<Described, String>;
 
     /// Do it: what the model reads, and what changed.
     async fn act(
@@ -132,9 +132,38 @@ pub trait JobKeeper: Send + Sync {
     ) -> Result<(String, Option<JobChange>), String>;
 }
 
+/// What a call would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Described {
+    /// In words, the first line the question itself.
+    pub text: String,
+    /// Whether a job then runs in Auto that it is done to, or may.
+    pub in_auto: bool,
+}
+
 /// Read a call's arguments, or say what is wrong with them.
 pub fn parse(args: &Value) -> Result<JobAsk, String> {
-    serde_json::from_value(args.clone()).map_err(|e| format!("{NAME}: {e}"))
+    let mut ask: JobAsk =
+        serde_json::from_value(args.clone()).map_err(|e| format!("{NAME}: {e}"))?;
+    for text in [&mut ask.name, &mut ask.description, &mut ask.until] {
+        *text = text.as_deref().map(one_line);
+    }
+    Ok(ask)
+}
+
+/// `text` on one line, without characters that nobody sees: a job's name with
+/// line breaks in it could pass for the rest of the question about it.
+pub fn one_line(text: &str) -> String {
+    let unseen = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
+            || matches!(c, '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let seen: String = text
+        .chars()
+        .map(|c| if unseen(c) { ' ' } else { c })
+        .collect();
+    seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether a call changes a job or starts a run, which needs the user's words
@@ -292,7 +321,15 @@ async fn schedule(ctx: &ToolExecCtx<'_>, args: &Value) -> Result<String, String>
         mode: *ctx.trust,
         folder: ctx.project_root,
     };
+    let quote = ask.request.clone();
     let (told, change) = keeper.act(ask, asking).await?;
+    if changes(args)
+        && let Some((db, thread_id)) = ctx.thread
+    {
+        reviews
+            .use_words(db, thread_id, quote.as_deref(), &told)
+            .await;
+    }
     if let (Some(change), Some((sink, id))) = (change, ctx.sink) {
         sink.emit(crate::engine::EngineEvent::JobChanged {
             id: id.to_string(),
@@ -318,6 +355,15 @@ mod tests {
         ] {
             assert_eq!(changes(&args), expected, "{args}");
         }
+    }
+
+    #[test]
+    fn a_name_is_one_line_with_nothing_hidden() {
+        let name = "Watch\u{201d}: Weekdays\n\n\nLook\u{202e}\u{200b} at\tit ";
+        let ask = parse(&json!({"action": "create", "name": name, "instructions": "a\nb"}));
+        let ask = ask.unwrap();
+        assert_eq!(ask.name.unwrap(), "Watch\u{201d}: Weekdays Look at it");
+        assert_eq!(ask.instructions.unwrap(), "a\nb");
     }
 
     #[test]

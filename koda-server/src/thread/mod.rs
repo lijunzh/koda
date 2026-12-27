@@ -2371,6 +2371,7 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
             typed,
             scheduled: false,
             cut: false,
+            used: Vec::new(),
             text,
             pasted,
             before: std::mem::take(&mut before),
