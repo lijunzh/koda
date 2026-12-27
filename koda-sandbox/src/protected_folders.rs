@@ -31,9 +31,8 @@ pub fn protected_paths(root: &Path) -> Vec<PathBuf> {
 }
 
 /// [`protected_paths`] of `root` as far as links are on the way, for a folder
-/// that a command may write beside its own project.
-#[cfg(target_os = "macos")]
-pub(crate) fn linked_paths(root: &Path) -> Vec<PathBuf> {
+/// that may be written beside the project, such as the notes vault.
+pub fn linked_paths(root: &Path) -> Vec<PathBuf> {
     let ways = PROTECTED_PROJECT_SUBDIRS
         .iter()
         .map(|rel| Way::from(root, rel));
@@ -60,10 +59,8 @@ struct Way {
     /// The links on it, and where it ends.
     closed: Vec<PathBuf>,
     /// The folders its links are in, and those it enters and leaves again.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     passed: Vec<PathBuf>,
     /// It ends at a folder that can't be looked into.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     shut: bool,
 }
 
@@ -106,11 +103,13 @@ impl Way {
                     return way;
                 }
                 left.extend(parts(&target));
-            } else if let Ok(real) = real {
+            } else if let Ok(real) = real
+                && (left.is_empty() || real.is_dir())
+            {
                 at = as_the_kernel_names(real);
             } else {
-                // What a link leads to isn't there: who makes the first folder
-                // of it decides where the rest is.
+                // What a link leads to isn't there, or a file is in its place:
+                // who makes the first folder of it decides where the rest is.
                 if !way.closed.is_empty() && at.exists() {
                     way.closed.push(next.clone());
                 }
@@ -174,6 +173,15 @@ mod tests {
             );
         }
         assert_eq!(paths.len(), 6, "{paths:?}");
+    }
+
+    #[test]
+    fn a_file_in_the_place_of_a_folder_is_closed() {
+        let (_dir, root) = project();
+        std::fs::write(root.join("shared"), "").unwrap();
+        symlink("../shared/agents", root.join(".koda/agents")).unwrap();
+        let paths = protected_paths(&root);
+        assert!(paths.contains(&root.join("shared")), "{paths:?}");
     }
 
     #[test]

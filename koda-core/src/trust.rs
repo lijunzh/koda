@@ -541,7 +541,9 @@ pub(crate) fn edit_target(
     if let Some(vault) = vault_holding(&resolved, &root, notes_vault) {
         // The vault's `.git` is the project `.git`'s case: hooks and config
         // programs run outside the sandbox, so it asks every time.
-        return if in_git_of(&vault) {
+        // So do agents and skills kept there behind links, as in the project.
+        let linked = koda_sandbox::protected_folders::linked_paths(&vault);
+        return if in_git_of(&vault) || linked.iter().any(|folder| resolved.starts_with(folder)) {
             EditTarget::AsksEveryTime
         } else {
             EditTarget::NotesVault(vault)
@@ -1975,6 +1977,15 @@ mod tests {
                 let approval = check_tool(tool, &args, TrustMode::Auto, Some(root));
                 assert_eq!(approval, expected, "{tool} {path}");
             }
+        }
+        // The same for a notes vault that holds such links, which a yes for
+        // the thread doesn't cover.
+        let elsewhere = tempfile::tempdir().unwrap();
+        for (path, every_time) in [("shared/agents/x.json", true), ("shared/notes.md", false)] {
+            let args = serde_json::json!({ "path": root.join(path) });
+            let target = edit_target("Write", &args, elsewhere.path(), Some(root));
+            let asks = matches!(target, EditTarget::AsksEveryTime);
+            assert_eq!(asks, every_time, "{path}");
         }
     }
 
