@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
+
+### Fixed
+
+- **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
+- **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.
+
 ## [0.10.4] - 2026-12-27
 
 ### Added
@@ -13,7 +22,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Private folders in the desktop app's settings.** **Settings > Private folders** lists what is closed to every thread, and a project's settings what its own threads may read of it.
 - **A thread can ask you to open one closed file or folder.** With [private folders](https://lijunzh.github.io/koda/private-folders.html#opening-one-thing-to-one-thread), the model names what it needs and why, and you open it once, open it for that thread, or keep it closed. Only you can answer, in Auto too. It is read-only.
 - **Pictures and files in notes.** The desktop app draws a picture from the thread's folder where a Markdown file has it, larger on a click, and shows one picked in the file tree. A PDF, a Word, Excel or PowerPoint file, or a video is a card that opens it in its own app. A picture on the web isn't loaded; it is a link.
-- **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
 
 ### Security
 
@@ -23,8 +31,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Deleting a thread erases its text from Koda's database,** with what threads deleted before left there. It no longer came up anywhere, but parts of it stayed in the files until something else was written over them. Scraps can stay in a database of more than 128 MB, or with little free disk space. What a scheduled job's run found is kept, as is what you typed, for `↑`; the log keeps its lines for up to ten days, as before.
 - **The desktop app says when a message to another thread may quote a private folder** that is closed to that thread, as the terminal does.
-- **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
-- **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.
 
 ### For programs that speak to `koda serve`
 
