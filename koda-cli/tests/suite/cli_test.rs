@@ -238,7 +238,10 @@ fn resume_with_an_unknown_id_stops_before_running() {
         .expect("failed to run koda");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("no thread matches '28545'"), "{stderr}");
+    assert!(
+        stderr.contains("no thread of this folder matches '28545'"),
+        "{stderr}"
+    );
 }
 
 /// `--provider` takes a provider's id or its name as `/provider` lists it;

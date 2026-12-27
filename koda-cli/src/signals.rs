@@ -6,6 +6,7 @@
 //! and `koda serve` therefore take the signals and stop their threads first.
 //! The TUI has its own handler, which puts the terminal back as well.
 
+use crate::pipes::Lost;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 /// What asked the run to stop.
@@ -17,6 +18,8 @@ pub(crate) enum Stop {
     Terminate,
     /// SIGHUP: the terminal is gone.
     Hangup,
+    /// Not a signal: stdout can't be written to any more ([`crate::pipes`]).
+    Output(Lost),
 }
 
 impl Stop {
@@ -27,6 +30,9 @@ impl Stop {
             Self::CtrlC => 130,
             Self::Terminate => 143,
             Self::Hangup => 129,
+            // As SIGPIPE would end it.
+            Self::Output(Lost::Closed) => 141,
+            Self::Output(Lost::Failed) => 1,
         }
     }
 }

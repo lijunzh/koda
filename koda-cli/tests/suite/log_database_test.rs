@@ -113,6 +113,29 @@ async fn a_run_is_logged_under_its_thread_and_read_back() {
     assert!(!warnings.contains("model call"), "{warnings}");
 }
 
+/// `koda-logs | head` ends quietly once `head` has its lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_that_leaves_ends_koda_logs() {
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |_| reply())
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    run_koda(&server, home.path(), &[]).await;
+    let mut logs = std::process::Command::new(bin("koda-logs"))
+        .args(["--backfill", "5000"])
+        .env("XDG_CONFIG_HOME", home.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(logs.stdout.take());
+    let ended = logs.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&ended.stderr);
+    assert!(ended.status.success(), "{stderr}");
+    assert_eq!(stderr, "");
+}
+
 /// The user's proxy is logged by Koda's egress proxy, which can't use one
 /// that wants a password, and by the client for the model's requests. Both
 /// name the variable and not the address, wherever in it the password is.

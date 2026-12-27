@@ -3,6 +3,7 @@
 //! Consumed by [`crate::run()`] which is the single `pub` surface
 //! the binary calls into.
 
+use crate::pipes::eprintln;
 use crate::*;
 use koda_tui::tui_app;
 
@@ -768,6 +769,7 @@ pub(crate) async fn run() -> Result<()> {
     // is created for nothing.
     if !atty_is_terminal() {
         eprintln!("{STDIN_NOT_A_TERMINAL}");
+        drop(launch);
         std::process::exit(1);
     }
 
@@ -1190,7 +1192,11 @@ async fn open_worktree(
                 eprintln!("error: koda fork --worktree needs a thread id");
                 std::process::exit(2);
             };
-            let backend = tui_backend(thread, run_overrides, config_dir)?;
+            // `koda exec` runs without the shared server.
+            let backend = match inv.headless_run {
+                Some(_) => koda_tui::backend::Backend::InProcess,
+                None => tui_backend(thread, run_overrides, config_dir)?,
+            };
             let (id, root) = fork_source(&backend, config_dir, typed, project_root).await?;
             *resume = Some(koda_tui::thread_id::Resume::Id(id));
             if project_root_given {
@@ -1371,11 +1377,12 @@ async fn run_exec(
     // new checkout (`--worktree`), or `--project-root`.
     let fork_cwd =
         (fork && (worktree.is_some() || project_root_given)).then(|| project_root.clone());
-    let exit_code =
-        headless::run_headless(project_root, resume, fork, fork_cwd, run, on_thread).await?;
-    if let Some(worktree) = &worktree {
-        worktree.kept_notice();
+    let ran = headless::run_headless(project_root, resume, fork, fork_cwd, run, on_thread).await;
+    // Before `exit`, which runs no destructors.
+    if let Some(worktree) = worktree {
+        worktree.leave().await;
     }
+    let exit_code = ran?;
     // `exit` below runs no destructors, so leave the --oss server here.
     if let Some(server) = oss_server.take() {
         server.release();
@@ -1413,8 +1420,8 @@ async fn run_tui(
         first_run,
     )
     .await;
-    if let Some(worktree) = &launch.worktree {
-        worktree.kept_notice();
+    if let Some(worktree) = launch.worktree {
+        worktree.leave().await;
     }
     ran
 }
@@ -1468,18 +1475,25 @@ async fn fork_source(
 /// A `--worktree` thread's checkout, and what Koda says about it.
 struct WorktreeThread {
     checkout: koda_git::worktree::ManagedWorktree,
+    /// Whether a thread has opened in it.
+    used: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl WorktreeThread {
     fn new(checkout: koda_git::worktree::ManagedWorktree) -> Self {
-        Self { checkout }
+        Self {
+            checkout,
+            used: Default::default(),
+        }
     }
 
     /// Record the thread that opens in the checkout, as Codex binds its
     /// thread to the worktree.
     fn binder(&self) -> koda_tui::tui_app::ThreadHook {
         let root = self.checkout.root.clone();
+        let used = std::sync::Arc::clone(&self.used);
         Box::new(move |thread_id| {
+            used.store(true, std::sync::atomic::Ordering::SeqCst);
             if let Err(e) = koda_git::worktree::bind_thread(&root, thread_id) {
                 tracing::warn!(
                     "Couldn't record thread {thread_id} for {}: {e}",
@@ -1489,17 +1503,55 @@ impl WorktreeThread {
         })
     }
 
+    /// The run is over. A checkout with a thread in it stays, also one stored as
+    /// the run was stopped, before it was told of: that thread needs its folder.
+    async fn leave(self) {
+        use koda_state::thread_store::ThreadStore;
+        if !self.is_used()
+            && let Ok(home) = koda_config::config_dir()
+            && let Ok(db) = koda_state::db::Database::init(&home).await
+        {
+            let folder = self.checkout.root.to_string_lossy();
+            // One that can't be looked up counts as there.
+            match db.threads_in_folder(&folder).await {
+                Ok(threads) if threads.is_empty() => {}
+                Ok(threads) => self.binder()(&threads[0].id),
+                Err(_) => self.used.store(true, std::sync::atomic::Ordering::SeqCst),
+            }
+        }
+    }
+
+    fn is_used(&self) -> bool {
+        self.used.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Where the checkout stays, and how it goes. Leaving keeps it, as
     /// Codex's CLI does: the work in it is the user's. Archiving the thread
     /// removes it, as Claude Code's desktop app does.
     fn kept_notice(&self) {
+        let archiving = match self.is_used() {
+            true => {
+                "Archiving the thread (koda archive) removes it, once its changes are \
+                 committed; or: "
+            }
+            false => "To remove it: ",
+        };
         eprintln!(
-            "The worktree stays at {}. Archiving the thread (koda archive) removes it, \
-             once its changes are committed; or: git -C {} worktree remove {}",
+            "The worktree stays at {}. {archiving}git -C {} worktree remove {}",
             self.checkout.root.display(),
             self.checkout.source_root.display(),
             self.checkout.root.display()
         );
+    }
+}
+
+/// A checkout that no thread opened in, since the run was refused, goes again;
+/// git keeps one with changes in it.
+impl Drop for WorktreeThread {
+    fn drop(&mut self) {
+        if self.is_used() || koda_git::worktree::remove(&self.checkout, false).is_err() {
+            self.kept_notice();
+        }
     }
 }
 

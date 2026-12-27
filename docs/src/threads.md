@@ -18,6 +18,8 @@ TUI there are `/resume`, `/fork`, `/archive`, `/rename` and `/new`
 
 - **A resumed thread keeps its model and mode,** whatever you used last. `--mode` and
   `--model` change them.
+- **The start of an ID** finds the threads of the folder you are in. For one of another
+  folder, give the whole ID.
 - **`--last` skips sub-agents' threads.** Open one by its ID.
 - **If the last turn was interrupted,** Koda says so. Type `continue` to pick it up.
 - **A thread's name** is the start of your first message until you `/rename` it.

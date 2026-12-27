@@ -462,6 +462,91 @@ fn wait_until_gone(pattern: &str) {
     }
 }
 
+/// A reader that leaves with the whole reply has what it asked for: the run
+/// worked, and keeps the reply. One that leaves at Koda's first words, on
+/// stderr, ends in no panic.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_that_leaves_with_the_whole_reply_is_no_stop() {
+    let project = Project::new();
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |request| {
+            let sent = String::from_utf8_lossy(&request.body);
+            // The goal's first request, before a tool has answered.
+            if sent.contains("Say yes") && !sent.contains(r#""role":"tool""#) {
+                return stream_call("UpdateGoal", json!({"status": "complete"}));
+            }
+            stream_text("yes")
+        })
+        .await;
+    let sh = |pipeline: &str| {
+        let script = format!(
+            r#"k() {{ "$KODA" exec "$@" --provider lmstudio --model stub --base-url "$URL"; }}
+            {pipeline}; echo "${{PIPESTATUS[0]}}""#
+        );
+        let ran = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .env("KODA", koda_bin())
+            .env("URL", server.url())
+            .env("XDG_CONFIG_HOME", project.home())
+            .current_dir(project.root())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        let last = String::from_utf8_lossy(&ran.stdout);
+        (last.lines().last().unwrap().to_string(), said)
+    };
+    let (code, said) = sh("k -o reply.txt 'Yes or no?' | grep -q yes");
+    assert_eq!(code, "0", "{said}");
+    let reply = std::fs::read_to_string(project.root().join("reply.txt")).unwrap();
+    assert_eq!(reply.trim(), "yes");
+    let log = read_log(&project.home());
+    assert!(!log.contains(r#"outcome="cancelled""#), "{log}");
+
+    // A goal says after its last turn that it is done.
+    let (code, said) = sh("k '/goal Say yes' | grep -q yes");
+    assert_eq!(code, "0", "{said}");
+    assert!(said.contains("Goal (complete)"), "{said}");
+
+    let (code, _) = sh("k --worktree 'Yes or no?' 2>&1 | head -1");
+    assert_ne!(code, "101");
+}
+
+/// `koda exec … | head`: once nobody reads its output the run stops, with the
+/// command it waits for, which says nothing meanwhile. It ended in a panic, in
+/// the middle of the turn, with the command left running.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_that_leaves_stops_the_run_quietly() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
+    let project = Project::new();
+    let server = FakeLlmServer::spawn().await;
+    server
+        .mount_fn("POST", r".*/chat/completions$", |_| {
+            stream_call("Bash", json!({"command": "touch started; sleep 7103"}))
+        })
+        .await;
+    let mut child = project.koda(&server);
+    let mut stderr = child.stderr.take().unwrap();
+    let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let first = stdout.next_line().await.unwrap().unwrap();
+    assert!(first.contains("thread/started"), "{first}");
+    project.wait_for("started").await;
+    drop(stdout);
+
+    let status = tokio::time::timeout(WAIT, child.wait())
+        .await
+        .expect("koda went on with nobody to read it")
+        .unwrap();
+    let mut said = String::new();
+    stderr.read_to_string(&mut said).await.unwrap();
+    assert_eq!(status.code(), Some(141), "{said}");
+    assert!(!said.contains("panicked"), "{said}");
+    wait_until_gone("sleep 7103");
+    let log = read_log(&project.home());
+    assert!(log.contains(r#"outcome="cancelled""#), "{log}");
+}
+
 /// `kill` and a closed terminal stop the run as Ctrl+C does, with the
 /// command it waits for, the jobs that command started and those an earlier
 /// one left, and the command in the background. The exit code is the signal's, so
