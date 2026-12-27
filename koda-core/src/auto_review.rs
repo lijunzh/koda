@@ -332,8 +332,8 @@ impl Reviews {
     ///
     /// The whole of what they typed comes back, not the quote: a model that
     /// quotes "push it" leaves out the "don't" before it. So what was too long
-    /// to keep whole asks for nothing. A quote from something they pasted gives
-    /// that as well, in its place: a paste can ask, as it can for a command.
+    /// to keep whole asks for nothing. What they pasted comes with it, marked,
+    /// and can be what the quote is from: a paste can ask, as for a command.
     ///
     /// That they said it doesn't mean that it asks for this: `job_asked_for`
     /// does.
@@ -351,22 +351,22 @@ impl Reviews {
         if state.run.is_some() || used_up || said.cut {
             return AskedFor::No;
         }
-        let kept: &[String] = match quoted.in_a_paste {
-            true => &said.pasted,
-            false => std::slice::from_ref(&said.text),
-        };
-        if kept.iter().any(|text| is_cut(text)) {
-            AskedFor::No
-        } else if !said.typed {
-            AskedFor::Picked
-        } else if quoted.in_a_paste {
-            AskedFor::Typed(with_pastes(said))
-        } else {
-            AskedFor::Typed(said.text.clone())
+        // Whole, or not at all: what was left out may be a limit.
+        if is_cut(&said.text) || said.pasted.iter().any(|pasted| is_cut(pasted)) {
+            return AskedFor::No;
+        }
+        if !said.typed {
+            return AskedFor::Picked;
+        }
+        let words = with_pastes(said);
+        match words.chars().count() > crate::tools::jobs::MAX_REQUEST {
+            true => AskedFor::No,
+            false => AskedFor::Typed(words),
         }
     }
 
-    /// The words that `quote` is from led to `done` with a scheduled job.
+    /// The words that `quote` is from led to `done` with a scheduled job, or
+    /// what the user said last, where they said yes to one of no such words.
     pub(crate) async fn use_words(
         &self,
         db: &Database,
@@ -377,9 +377,11 @@ impl Reviews {
         {
             let mut state = self.state();
             let quoted = quote.and_then(|quote| Quoted::find(&state.words, quote));
-            let Some(quoted) = quoted else { return };
+            let at = quoted.map(|quoted| quoted.at);
+            let at = at.or_else(|| state.words.iter().rposition(|said| !said.scheduled));
+            let Some(at) = at else { return };
             let done = cut(done.lines().next().unwrap_or_default(), MAX_DONE_CHARS);
-            state.words[quoted.at].used.push(done);
+            state.words[at].used.push(done);
         }
         let _ = self.storing(db, thread_id, WORDS_KEY).await;
     }
@@ -690,8 +692,6 @@ fn cut(text: &str, most: usize) -> String {
 struct Quoted {
     /// Which of the things they said.
     at: usize,
-    /// It is from something they pasted there, not from what they typed.
-    in_a_paste: bool,
 }
 
 impl Quoted {
@@ -715,12 +715,8 @@ impl Quoted {
             text == quote || !whole && text.contains(&quote)
         };
         words.iter().enumerate().rev().find_map(|(at, said)| {
-            let typed = has(&said.text);
-            let found = typed || said.pasted.iter().any(|pasted| has(pasted));
-            (found && !said.scheduled).then_some(Self {
-                at,
-                in_a_paste: !typed,
-            })
+            let found = has(&said.text) || said.pasted.iter().any(|pasted| has(pasted));
+            (found && !said.scheduled).then_some(Self { at })
         })
     }
 }
@@ -735,13 +731,18 @@ fn is_cut(text: &str) -> bool {
         })
 }
 
-/// What the user sent, with what they pasted in the places it was in.
+/// What the user sent, with what they pasted in the places it was in, marked as
+/// it came: a job's runs go by it, and there, too, a paste lifts no limit that
+/// they typed, and a limit in it holds.
 fn with_pastes(said: &Said) -> String {
     let mut pasted = said.pasted.iter();
     let mut out = String::new();
     for (at, typed) in said.text.split(PASTED).enumerate() {
         if at > 0 {
-            out.push_str(pasted.next().map_or(PASTED, String::as_str));
+            match pasted.next() {
+                Some(paste) => out.push_str(&koda_protocol::pasted::mark(paste)),
+                None => out.push_str(PASTED),
+            }
         }
         out.push_str(typed);
     }
@@ -968,10 +969,14 @@ pub(crate) async fn job_asked_for(
     }
     let (content, heard) = {
         let state = reviews.state();
-        let quoted = quote.and_then(|quote| Quoted::find(&state.words, quote));
-        let done = quoted.map_or(String::new(), |quoted| {
-            state.words[quoted.at].used.join("\n")
-        });
+        // Also by other words of theirs: an answer to "which build?" leads to
+        // what they had asked for before it.
+        let done: Vec<&str> = state
+            .words
+            .iter()
+            .flat_map(|said| said.used.iter().map(String::as_str))
+            .collect();
+        let done = done.join("\n");
         let mut content = conversation(&state.words, state.run.as_ref());
         content.push_str(&fenced("quote", quote.unwrap_or_default().trim()));
         if !done.is_empty() {
@@ -1402,7 +1407,15 @@ mod tests {
         reviews.hear(&db, &thread, mail(paste)).await;
         assert_eq!(
             reviews.asked_for(Some("check the build every hour")),
-            typed("Please set this up: Check the build every hour. Never push.")
+            typed(&format!(
+                "Please set this up: {} Never push.",
+                koda_protocol::pasted::mark(paste)
+            ))
+        );
+        // Whichever part the quote is from: a limit can be in the other.
+        assert_eq!(
+            reviews.asked_for(Some("please set this up:")),
+            reviews.asked_for(Some("check the build every hour"))
         );
         assert_eq!(reviews.asked_for(Some(PASTED)), AskedFor::No);
         let long = format!("Look at it every day. {}", "a ".repeat(MAX_CHARS));

@@ -5,7 +5,7 @@ pub(crate) mod schedule;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use koda_core::tools::jobs::one_line;
+use koda_core::tools::jobs::{MAX_REQUEST, one_line};
 use koda_protocol::job::{
     self as wire, JobListResponse, JobReadResponse, JobUpdateParams, JobUpdateResponse,
 };
@@ -31,7 +31,7 @@ const NEEDS_USER_FOR: i64 = 24 * 60 * 60;
 
 /// The longest name a job may have, in characters: a thread's.
 const MAX_NAME: usize = 100;
-/// The longest instructions, in characters; the user's own words too.
+/// The longest instructions, in characters.
 const MAX_PROMPT: usize = 20_000;
 /// The longest description, and end, in characters.
 const MAX_WORDS: usize = 200;
@@ -78,7 +78,7 @@ pub(crate) async fn create(
         prompt: checked("a job's instructions", &params.prompt, MAX_PROMPT).map_err(invalid)?,
         description: words("a job's description", line(params.description), MAX_WORDS)?,
         until: words("a job's end", line(params.until), MAX_WORDS)?,
-        request: words("the request", params.request, MAX_PROMPT)?,
+        request: words("the request", params.request, MAX_REQUEST)?,
         schedule: match read {
             // One space between the fields, however it was written.
             Schedule::Cron(cron) => JobSchedule::Cron(cron.text().into()),
@@ -432,7 +432,7 @@ fn changed(
     };
     let description = said("a job's description", line(params.description), MAX_WORDS)?;
     let until = said("a job's end", line(params.until), MAX_WORDS)?;
-    let request = said("the request", params.request, MAX_PROMPT)?;
+    let request = said("the request", params.request, MAX_REQUEST)?;
     let new_schedule = params.schedule.map(stored);
     let read = Schedule::read(new_schedule.as_ref().unwrap_or(&job.job.schedule));
     let status = match params.status {

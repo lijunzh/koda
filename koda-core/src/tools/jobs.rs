@@ -25,6 +25,9 @@ use std::path::Path;
 /// The tool's name.
 pub const NAME: &str = "ScheduleJob";
 
+/// The longest words of the user's that a job keeps, in characters.
+pub const MAX_REQUEST: usize = 20_000;
+
 /// What a call answers where no scheduler runs.
 pub(crate) const NO_KEEPER: &str =
     "Scheduled jobs need Koda's shared server, which this thread isn't on.";
