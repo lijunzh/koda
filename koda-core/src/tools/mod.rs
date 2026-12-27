@@ -2705,7 +2705,7 @@ pub fn command_reading(
     let reading = koda_command::reading::read(command, home.as_deref());
     CommandReading {
         lines: reading
-            .lines(outside, said)
+            .lines(crate::sandbox::place(outside), said)
             .into_iter()
             .map(|line| CommandReadingLine {
                 tone: match line.tone {

@@ -13,7 +13,7 @@ fn findings(command: &str) -> Vec<(Finding, Vec<String>)> {
 /// The first line of its prompt.
 fn first_line(command: &str) -> String {
     read(command, Some("/Users/me"))
-        .lines(true, "")
+        .lines(Place::Outside, "")
         .remove(0)
         .text
 }
@@ -248,7 +248,7 @@ fn a_request_is_sent_back_when_most_of_it_only_reads() {
 fn the_prompt_s_lines_name_dangers_and_what_the_reason_left_out() {
     let text = |command: &str, said: &str| -> Vec<String> {
         read(command, None)
-            .lines(true, said)
+            .lines(Place::Outside, said)
             .into_iter()
             .map(|line| format!("{:?}: {}", line.tone, line.text))
             .collect()
@@ -815,4 +815,17 @@ fn a_long_command_is_read_in_time() {
         read(command, None);
     }
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+/// Where there is no sandbox a prompt doesn't promise one.
+#[test]
+fn a_prompt_says_where_the_command_would_run() {
+    for (place, says) in [
+        (Place::Inside, "Runs `make` inside the sandbox"),
+        (Place::Outside, "Runs `make` outside the sandbox"),
+        (Place::NoSandbox, "Runs `make` without a sandbox"),
+    ] {
+        let lines = read("make", None).lines(place, "");
+        assert!(lines.iter().any(|line| line.text == says), "{lines:?}");
+    }
 }

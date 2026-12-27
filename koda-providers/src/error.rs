@@ -75,7 +75,7 @@ impl ProviderError {
         let kind = classify(status, body);
         Self {
             kind,
-            retry_after: retry_after(headers),
+            retry_after: retry_after(headers).or_else(|| google_retry_delay(body)),
             context_limit: matches!(
                 kind,
                 ProviderErrorKind::ContextOverflow | ProviderErrorKind::ReplyLimit
@@ -153,6 +153,10 @@ pub fn stream_error_is_final(message: &str) -> bool {
         || msg.contains("invalid_api_key")
         || msg.contains("model_not_found")
         || msg.contains("invalid_prompt")
+        // Google's, as `status`.
+        || ["invalid_argument", "permission_denied", "unauthenticated", "not_found"]
+            .iter()
+            .any(|status| msg.contains(&format!("gemini stream error: {status}")))
 }
 
 fn classify(status: u16, body: &str) -> ProviderErrorKind {
@@ -179,15 +183,57 @@ fn classify(status: u16, body: &str) -> ProviderErrorKind {
 /// "max_tokens=32768 cannot be greater than max_model_len=16384."
 const VLLM_REPLY_LIMIT: &str = "cannot be greater than max_model_len=";
 
-/// The billing limit, not a throttle: it resets in hours, if at all.
+/// The billing limit, not a throttle: it resets in hours, if at all. `body` is
+/// lowercase.
+///
+/// Gemini says "check your plan and billing details" for any limit, one per
+/// minute as well: there the limit's `quotaId`, such as
+/// `GenerateRequestsPerDayPerProjectPerModel-FreeTier`, tells which it is, or
+/// else that it says when to try again.
 fn is_quota_exhausted(body: &str) -> bool {
-    body.contains("insufficient_quota") || body.contains("billing")
+    static PER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#""quotaid"\s*:\s*"[^"]*per(day|minute)"#).unwrap()
+    });
+    let limits = |per: &str| PER.captures_iter(body).any(|found| &found[1] == per);
+    if body.contains("insufficient_quota") || limits("day") {
+        return true;
+    }
+    body.contains("billing") && !limits("minute") && google_retry_delay(body).is_none()
+}
+
+/// How long Gemini says to wait: its 429 has no `retry-after` header, but a
+/// `RetryInfo` in the body (`"retryDelay": "2s"`), and "Please retry in 2.1s."
+/// or "853.4ms" in the message. A second at the least, or each try is spent
+/// before the limit lifts.
+fn google_retry_delay(body: &str) -> Option<Duration> {
+    static DELAYS: std::sync::LazyLock<[regex::Regex; 2]> = std::sync::LazyLock::new(|| {
+        [
+            regex::Regex::new(r#"(?i)"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)(m?s)""#).unwrap(),
+            regex::Regex::new(r"(?i)please retry in (\d+(?:\.\d+)?)(m?s)\b").unwrap(),
+        ]
+    });
+    DELAYS
+        .iter()
+        .filter_map(|re| re.captures(body))
+        .filter_map(|found| {
+            let number: f64 = found[1].parse().ok()?;
+            let milliseconds = found[2].eq_ignore_ascii_case("ms");
+            Duration::try_from_secs_f64(if milliseconds {
+                number / 1000.0
+            } else {
+                number
+            })
+            .ok()
+        })
+        .max()
+        .map(|delay| delay.max(Duration::from_secs(1)))
 }
 
 /// Common patterns across providers:
 /// - Anthropic: "prompt is too long", "input is too long"
 /// - OpenAI: "maximum context length exceeded", "context_length_exceeded"
 /// - llama.cpp: "exceeds the available context size" (`exceed_context_size_error`)
+/// - Gemini: "The input token count (N) exceeds the maximum number of tokens allowed (N)."
 ///
 /// "Too long" counts only where it is said of the request: a tool's name can be
 /// too long as well, and compacting for that loses history for nothing.
@@ -203,6 +249,7 @@ fn is_overflow(body: &str) -> bool {
         || body.contains("exceeds the model")
         || body.contains("request too large")
         || body.contains("exceeds the available context size")
+        || (body.contains("input token count") && body.contains("exceeds the maximum number"))
         || body.contains("exceed_context_size_error")
 }
 
@@ -224,12 +271,14 @@ fn is_image_rejection(body: &str) -> bool {
 /// `None` when no limit is stated (Anthropic's "prompt is too long",
 /// LM Studio) or the number is zero.
 fn context_limit(body: &str) -> Option<usize> {
-    static PATTERNS: std::sync::LazyLock<[regex::Regex; 4]> = std::sync::LazyLock::new(|| {
+    static PATTERNS: std::sync::LazyLock<[regex::Regex; 5]> = std::sync::LazyLock::new(|| {
         [
             regex::Regex::new(r#""n_ctx"\s*:\s*(\d+)"#).unwrap(),
             regex::Regex::new(r"maximum context length is (\d+)").unwrap(),
             regex::Regex::new(r"available context size \((\d+) tokens\)").unwrap(),
             regex::Regex::new(r"cannot be greater than max_model_len=(\d+)").unwrap(),
+            regex::Regex::new(r"input token count.*maximum number of tokens allowed \((\d+)\)")
+                .unwrap(),
         ]
     });
     PATTERNS
@@ -292,6 +341,50 @@ mod tests {
     fn an_exhausted_quota_is_not_retried() {
         assert_eq!(error(429, r#"{"code":"insufficient_quota"}"#).kind, Other);
         assert_eq!(error(429, "check your billing details").kind, Other);
+    }
+
+    /// Gemini's 429 speaks of billing for each of its limits.
+    #[test]
+    fn a_gemini_limit_per_minute_is_waited_out_and_one_per_day_isnt() {
+        let limit = |per: &str| {
+            format!(
+                r#"{{"error": {{"code": 429, "message": "You exceeded your current quota, please check your plan and billing details. Please retry in 2.1s.", "status": "RESOURCE_EXHAUSTED", "details": [{{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{{"quotaId": "GenerateRequestsPer{per}PerProjectPerModel-FreeTier"}}]}}, {{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "2s"}}]}}}}"#
+            )
+        };
+        let minute = error(429, &limit("Minute"));
+        assert_eq!(minute.kind, ProviderErrorKind::RateLimited);
+        // The longer of the two, or the wait ends before the limit does.
+        assert_eq!(minute.retry_after, Some(Duration::from_millis(2100)));
+        assert_eq!(error(429, &limit("Day")).kind, ProviderErrorKind::Other);
+        assert!(!stream_error_is_final(&limit("Minute")));
+        assert!(stream_error_is_final(&limit("Day")));
+        // Named, it needs no wait; and a wait is a second at the least.
+        let named = r#"billing "quotaId": "GenerateRequestsPerMinutePerProject""#;
+        assert_eq!(error(429, named).kind, ProviderErrorKind::RateLimited);
+        let short = error(
+            429,
+            r#"billing. Please retry in 853.4ms. "retryDelay": "0s""#,
+        );
+        assert_eq!(short.kind, ProviderErrorKind::RateLimited);
+        assert_eq!(short.retry_after, Some(Duration::from_secs(1)));
+        // A request that Gemini refuses comes back the same, and one that is too
+        // long says by how much.
+        assert!(stream_error_is_final(
+            "Gemini stream error: INVALID_ARGUMENT: no"
+        ));
+        assert!(!stream_error_is_final(
+            "Gemini stream error: UNAVAILABLE: busy"
+        ));
+        let long = "The input token count (1100000) exceeds the maximum number of tokens \
+                    allowed (1048576).";
+        assert_eq!(error(400, long).kind, ProviderErrorKind::ContextOverflow);
+        assert_eq!(error(400, long).context_limit, Some(1_048_576));
+        // Another setting that is too large isn't the conversation's length.
+        let other = "thinking_budget exceeds the maximum number of tokens allowed (24576).";
+        assert_ne!(error(400, other).kind, ProviderErrorKind::ContextOverflow);
+        // Without a limit's name or a wait, it is what it says.
+        let bare = "You exceeded your current quota, please check your plan and billing details.";
+        assert_eq!(error(429, bare).kind, ProviderErrorKind::Other);
     }
 
     #[test]

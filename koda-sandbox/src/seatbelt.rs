@@ -256,18 +256,36 @@ fn build_command_inner(
     Ok(cmd)
 }
 
-/// Probe whether the macOS Seatbelt backend is functional. Cached.
+/// Whether a command can run in a sandbox here. Cached.
+///
+/// macOS allows no sandbox within a sandbox: where Koda itself runs in one, each
+/// command ended with "sandbox_apply: Operation not permitted". So this runs
+/// `true` in one that denies something, as one with the outer sandbox's own rules
+/// is let through. Any other failure of the try, as on a machine that can start no
+/// process just now, says nothing about the sandbox.
 pub fn is_available() -> bool {
     use std::sync::OnceLock;
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        build_command(
-            "true",
-            Path::new("/tmp"),
-            &crate::policy::SandboxPolicy::strict_default(),
-        )
-        .is_ok()
+        let tried = std::process::Command::new(SANDBOX_EXEC)
+            .args(["-p", PROBE, "/usr/bin/true"])
+            .stdin(std::process::Stdio::null())
+            .output();
+        match tried {
+            Ok(output) => !refuses_a_sandbox(&String::from_utf8_lossy(&output.stderr)),
+            // Not there, or an outer sandbox doesn't let it start.
+            Err(error) => !matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ),
+        }
     })
+}
+
+const PROBE: &str = "(version 1)(allow default)(deny file-write* (literal \"/\"))";
+
+fn refuses_a_sandbox(stderr: &str) -> bool {
+    stderr.contains("sandbox_apply")
 }
 
 /// Reject paths containing characters that could end the quoted string a path
@@ -1010,6 +1028,37 @@ fn terminal_rules(device: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Koda inside another sandbox has none of its own, and its commands run as
+    /// they are: each one ended with "sandbox_apply: Operation not permitted".
+    #[test]
+    fn there_is_no_sandbox_within_a_sandbox() {
+        let case = std::process::Command::new(SANDBOX_EXEC)
+            .args(["-p", "(version 1)(allow default)"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "seatbelt::tests::nested_case", "--ignored"])
+            .output()
+            .unwrap();
+        assert!(case.status.success(), "{case:?}");
+        assert!(is_available(), "and here there is one");
+    }
+
+    /// Not a test of its own: what Koda finds inside a sandbox.
+    #[test]
+    #[ignore = "run by the test above"]
+    fn nested_case() {
+        assert!(!is_available());
+        assert!(!crate::is_available());
+        let request = crate::SandboxTransformRequest {
+            command: "echo hi",
+            project_root: Path::new("/tmp"),
+            policy: &SandboxPolicy::strict_default(),
+            proxy_port: None,
+            loopback: &crate::Loopback::default(),
+        };
+        let command = crate::current_runtime().transform(request).unwrap().command;
+        assert_eq!(command.as_std().get_program(), "sh");
+    }
 
     #[test]
     fn a_terminal_opens_just_that_device_and_dev_tty() {
@@ -1971,5 +2020,105 @@ mod tests {
             p_proxied.contains("localhost:8877"),
             "proxied profile must pin to the loopback proxy port"
         );
+    }
+
+    /// Whether `script` succeeds in `folder` with `rules` over a sandbox that
+    /// allows the rest: what the kernel makes of them.
+    fn runs(rules: &str, folder: &Path, script: &str) -> bool {
+        let profile = format!("(version 1)\n(allow default)\n{rules}");
+        let ran = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", &profile, "/bin/sh", "-c", script])
+            .current_dir(folder)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert!(!said.contains("sandbox-exec:"), "{said}");
+        ran.status.success()
+    }
+
+    /// A made-up home folder with `files` in it.
+    fn made_home(files: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        for file in files {
+            let file = home.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "kept\n").unwrap();
+        }
+        (temp, home)
+    }
+
+    /// A thread on the home folder may write it, but not the credentials and
+    /// Koda's settings in it, where links lead to them included, nor move a
+    /// folder above one away.
+    #[test]
+    fn a_thread_on_the_home_folder_leaves_credentials_and_settings_alone() {
+        if !is_available() {
+            crate::skip_test("no working sandbox here");
+            return;
+        }
+        let (_temp, home) = made_home(&[
+            "notes.txt",
+            ".ssh/authorized_keys",
+            "dotfiles/gitconfig",
+            "dotfiles/koda.toml",
+            ".config/koda/worktrees/w/a.txt",
+        ]);
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(home.join(to), home.join(at));
+        link("dotfiles/gitconfig", ".gitconfig").unwrap();
+        link("dotfiles/koda.toml", ".config/koda/config.toml").unwrap();
+        let rules = home_rules(&SandboxPolicy::default(), &home, &home.to_string_lossy());
+        for (script, allowed) in [
+            ("echo x > notes.txt", true),
+            ("echo x > .config/koda/worktrees/w/a.txt", true),
+            ("cat .ssh/authorized_keys dotfiles/koda.toml", true),
+            ("echo x > .ssh/authorized_keys", false),
+            ("echo x > .ssh/new", false),
+            ("echo x > .gitconfig", false),
+            ("echo x > dotfiles/gitconfig", false),
+            ("echo x > .config/koda/config.toml", false),
+            ("echo x > dotfiles/koda.toml", false),
+            ("rm .config/koda/config.toml", false),
+            ("mv dotfiles elsewhere", false),
+            ("mv .config elsewhere", false),
+        ] {
+            assert_eq!(runs(&rules, &home, script), allowed, "{script}");
+        }
+        for file in ["dotfiles/gitconfig", "dotfiles/koda.toml"] {
+            let now = std::fs::read_to_string(home.join(file)).unwrap();
+            assert_eq!(now, "kept\n", "{file}");
+        }
+    }
+
+    /// Koda's folder that a link leads to is closed to every thread but one that
+    /// works in it; its worktrees are open.
+    #[test]
+    fn a_linked_koda_folder_is_closed_to_threads_elsewhere() {
+        if !is_available() {
+            crate::skip_test("no working sandbox here");
+            return;
+        }
+        let (_temp, home) = made_home(&[
+            "work/a.txt",
+            ".config/other",
+            "dotfiles/koda/config.toml",
+            "dotfiles/koda/worktrees/w/a.txt",
+        ]);
+        let koda = home.join("dotfiles/koda");
+        std::os::unix::fs::symlink(&koda, home.join(".config/koda")).unwrap();
+        let configs = crate::protected_folders::linked_configs(&home.to_string_lossy());
+        let rules = linked_folder_rules(&configs, &home.join("work"));
+        for (script, allowed) in [
+            ("echo x > work/a.txt", true),
+            ("echo x > dotfiles/koda/worktrees/w/a.txt", true),
+            ("echo x > dotfiles/koda/agent.json", false),
+            ("echo x > .config/koda/agent.json", false),
+            ("rm dotfiles/koda/config.toml", false),
+        ] {
+            assert_eq!(runs(&rules, &home, script), allowed, "{script}");
+        }
+        assert_eq!(linked_folder_rules(&configs, &koda), "");
+        let own_checkout = linked_folder_rules(&configs, &koda.join("worktrees/w"));
+        assert!(!runs(&own_checkout, &koda, "echo x > agent.json"));
     }
 }

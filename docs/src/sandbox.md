@@ -41,7 +41,7 @@ It doesn't protect against:
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
 | **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Koda doesn't pass on API keys or tokens | The same |
 
-Eight things follow that you may notice:
+Nine things follow that you may notice:
 
 - **Git commits need a yes,** yours or [the second
   model's](./approval.md#the-second-model). `git status`, `diff` and `log` run; `add`,
@@ -79,6 +79,9 @@ Eight things follow that you may notice:
 - **On macOS, commands can't** use the clipboard, connect to Docker or `ssh-agent`, or
   run `ps`, `top`, `pgrep` or `pkill`; `lsof` works. On Linux a command can connect to a
   Unix socket it can see.
+- **Inside another macOS sandbox there is none of Koda's,** since macOS allows no sandbox
+  within a sandbox. Koda then asks before each command and edit. Start it outside, after
+  `koda serve --stop`, as a server that was started inside goes on without one.
 - **On Linux, commands don't see your processes.** `ps` and `pgrep` list only the
   command's own, or in some containers the container's.
 

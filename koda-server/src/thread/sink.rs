@@ -1171,8 +1171,9 @@ pub(super) fn policy_answer(event: &EngineEvent) -> Option<(String, EngineComman
                     reason: format!(
                         "'{tool_name}' auto-rejected: this machine has no kernel sandbox, \
                          so every change needs a person's yes, and headless mode has \
-                         none. Read and report instead, or tell the operator to install \
-                         the sandbox or run interactively."
+                         none. Read and report instead, or tell the operator to {} or run \
+                         interactively.",
+                        koda_core::sandbox::remedy()
                     ),
                 }
             } else {
