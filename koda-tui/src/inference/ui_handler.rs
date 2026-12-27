@@ -77,6 +77,12 @@ pub(crate) fn show_request(
                 subject: format!("{asker}{}: {}", params.tool, params.detail),
             });
             renderer.approval(&params.item_id, &params.changes, buffer);
+            if let Some(folders) = &params.folder_access {
+                *menu = MenuContent::Question(Box::new(
+                    crate::widgets::question_menu::QuestionMenu::folders(id.clone(), folders),
+                ));
+                return;
+            }
             *menu = MenuContent::Approval {
                 id: id.clone(),
                 tool_name: params.tool.clone(),

@@ -185,15 +185,19 @@ pub fn print_resume_hint(thread_id: &str) {
 // ── Helpers ───────────────────────────────────────────
 
 fn pretty_cwd() -> String {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    from_home(&std::env::current_dir().unwrap_or_default())
+}
+
+/// `path` with `~` for the home folder.
+pub(crate) fn from_home(path: &std::path::Path) -> String {
     if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
-        && let Ok(rest) = cwd.strip_prefix(&home)
+        && let Ok(rest) = path.strip_prefix(&home)
     {
         return format!("~/{}", rest.display())
             .trim_end_matches('/')
             .to_string();
     }
-    cwd.display().to_string()
+    path.display().to_string()
 }
 
 #[cfg(test)]
