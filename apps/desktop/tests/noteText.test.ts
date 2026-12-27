@@ -198,7 +198,7 @@ describe("Obsidian's comments", () => {
 describe('what keeps the marks as written', () => {
   it('is a formula, where `%%` is a comment of its own', () => {
     const marked = (text: string) => html(text).replace(/<\/?(?:mark)>/g, '=');
-    const formulas = ['$$\n\\begin{a}\n%% why\nx ==y== z\n$$', 'Before: $$\nx\n%% why\n$$', '$$ x\n%% why\ny $$', '> $$\n> %% why\n> $$', '- $$\n  %% why\n  $$', '1. a\n   $$\n%% why\n$$', '$$$\n%% why\n$$$'];
+    const formulas = ['$$\n\\begin{a}\n%% why\nx ==y== z\n$$', 'Before: $$\nx\n%% why\n$$', '$$ x\n%% why\ny $$', '> $$\n> %% why\n> $$', '- $$\n  %% why\n  $$', '1. a\n   $$\n%% why\n$$', '$$$\n%% why\n$$$', '$$\nx\n\n> 1\n%% why\n$$'];
     for (const text of formulas) {
       // A stray `$$` or `%%` before it, and a comment behind it, change nothing.
       for (const stray of ['', '```sql\nDO $$\n$$;\n```\n\n', '- $$ Cafe\n\n', '$$ Bar\n\n', '%%\n$$ todo\n%%\n\n']) {

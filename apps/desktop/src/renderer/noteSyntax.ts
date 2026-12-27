@@ -186,8 +186,14 @@ export class NoteLines {
   constructor(text: string) {
     this.lines = text.split(/\r\n?|\n/);
     let offset = 0;
-    /** Behind the `$$` that waits for another: an empty line ends the wait, as it would the formula in LaTeX. */
+    /**
+     * Behind the `$$` that waits for another. An empty line ends the wait, as
+     * it would the formula in LaTeX; when the `$$` is alone in its line, the
+     * next heading or the quote's end does.
+     */
     let open = -1;
+    let alone = false;
+    let depth = 0;
     let code: string | null = null;
     for (const [i, line] of this.lines.entries()) {
       if (line.includes('%%')) this.lastComment = i + 1;
@@ -195,13 +201,17 @@ export class NoteLines {
       const fence = /^(?:(?:[-*+]|\d+[.)])[ \t]+)*(```|~~~)/.exec(words)?.[1];
       if (fence && (!code || code === fence)) code = code ? null : fence;
       const at = code || fence ? -1 : line.indexOf('$$');
-      if (open >= 0 && (at >= 0 || !words)) {
+      if (open >= 0 && (at >= 0 || (alone ? /^#{1,6}\s/.test(words) || quotes(line) < depth : !words))) {
         if (at >= 0) {
           this.begins.push(open);
           this.ends.push(offset + at);
         }
         open = -1;
-      } else if (at >= 0 && !/\$/.test(line.slice(0, at) + line.slice(at).replace(/^\$+/, ''))) open = offset + at + 2;
+      } else if (at >= 0 && !/\$/.test(line.slice(0, at) + line.slice(at).replace(/^\$+/, ''))) {
+        open = offset + at + 2;
+        alone = /^(?:(?:[-*+]|\d+[.)])[ \t]+)*\$+\s*$/.test(words);
+        depth = quotes(line);
+      }
       offset += line.length;
       offset += text.startsWith('\r\n', offset) ? 2 : 1;
     }
