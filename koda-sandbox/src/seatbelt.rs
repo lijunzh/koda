@@ -19,7 +19,6 @@
 
 use crate::defaults::{
     CREDENTIAL_CONFIG_FULL_DENY, CREDENTIAL_CONFIG_SUBDIRS, CREDENTIAL_FILES, CREDENTIAL_SUBDIRS,
-    PROTECTED_PROJECT_SUBDIRS,
 };
 use crate::policy::SandboxPolicy;
 use anyhow::Result;
@@ -33,13 +32,12 @@ pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
 /// Build a `sandbox-exec` Command for the given command + project root.
 ///
-/// The profile is composed in three layers, last-match-wins:
+/// The profile is composed in layers, last-match-wins:
 ///   1. Baseline (`build_profile_string`)         — broad reads + project writes
-///   2. Hardcoded denies (subdirs, credential dirs) — protect known sensitive
+///   2. Hardcoded denies (credential dirs, git's settings)
 ///   3. Policy overlay (`policy_overlay_rules`)   — caller-supplied rules
-///
-/// An empty `policy` (e.g. [`SandboxPolicy::strict_default`]) produces a
-/// profile byte-identical to pre-#934 behavior.
+///   4. What no policy opens: the project's agents and skills, and moving the
+///      folders above them
 pub fn build_command(
     command: &str,
     project_root: &Path,
@@ -149,7 +147,7 @@ fn build_command_inner(
         home: home.clone(),
         config_folders: crate::defaults::config_folders(&home),
         tmpdir,
-        protected: protected_subdir_deny_rules(&root),
+        protected: crate::protected_folders::protected_paths(&canonical),
         proxy,
         loopback_ports,
         policy: policy.clone(),
@@ -203,12 +201,13 @@ fn build_command_inner(
         }
         profile.push_str(&overlay);
         // After the policy, which opens the whole project in Auto.
-        profile.push_str(&k.protected);
+        profile.push_str(&protected_subdir_deny_rules(&k.protected));
         // Last of the cached rules, so no allow above reopens them.
         profile.push_str(&protected_ancestor_rules(
             &k.canonical_root,
             k.tmpdir.as_deref(),
             &k.policy,
+            &k.protected,
         ));
         profile
     });
@@ -587,29 +586,19 @@ pub fn loopback_port_rules(ports: &[u16]) -> String {
         .collect()
 }
 
-/// The protected folder `rel` of the project at `root` and, when it is a link,
-/// the folder it leads to. The link itself could be replaced.
-fn protected_subdir_paths(root: &Path, rel: &str) -> impl Iterator<Item = PathBuf> {
-    let path = root.join(rel);
-    let real = path.canonicalize().ok().filter(|real| *real != path);
-    std::iter::once(path).chain(real)
-}
-
 /// Generate seatbelt deny-write rules for protected project subdirectories.
 ///
 /// Prevents sandboxed commands from modifying agent definitions or skills
 /// that could alter system prompts or tool access on next thread.  Same
 /// pattern as Claude Code blocking writes to `.claude/settings.json` and
 /// `.claude/agents/`.
-pub(crate) fn protected_subdir_deny_rules(root: &str) -> String {
+pub(crate) fn protected_subdir_deny_rules(protected: &[PathBuf]) -> String {
     let mut rules = String::from(
         "; ── deny writes to protected project subdirs (.koda/agents, .koda/skills) ──\n",
     );
-    for rel in PROTECTED_PROJECT_SUBDIRS {
-        for path in protected_subdir_paths(Path::new(root), rel) {
-            let path = quoted(&path.to_string_lossy());
-            rules.push_str(&format!("(deny file-write* (subpath \"{path}\"))\n"));
-        }
+    for path in protected {
+        let path = quoted(&path.to_string_lossy());
+        rules.push_str(&format!("(deny file-write* (subpath \"{path}\"))\n"));
     }
     rules
 }
@@ -826,6 +815,7 @@ pub(crate) fn protected_ancestor_rules(
     root: &Path,
     tmpdir: Option<&str>,
     policy: &SandboxPolicy,
+    protected_folders: &[PathBuf],
 ) -> String {
     let mut writable: Vec<PathBuf> = vec![root.to_path_buf(), PathBuf::from("/private/tmp")];
     writable.extend(tmpdir.map(PathBuf::from));
@@ -837,10 +827,7 @@ pub(crate) fn protected_ancestor_rules(
             .map(|p| p.as_path().to_path_buf()),
     );
 
-    let mut protected: Vec<PathBuf> = PROTECTED_PROJECT_SUBDIRS
-        .iter()
-        .flat_map(|rel| protected_subdir_paths(root, rel))
-        .collect();
+    let mut protected = protected_folders.to_vec();
     if !policy.fs.allow_git_config {
         protected.extend([root.join(".git/hooks"), root.join(".git/config")]);
     }
@@ -886,7 +873,7 @@ pub(crate) fn protected_ancestor_rules(
 ///   3. `allow_write`               — widen the writable set.
 ///   4. `deny_write_within_allow`   — protect spots inside the writes.
 ///
-/// Each path is validated through [`validate_seatbelt_path`] to prevent
+/// Each path is validated through [`validate_seatbelt_path`], or escaped, to prevent
 /// S-expression injection — `deny_read: vec!["foo\")(allow file-write*"]`
 /// would otherwise let a caller punch through their own sandbox.
 ///
@@ -923,7 +910,8 @@ pub(crate) fn policy_overlay_rules(policy: &SandboxPolicy) -> Result<String> {
     }
     for p in &fs.deny_write_within_allow {
         let s = p.as_path().to_string_lossy();
-        validate_seatbelt_path(&s)?;
+        // Escaped, since a link in the project may lead to any name.
+        let s = quoted(&s);
         rules.push_str(&format!("(deny file-write* (subpath \"{s}\"))\n"));
     }
     if let Some(terminal) = &fs.terminal {
@@ -1800,6 +1788,7 @@ mod tests {
             Path::new("/work"),
             Some("/private/var/folders/t/T"),
             &policy,
+            &["/work/.koda/agents".into()],
         );
         for p in [
             "/work",

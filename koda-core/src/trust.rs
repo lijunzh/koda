@@ -532,13 +532,9 @@ pub(crate) fn edit_target(
             .is_ok_and(|below| below.iter().any(|name| name.eq_ignore_ascii_case(".git")))
     };
     let protected = in_git_of(&root)
-        || koda_sandbox::defaults::PROTECTED_PROJECT_SUBDIRS
+        || koda_sandbox::protected_folders::protected_paths(&root)
             .iter()
-            .any(|rel| {
-                // The folder's own place, and where it leads if it is a link.
-                let folder = root.join(rel);
-                resolved.starts_with(resolve_through_links(&folder)) || resolved.starts_with(folder)
-            });
+            .any(|folder| resolved.starts_with(folder));
     if protected {
         return EditTarget::AsksEveryTime;
     }
@@ -1956,15 +1952,15 @@ mod tests {
         );
     }
 
-    /// Also where those folders are links, by either name of the file.
+    /// Also where those folders are links, there or not yet.
     #[cfg(unix)]
     #[test]
     fn an_edit_in_a_linked_agent_or_skill_folder_asks() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path();
         std::fs::create_dir(root.join(".koda")).unwrap();
+        std::fs::create_dir_all(root.join("shared/agents")).unwrap();
         for kind in ["agents", "skills"] {
-            std::fs::create_dir_all(root.join("shared").join(kind)).unwrap();
             let link = root.join(".koda").join(kind);
             std::os::unix::fs::symlink(Path::new("../shared").join(kind), link).unwrap();
         }

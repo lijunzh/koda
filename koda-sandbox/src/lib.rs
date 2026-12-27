@@ -60,6 +60,7 @@ pub mod path_defense;
 pub mod policy;
 pub mod policy_check;
 pub mod process_group;
+pub mod protected_folders;
 pub mod proxy;
 pub mod pty;
 pub mod rlimits;
