@@ -289,6 +289,10 @@ pub(crate) fn spawn(args: HostArgs) -> (mpsc::Sender<HostCommand>, JoinHandle<()
     (tx, tokio::spawn(run(host, rx, ended_rx)))
 }
 
+/// How the refusal to open an open thread ends: the router lets the client join
+/// it then.
+pub(crate) const ALREADY_OPEN: &str = " is already open";
+
 struct Host {
     /// The host itself, for what it hands a thread that outlives the
     /// request that opened it ([`thread_archive::HostArchive`]).
@@ -711,6 +715,9 @@ impl Host {
                     &params.api_key,
                 )
                 .await;
+                if set.is_ok() {
+                    self.take_new_key(&params.provider_id).await;
+                }
                 let _ =
                     reply.send(set.and_then(|()| {
                         to_json(koda_protocol::config::ModelProviderApiKeyResponse {})
@@ -720,6 +727,9 @@ impl Host {
             ClientRequest::ModelProviderApiKeyRemove { params, .. } => {
                 let removed =
                     crate::settings::remove_api_key(&self.context.db, &params.provider_id).await;
+                if removed.is_ok() {
+                    self.take_new_key(&params.provider_id).await;
+                }
                 let _ =
                     reply.send(removed.and_then(|()| {
                         to_json(koda_protocol::config::ModelProviderApiKeyResponse {})
@@ -784,7 +794,7 @@ impl Host {
                 // The browser comes back later: then the tokens are stored,
                 // the client is told, and open threads reconnect.
                 let events = self.context.events.clone();
-                let threads: Vec<_> = self.threads.lock().await.values().cloned().collect();
+                let host = self.me.clone();
                 let name = params.name;
                 tokio::spawn(async move {
                     let result = login.wait().await;
@@ -798,8 +808,9 @@ impl Host {
                             },
                         ),
                     ));
-                    if success {
-                        for thread in threads {
+                    // Those open now: one opened while the browser asked, too.
+                    if success && let Some(host) = host.upgrade() {
+                        for thread in host.threads.lock().await.values() {
                             let (done, _rx) = oneshot::channel();
                             let _ = thread.send(ThreadCommand::ReloadMcp { done });
                         }
@@ -2679,6 +2690,17 @@ impl Host {
         };
         let worktree = self.own_worktree(&id, folder.as_deref()).await;
         self.close_for_removal(&id).await;
+        // Its sub-agents' threads go with it, and a client may have one open by
+        // its id: closed first too, or it goes on with nothing behind it.
+        let descendants = self
+            .context
+            .db
+            .descendants(&id)
+            .await
+            .map_err(|e| internal(format!("couldn't read the thread's sub-agents: {e:#}")))?;
+        for descendant in &descendants {
+            self.close_for_removal(descendant).await;
+        }
         // Not while another process writes it, as Codex's `thread/delete`
         // takes the thread's writer lock. An id that names no thread is
         // left to the lookup below.
@@ -2701,14 +2723,28 @@ impl Host {
                 Err(e) => tracing::warn!("{}", e.message),
             }
         }
-        self.pause_jobs_of(&id, "Its thread was deleted.").await;
-        let _ =
-            self.context
-                .events
-                .send(Outgoing::Notification(ServerNotification::ThreadDeleted(
-                    ThreadDeletedNotification { thread_id: id },
-                )));
+        // One may have been resumed while another was closing.
+        for descendant in &descendants {
+            self.close_for_removal(descendant).await;
+        }
+        for thread_id in std::iter::once(id).chain(descendants) {
+            self.pause_jobs_of(&thread_id, "Its thread was deleted.")
+                .await;
+            let deleted =
+                ServerNotification::ThreadDeleted(ThreadDeletedNotification { thread_id });
+            let _ = self.context.events.send(Outgoing::Notification(deleted));
+        }
         Ok(ThreadDeleteResponse {})
+    }
+
+    /// The API key of provider `id` was set or removed: the open threads on it
+    /// use what is so now from their next turn. Each read the key when it opened.
+    async fn take_new_key(&self, id: &str) {
+        for thread in self.threads.lock().await.values() {
+            let _ = thread.send(ThreadCommand::NewKey {
+                provider: id.to_string(),
+            });
+        }
     }
 
     /// Drop the results of thread tasks that have ended.
@@ -2913,7 +2949,7 @@ impl Host {
         if let Some(id) = &resume
             && self.threads.lock().await.contains_key(id)
         {
-            return Err(invalid(format!("thread {id} is already open")));
+            return Err(invalid(format!("thread {id}{ALREADY_OPEN}")));
         }
         if resume.is_none()
             && let Some(project) = params.project_id
@@ -3026,7 +3062,7 @@ impl Host {
         let mut threads = self.threads.lock().await;
         // It may have been opened meanwhile.
         if threads.contains_key(&id) {
-            return Err(invalid(format!("thread {id} is already open")));
+            return Err(invalid(format!("thread {id}{ALREADY_OPEN}")));
         }
         self.handles
             .lock()

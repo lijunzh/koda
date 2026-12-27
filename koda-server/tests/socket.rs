@@ -1532,6 +1532,172 @@ async fn a_scheduled_run_nobody_answered_goes_on_alone() {
     koda.stop().await;
 }
 
+/// A sub-agent's thread that a client has open goes with its parent: closed, and
+/// said to be deleted. It stayed open with nothing behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_thread_closes_its_sub_agents_threads() {
+    use koda_state::thread_store::{ThreadOrigin, ThreadStore, source};
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let db = koda_state::db::Database::init(&dir.path().join("config"))
+        .await
+        .unwrap();
+    let project = dir.path().join("project");
+    // Closed: a sub-agent's thread doesn't open by its id beside its parent.
+    let own = ThreadOrigin::default();
+    let parent = db
+        .create_thread_from("default", &project, &own)
+        .await
+        .unwrap();
+    let origin = ThreadOrigin {
+        source: Some(source::SUB_AGENT.into()),
+        parent_thread_id: Some(parent.clone()),
+        ..Default::default()
+    };
+    let child = db
+        .create_thread_from("explore", &project, &origin)
+        .await
+        .unwrap();
+    client
+        .request("thread/resume", json!({"threadId": child}))
+        .await
+        .unwrap();
+    client
+        .request("thread/delete", json!({"threadId": parent}))
+        .await
+        .unwrap();
+    let mut deleted = Vec::new();
+    while deleted.len() < 2 {
+        let heard = client.until_method("thread/deleted").await;
+        deleted.push(thread_of(heard.last().unwrap()).unwrap().to_string());
+    }
+    assert_eq!(deleted, [parent, child.clone()]);
+    let prompt = json!({"threadId": child, "input": [{"type": "text", "text": "go"}]});
+    let refused = client.request("turn/start", prompt).await.unwrap_err();
+    assert!(refusal(refused).1.contains("no open thread"));
+    koda.stop().await;
+}
+
+/// The next turn of an open thread uses the API key set since, and the one after
+/// it none once that is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_thread_uses_a_new_api_key() {
+    let server = model(vec![text("One."), text("Two."), text("Three.")]).await;
+    let gate = server.gate("messages").await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    // One no other test uses: a key is the process's.
+    let provider = "together";
+    let key = |key: &str| json!({"providerId": provider, "apiKey": key});
+    client
+        .request("modelProvider/apiKey/set", key("first-key"))
+        .await
+        .unwrap();
+    let started = client
+        .request(
+            "thread/start",
+            json!({"modelProvider": provider, "baseUrl": gate.url(), "model": "stub"}),
+        )
+        .await
+        .unwrap();
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
+    let prompt = json!({"threadId": thread, "input": [{"type": "text", "text": "go"}]});
+    client.request("turn/start", prompt.clone()).await.unwrap();
+    // During the turn, and another provider's after it.
+    let other = json!({"providerId": "mistral", "apiKey": "other-key"});
+    for key in [key("second-key"), other] {
+        client
+            .request("modelProvider/apiKey/set", key)
+            .await
+            .unwrap();
+    }
+    gate.release();
+    client.until_method("turn/completed").await;
+    client.request("turn/start", prompt.clone()).await.unwrap();
+    client.until_method("turn/completed").await;
+    client
+        .request(
+            "modelProvider/apiKey/remove",
+            json!({"providerId": provider}),
+        )
+        .await
+        .unwrap();
+    client.request("turn/start", prompt).await.unwrap();
+    client.until_method("turn/completed").await;
+    let sent: Vec<String> = server
+        .received_requests()
+        .await
+        .iter()
+        .filter(|r| r.url.path().ends_with("/chat/completions"))
+        .map(|r| r.headers.get("authorization"))
+        .map(|key| key.map_or("none", |key| key.to_str().unwrap()).to_string())
+        .collect();
+    assert_eq!(sent, ["Bearer first-key", "Bearer second-key", "none"]);
+    koda.stop().await;
+}
+
+/// A thread that begins with only a picture is named by the first words after
+/// it, and one that begins with a file by that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_that_begins_with_a_picture_gets_a_name() {
+    let server = model(vec![text("A cat."), text("Grey."), text("Read.")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let picture = json!({"type": "image", "url": format!("data:image/png;base64,{png}")});
+    let words = json!({"type": "text", "text": "what is in it?"});
+    std::fs::write(dir.path().join("project/notes.md"), "hi\n").unwrap();
+    let file = json!({"type": "mention", "name": "notes.md", "path": "notes.md"});
+    for (inputs, name) in [
+        (vec![picture.clone(), words.clone()], "what is in it?"),
+        (vec![file], "notes.md"),
+    ] {
+        let thread = client.start_thread().await;
+        for input in inputs {
+            let turn = json!({"threadId": thread, "input": [input]});
+            client.request("turn/start", turn).await.unwrap();
+            client.until_method("turn/completed").await;
+        }
+        let read = client
+            .request("thread/read", json!({"threadId": thread}))
+            .await
+            .unwrap();
+        assert_eq!(read["thread"]["name"], name, "{read}");
+    }
+
+    // Koda's own words to the model aren't the thread's preview, and a name the
+    // person gives during the picture's turn stays.
+    let gate = server.gate("messages").await;
+    let start = json!({"modelProvider": "lm-studio", "baseUrl": gate.url(), "model": "stub"});
+    let started = client.request("thread/start", start).await.unwrap();
+    let thread = started["thread"]["id"].as_str().unwrap().to_string();
+    let mode = json!({"threadId": thread, "mode": "plan"});
+    client
+        .request("thread/settings/update", mode)
+        .await
+        .unwrap();
+    for (input, name) in [(picture, "My cat"), (words, "")] {
+        let turn = json!({"threadId": thread, "input": [input]});
+        client.request("turn/start", turn).await.unwrap();
+        if !name.is_empty() {
+            let named = json!({"threadId": thread, "name": name});
+            client.request("thread/name/set", named).await.unwrap();
+        }
+        gate.release();
+        client.until_method("turn/completed").await;
+    }
+    let read = client
+        .request("thread/read", json!({"threadId": thread}))
+        .await
+        .unwrap();
+    assert_eq!(read["thread"]["name"], "My cat", "{read}");
+    assert_eq!(read["thread"]["preview"], "what is in it?", "{read}");
+    koda.stop().await;
+}
+
 /// A scheduled run isn't the user's turn: a goal they stopped stays stopped,
 /// and the job's prompt can't be slipped into a turn of theirs. A goal they set
 /// next goes by their own words, not by the job's.
@@ -2475,6 +2641,24 @@ async fn a_newer_koda_waits_for_running_turns_when_asked() {
         refused["message"],
         "Server is draining; retry after reconnecting"
     );
+    // A goal can be paused, which starts nothing, and not set.
+    let goal = |set: Value| {
+        let mut params = json!({"threadId": second});
+        params
+            .as_object_mut()
+            .unwrap()
+            .extend(set.as_object().unwrap().clone());
+        params
+    };
+    for (set, refused) in [
+        (json!({"objective": "Fix it"}), true),
+        (json!({"status": "active"}), true),
+        (json!({"status": "paused"}), false),
+    ] {
+        let answer = other.request("thread/goal/set", goal(set.clone())).await;
+        let draining = answer.is_err_and(|e| e["data"]["reason"] == "serverShuttingDown");
+        assert_eq!(draining, refused, "{set}");
+    }
     // Another newer client finds it already waiting.
     let mut another = Client::ready(&koda).await;
     let again = another

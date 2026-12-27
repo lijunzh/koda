@@ -15,6 +15,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`koda exec` refuses a `/goal` with `--image` or `--output-schema`.** The image was dropped without a word, and the schema failed the run at its end.
 - **The start of an archived thread's ID names `koda unarchive`,** and one that isn't found says that only this folder's threads were searched.
 - **Gemini: a limit per minute is waited out,** for as long as Google says. It ended the turn, as only a limit per day should.
+- **A new API key is used by the threads that are open,** from their next turn. They went on failing with the old one until they were opened again.
+- **A thread that Koda closed by itself opens again,** as after an archive it had to refuse. Every window was told that it isn't open.
+- **Deleting a thread closes its sub-agents' threads,** also one that was opened by its ID. It stayed open with nothing behind it.
+- **A goal can be paused while Koda waits to update.** The pause was refused without a word, and the goal went on after the update.
+- **A thread that begins with only a picture gets a name** from the first words after it, or from the file it begins with.
+- **A thread opened during an MCP sign-in connects** once the sign-in succeeds.
+- **For programs that speak to `koda serve`:** `command/exec` answers with the output there was when something the command started keeps running, and a command without a `processId` stops with its connection.
 - **DeepSeek's default model is `deepseek-flash`,** since `deepseek-chat` was to be discontinued, and its current models have their window of 1M tokens on DeepSeek's own API.
 - **`/model` and `/provider` say when the choice couldn't be saved** for new threads.
 - **`/focus`, and an answer for good to a website or a repository's commands, say when they couldn't be saved** and why, as where `config.toml` is a link into a folder nobody may write. What was allowed is allowed in that thread.
