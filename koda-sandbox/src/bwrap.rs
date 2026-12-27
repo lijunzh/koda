@@ -284,7 +284,8 @@ fn apply_filesystem(
 /// `config.toml` leads to, that `writable` folders hold: what stays read-only
 /// there, as the seatbelt backend keeps it by name. Only what exists, since
 /// nothing else can be bound: a command in a thread on the home folder can
-/// still make a missing one, or put a folder in a link's place.
+/// still make a missing one, or put a folder in a link's place. And no device
+/// that one is linked to, such as `/dev/null`, which every command writes.
 fn closed_in_home(home: &str, writable: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
     use crate::defaults::{credentials_below, koda_folders_below};
     let mut credentials = std::collections::BTreeSet::new();
@@ -296,7 +297,12 @@ fn closed_in_home(home: &str, writable: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBu
         }
     }
     let there = |paths: std::collections::BTreeSet<PathBuf>| {
-        paths.into_iter().filter(|path| path.exists()).collect()
+        use std::os::unix::fs::FileTypeExt as _;
+        let kept = |path: &PathBuf| {
+            let found = path.metadata().map(|found| found.file_type());
+            found.is_ok_and(|kind| !kind.is_char_device() && !kind.is_block_device())
+        };
+        paths.into_iter().filter(kept).collect()
     };
     (there(credentials), there(koda_folders))
 }

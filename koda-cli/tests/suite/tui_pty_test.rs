@@ -307,6 +307,8 @@ impl Tui {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // Why it runs on isn't known by then: what it shows may say.
+        eprintln!("koda didn't exit; its screen:\n{}", self.screen());
         false
     }
 }

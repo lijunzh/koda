@@ -117,6 +117,53 @@ fn a_linked_koda_folder_stops_no_command() {
     }
 }
 
+/// What stays closed may be a link to a device. The device is every command's to
+/// write all the same, and commands start.
+#[test]
+fn a_device_that_a_closed_path_leads_to_stays_open() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let mut links = vec![
+        (".gitconfig", "/dev/null"),
+        (".docker/config.json", "/dev/null"),
+        (".ssh", "/dev/null"),
+        (".config/koda", "/dev/null"),
+        (".config/koda/config.toml", "/dev/null"),
+        (".config/koda/config.toml", "/dev/null/config.toml"),
+    ];
+    // bubblewrap can't close a link to the project's agents, and runs nothing.
+    if cfg!(target_os = "macos") {
+        links.push(("work/.koda/agents", "/dev/null"));
+        links.push(("work/.koda", "/dev/null"));
+    }
+    for (link, target) in links {
+        let home = tempfile::Builder::new()
+            .prefix("home-thread-")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
+        std::fs::create_dir(home.path().join("work")).unwrap();
+        let link = home.path().join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        for folder in ["", "work"] {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "case", "--ignored", "--nocapture"])
+                .env("CASE_POLICY", "auto")
+                .env("CASE_FOLDER", folder)
+                .env("CASE_COMMAND", "echo x > /dev/null && echo x > device.txt")
+                .env("HOME", home.path())
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .unwrap();
+            let wrote = home.path().join(folder).join("device.txt").exists();
+            assert!(wrote, "{}, in {folder:?}: {output:?}", link.display());
+        }
+        assert!(link.is_symlink());
+    }
+}
+
 /// `config.toml`, or the folder it is in, may be kept in a repository of
 /// dotfiles: a thread that works there writes everything but that file and the
 /// links to it, whatever it moves, replaces or shuts.

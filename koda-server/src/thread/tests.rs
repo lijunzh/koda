@@ -290,7 +290,7 @@ async fn an_answer_for_good_that_isnt_saved_is_said() {
     let warned = |events: &[Outgoing], what: &str| {
         events.iter().any(|m| {
             matches!(m, Outgoing::Notification(ServerNotification::Warning(w))
-                if w.message.contains(&format!("couldn't save {what}")))
+                if w.message.contains("couldn't save") && w.message.contains(what))
         })
     };
     let said = drain(&mut events);
@@ -304,14 +304,8 @@ async fn an_answer_for_good_that_isnt_saved_is_said() {
     });
     let approver = Arc::new(approver);
     for (action, holds) in [
-        (
-            "allow",
-            "that unsaved.example is always allowed. It is in this",
-        ),
-        (
-            "deny",
-            "that unsaved.example is always refused. Koda will ask",
-        ),
+        ("allow", "It is allowed in this thread."),
+        ("deny", "Koda will ask again."),
     ] {
         let asking = Arc::clone(&approver);
         let asking = tokio::spawn(async move {

@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A scheduled job keeps all you said when you asked for it,** also what you wrote after a quote (`>`) in the same prompt. A limit there, such as "only look", was lost.
 - **An approval too long for the terminal says that there is more,** and `c` shows all of it. A scheduled job's instructions were cut off at the bottom, with the keys.
 - **Gemini: a reply that was cut off is tried again.** Half an answer counted as the whole one when the connection closed early or the stream had an error in it.
+- **The model no longer says that you see a card when it schedules something in the terminal.** Only the desktop app shows one. The terminal shows the schedule and the next run in the tool's own lines.
+- **OpenAI's regional addresses, such as `eu.api.openai.com`, and Azure's `*.openai.azure.com` get the reply limit as `max_completion_tokens`.** Reasoning models there refuse the older `max_tokens`, so `/compact` could fail. Thanks to [FUTURITY-TECHNOLOGY-DIGITAL](https://github.com/FUTURITY-TECHNOLOGY-DIGITAL).
 - **`koda exec … | head` ends quietly,** and stops the turn and its commands, once `head` has read enough. It ended in a crash message. The exit code is 141, or 0 when the whole reply was read. `koda-logs | head` ends quietly too.
 - **A `koda exec --worktree` run that is refused leaves no worktree behind,** and neither does `koda --worktree`.
 - **The desktop app keeps file edits that aren't saved over a restart.** With **Auto save** off, quitting dropped them without a question. They are back when you open Files, and a file that changed meanwhile still asks.
