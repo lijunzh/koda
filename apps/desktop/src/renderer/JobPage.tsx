@@ -43,7 +43,7 @@ function RunsWith({ job, thread }: { job: Job; thread: Thread | null }) {
   const own = thread ?? null;
   const model = useModelName(own?.modelProvider ?? job.modelProvider, own?.model ?? job.model);
   const effort = own ? own.settings?.effort : job.effort;
-  const text = `${modeName(own ? own.mode : job.mode)} · ${model}${effort ? `, ${effortName(effort)}` : ''}`;
+  const text = `${own ? modeName(own.mode) : 'Auto'} · ${model}${effort ? `, ${effortName(effort)}` : ''}`;
   if (!job.threadId) {
     return (
       <>

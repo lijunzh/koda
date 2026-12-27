@@ -422,18 +422,6 @@ async function main() {
   // Scheduled jobs, made and changed with the same dialogs (`jobs.ts`).
   const jobDeps: JobActionDeps = {
     request: threadDeps.request,
-    confirmAutoJob: async ({ name, folder, prompt }) => {
-      if (!win) return false;
-      const answer = await dialog.showMessageBox(win, {
-        type: 'question',
-        message: `Let the scheduled job "${name}" work in Auto?`,
-        detail: `By itself, in ${folder}, it edits files and runs commands in its sandbox without asking.\n\nIt is told: ${prompt}`,
-        buttons: ['Auto', 'Cancel'],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      return answer.response === 0;
-    },
     confirmDeleteJob: async (name) => {
       if (!win) return false;
       const answer = await dialog.showMessageBox(win, {

@@ -9,11 +9,9 @@ use std::sync::{Arc, Weak};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use koda_core::tools::jobs::{Asking, Described, Found, JobAction, JobAsk, JobKeeper};
-use koda_core::trust::TrustMode as TurnMode;
 use koda_protocol::job::{
     Job, JobChange, JobCreateParams, JobSchedule, JobStatus, JobUpdateParams,
 };
-use koda_protocol::state::TrustMode;
 
 use super::{ErrorObject, Host};
 use crate::jobs::KeptChange;
@@ -78,21 +76,9 @@ fn checked_words(schedule: &JobSchedule) -> Result<String, String> {
     Ok(schedule.words(now, &tz))
 }
 
-/// `mode` as the protocol has it.
-fn mode_of(mode: TurnMode) -> TrustMode {
-    match mode {
-        TurnMode::Plan => TrustMode::Plan,
-        TurnMode::Auto => TrustMode::Auto,
-    }
-}
-
 /// Where a job works and in which mode, for the question about it.
-fn works(folder: &str, mode: TrustMode) -> String {
-    let mode = match mode {
-        TrustMode::Plan => "Plan",
-        TrustMode::Auto => "Auto",
-    };
-    format!("Works in {folder}, in {mode}")
+fn works(folder: &str) -> String {
+    format!("Works in {folder}, in Auto")
 }
 
 /// What `ask` changes about job `id`.
@@ -181,11 +167,10 @@ fn lines(job: &Job, thread_id: &str) -> String {
     let until = job.until.as_deref();
     let until = until.map_or(String::new(), |until| format!(", until {until}"));
     format!(
-        "{:?}: {}{until}; {state}; {}, mode {}, model {}; id {}",
+        "{:?}: {}{until}; {state}; {}, model {}; id {}",
         job.name,
         job.schedule_text,
         place(job, thread_id),
-        job.mode.as_str(),
         job.model,
         job.id,
     )
@@ -193,12 +178,7 @@ fn lines(job: &Job, thread_id: &str) -> String {
 
 #[async_trait::async_trait]
 impl JobKeeper for HostJobs {
-    async fn describe(
-        &self,
-        ask: &JobAsk,
-        mode: TurnMode,
-        folder: &Path,
-    ) -> Result<Described, String> {
+    async fn describe(&self, ask: &JobAsk, folder: &Path) -> Result<Described, String> {
         let schedule = schedule_of(ask)?;
         let words = schedule.as_ref().map(checked_words).transpose()?;
         if ask.action == JobAction::Create {
@@ -208,13 +188,12 @@ impl JobKeeper for HostJobs {
             crate::jobs::check_new(name, instructions, &ask.description, &ask.until)?;
             let until = ask.until.as_deref().filter(|until| !until.is_empty());
             let until = until.map_or(String::new(), |until| format!(", until {until}"));
-            let mode = mode_of(mode);
             let (place, works) = match ask.in_this_thread {
                 Some(true) => ("in this thread", None),
                 _ => {
                     let host = self.host()?;
                     let folder = host.lasting_folder(&self.thread_id, folder).await;
-                    let works = works(&folder.to_string_lossy(), mode);
+                    let works = works(&folder.to_string_lossy());
                     ("in a new thread each time", Some(works))
                 }
             };
@@ -229,7 +208,7 @@ impl JobKeeper for HostJobs {
             ];
             return Ok(Described {
                 text: lines.into_iter().flatten().collect::<Vec<_>>().join("\n"),
-                in_auto: mode == TrustMode::Auto,
+                in_auto: ask.in_this_thread != Some(true),
             });
         }
         if matches!(ask.action, JobAction::List | JobAction::Report) {
@@ -258,7 +237,7 @@ impl JobKeeper for HostJobs {
             job.name, job.schedule_text
         )];
         lines.push(match job.thread_id.as_deref() {
-            None => works(&job.cwd, job.mode),
+            None => works(&job.cwd),
             Some(thread) if thread == self.thread_id => "Comes back to this thread".into(),
             Some(_) => "Comes back to another thread, in its mode".into(),
         });
@@ -270,7 +249,7 @@ impl JobKeeper for HostJobs {
         let ends = matches!(ask.action, JobAction::Pause | JobAction::Remove);
         Ok(Described {
             text: lines.join("\n"),
-            in_auto: !here && !ends && (job.thread_id.is_some() || job.mode == TrustMode::Auto),
+            in_auto: !here && !ends,
         })
     }
 
@@ -286,7 +265,6 @@ impl JobKeeper for HostJobs {
             thread_id: self.thread_id.clone(),
             words: asking.words,
             in_run: asking.in_run,
-            mode: asking.mode,
             folder: asking.folder.to_path_buf(),
             settings: settings.ok_or("this thread's settings aren't known yet")?,
         };
@@ -313,7 +291,6 @@ struct NewIn {
     /// What the user typed that asks for it, whole.
     words: Option<String>,
     in_run: bool,
-    mode: TurnMode,
     folder: PathBuf,
     settings: koda_protocol::thread::ThreadSettings,
 }
@@ -429,7 +406,6 @@ impl Host {
             schedule: needed(schedule, "cron` or `at", "create")?,
             thread_id: (ask.in_this_thread == Some(true)).then(|| by.thread_id.clone()),
             cwd: cwd.to_string_lossy().into_owned(),
-            mode: mode_of(by.mode),
             model_provider: by.settings.model_provider,
             model: by.settings.alias.unwrap_or(by.settings.model),
             effort: by.settings.effort,

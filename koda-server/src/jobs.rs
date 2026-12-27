@@ -10,7 +10,6 @@ use koda_protocol::job::{
     self as wire, JobListResponse, JobReadResponse, JobUpdateParams, JobUpdateResponse,
 };
 use koda_protocol::rpc::ErrorObject;
-use koda_protocol::state::TrustMode;
 use koda_state::db::Database;
 use koda_state::db::jobs::{
     Job, JobRun, JobSchedule, JobStatus, JobUpdate, NewJob, RunStatus, RunsWith,
@@ -94,7 +93,6 @@ pub(crate) async fn create(
         thread_id: params.thread_id,
         created_by,
         folder: folder.to_string_lossy().into_owned(),
-        mode: params.mode.as_str().into(),
         provider: params.model_provider,
         base_url,
         model: params.model,
@@ -319,7 +317,6 @@ pub(crate) async fn put_back(
                 thread_id: before.thread_id,
                 created_by: before.created_by_thread_id,
                 folder: before.cwd,
-                mode: before.mode.as_str().into(),
                 provider: before.model_provider,
                 base_url,
                 model: before.model,
@@ -445,7 +442,6 @@ fn changed(
     }
     let runs_with = params.runs_with.map(|with| RunsWith {
         folder: with.cwd,
-        mode: with.mode.as_str().into(),
         // The endpoint is the one the job was made with only for that provider.
         base_url: (with.model_provider == job.job.provider)
             .then(|| job.job.base_url.clone())
@@ -571,8 +567,6 @@ pub(crate) fn on_wire(job: Job, now: Timestamp, tz: &TimeZone) -> wire::Job {
         thread_id: job.thread_id,
         created_by_thread_id: job.created_by,
         cwd: job.folder,
-        // The stricter one, for a mode this Koda doesn't know.
-        mode: TrustMode::parse(&job.mode).unwrap_or(TrustMode::Plan),
         model_provider: job.provider,
         model: job.model,
         effort: job.effort,
@@ -614,7 +608,6 @@ pub(crate) mod tests {
         let with = |provider: &str| JobUpdateParams {
             runs_with: Some(wire::JobRunsWith {
                 cwd: "/work".into(),
-                mode: TrustMode::Plan,
                 model_provider: provider.into(),
                 model: "m".into(),
                 effort: None,
@@ -679,7 +672,6 @@ pub(crate) mod tests {
                 thread_id: None,
                 created_by: None,
                 folder: "/work".into(),
-                mode: "auto".into(),
                 provider: "anthropic".into(),
                 base_url: None,
                 model: "claude-opus".into(),
@@ -895,14 +887,5 @@ pub(crate) mod tests {
             change(&active, spaced).unwrap().schedule,
             Some(JobSchedule::Cron("0 9 * * 1".into()))
         );
-    }
-
-    /// A mode this Koda doesn't know is shown as the one that may do less.
-    #[test]
-    fn an_unknown_mode_is_shown_as_plan() {
-        let mut job = job(JobSchedule::Once(NOW), JobStatus::Active);
-        job.job.mode = "yolo".into();
-        let now = Timestamp::from_second(NOW).unwrap();
-        assert_eq!(on_wire(job, now, &TimeZone::UTC).mode, TrustMode::Plan);
     }
 }

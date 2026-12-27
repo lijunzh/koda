@@ -15,7 +15,6 @@
 
 use crate::providers::ToolDefinition;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
-use crate::trust::TrustMode;
 use async_trait::async_trait;
 use koda_protocol::job::JobChange;
 use serde::Deserialize;
@@ -108,8 +107,6 @@ pub struct Asking<'a> {
     /// Whether a scheduled job's run is what goes on, and not a turn of the
     /// user's.
     pub in_run: bool,
-    /// The mode the turn runs in: a new job's.
-    pub mode: TrustMode,
     /// The folder the turn works in: a new job's.
     pub folder: &'a Path,
 }
@@ -119,13 +116,8 @@ pub struct Asking<'a> {
 pub trait JobKeeper: Send + Sync {
     /// What a call would do, for the user to say yes or no to; an error for one
     /// that can't be done, which they aren't asked about.
-    /// `mode` and `folder` are the turn's, which a new job takes.
-    async fn describe(
-        &self,
-        ask: &JobAsk,
-        mode: TrustMode,
-        folder: &Path,
-    ) -> Result<Described, String>;
+    /// `folder` is the turn's, which a new job takes.
+    async fn describe(&self, ask: &JobAsk, folder: &Path) -> Result<Described, String>;
 
     /// Do it: what the model reads, and what changed.
     async fn act(
@@ -197,8 +189,10 @@ impl Tool for ScheduleJobTool {
                 words of theirs, they are asked first. Don't make a job nobody asked for.\n\
                 - Write `instructions` for a reader who has seen nothing of this thread: what to \
                 do, where, and what is worth telling. With `in_this_thread` the runs do see it.\n\
-                - A job runs in this thread's folder and mode, with its model. The user can \
-                change those on the job's page; you can't.\n\
+                - A job runs in this thread's folder, with its model, and always in Auto. One \
+                that comes back to this thread uses the thread's mode then. From a thread in \
+                Plan, the user is asked before a job runs in Auto. The user can change the \
+                folder and model on the job's page; you can't.\n\
                 - The user sees a card with the schedule, the next run and an undo button, so \
                 don't repeat all of it.\n\
                 - In a scheduled run, end with `report`: whether there is something to look at, \
@@ -321,7 +315,6 @@ async fn schedule(ctx: &ToolExecCtx<'_>, args: &Value) -> Result<String, String>
         call_id,
         words: call_id.and_then(|id| reviews.take_words(id)),
         in_run: reviews.in_run(),
-        mode: *ctx.trust,
         folder: ctx.project_root,
     };
     let quote = ask.request.clone();

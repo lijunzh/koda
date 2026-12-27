@@ -1144,10 +1144,11 @@ async fn open(router: Arc<Router>, job: Job, run_id: String) -> Result<String, S
     Ok(thread_id.clone())
 }
 
-/// A new thread for `job`, with what the job was made with.
+/// A new thread for `job`, with what the job was made with, and in Auto whatever
+/// mode threads start in: with nobody there, a plan would be all there is.
 async fn new_thread(router: &Arc<Router>, job: &Job, run_id: &str) -> Result<String, String> {
     let made = &job.job;
-    let mut config = std::collections::BTreeMap::from([("mode".into(), json!(made.mode))]);
+    let mut config = std::collections::BTreeMap::from([("mode".into(), json!("auto"))]);
     if let Some(effort) = &made.effort {
         config.insert("model_reasoning_effort".into(), json!(effort));
     }

@@ -2766,10 +2766,6 @@
           "description": "Its id.",
           "type": "string"
         },
-        "mode": {
-          "$ref": "#/$defs/TrustMode",
-          "description": "The mode they run in."
-        },
         "model": {
           "description": "The model, by the alias it was chosen by if there is one.",
           "type": "string"
@@ -2848,7 +2844,6 @@
         "scheduleText",
         "status",
         "cwd",
-        "mode",
         "modelProvider",
         "model",
         "createdAt",
@@ -2906,10 +2901,6 @@
             "null"
           ]
         },
-        "mode": {
-          "$ref": "#/$defs/TrustMode",
-          "description": "The mode they run in."
-        },
         "model": {
           "description": "The model, by its alias or its id.",
           "type": "string"
@@ -2957,7 +2948,6 @@
         "prompt",
         "schedule",
         "cwd",
-        "mode",
         "modelProvider",
         "model"
       ],
@@ -3271,7 +3261,7 @@
     },
     "JobRunsWith": {
       "additionalProperties": false,
-      "description": "The folder, mode and model of a job's runs, as `job/create` takes them.",
+      "description": "The folder and model of a job's runs, as `job/create` takes them. They run in\nAuto, with nobody there: one that comes back to a thread, in that one's mode.",
       "properties": {
         "cwd": {
           "description": "The folder, in full.",
@@ -3284,10 +3274,6 @@
             "null"
           ]
         },
-        "mode": {
-          "$ref": "#/$defs/TrustMode",
-          "description": "The mode."
-        },
         "model": {
           "description": "The model, by its alias or its id.",
           "type": "string"
@@ -3299,7 +3285,6 @@
       },
       "required": [
         "cwd",
-        "mode",
         "modelProvider",
         "model"
       ],

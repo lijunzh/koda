@@ -8,7 +8,7 @@ import { ChevronDownIcon, CloseIcon, FolderIcon } from './Icons';
 import { reason } from './jobs';
 import { type Entry, MenuButton } from './Menu';
 import { DAYS, MINUTES, newSchedule, type Repeat, REPEATS, type ScheduleForm, scheduleForm, scheduleOf } from './schedules';
-import { type Mode, ModelMenu, ModeMenu } from './ThreadControls';
+import { ModelMenu } from './ThreadControls';
 import { byFolder, folderName, type ThreadsState } from './threads';
 import { useDialog } from './useDialog';
 
@@ -16,7 +16,6 @@ interface With {
   provider: string;
   model: string;
   effort: string | null;
-  mode: Mode;
 }
 
 function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
@@ -107,7 +106,7 @@ export function changes(job: Job, now: Required<Pick<JobForm, 'name' | 'prompt' 
   const { schedule, runsWith, ...words } = now;
   const said = changed(words, { name: job.name, prompt: job.prompt, until: job.until ?? '' });
   const moved = JSON.stringify(schedule) !== JSON.stringify(scheduleOf(scheduleForm(job.schedule)));
-  const was = { cwd: job.cwd, mode: job.mode, modelProvider: job.modelProvider, model: job.model, effort: job.effort ?? undefined };
+  const was = { cwd: job.cwd, modelProvider: job.modelProvider, model: job.model, effort: job.effort ?? undefined };
   const works = runsWith && changed(runsWith, was);
   if (works && ('effort' in works || works.model)) Object.assign(works, { model: runsWith.model, effort: runsWith.effort });
   if (!said && !moved && !works) return null;
@@ -133,7 +132,7 @@ export function JobDialog({ job: current, threads, onClose, onSaved }: Props) {
   const [when, setWhen] = useState(() => (job ? scheduleForm(job.schedule) : newSchedule()));
   const [folder, setFolder] = useState<string | null>(job?.cwd ?? folders[0] ?? null);
   const [works, setWorks] = useState<With | null>(
-    job ? { provider: job.modelProvider, model: job.model, effort: job.effort ?? null, mode: job.mode === 'plan' ? 'plan' : 'auto' } : null,
+    job ? { provider: job.modelProvider, model: job.model, effort: job.effort ?? null } : null,
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,7 +145,7 @@ export function JobDialog({ job: current, threads, onClose, onSaved }: Props) {
         live &&
         setWorks(
           (now) =>
-            now ?? { provider: state.modelProvider, model: state.model, effort: state.effort ?? null, mode: state.mode === 'plan' ? 'plan' : 'auto' },
+            now ?? { provider: state.modelProvider, model: state.model, effort: state.effort ?? null },
         ),
       () => {},
     );
@@ -173,7 +172,7 @@ export function JobDialog({ job: current, threads, onClose, onSaved }: Props) {
     if (own && !folder) return setError('Choose a folder.');
     if (own && !works) return setError('Koda isn’t ready yet.');
     const words = { name: name.trim(), prompt: prompt.trim(), until: when.repeat === 'once' ? '' : until.trim() };
-    const runsWith = own && works ? { cwd: folder!, mode: works.mode, modelProvider: works.provider, model: works.model, effort: works.effort ?? undefined } : undefined;
+    const runsWith = own && works ? { cwd: folder!, modelProvider: works.provider, model: works.model, effort: works.effort ?? undefined } : undefined;
     const sent = job ? changes(job, { ...words, schedule, runsWith }) : { ...words, schedule, runsWith };
     if (!sent) return onClose();
     setSaving(true);
@@ -225,7 +224,7 @@ export function JobDialog({ job: current, threads, onClose, onSaved }: Props) {
           )}
           {own ? (
             <div className="field">
-              <span className="field-label">Runs in a new thread each time</span>
+              <span className="field-label">Runs in Auto, in a new thread each time</span>
               <div className="field-row">
                 <MenuButton label="Folder" entries={folderEntries}>
                   <FolderIcon /> {folder ? folderName(folder) : 'Choose a folder'} <ChevronDownIcon />
@@ -240,7 +239,6 @@ export function JobDialog({ job: current, threads, onClose, onSaved }: Props) {
                       onEffort={(effort) => setWorks({ ...works, effort })}
                       onOther={(provider, model) => setWorks({ ...works, provider, model, effort: null })}
                     />
-                    <ModeMenu mode={works.mode} onMode={(mode) => setWorks({ ...works, mode })} />
                   </>
                 )}
               </div>

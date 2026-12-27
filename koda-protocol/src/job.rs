@@ -5,8 +5,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::state::TrustMode;
-
 /// When a job runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
@@ -83,8 +81,6 @@ pub struct Job {
     pub created_by_thread_id: Option<String>,
     /// The folder its runs work in.
     pub cwd: String,
-    /// The mode they run in.
-    pub mode: TrustMode,
     /// The provider's id.
     pub model_provider: String,
     /// The model, by the alias it was chosen by if there is one.
@@ -265,8 +261,6 @@ pub struct JobCreateParams {
     pub thread_id: Option<String>,
     /// The folder its runs work in, in full.
     pub cwd: String,
-    /// The mode they run in.
-    pub mode: TrustMode,
     /// The provider's id.
     pub model_provider: String,
     /// The model, by its alias or its id.
@@ -356,14 +350,13 @@ pub struct JobUpdateParams {
     pub runs_with: Option<JobRunsWith>,
 }
 
-/// The folder, mode and model of a job's runs, as `job/create` takes them.
+/// The folder and model of a job's runs, as `job/create` takes them. They run in
+/// Auto, with nobody there: one that comes back to a thread, in that one's mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JobRunsWith {
     /// The folder, in full.
     pub cwd: String,
-    /// The mode.
-    pub mode: TrustMode,
     /// The provider's id.
     pub model_provider: String,
     /// The model, by its alias or its id.

@@ -3432,14 +3432,13 @@ mod tests {
 
         let listed = ask(&tx, "job/list", json!({})).await.unwrap();
         assert_eq!(listed["data"][0]["scheduleText"], "Weekdays at 9:00 AM");
-        assert_eq!(listed["data"][0]["mode"], "plan");
         let read = ask(&tx, "job/read", json!({ "jobId": id })).await.unwrap();
         assert_eq!(read["job"], listed["data"][0]);
 
         let refused = ask(&tx, "job/update", json!({ "jobId": id, "name": "" })).await;
         assert!(refused.unwrap_err().message.contains("can't be empty"));
         let with = json!({
-            "cwd": "no/such", "mode": "auto", "modelProvider": "openai", "model": "m",
+            "cwd": "no/such", "modelProvider": "openai", "model": "m",
         });
         let refused = ask(&tx, "job/update", json!({ "jobId": id, "runsWith": with })).await;
         assert!(refused.unwrap_err().message.contains("absolute"));
@@ -3492,7 +3491,6 @@ mod tests {
             thread_id: None,
             created_by: None,
             folder: "/work".into(),
-            mode: "plan".into(),
             provider: "anthropic".into(),
             base_url: None,
             model: "claude-opus".into(),
