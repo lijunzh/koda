@@ -77,7 +77,7 @@ import { type PullRequestDeps, readPullRequest } from './pull-requests';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
-import { fileExists, FileWatches, listFolder, noteNames, readFileIn, writeFileIn } from './files';
+import { fileExists, type FilesDeps, FileWatches, listFolder, noteNames, openOutside, pictureIn, readFileIn, writeFileIn } from './files';
 import { BrowserViews } from './browser-views';
 import { pageMayUse } from './permissions';
 import { Dictation } from './dictation';
@@ -520,7 +520,12 @@ async function main() {
   ipcMain.handle('koda:allowedCommands', guarded(() => readAllowedCommands(vaultDeps)));
   ipcMain.handle('koda:removeAllowedCommand', guarded((sent: unknown) => removeAllowedCommand(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
-  const folderDeps: FolderDeps = {
+  const folderDeps: FilesDeps = {
+    openFile: async (file) => {
+      const problem = await shell.openPath(file);
+      if (problem) throw new Error(problem);
+    },
+    showFile: (file) => shell.showItemInFolder(file),
     request: (method, params) => conn.request(method, params),
     isFolder: (folder) => stat(folder).then((found) => found.isDirectory(), () => false),
     reveal: (folder) => void shell.openPath(folder),
@@ -698,6 +703,8 @@ async function main() {
   // The Files pane: the thread's folder only (`files.ts`).
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
   ipcMain.handle('koda:fileExists', guarded((sent: unknown) => fileExists(folderDeps, sent)));
+  ipcMain.handle('koda:picture', guarded((sent: unknown) => pictureIn(folderDeps, sent)));
+  ipcMain.handle('koda:openOutside', guarded((sent: unknown) => openOutside(folderDeps, sent)));
   ipcMain.handle('koda:noteNames', guarded((sent: unknown) => noteNames(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));
   ipcMain.handle('koda:fileWrite', guarded((sent: unknown) => writeFileIn(folderDeps, sent)));

@@ -2905,7 +2905,93 @@ details[open] > .callout-title > .callout-fold {
 .callout-body {
   padding: 4px 0 0 26px;
 }
-/* An image or a file set into a note: its name, for now */
+/* A picture in a note, or opened by itself: as wide as the text, and no wider than it is */
+.picture {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  background: none;
+  border-radius: var(--radius);
+  vertical-align: top;
+  cursor: zoom-in;
+}
+.picture:hover:not(:disabled) {
+  background: none;
+}
+.picture:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.picture img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+.picture-room {
+  display: block;
+  width: 320px;
+  max-width: 100%;
+  min-height: 60px;
+  border-radius: var(--radius);
+  background: var(--field);
+}
+.picture-large {
+  max-width: 94vw;
+  max-height: 94vh;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-out;
+}
+.picture-large::backdrop {
+  background: rgb(0 0 0 / 0.75);
+}
+.picture-large img {
+  display: block;
+  max-width: 94vw;
+  max-height: 94vh;
+  border-radius: var(--radius);
+}
+.other-file {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+  text-align: center;
+}
+/* A file that opens outside Koda */
+.file-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+  vertical-align: middle;
+}
+.file-card .icon {
+  flex: none;
+  color: var(--muted);
+}
+.file-card-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-card .meta {
+  flex: none;
+}
+.note a.note-embed {
+  text-decoration: none;
+}
+.note-embed.missing {
+  border-style: dashed;
+}
+/* An embed that can't be shown: its name */
 .note-embed {
   display: inline-flex;
   align-items: center;
@@ -2917,6 +3003,7 @@ details[open] > .callout-title > .callout-fold {
   border-radius: var(--radius);
   color: var(--muted);
   font-size: 14px;
+  vertical-align: middle;
 }
 /* What a link that leads nowhere says, beside it */
 .note-said {

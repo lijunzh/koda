@@ -240,6 +240,27 @@ function callout(quote: MdNode): MdNode | null {
   ]);
 }
 
+/** `300` or `300x200`, as Obsidian has a picture's size after a bar, in pixels. */
+export function pictureSize(words: string): { width?: number; height?: number } {
+  const size = /^(\d{1,4})(?:x(\d{1,4}))?$/.exec(words.trim());
+  return size ? { width: Number(size[1]), ...(size[2] ? { height: Number(size[2]) } : {}) } : {};
+}
+
+/** A Markdown picture's words, and the size Obsidian lets stand after a bar in them. */
+export function sizedWords(alt: string): [string, { width?: number; height?: number }] {
+  const bar = alt.lastIndexOf('|');
+  const size = pictureSize(alt.slice(bar + 1));
+  return size.width === undefined ? [alt, {}] : [alt.slice(0, Math.max(bar, 0)).trim(), size];
+}
+
+/** What a file is, for its card, by its ending; and whether it is a picture the page draws. */
+export function fileKind(file: string): { kind: string; picture: boolean } {
+  const ending = /\.([A-Za-z0-9]{1,8})$/.exec(file)?.[1].toLowerCase() ?? '';
+  const picture = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg'].includes(ending);
+  const names: Record<string, string> = { docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', eml: 'Email', mp4: 'Video', mov: 'Video', mp3: 'Audio', m4a: 'Audio' };
+  return { kind: Object.hasOwn(names, ending) ? names[ending] : ending ? ending.toUpperCase() : 'File', picture };
+}
+
 /** The text of `node` with its `[[links]]` and `![[embeds]]` as nodes of their own. */
 function linksIn(text: string): MdNode[] {
   const out: MdNode[] = [];
@@ -250,9 +271,10 @@ function linksIn(text: string): MdNode[] {
     const bar = link[2].indexOf('|');
     const target = (bar < 0 ? link[2] : link[2].slice(0, bar)).trim();
     const embed = link[1] === '!';
+    const after = bar < 0 ? '' : link[2].slice(bar + 1).trim();
     // After an embed's bar comes its size, not words for it.
-    const words = (!embed && bar >= 0 && link[2].slice(bar + 1).trim()) || linkLabel(target);
-    out.push(element('noteLink', 'note-link', { to: target, embed }, [{ type: 'text', value: words }]));
+    const words = (!embed && after) || linkLabel(target);
+    out.push(element('noteLink', 'note-link', { to: target, embed, ...(embed ? pictureSize(after) : {}) }, [{ type: 'text', value: words }]));
   }
   if (from < text.length) out.push({ type: 'text', value: text.slice(from) });
   return out;

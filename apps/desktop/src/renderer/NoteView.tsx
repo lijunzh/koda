@@ -8,9 +8,10 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import type { NoteNames } from '../main/files';
-import { CalloutIcon, ChevronRightIcon, ImageIcon } from './Icons';
+import { CalloutIcon, ChevronRightIcon, FileIcon, ImageIcon } from './Icons';
+import { FileCard, Picture } from './Picture';
 import { codeBlock } from './Markdown';
-import { belowRoot, besideNote, findNote, headingKey, isMarkdown, noteName, noteParts, remarkNote, splitAddress, splitTarget } from './noteText';
+import { belowRoot, besideNote, fileKind, findNote, headingKey, isMarkdown, noteName, noteParts, remarkNote, sizedWords, splitAddress, splitTarget } from './noteText';
 
 /** Where the page shows: at a heading, or as far down as it was left. */
 export interface Place {
@@ -21,6 +22,11 @@ export interface Place {
 }
 
 interface Links {
+  threadId: string;
+  /** The file an embed names: null when there is none, undefined until the files are listed. */
+  file(target: string): string | null | undefined;
+  /** The file a Markdown picture's address names; null when there is none. */
+  beside(href: string): Promise<string | null>;
   /** Whether no file has the name: known once the files are listed. */
   missing(target: string): boolean;
   /** Follow it; `at` is what was clicked. */
@@ -29,6 +35,8 @@ interface Links {
   followPath(href: string, at: HTMLElement): void;
 }
 const NoteLinks = createContext<Links | null>(null);
+/** Inside a link's words, where another link can't be. */
+const InLink = createContext(false);
 
 /**
  * A link inside the app. Not a `button`, which wouldn't break over two lines
@@ -58,19 +66,66 @@ function InnerLink({ className, title, onFollow, children }: { className?: strin
   );
 }
 
-/** `[[Note]]`, or `![[file]]`: an embedded file is its name for now, a note's a link to it. */
-function NoteLink({ to = '', embed, children }: { to?: string; embed?: boolean; children?: ReactNode }) {
+/** A file set into a note: the picture, or a card that opens it. */
+function Embedded({ path, label, width, height }: { path: string; label: string; width?: number; height?: number }) {
+  const links = useContext(NoteLinks)!;
+  return fileKind(path).picture ? (
+    <Picture threadId={links.threadId} path={path} label={label} width={width} height={height} />
+  ) : (
+    <FileCard threadId={links.threadId} path={path} name={label} />
+  );
+}
+
+/** A file set into a note that can't be shown: its name, and why when that is known. */
+const Named = ({ name, title, missing }: { name: ReactNode; title?: string; missing?: boolean }) => (
+  <span className={missing ? 'note-embed missing' : 'note-embed'} title={title}>
+    {fileKind(title ?? '').picture ? <ImageIcon size={16} /> : <FileIcon size={16} />}
+    {name}
+    {missing && " isn't there"}
+  </span>
+);
+
+/** `![words](address)`: a picture of the folder. One on the web is a link to it: a note loads nothing by itself. */
+function MarkdownPicture({ alt, src }: { alt?: string; src?: string }) {
+  const links = useContext(NoteLinks);
+  const inLink = useContext(InLink);
+  const [found, setFound] = useState<{ src: string; path: string | null } | null>(null);
+  const [words, size] = sizedWords(alt ?? '');
+  const web = src && URL.canParse(src) && new URL(src).host ? new URL(src) : null;
+  const local = web || !src || inLink ? null : src;
+  useEffect(() => {
+    if (!local || !links) return;
+    let current = true;
+    links.beside(local).then(
+      (path) => current && setFound({ src: local, path }),
+      () => current && setFound({ src: local, path: null }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [local, links]);
+  if (web && !inLink) {
+    return (
+      <a className="note-embed web" href={src} target="_blank" rel="noreferrer" title={`Open the image in your browser: ${src}`}>
+        <ImageIcon size={16} />
+        {words || 'Image'} <span className="meta">{web.host}</span>
+      </a>
+    );
+  }
+  const name = words || src?.split('/').pop() || 'Image';
+  if (!local || found?.src !== local) return <Named name={name} title={src} />;
+  return found.path ? <Embedded path={found.path} label={name} {...size} /> : <Named name={name} title={local} missing />;
+}
+
+/** `[[Note]]`, or `![[file]]`: a file is set in, a note's a link to it. */
+function NoteLink({ to = '', embed, width, height, children }: { to?: string; embed?: boolean; width?: number; height?: number; children?: ReactNode }) {
   const links = useContext(NoteLinks);
   const missing = links?.missing(to) ?? false;
   const { note } = splitTarget(to);
   const file = /\.[A-Za-z0-9]{1,5}$/.test(note) && !isMarkdown(note);
   if (embed && file) {
-    return (
-      <span className="note-embed" title={to}>
-        <ImageIcon size={16} />
-        {children}
-      </span>
-    );
+    const path = links?.file(note);
+    return path ? <Embedded path={path} label={note.split('/').pop()!} width={width} height={height} /> : <Named name={children} title={note} missing={path === null} />;
   }
   return (
     <InnerLink className={missing ? 'missing' : undefined} title={missing ? 'No note has this name' : to} onFollow={(at) => links?.follow(to, at)}>
@@ -121,7 +176,7 @@ const components = {
     if (href && URL.canParse(href) && new URL(href).host) {
       return (
         <a className="web" href={href} target="_blank" rel="noreferrer" title={href}>
-          {children}
+          <InLink.Provider value={true}>{children}</InLink.Provider>
         </a>
       );
     }
@@ -129,19 +184,11 @@ const components = {
     if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href)) return <span title={href}>{children}</span>;
     return (
       <InnerLink title={href} onFollow={(at) => links?.followPath(href, at)}>
-        {children}
+        <InLink.Provider value={true}>{children}</InLink.Provider>
       </InnerLink>
     );
   },
-  // The window loads nothing by itself: an image is its name.
-  img({ alt, src }) {
-    return (
-      <span className="note-embed" title={typeof src === 'string' ? src : undefined}>
-        <ImageIcon size={16} />
-        {alt || (typeof src === 'string' && src.split('/').pop()) || 'Image'}
-      </span>
-    );
-  },
+  img: ({ alt, src }) => <MarkdownPicture alt={alt} src={typeof src === 'string' ? src : undefined} />,
   'note-link': NoteLink,
   'note-callout': Callout,
   'note-callout-title': CalloutTitle,
@@ -195,7 +242,10 @@ function useNoteNames(threadId: string, path: string, wanted: boolean): [NoteNam
     // Not listed: a link says so when it is followed.
     relist().catch(() => {});
   }, [threadId, folder, wanted, relist]);
-  return [held?.folder === folder ? held.names : null, relist];
+  // At once when they are known: a page drawn without its pictures is too short to go back to its place.
+  const known = listed.get(threadId);
+  const now = held?.folder === folder ? held : known?.folder === folder ? known : null;
+  return [now?.names ?? null, relist];
 }
 
 // --- The page ----------------------------------------------------------------
@@ -271,7 +321,16 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
       } else el.scrollTop = place.top;
       top = el.scrollTop;
     };
-    const scrolled = () => top !== null && el.clientHeight > 0 && (top = el.scrollTop);
+    // Pictures still coming in move what is below them, or the page is too
+    // short yet for its place: there again, until the user scrolls.
+    let moved = false;
+    const grown = new ResizeObserver(() => !moved && top !== null && el.clientHeight > 0 && settle());
+    const scrolled = () => {
+      if (top === null || !el.clientHeight) return;
+      if (el.scrollTop !== top) moved = true;
+      top = el.scrollTop;
+    };
+    if (el.firstElementChild) grown.observe(el.firstElementChild);
     el.addEventListener('scroll', scrolled, { passive: true });
     // Behind another pane it has no height, and can't scroll until it is shown.
     const shown = new ResizeObserver(() => {
@@ -283,6 +342,7 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
     else shown.observe(el);
     return () => {
       shown.disconnect();
+      grown.disconnect();
       el.removeEventListener('scroll', scrolled);
       heading?.classList.remove('landed');
       if (top !== null) leave.current(place.visit, top);
@@ -311,7 +371,15 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
       if (heading && page.current && headingIn(page.current, heading)) open(path, heading, at);
       else say(`There is no heading “${heading ?? ''}” in this note.`, at);
     };
+    /** The file a Markdown address names: beside this one, else from the vault's top. */
+    const beside = async (note: string): Promise<string | null> => {
+      const there = async (file: string | null) => (file !== null && (await window.koda.fileExists({ threadId, path: file })) ? file : null);
+      return (await there(besideNote(path, note))) ?? (await there(belowRoot((names ?? (await relist())).root, note)));
+    };
     return {
+      threadId,
+      file: (target) => (names ? (findNote(names, path, target) ?? (names.all ? null : undefined)) : undefined),
+      beside: (href) => beside(splitAddress(href).note),
       missing: (target) => Boolean(names?.all) && findNote(names!, path, splitTarget(target).note) === null,
       follow(target, at) {
         const { note, heading } = splitTarget(target);
@@ -336,8 +404,7 @@ export function NoteView({ threadId, path, text, place, onOpen, onLeave }: Props
           return marked ? scrollTo(el!, marked) : here(heading, at);
         }
         void (async () => {
-          const there = async (file: string | null) => file !== null && (await window.koda.fileExists({ threadId, path: file })) && file;
-          const found = (await there(besideNote(path, note))) || (await there(belowRoot((names ?? (await relist())).root, note)));
+          const found = await beside(note);
           if (found) open(found, heading, at);
           else say(`There is no file “${note}” here.`, at);
         })().catch(() => say("Koda couldn't look for this file.", at));

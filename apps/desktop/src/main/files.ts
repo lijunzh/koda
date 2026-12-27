@@ -6,6 +6,7 @@
 // works in.
 import { lstat, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { opensOutside } from '../openedFiles';
 import { folderFor, type FolderDeps } from './folders';
 
 /** Files larger than this open read-only as "too large". */
@@ -26,6 +27,10 @@ export interface OpenedFile {
 }
 
 export interface FilesDeps extends FolderDeps {
+  /** Open a file in the app the computer has for it. */
+  openFile?(file: string): Promise<void>;
+  /** Show it in Finder, not opened. */
+  showFile?(file: string): void;
   /** The real path of `p`, links followed (rejects if it doesn't exist). */
   realpath?(p: string): Promise<string>;
 }
@@ -99,6 +104,57 @@ export async function fileExists(deps: FilesDeps, sent: unknown): Promise<boolea
     // Not there, or not inside the folder: no file to open.
     return false;
   }
+}
+
+/** Pictures larger than this aren't drawn. */
+export const MAX_PICTURE_BYTES = 30 * 1024 * 1024;
+
+/** What a picture is, by how it begins: a name can say anything. */
+function pictureType(bytes: Buffer): string | null {
+  const at = (from: number, text: string) => bytes.subarray(from, from + text.length).toString('latin1') === text;
+  if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (at(0, '\xff\xd8\xff')) return 'image/jpeg';
+  if (at(0, 'GIF87a') || at(0, 'GIF89a')) return 'image/gif';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'image/webp';
+  if (at(4, 'ftypavif') || at(4, 'ftypavis')) return 'image/avif';
+  if (at(0, 'BM')) return 'image/bmp';
+  // In an `<img>` an SVG runs no script and loads nothing.
+  if (/^\uFEFF?\s*(?:<\?xml[^>]*>\s*|<!--[\s\S]*?-->\s*|<!DOCTYPE[^>]*>\s*)*<svg[\s>]/i.test(bytes.subarray(0, 4096).toString('utf8'))) return 'image/svg+xml';
+  return null;
+}
+
+/** A picture in the thread's folder as an address the page can draw, or why there is none. */
+export type Picture = { url: string } | { problem: 'missing' | 'tooLarge' | 'notPicture' };
+
+/** The picture at a path in the thread's folder. It goes to the window only, never to the model. */
+export async function pictureIn(deps: FilesDeps, sent: unknown): Promise<Picture> {
+  let full: string;
+  let sizeBytes: number;
+  try {
+    ({ full } = await inside(deps, sent, 'path', true));
+    const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean; sizeBytes?: number };
+    if (!meta.isFile) return { problem: 'missing' };
+    sizeBytes = meta.sizeBytes ?? 0;
+  } catch {
+    return { problem: 'missing' };
+  }
+  if (sizeBytes > MAX_PICTURE_BYTES) return { problem: 'tooLarge' };
+  const { dataBase64 } = (await deps.request('fs/readFile', { path: full })) as { dataBase64: string };
+  const type = pictureType(Buffer.from(dataBase64.slice(0, 8192), 'base64'));
+  return type ? { url: `data:${type};base64,${dataBase64}` } : { problem: 'notPicture' };
+}
+
+/** Open a file of the thread's folder in its own app, or show it in Finder: which of the two it was. */
+export async function openOutside(deps: FilesDeps, sent: unknown): Promise<'opened' | 'shown'> {
+  const { full } = await inside(deps, sent, 'path', true);
+  const meta = (await deps.request('fs/getMetadata', { path: full })) as { isFile: boolean };
+  // By where a link leads, not by the link's name.
+  if (meta.isFile && opensOutside(full)) {
+    await deps.openFile?.(full);
+    return 'opened';
+  }
+  deps.showFile?.(full);
+  return 'shown';
 }
 
 /** The files a note's links can name. */

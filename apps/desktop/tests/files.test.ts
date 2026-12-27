@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, statSync, symlinkSync, writeFileS
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { fileExists, FileWatches, type FilesDeps, listFolder, noteNames, readFileIn, relative, writeFileIn } from '../src/main/files';
+import { fileExists, FileWatches, type FilesDeps, listFolder, MAX_PICTURE_BYTES, noteNames, openOutside, pictureIn, readFileIn, relative, writeFileIn } from '../src/main/files';
 import { languageFor } from '../src/renderer/CodeEditor';
 import { filterTree, restored, visited } from '../src/renderer/FilesPane';
 
@@ -153,6 +153,57 @@ describe("the files a note's links can name", () => {
     const { deps } = setup();
     const there = (p: unknown) => fileExists(deps, { threadId: 's', path: p });
     expect(await Promise.all(['a.txt', 'src', 'gone.md', '../secret.txt', 'link.txt', 7].map(there))).toEqual([true, false, false, false, false, false]);
+  });
+});
+
+describe('pictures and other files in a note', () => {
+  const PNG = Buffer.from('89504e470d0a1a0a0000', 'hex');
+
+  it('hands the page a picture by what it holds, not by its name, and only from inside the folder', async () => {
+    const { deps, folder } = setup();
+    const add = (name: string, bytes: Buffer | string) => writeFileSync(path.join(folder, name), bytes);
+    add('a.png', PNG);
+    add('photo.png', Buffer.from('ffd8ffe000', 'hex'));
+    add('b.svg', '<?xml version="1.0"?>\n<!-- drawn -->\n<svg xmlns="http://www.w3.org/2000/svg"/>');
+    add('page.png', '<html><svg></svg></html>');
+    writeFileSync(path.join(folder, '..', 'secret.png'), PNG);
+    symlinkSync(path.join(folder, '..', 'secret.png'), path.join(folder, 'out.png'));
+    const picture = (p: string) => pictureIn(deps, { threadId: 's', path: p });
+    expect(await picture('a.png')).toEqual({ url: `data:image/png;base64,${PNG.toString('base64')}` });
+    expect(await picture('photo.png')).toMatchObject({ url: expect.stringMatching(/^data:image\/jpeg;/) });
+    expect(await picture('b.svg')).toMatchObject({ url: expect.stringMatching(/^data:image\/svg\+xml;/) });
+    expect(await picture('page.png')).toEqual({ problem: 'notPicture' });
+    for (const p of ['gone.png', 'src', '../secret.png', 'out.png']) expect(await picture(p), p).toEqual({ problem: 'missing' });
+  });
+
+  it("doesn't read a picture that is too large", async () => {
+    const { deps } = setup();
+    const asked: string[] = [];
+    const large: FilesDeps = {
+      ...deps,
+      request: async (method, params) => {
+        asked.push(method);
+        return method === 'fs/getMetadata' ? { isFile: true, sizeBytes: MAX_PICTURE_BYTES + 1 } : deps.request(method, params);
+      },
+    };
+    expect(await pictureIn(large, { threadId: 's', path: 'a.txt' })).toEqual({ problem: 'tooLarge' });
+    expect(asked).not.toContain('fs/readFile');
+  });
+
+  it('opens a document in its app, and shows in Finder what may be a program, also behind a link', async () => {
+    const { deps, folder } = setup();
+    const done: string[] = [];
+    const opening: FilesDeps = { ...deps, openFile: async (f) => void done.push(`open ${path.basename(f)}`), showFile: (f) => void done.push(`show ${path.basename(f)}`) };
+    for (const name of ['report.PDF', 'run.command', 'tool.app.sh', 'page.html', 'none']) writeFileSync(path.join(folder, name), 'x');
+    mkdirSync(path.join(folder, 'folder.pdf'));
+    symlinkSync(path.join(folder, 'run.command'), path.join(folder, 'invoice.pdf'));
+    const open = (p: string) => openOutside(opening, { threadId: 's', path: p });
+    expect(await open('report.PDF')).toBe('opened');
+    for (const p of ['run.command', 'tool.app.sh', 'page.html', 'none', 'folder.pdf', 'invoice.pdf']) expect(await open(p), p).toBe('shown');
+    expect(done).toEqual(['open report.PDF', 'show run.command', 'show tool.app.sh', 'show page.html', 'show none', 'show folder.pdf', 'show run.command']);
+    await expect(open('../secret.txt')).rejects.toThrow(/refused/);
+    await expect(open('link.txt')).rejects.toThrow(/refused/);
+    expect(done).toHaveLength(7);
   });
 });
 

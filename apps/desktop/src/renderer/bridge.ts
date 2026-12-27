@@ -2,7 +2,7 @@
 // types generated from Koda's protocol schema.
 import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
-import type { NoteNames } from '../main/files';
+import type { NoteNames, Picture } from '../main/files';
 import type { PullRequestAnswer } from '../main/pull-requests';
 import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
 import type { ServerStatus } from '../main/server';
@@ -114,6 +114,8 @@ interface KodaBridge {
   onBrowserState(listener: (state: BrowserState) => void): () => void;
   filesList(target: { threadId: string; dir: string }): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>;
   fileExists(target: { threadId: string; path: string }): Promise<boolean>;
+  picture(target: { threadId: string; path: string }): Promise<Picture>;
+  openOutside(target: { threadId: string; path: string }): Promise<'opened' | 'shown'>;
   noteNames(target: { threadId: string; path: string }): Promise<NoteNames>;
   fileRead(target: {
     threadId: string;

@@ -37,6 +37,7 @@ import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, ChevronRightIcon, CodeI
 import { type Entry, MenuButton } from './Menu';
 import { NoteBoundary, NoteView, type Place } from './NoteView';
 import { isMarkdown } from './noteText';
+import { OtherFile } from './Picture';
 import { useReconnects } from './reconnects';
 import { storedByThread } from './stored';
 
@@ -779,22 +780,20 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
               </span>
             )}
             <span className="meta" data-testid="file-status">
-                {file.readOnly === 'binary'
-                  ? 'Not a text file'
-                  : file.readOnly === 'tooLarge'
-                    ? 'Too large to open here'
-                    : saved === 'saved'
-                      ? 'Saved'
-                      : saved === 'unsaved'
-                        ? stale
-                          ? 'Unsaved'
-                          : prefs.autoSave
-                            ? 'Saving soon…'
-                            : 'Unsaved (⌘S)'
-                        : saved === 'saving'
-                          ? 'Saving…'
-                          : saved}
-              </span>
+              {file.readOnly
+                ? ''
+                : saved === 'saved'
+                  ? 'Saved'
+                  : saved === 'unsaved'
+                    ? stale
+                      ? 'Unsaved'
+                      : prefs.autoSave
+                        ? 'Saving soon…'
+                        : 'Unsaved (⌘S)'
+                    : saved === 'saving'
+                      ? 'Saving…'
+                      : saved}
+            </span>
           </>
         ) : (
           <span className="files-path" />
@@ -842,6 +841,7 @@ export function FilesPane({ threadId, openPath, comments }: Props) {
                 <NoteView threadId={threadId} path={file.path} text={file.text} place={visit} onOpen={openLink} onLeave={leftAt} />
               </NoteBoundary>
             )}
+            {file.readOnly && <OtherFile key={file.path} threadId={threadId} path={file.path} tooLarge={file.readOnly === 'tooLarge'} />}
             {/* Behind the page once it was opened, so that what was typed can still be undone. */}
             {!file.readOnly && (!page || source || edited.current === file.path) && (
               <div className="files-source" hidden={page && !source}>
