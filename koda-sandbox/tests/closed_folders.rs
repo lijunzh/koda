@@ -454,6 +454,43 @@ async fn holding_gits_folder_opens_nothing() {
     }
 }
 
+/// Whatever a command puts in the place of a `.git`, the next one runs, and can write
+/// the project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_strange_git_stops_no_command() {
+    let Some(mut vault) = Vault::new() else {
+        return;
+    };
+    let closed = vault.root.join("area/closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    vault.policy.fs.deny_read.push(closed.into());
+    let up = "HEAD; mkdir -p objects; ln -s ..";
+    for made in [
+        "mkfifo area/.git".to_string(),
+        "ln -s / area/.git".into(),
+        "ln -s /dev/zero area/.git".into(),
+        // The project, made to look like a repository's folder.
+        format!("echo x > {up} area/.git"),
+        "echo x > HEAD; mkdir -p objects; echo 'gitdir: ..' > area/.git".into(),
+    ] {
+        // As a command can on Linux; on macOS it may make no `.git` there.
+        let done = std::process::Command::new("sh")
+            .args(["-c", &made])
+            .current_dir(&vault.root)
+            .status();
+        assert!(done.unwrap().success(), "{made}");
+        let next = "echo x > shared/new.md && echo x > /dev/null \
+                    && t=$(mktemp /tmp/koda-git-XXXXXX) && rm \"$t\" && echo wrote";
+        for (way, said) in [
+            ("inside", vault.inside(next).await),
+            ("outside", vault.outside(next).await),
+        ] {
+            assert!(said.contains("wrote"), "{way}, after {made}: {said}");
+        }
+        std::fs::remove_file(vault.root.join("area/.git")).unwrap();
+    }
+}
+
 /// That a closed file is there may be known on macOS, which git needs; not which
 /// files there are.
 #[cfg(target_os = "macos")]
@@ -461,7 +498,8 @@ async fn holding_gits_folder_opens_nothing() {
 async fn a_closed_file_can_be_seen_but_not_found() {
     let Some(vault) = Vault::new() else { return };
     let said = vault.inside("stat -f %z one.md Privé/note.md").await;
-    assert_eq!(said.lines().count(), 2, "{said}");
+    let size = format!("{}\n", SECRET.len());
+    assert_eq!(said, size.repeat(2));
     let said = vault.outside("ls Privé; find Privé -name '*.md'").await;
     assert!(!said.contains("note.md"), "{said}");
 }

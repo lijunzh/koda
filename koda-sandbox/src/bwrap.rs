@@ -466,19 +466,31 @@ fn hold_histories(cmd: &mut Command, fs: &crate::FsPolicy) {
 }
 
 /// Where the repositories that `path` is in keep what the next commit has: their
-/// `.git`, or for a linked worktree its folder in the other's. A command can write
-/// a `.git` file, so it counts only if the folder it names says the same, as git
-/// has it: a command can't write that into a folder it may not write.
+/// `.git`, or the folder that it leads to, as a link or a file (a worktree's, or
+/// one made with `--separate-git-dir`).
+///
+/// A command can put anything in the place of a `.git`. So only an ordinary file is
+/// read, a pipe would be waited for, and what it leads to counts only if git would
+/// take it for a repository, and never if `path` is in it: read-only, that would
+/// keep a command from the whole project.
 fn histories_above(path: &Path) -> Vec<PathBuf> {
+    /// Longer than any path that git writes there.
+    const LONGEST: u64 = 16 * 1024;
     let above = path.ancestors().skip(1).map(|top| top.join(".git"));
     let real = above.filter_map(|git| {
-        let Ok(text) = std::fs::read_to_string(&git) else {
-            return git.canonicalize().ok();
+        let found = git.metadata().ok()?;
+        let leads_to = if found.is_dir() {
+            git
+        } else if found.is_file() && found.len() <= LONGEST {
+            let text = std::fs::read_to_string(&git).ok()?;
+            git.parent()?.join(text.strip_prefix("gitdir:")?.trim())
+        } else {
+            return None;
         };
-        let named = git.parent()?.join(text.strip_prefix("gitdir:")?.trim());
-        let back = std::fs::read_to_string(named.join("gitdir")).ok()?;
-        let back = named.join(back.trim()).canonicalize().ok()?;
-        (back == git.canonicalize().ok()?).then(|| named.canonicalize().ok())?
+        let real = leads_to.canonicalize().ok()?;
+        let is_git = real.join("HEAD").is_file()
+            && (real.join("objects").is_dir() || real.join("commondir").is_file());
+        (is_git && !path.starts_with(&real)).then_some(real)
     });
     real.collect()
 }

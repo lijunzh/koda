@@ -50,12 +50,18 @@ It is on the project's page in the desktop app, under **Settings**. Programs tha
   - **On Linux a command in the sandbox doesn't reach Docker, your service manager and the like,**
     and your folder in `/run/user` is closed to it. If your `TMPDIR` or project is in there, the
     rest is closed. It can connect to another program's socket elsewhere.
-  - **On macOS a command can tell that a file is there,** its size and dates, if it knows the name.
-    Git needs that, or it would take the private files for deleted.
-- **Some of git, in a repository with a private folder in it.** It can't read or change those
-  files, so what would do that fails: `git stash`, `git reset --hard`, a checkout or a merge that
-  changes them, and a commit of all changes when you changed one of them. On Linux git can't tell
-  that they are there, so it can't commit there at all. Do that in a terminal.
+  - **On macOS a command can learn about a file there,** if it knows its name: that it exists, its
+    size, dates, owner and permissions, and where a link leads. Git needs that, or it would take
+    the private files for deleted. What is in them, and which files there are, stays closed.
+- **Some of git, in a repository with a private folder in it.** It can't read or change those files.
+  - **On macOS** a commit of all changes fails when you changed one of them. A checkout or a merge
+    that has another version of one can go through and leave yours as it was, which git then shows
+    as changed.
+  - **On Linux** git can't tell that they are there, and would commit that they are deleted. So its
+    own folder is read-only: no commit, `git add`, new branch or fetch, in none of the
+    repository's worktrees, also when git ignores the private file.
+
+  Do that in a terminal.
 - **Sub-agents and scheduled jobs.** They have what their thread or project has. A thread can't
   change or run a job whose project opens a folder that is closed to the thread.
 - **Koda's own settings:** `config.toml`, the global `AGENTS.md`, and your agents and skills. A

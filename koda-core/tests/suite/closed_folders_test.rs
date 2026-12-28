@@ -299,9 +299,8 @@ async fn what_only_knows_of_a_closed_folder_is_open() {
     }
 }
 
-/// However a commit is made, it keeps what is in a closed folder, which git can't
-/// read: on macOS as git sees that it is there, and on Linux as nothing is
-/// committed.
+/// A commit keeps what is in a closed folder, which git can't read: on macOS as git
+/// sees that it is there, and on Linux as nothing is committed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_commit_keeps_what_is_in_a_closed_folder() {
     if !sandboxed() {
@@ -313,10 +312,19 @@ async fn a_commit_keeps_what_is_in_a_closed_folder() {
         ("private/note.md", false),
     ] {
         let vault = Vault::new();
-        // The same in a worktree, whose `.git` is a file.
+        // The same in a worktree, and with git's folder somewhere else: there `.git`
+        // is a file.
         let beside = vault.root.with_file_name("beside");
         let named = beside.to_string_lossy().into_owned();
         git(&vault.root, &["worktree", "add", "-q", &named]);
+        let kept = vault
+            .root
+            .with_file_name("kept")
+            .to_string_lossy()
+            .into_owned();
+        git(&vault.root, &["init", "-q", "--separate-git-dir", &kept]);
+        assert!(vault.root.join(".git").is_file());
+        git(&vault.root, &["worktree", "repair", &named]);
         for (key, value) in [("user.name", "t"), ("user.email", "t@t")] {
             git(&vault.root, &["config", key, value]);
         }

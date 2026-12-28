@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 
 - **A private folder closes the folder, not everything that knows of it,** as in Codex. With one on the list:
-  - git is open in its repository, whose history has old versions of what is in the folder. It can't change the private files, and on Linux it can't commit there;
+  - git is open in its repository, whose history has old versions of what is in the folder. It can't change the private files, and on Linux it can only read: no commit or fetch;
   - threads can search and read all your other threads again, also those that could read the folder;
   - a command that you let out of the sandbox can use Docker, `gpg` and other programs' sockets, and Docker can read the folder for it;
   - Koda's log, the prompts you typed and other worktrees are open again.
