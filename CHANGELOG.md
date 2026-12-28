@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-12-28
+
 ### Added
 
 - **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
@@ -35,7 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **More ways of writing a destructive command are seen as destructive in Auto:** a script piped into a shell named by its path, or into one with `-s` and arguments after it, as in `curl … | /bin/bash -s -- --yes`; a variable set before the command inside `if`, `while` or `for`, as in `then FOO=1 rm -rf build`; `time` before a group in brackets; and a write to a device spelled `>|` or with its name in quotes. They ran without the second model's check.
 - **An empty `NO_PROXY` counts as not set,** so the hosts in `no_proxy` are still reached without the proxy. Thanks to [jay23606](https://github.com/jay23606).
 - **All tools of an MCP server that lists them in pages are there.** Koda read only the first page. Thanks to [dinhkarate](https://github.com/dinhkarate).
-- **A file with a space in its name, picked from the terminal's `@` list or completed with Tab, is attached.** Its path goes into the message in quotes, as in `@"my notes.md"`. Only the part before the space was looked for.
+- **A file with a space in its name, picked from the terminal's `@` list or completed with Tab, is attached.** Its path goes into the message in quotes, as in `@"my notes.md"`. Only the part before the space was looked for. Thanks to [arthurMPBBY](https://github.com/arthurMPBBY).
 
 ### For programs that speak to `koda serve`
 
