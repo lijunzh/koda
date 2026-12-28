@@ -43,6 +43,10 @@ plan under it.
 - **Commands** that start a turn of their own, such as `/compact` and `/review`, wait for
   its end. `/stop`, `/side` and `/goal` run at once; others don't run during a turn.
 
+The `Next` and `Queued` previews show messages of up to 80 characters in full.
+For longer messages, they show the first 79 characters followed by `…`.
+Only the preview is shortened.
+
 **When the model asks a question** with choices, pick one with `↑`/`↓` and `Enter`, or press
 its number. To answer in your own words, start typing. `Esc` stops the turn. When it asks to
 read something in a [private folder](./private-folders.md#opening-one-thing-to-one-thread),
