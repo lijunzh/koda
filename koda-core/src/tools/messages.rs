@@ -277,7 +277,13 @@ fn in_words(
         }
         let gone = one.messages.len().saturating_sub(each);
         if gone > 0 {
-            text.push_str(&format!("[{} before these]\n", count(gone, "message")));
+            let unread = one.messages.iter().take(gone).filter(|m| m.unread).count();
+            let unread = match unread {
+                0 => String::new(),
+                n => format!(", {n} of them unread"),
+            };
+            let before = count(gone, "message");
+            text.push_str(&format!("[{before} before these{unread}]\n"));
         }
         for message in one.messages.iter().skip(gone) {
             let day = message.date.get(..10).unwrap_or_default();
@@ -352,6 +358,15 @@ mod tests {
             assert!(text.contains(part), "no {part:?} in {text}");
         }
         assert!(matching(two(), &wanted).is_empty());
+        // One that isn't among the last ones is still told of.
+        let mut long = two();
+        long[0].messages = vec![said(Some("Dana"), "Hm"); MAX_MESSAGES + 5];
+        long[0].messages[2].unread = true;
+        let (text, _) = told(&wanted, &read(long), 100_000);
+        assert!(
+            text.contains("[5 messages before these, 1 of them unread]"),
+            "{text}"
+        );
     }
 
     #[test]

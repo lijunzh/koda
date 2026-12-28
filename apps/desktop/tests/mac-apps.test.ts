@@ -69,6 +69,9 @@ describe('Mac apps in Settings', () => {
     for (const app of ['mail', 'messages', 'calendar']) await openPrivacy(deps, app, ways);
     const reader = '/koda/reader/Koda.app';
     expect(seen).toEqual([reader, 'Privacy_AllFiles', reader, 'Privacy_AllFiles', 'Privacy_Calendars']);
+    const none: MacAppsDeps = { request: () => Promise.reject(new Error('no server')) };
+    await openPrivacy(none, 'mail', ways);
+    expect(seen.slice(5)).toEqual(['Privacy_AllFiles']);
   });
 
   it('has macOS ask when Calendar is turned on, and picks nothing by itself', async () => {
@@ -243,7 +246,7 @@ describe('what a reply says was read', () => {
     expect(label(call({ macAppReading: reading }), found, read)).toBe('Read 7 events and 3 emails');
     const talk = call({ id: 'm', tool: 'ReadMessages', macAppReading: { ...reading, app: 'messages', names: [], count: 2, unanswered: true } });
     expect(label(call({ macAppReading: reading }), found, read, talk)).toBe('Read 7 events, 3 emails and 2 conversations');
-    expect(line({ app: 'messages', names: [], count: 2, unanswered: true })).toMatchObject({ what: 'all conversations, Monday to Sunday, not answered', count: '2 conversations' });
+    expect(line({ app: 'messages', names: [], count: 2, unanswered: true, unread: true })).toMatchObject({ what: 'all conversations, Monday to Sunday, not answered, unread', count: '2 conversations' });
     expect(line({ search: 'dentist' }).what).toBe('Family and Home, Monday to Sunday, “dentist”');
     expect(line({ app: 'messages', names: [], count: 1, with: 'Dana' })).toMatchObject({ what: 'with “Dana”, Monday to Sunday', count: '1 conversation' });
     expect(label(found)).toBe('Looked through your mail');

@@ -90,7 +90,8 @@ export async function setMacAppsAsk(deps: MacAppsDeps, ask: unknown): Promise<Ma
  * bring it into the list. The settings last, as they are to be in front.
  */
 export async function openPrivacy(deps: MacAppsDeps, app: unknown, { show, open }: { show(path: string): void; open(url: string): Promise<void> }): Promise<void> {
-  const reader = app === 'calendar' ? null : (await read(deps)).reader;
+  // Without an answer, System Settings alone.
+  const reader = app === 'calendar' ? null : await read(deps).then((apps) => apps.reader, () => null);
   if (reader) show(reader);
   await open(privacyPage(app));
 }

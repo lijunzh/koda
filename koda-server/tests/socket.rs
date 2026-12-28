@@ -8587,7 +8587,7 @@ async fn mail_is_found_and_read_after_one_question() {
     let dir = tempfile::tempdir().unwrap();
     with_calendar(dir.path());
     let search = json!({
-        "from": "2027-01-04", "to": "2027-01-10", "unanswered": true,
+        "from": "2027-01-04", "to": "2027-01-10", "unanswered": true, "unread": true,
         "reason": "To see who waits.",
     });
     let whole = json!({"ids": [1, 3], "reason": "To see what they need."});
@@ -8640,6 +8640,8 @@ async fn mail_is_found_and_read_after_one_question() {
         (&search["found"], &search["unanswered"]),
         (&json!(1), &json!(true))
     );
+    assert_eq!(search["unread"], true);
+    assert!(output(1).contains("in iCloud, not answered, unread."));
     let read = &calls[2]["macAppReading"];
     assert_eq!(
         (&read["count"], &read["names"]),
@@ -8655,7 +8657,7 @@ async fn messages_are_read_once_they_are_on() {
     with_calendar(dir.path());
     let read = |id: &str| {
         let ask = json!({
-            "from": "2027-01-04", "to": "2027-01-10", "unanswered": true,
+            "from": "2027-01-04", "to": "2027-01-10", "unanswered": true, "unread": true,
             "reason": "To see who waits.",
         });
         tool_call(id, "ReadMessages", ask)
@@ -8693,6 +8695,8 @@ async fn messages_are_read_once_they_are_on() {
     let output = item["output"].as_str().unwrap();
     assert!(output.contains("Can we do Saturday at 2?"), "{output}");
     assert!(!output.contains("See you"), "answered: {output}");
+    assert!(output.contains("from \"Dana\" (unread)"), "{output}");
     assert_eq!(item["macAppReading"]["count"], 1);
+    assert_eq!(item["macAppReading"]["unread"], true);
     koda.stop().await;
 }

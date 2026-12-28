@@ -113,8 +113,8 @@ The conversations of the days it asks for, the latest first, with who wrote what
 
 - **"Answered"** means that the last word is yours. If you only reacted since, as with a thumbs up, the
   model is told so. A note to yourself can count as not answered.
-- **Unread** is what you haven't opened, as Messages marks it. Koda can look for that alone, on the days it
-  asks for. It tells which conversations macOS keeps apart as from unknown senders.
+- **Unread** is what you haven't opened, as Messages marks it. Koda can look for only the conversations that
+  have some, on the days it asks for. It tells which conversations macOS keeps apart as from unknown senders.
 - **People** have their names from your Contacts, and what someone writes from several numbers and
   addresses is put together. Contacts with the same first and last name count as one person, so a father
   and son of one name are told as one. So do two that share a number if one's name is a part of the
