@@ -298,3 +298,26 @@ async fn a_refused_message_stays_in_the_box() {
     })
     .await;
 }
+
+/// A file whose name has a space, picked from the `@` list, is attached: its
+/// path goes in quoted, or it would end at the space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_picked_file_with_a_space_in_its_name_is_attached() {
+    let tui = TestTui::start(vec![text("All done.")]).await;
+    let project = tui.driver.project.path();
+    std::fs::write(project.join("my notes.md"), "PAPAYA-42\n").unwrap();
+    tui.run(async |driver: Driver| {
+        driver.type_keys("why @my no");
+        driver.wait_for_screen("my notes.md").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("why @\"my notes.md\"").await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(1).await;
+        assert!(sent.contains("PAPAYA-42"), "{sent}");
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
