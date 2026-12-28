@@ -36,7 +36,7 @@ pub mod extraction;
 pub mod redact;
 
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -97,12 +97,26 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, CachedEntry>> {
 /// `debug!` only, leaving the existing `info!` "Loaded ..." line for
 /// genuine refreshes (cache miss or mtime-changed) so noisy parallel
 /// fan-out no longer spams the log.
+///
+/// What is opened is asked where it is before it is read: a link looked at by its
+/// name could lead somewhere else by then.
 fn read_through_cache(path: &Path) -> Result<(String, bool)> {
-    let meta = std::fs::metadata(path)?;
+    use std::io::Read as _;
+    // Looked at first: opening a pipe would wait for its other end.
+    anyhow::ensure!(path.is_file(), "it is not a file");
+    let mut file = std::fs::File::open(path)?;
+    let canonical = match cfg!(any(target_os = "macos", target_os = "linux")) {
+        true => koda_sandbox::descriptors::path_of(&file)?,
+        false => path.canonicalize()?,
+    };
+    anyhow::ensure!(
+        holds_instructions(&canonical),
+        "it leads to {}",
+        canonical.display()
+    );
+    let meta = file.metadata()?;
     let mtime = meta.modified()?;
     let len = meta.len();
-
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
 
     // Fast path: cache hit.
     //
@@ -129,7 +143,8 @@ fn read_through_cache(path: &Path) -> Result<(String, bool)> {
 
     // Slow path: read + insert. Done outside the lock so concurrent
     // readers of OTHER paths aren't blocked on disk I/O.
-    let bytes = std::fs::read(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
     let content = match String::from_utf8(bytes) {
         Ok(content) => content,
         // One stray byte mustn't cost the rest of the file, or the thread.
@@ -352,8 +367,8 @@ fn project_instruction_files(project_root: &Path) -> Vec<PathBuf> {
 /// Claude Code loads a subfolder's `CLAUDE.md` once a file there is read;
 /// the project root's own file and those above it are in every prompt
 /// already. `path` is relative to `project_root` or absolute; none for a
-/// path outside the project.
-pub fn nested_instruction_files(project_root: &Path, path: &Path) -> Vec<PathBuf> {
+/// path outside the project. Each with its text.
+pub fn nested_instruction_files(project_root: &Path, path: &Path) -> Vec<(PathBuf, String)> {
     let (Ok(root), Ok(target)) = (
         project_root.canonicalize(),
         project_root.join(path).canonicalize(),
@@ -380,9 +395,10 @@ pub fn nested_instruction_files(project_root: &Path, path: &Path) -> Vec<PathBuf
             .map(|name| current.join(name))
             .find(|file| is_instruction_file(file));
         if let Some(file) = found
-            && std::fs::read_to_string(&file).is_ok_and(|text| !text.trim().is_empty())
+            && let Ok((text, _)) = read_through_cache(&file)
+            && !text.trim().is_empty()
         {
-            files.push(file);
+            files.push((file, text));
         }
     }
     files
@@ -400,25 +416,43 @@ fn first_existing(folder: &Path, names: &[&str]) -> Option<PathBuf> {
         .find(|path| is_instruction_file(path))
 }
 
-/// Whether `path` is a file to take instructions from. It may be a link, as one
-/// that several projects share is, but not to where Koda or another program keeps
-/// its keys: nobody writes instructions there. A Markdown file there is one all the
-/// same, as `~/.claude/CLAUDE.md` is.
+/// Whether `path` is a file to take instructions from, itself or where it leads.
 fn is_instruction_file(path: &Path) -> bool {
-    let Ok(real) = path.canonicalize() else {
-        return false;
-    };
+    let real = path.canonicalize().ok().filter(|real| real.is_file());
+    real.is_some_and(|real| {
+        let holds = holds_instructions(&real);
+        if !holds {
+            say_once(path, &real);
+        }
+        holds
+    })
+}
+
+/// Whether a file at `real` may be one of instructions. One that several projects
+/// share can be anywhere, but not where Koda or another program keeps what is its
+/// own: nobody writes instructions there. A Markdown file is one all the same, as
+/// `~/.claude/CLAUDE.md` and Koda's own `AGENTS.md` are.
+fn holds_instructions(real: &Path) -> bool {
     let markdown = real.extension().is_some_and(|kind| kind == "md");
-    let keys = koda_sandbox::is_fully_denied(&real)
-        || (!markdown && koda_sandbox::is_credential_in(&real, Path::new("/")));
-    if keys {
+    let own = || {
+        koda_sandbox::is_koda_config(real)
+            || koda_sandbox::is_credential_in(real, Path::new("/"))
+            || real.components().any(|part| part.as_os_str() == ".codex")
+    };
+    !koda_sandbox::is_fully_denied(real) && (markdown || !own())
+}
+
+/// Log that `path` is left out, as it leads to `real`: once, as each turn looks.
+fn say_once(path: &Path, real: &Path) {
+    static SAID: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let mut said = SAID.lock().unwrap_or_else(|p| p.into_inner());
+    if said.insert(path.to_path_buf()) {
         tracing::warn!(
             "{} isn't read: it leads to {}",
             path.display(),
             real.display()
         );
     }
-    real.is_file() && !keys
 }
 
 #[cfg(test)]
@@ -711,7 +745,11 @@ mod tests {
         std::fs::write(root.join("src/MEMORY.md"), "legacy").unwrap();
         let root = root.canonicalize().unwrap();
 
-        let files = nested_instruction_files(&root, Path::new("src/api/v2/lib.rs"));
+        let paths = |path: &str| -> Vec<PathBuf> {
+            let found = nested_instruction_files(&root, Path::new(path));
+            found.into_iter().map(|(file, _)| file).collect()
+        };
+        let files = paths("src/api/v2/lib.rs");
         assert_eq!(
             files,
             vec![
@@ -721,7 +759,7 @@ mod tests {
             "root first; the project root's own and empty ones left out"
         );
         assert_eq!(
-            nested_instruction_files(&root, Path::new("src")),
+            paths("src"),
             vec![root.join("src/CLAUDE.md")],
             "a directory gives its own"
         );
@@ -735,7 +773,8 @@ mod tests {
 
     /// Reads instructions in the made-up home of the test below.
     #[test]
-    #[ignore = "run by a_link_to_where_keys_are_kept_isnt_followed"]
+    #[cfg(unix)]
+    #[ignore = "run by a_link_into_a_programs_own_data_isnt_read"]
     fn in_a_made_up_home() {
         let Some(home) = std::env::var_os("MADE_UP_HOME").map(PathBuf::from) else {
             return;
@@ -743,7 +782,9 @@ mod tests {
         for (name, read) in [
             ("koda-sign-in", false),
             ("koda-keys", false),
+            ("koda-settings", false),
             ("ssh-key", false),
+            ("codex", false),
             ("shared", true),
             ("claude", true),
         ] {
@@ -758,24 +799,51 @@ mod tests {
             assert_eq!(global, expected, "{name}, the global one");
             assert_eq!((files, nested), (usize::from(read), usize::from(read)));
         }
+        // A link that is switched all the while gives nothing away either.
+        let root = home.join("projects/switched");
+        let link = root.join("AGENTS.md");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let next = root.join("next");
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    for to in ["dotfiles/instructions", ".config/koda/config.toml"] {
+                        let _ = std::os::unix::fs::symlink(home.join(to), &next);
+                        let _ = std::fs::rename(&next, &link);
+                    }
+                }
+            });
+            let read = (0..2_000).filter(|_| {
+                let memory = load_in(&root, None).unwrap();
+                memory.instructions.contains("settings")
+            });
+            let read = read.count();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(read, 0, "of 2,000 times");
+        });
         println!("read");
     }
 
-    /// A project's `AGENTS.md` may be a link, but not to saved keys, which would go
-    /// to the model with the first message.
+    /// A project's `AGENTS.md` may be a link, but not into a program's own data.
     #[test]
     #[cfg(unix)]
-    fn a_link_to_where_keys_are_kept_isnt_followed() {
+    fn a_link_into_a_programs_own_data_isnt_read() {
         let dir = TempDir::new().unwrap();
         let home = dir.path().canonicalize().unwrap();
         for (project, file) in [
             ("koda-sign-in", ".config/koda/mcp_oauth/server.json"),
             ("koda-keys", ".config/koda/db/koda.db"),
+            ("koda-settings", ".config/koda/config.toml"),
             ("ssh-key", ".ssh/id_ed25519"),
+            ("codex", ".codex/auth.json"),
             ("shared", "dotfiles/instructions"),
             ("claude", ".claude/CLAUDE.md"),
         ] {
-            write(&home.join(file), "made up");
+            let settings = file.ends_with("config.toml");
+            write(
+                &home.join(file),
+                if settings { "settings" } else { "made up" },
+            );
             let root = home.join("projects").join(project);
             std::fs::create_dir_all(root.join(".git")).unwrap();
             write(&root.join("sub/a.txt"), "x");
@@ -792,7 +860,9 @@ mod tests {
                 .unwrap();
             }
         }
-        std::fs::create_dir_all(home.join("projects/empty/.git")).unwrap();
+        for project in ["empty", "switched"] {
+            std::fs::create_dir_all(home.join("projects").join(project).join(".git")).unwrap();
+        }
         let run = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::in_a_made_up_home", "--ignored"])
             .arg("--nocapture")
