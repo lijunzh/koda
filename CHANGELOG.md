@@ -21,6 +21,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Koda starts when its config folder's path has a `%` or a `?`,** as in `/tmp/c%20d`. The path was read as part of a URL, so the database couldn't be opened. Thanks to [fournarin](https://github.com/fournarin).
 - **The terminal's `@` list goes on into a folder with a space in its name,** and Tab does too. It showed nothing after the folder was picked. Thanks to [jay23606](https://github.com/jay23606).
 
+### Changed
+
+- **Building Koda needs Rust 1.101.0** (`rust-version`), up from 1.100.1.
+
+### For programs that speak to `koda serve`
+
+- New are `macApps/read` and `macApps/access/request`, and `mac_apps` in `config/batchWrite`. `item/toolCall/requestApproval` has `macApps` for a request to read them, and can be answered with `acceptAlways`. A `toolCall` item has `macAppReading`, with how much was read.
+
 ## [0.10.5] - 2026-12-28
 
 ### Added

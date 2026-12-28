@@ -53,6 +53,7 @@ Everything of yours is in `~/.config/koda/`:
 | `mcp_oauth/` | [Sign-ins](./mcp.md#signing-in-with-oauth) to MCP servers |
 | `serve/` | The [background server](./background-server.md)'s socket and log |
 | `feedback/` | Reports that [`/feedback`](./commands.md#feedback) saved |
+| `reader/` | The small program that reads [the Mac's apps](./mac-apps.md), once you opened **Settings > Mac apps** |
 | `worktrees/` | [Worktrees](./threads.md#a-thread-in-its-own-worktree) Koda made |
 
 A project can have its own `AGENTS.md`, `.koda/agents/` and `.koda/skills/`.

@@ -17,6 +17,9 @@ In the desktop app, open **Settings > Mac apps**.
 - **Messages:** switch it on. The same Full Disk Access covers it. There is nothing to pick: threads
   can read every conversation.
 
+**Switching an app off** stops Koda from reading it. macOS keeps its yes for **Koda** until you take it
+back in System Settings, under **Privacy & Security > Calendars** and **Full Disk Access**.
+
 Threads read the calendars and accounts you picked and no others; none is picked for you. After some
 updates of Koda macOS wants its yes again.
 
