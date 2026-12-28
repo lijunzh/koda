@@ -42,6 +42,10 @@ let start2001 = 978_307_200
 
 func messagesAccess() throws -> String { try fileAccess(messagesFile, of: "Messages") }
 
+/// What a card for more than one person has between their names, in small letters: the "E" of
+/// "John E Smith" is another.
+let joining: Set<Substring> = ["&", "+", "/", "and", "or", "und", "oder", "et", "ou", "och", "en", "y", "o", "e", "和", "与", "と"]
+
 /// Someone in Contacts.
 struct Person {
   /// One person's on every card: iCloud can have the number and Google the address.
@@ -49,8 +53,11 @@ struct Person {
   let name: String
 
   /// Whether the name is the other's, or a part of it in whole words: "Dana" is, of "Dana Doe".
+  /// It isn't of "Dana & Sam", a card of two.
   func mayBe(_ other: Person) -> Bool {
-    Set(name.lowercased().split(separator: " ")).isSubset(of: other.name.lowercased().split(separator: " "))
+    let (own, more) = (name.split(separator: " "), other.name.split(separator: " "))
+    return Set(own.map { $0.lowercased() }).isSubset(of: more.map { $0.lowercased() })
+      && Set(more).subtracting(own).isDisjoint(with: joining)
   }
 }
 
@@ -160,7 +167,9 @@ func keys(ofContact written: String) -> [String] {
     return ["+" + digits, "as is " + digits, "own " + ownPart(digits)]
   }
   let national = digits.drop { $0 == "0" }
-  return ["national " + national, "national " + digits, "+" + digits, "as is " + digits, "own " + national]
+  // "15551234567" can be with its country or not.
+  let whole = digits.count == 11 && digits.hasPrefix("1") ? ["own " + digits.dropFirst()] : []
+  return ["national " + national, "national " + digits, "+" + digits, "as is " + digits, "own " + national] + whole
 }
 
 /// A link that opens the conversation with `address`, and says nothing in it.

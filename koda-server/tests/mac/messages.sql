@@ -41,6 +41,16 @@ INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_typ
  (23,'Loved',4,789307393000000000,0,2000),
  -- Claire's was taken back.
  (24,'Liked',0,789220930000000000,1,2001),(25,'Removed',0,789220931000000000,1,3001);
+-- A week of its own: Pat asks, and Robin and Lee are answered, Lee from another place.
+INSERT INTO handle VALUES (21,'+15552220001'),(22,'+15552220002'),(23,'+15552220003'),(24,'lee@example.com');
+INSERT INTO chat VALUES (21,45,'+15552220001',NULL,0),(22,45,'+15552220002',NULL,0),(23,45,'+15552220003',NULL,0),(24,45,'lee@example.com',NULL,0);
+INSERT INTO chat_handle_join VALUES (21,21),(22,22),(23,23),(24,24);
+INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_type) VALUES
+ (130,'Pick me up at 5?',21,790516800000000000,0,0),(131,'Hi',22,790516860000000000,0,0),(132,'Hello',0,790516920000000000,1,0),
+ (133,'Free?',23,790516980000000000,0,0),(134,'Yes',0,790517040000000000,1,0),
+ -- A reaction to Pat from before the last word, and one after the user's own last word.
+ (135,'Liked',0,790516799000000000,1,2001),(136,'Liked',0,790517100000000000,1,2001);
+INSERT INTO chat_message_join VALUES (21,130),(22,131),(22,132),(23,133),(24,134),(21,135),(24,136);
 -- Taken back, as macOS 27 keeps it.
 INSERT INTO message (ROWID,handle_id,date,date_edited) VALUES (18,1,789307500000000000,789307600000000000);
 INSERT INTO chat_message_join VALUES (1,20),(1,21),(1,22),(4,23),(5,24),(5,25),(1,18),(6,16),(8,19),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);

@@ -36,14 +36,18 @@ struct MailText: Encodable {
 
 /// Mailboxes that nobody means by their mail, by the names that servers and Mail give
 /// them, in the languages they are common in.
-let left: Set<String> = [
+let left: Set<String> = drafts.union([
   "trash", "deleted", "deleted messages", "deleted items", "bin", "junk", "junk e-mail", "junk email", "spam", "bulk",
-  "bulk mail", "draft", "drafts", "outbox",
-  "papierkorb", "gelöschte elemente", "gelöschte objekte", "entwürfe", "junk-e-mail", "werbung", "corbeille",
-  "éléments supprimés", "brouillons", "courrier indésirable", "indésirables", "papelera", "elementos eliminados",
-  "borradores", "correo no deseado", "cestino", "posta eliminata", "bozze", "posta indesiderata", "lixeira", "rascunhos",
-  "已删除", "已删除邮件", "已刪除的郵件", "垃圾邮件", "垃圾郵件", "垃圾桶", "草稿", "草稿箱", "ゴミ箱", "迷惑メール",
-  "下書き", "휴지통", "스팸함", "임시보관함",
+  "bulk mail",
+  "papierkorb", "gelöschte elemente", "gelöschte objekte", "junk-e-mail", "werbung", "corbeille",
+  "éléments supprimés", "courrier indésirable", "indésirables", "papelera", "elementos eliminados",
+  "correo no deseado", "cestino", "posta eliminata", "posta indesiderata", "lixeira",
+  "已删除", "已删除邮件", "已刪除的郵件", "垃圾邮件", "垃圾郵件", "垃圾桶", "ゴミ箱", "迷惑メール",
+  "휴지통", "스팸함",
+])
+let drafts: Set<String> = [
+  "draft", "drafts", "outbox", "entwürfe", "brouillons", "borradores", "bozze", "rascunhos", "草稿", "草稿箱", "下書き",
+  "임시보관함",
 ]
 let sentNames: Set<String> = [
   "sent", "sent messages", "sent items", "sent mail", "gesendet", "gesendete elemente", "gesendete objekte", "envoyés",
@@ -81,6 +85,7 @@ struct Mailbox {
     path.precomposedStringWithCanonicalMapping.lowercased().split(separator: "/").map(String.init)
   }
   var isLeftOut: Bool { names.contains(where: left.contains) }
+  var isDrafts: Bool { names.contains(where: drafts.contains) }
   var isInbox: Bool { inboxNames.contains(path.precomposedStringWithCanonicalMapping.lowercased()) }
   /// Gmail's and Proton's, for one.
   var isAll: Bool { names.last == "all mail" }
@@ -161,18 +166,20 @@ struct Mine {
   /// SQL for whether the message `m` is in these accounts, and isn't trash, junk or a draft.
   private var counts: String {
     let there = "m.deleted = 0 AND m.mailbox IN (\(list(own.map(\.row)))) AND NOT \(isIn(own.filter(\.isLeftOut)))"
-    let copies = { (mailboxes: [Mailbox]) in
-      "SELECT c.global_message_id FROM messages c WHERE c.message_id != 0 AND c.mailbox IN (\(list(mailboxes.map(\.row))))"
-    }
     // A mailbox for all of an account's mail can have its drafts and junk, too: what is
-    // there and in one of those, and nowhere else, is a draft or junk.
+    // there and in one of those is a draft or junk. One that is elsewhere too counts there.
+    // Mail can come back from the junk, which its old copy there is then marked deleted for;
+    // a draft that was thrown away is none the less a draft.
     let hidden = own.filter(\.isAll).map { all -> String in
       let others = own.filter { $0.account == all.account && $0.row != all.row }
-      let shown = others.filter { !$0.isLeftOut }
+      let left = others.filter(\.isLeftOut)
       return """
          AND NOT (m.mailbox = \(all.row) AND m.message_id != 0
-        AND m.global_message_id IN (\(copies(others.filter(\.isLeftOut))))
-        AND m.global_message_id NOT IN (\(copies(shown)) AND c.deleted = 0) AND NOT \(isIn(shown)))
+        AND m.global_message_id IN (
+          SELECT c.global_message_id FROM messages c
+          WHERE c.message_id != 0 AND (c.mailbox IN (\(list(left.filter(\.isDrafts).map(\.row))))
+          OR c.deleted = 0 AND c.mailbox IN (\(list(left.map(\.row))))))
+        AND NOT \(isIn(others.filter { !$0.isLeftOut })))
         """
     }
     return there + hidden.joined()

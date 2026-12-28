@@ -197,8 +197,8 @@ fn in_words(
     text.push_str(". Times are local.\n");
     if read.nameless {
         text.push_str(
-            "The Mac's Contacts can't be read, or not all of them: people are told by number or \
-             address, and aren't found by name.\n",
+            "The Mac's Contacts can't be read, or not all of them: some people may be told by \
+             number or address, and not be found by name.\n",
         );
     }
     if all.len() > shown {
