@@ -8412,7 +8412,7 @@ async fn settings_shows_the_macs_calendars() {
                 {"id": "cal-other", "name": "Work", "account": "Exchange", "chosen": false},
             ],
         },
-        // Not looked at while it is off, as that puts Koda on a list of macOS's.
+        // Not looked at while it is off, as that can put Koda on a list of macOS's.
         "mail": {"enabled": false, "access": "notAsked", "accounts": []},
         "messages": {"enabled": false, "access": "notAsked"},
     });

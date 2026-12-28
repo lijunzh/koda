@@ -40,10 +40,12 @@ const GONE: &str = "None of the calendars that the user picked is on this Mac no
 
 const MAIL_NOT_LET: &str = "macOS doesn't let Koda read the mail. The user can switch Koda on in \
      System Settings > Privacy & Security > Full Disk Access. If it isn't in that list, they have \
-     to add it: https://lijunzh.github.io/koda/mac-apps.html#full-disk-access says how.";
+     to add it, and if it is on there already, to take it out and add it again: \
+     https://lijunzh.github.io/koda/mac-apps.html#full-disk-access says how.";
 const MESSAGES_NOT_LET: &str = "macOS doesn't let Koda read the messages. The user can switch Koda \
      on in System Settings > Privacy & Security > Full Disk Access. If it isn't in that list, they \
-     have to add it: https://lijunzh.github.io/koda/mac-apps.html#full-disk-access says how.";
+     have to add it, and if it is on there already, to take it out and add it again: \
+     https://lijunzh.github.io/koda/mac-apps.html#full-disk-access says how.";
 const MAIL_GONE: &str = "None of the accounts that the user picked is in this Mac's Mail now. They \
      can pick others in the desktop app under Settings > Mac apps.";
 
@@ -359,6 +361,7 @@ impl Host {
         };
         Ok(MacAppsResponse {
             supported: self.mac_reader.is_some(),
+            reader: self.mac_reader.as_ref().and_then(Reader::app),
             ask: settings.ask.unwrap_or(true),
             calendar,
             mail,
@@ -367,8 +370,8 @@ impl Host {
     }
 }
 
-/// Mail as Settings shows it. Looked at only while it is on, or to turn it on: the
-/// first look puts Koda on a list in System Settings.
+/// Mail as Settings shows it. Looked at only while it is on, or to turn it on: on some
+/// versions of macOS the first look puts Koda on a list in System Settings.
 async fn mail(reader: &Reader, settings: &MacAppsToml, ask: bool) -> MailState {
     let enabled = settings.mail.enabled == Some(true);
     let (access, accounts, error) = match enabled || ask {

@@ -235,7 +235,7 @@ export function readingLines(readings: readonly MacAppReading[]): ReadingLine[] 
   const lines: ReadingLine[] = [];
   let search = null as { line: ReadingLine; found: number; read: number; names: string } | null;
   for (const reading of readings) {
-    const { app, from, to, unanswered, found } = reading;
+    const { app, from, to, unanswered, unread, found } = reading;
     const names = together(reading.names);
     const went = wentTo(reading);
     if (app === 'mail' && found == null && search?.names === names && search.line.wentTo === went) {
@@ -244,7 +244,7 @@ export function readingLines(readings: readonly MacAppReading[]): ReadingLine[] 
       continue;
     }
     const whom = app !== 'messages' ? null : reading.with ? `with “${reading.with}”` : 'all conversations';
-    const what = [names || whom, from && to ? days(from, to) : null, reading.search ? `“${reading.search}”` : null, unanswered ? 'not answered' : null].filter(Boolean).join(', ');
+    const what = [names || whom, from && to ? days(from, to) : null, reading.search ? `“${reading.search}”` : null, unanswered ? 'not answered' : null, unread ? 'unread' : null].filter(Boolean).join(', ');
     const line: ReadingLine = { app, name: APPS[app], what, count: found != null ? `${found} found` : count(reading.count, UNITS[app]), wentTo: went };
     lines.push(line);
     if (app === 'mail') search = found != null ? { line, found, read: 0, names } : null;

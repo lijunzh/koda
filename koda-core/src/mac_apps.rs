@@ -112,6 +112,8 @@ pub struct Sought {
     pub search: Option<String>,
     /// Only those that the user hasn't answered.
     pub unanswered: bool,
+    /// Only those that the user hasn't opened.
+    pub unread: bool,
     /// Only those that are in an inbox.
     pub inbox: bool,
 }
@@ -196,6 +198,8 @@ pub struct Message {
     pub text: String,
     /// How many files came with it.
     pub attached: usize,
+    /// Whether it came to the user and they haven't opened it.
+    pub unread: bool,
 }
 
 /// The way of one thread to the Mac's apps: the host, asked as that thread.

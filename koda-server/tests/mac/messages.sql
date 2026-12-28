@@ -3,7 +3,7 @@
 -- 789307200 seconds on.
 CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, style INTEGER, chat_identifier TEXT, display_name TEXT, is_filtered INTEGER);
 CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT UNIQUE, id TEXT NOT NULL);
-CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, is_spam INTEGER DEFAULT 0, date_retracted INTEGER, error INTEGER DEFAULT 0, date_edited INTEGER);
+CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, is_spam INTEGER DEFAULT 0, date_retracted INTEGER, error INTEGER DEFAULT 0, date_edited INTEGER, is_read INTEGER DEFAULT 0);
 CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, PRIMARY KEY (chat_id, message_id));
 CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
@@ -41,6 +41,7 @@ INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_typ
  (23,'Loved',4,789307393000000000,0,2000),
  -- Claire's was taken back.
  (24,'Liked',0,789220930000000000,1,2001),(25,'Removed',0,789220931000000000,1,3001);
+UPDATE message SET is_read = 1 WHERE is_from_me = 0 AND ROWID != 11;
 -- A week of its own: Pat asks, and Robin and Lee are answered, Lee from another place.
 INSERT INTO handle VALUES (21,'+15552220001'),(22,'+15552220002'),(23,'+15552220003'),(24,'lee@example.com');
 INSERT INTO chat VALUES (21,45,'+15552220001',NULL,0),(22,45,'+15552220002',NULL,0),(23,45,'+15552220003',NULL,0),(24,45,'lee@example.com',NULL,0);

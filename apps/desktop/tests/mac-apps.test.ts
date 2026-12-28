@@ -3,7 +3,7 @@
 // reply says was read.
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
-import { chooseMacAppPart, type MacAppsDeps, partsOf, privacyPage, readMacApps, setMacAppOn, setMacAppsAsk } from '../src/main/mac-apps';
+import { chooseMacAppPart, type MacAppsDeps, openPrivacy, partsOf, privacyPage, readMacApps, setMacAppOn, setMacAppsAsk } from '../src/main/mac-apps';
 import { opensOutside } from '../src/main/outside-links';
 import type { CalendarEntry, MacApp, MacAppAccess, MacAppReading, MacAppsRequest, MacAppsResponse } from '../src/protocol/types.gen';
 import { appNote, withChoice } from '../src/renderer/MacApps';
@@ -46,6 +46,7 @@ function server(answer: MacAppAccess = 'granted') {
       const there = <T extends { id: string }>(app: MacApp, all: T[]) => (state.access[app] === 'granted' ? all.map((one) => ({ ...one, chosen: state.picked.includes(one.id) })) : []);
       return {
         supported: true,
+        reader: '/koda/reader/Koda.app',
         ask: state.ask,
         calendar: { enabled: state.on.calendar, access: state.access.calendar, calendars: there('calendar', [FAMILY, OTHER]) },
         mail: { enabled: state.on.mail, access: state.access.mail, accounts: there('mail', [MINE, THEIRS]) },
@@ -61,6 +62,15 @@ const on = (app: MacApp, on = true) => ({ app, on });
 const note = (apps: MacAppsResponse, app: MacApp = 'calendar') => appNote(app, apps[app], partsOf(apps, app));
 
 describe('Mac apps in Settings', () => {
+  it('shows the program in Finder, and System Settings in front of it', async () => {
+    const { deps } = server();
+    const seen: string[] = [];
+    const ways = { show: (path: string) => void seen.push(path), open: async (url: string) => void seen.push(url.split('?')[1]) };
+    for (const app of ['mail', 'messages', 'calendar']) await openPrivacy(deps, app, ways);
+    const reader = '/koda/reader/Koda.app';
+    expect(seen).toEqual([reader, 'Privacy_AllFiles', reader, 'Privacy_AllFiles', 'Privacy_Calendars']);
+  });
+
   it('has macOS ask when Calendar is turned on, and picks nothing by itself', async () => {
     const { deps, state } = server();
     expect((await readMacApps(deps)).calendar.access).toBe('notAsked');

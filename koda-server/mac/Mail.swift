@@ -239,6 +239,8 @@ func mail(_ question: Question) throws -> [MailEntry] {
     let all = copies[copy(row)] ?? [row]
     let answered = all.contains { $0.int(8) != 0 } || wrote[row.int(13)].map { $0 > row.int(6) } ?? false
     if question.unanswered == true && answered { return nil }
+    let read = all.contains { $0.int(7) != 0 }
+    if question.unread == true && read { return nil }
     let inbox = all.contains { $0.int(14) != 0 }
     if question.inbox == true && !inbox { return nil }
     let (name, address, subject) = (row.text(2), row.text(3), row.text(4) + row.text(5))
@@ -251,7 +253,7 @@ func mail(_ question: Question) throws -> [MailEntry] {
       from: String(name.prefix(mostOfLine)), address: String(address.prefix(mostOfLine)),
       subject: String(subject.prefix(mostOfLine)),
       date: time.string(from: Date(timeIntervalSince1970: TimeInterval(row.int(6)))),
-      read: all.contains { $0.int(7) != 0 }, answered: answered, inbox: inbox, summary: String(row.text(9).prefix(mostOfLine)),
+      read: read, answered: answered, inbox: inbox, summary: String(row.text(9).prefix(mostOfLine)),
       link: header.isEmpty || header.count > 300 ? "" : "message://%3C\(id ?? "")%3E")
   }
 }

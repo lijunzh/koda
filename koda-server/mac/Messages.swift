@@ -26,6 +26,8 @@ struct MessageEntry: Encodable {
   let date: String
   let text: String
   let attached: Int
+  /// Whether it came to the user and they haven't opened it yet.
+  let unread: Bool
 }
 
 /// A reaction by its number in Messages; nothing for one that was taken back.
@@ -200,7 +202,7 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
   let rows = try store.rows(
     """
     SELECT j.chat_id, m.is_from_me, h.id, m.date, m.text, m.attributedBody,
-           (SELECT COUNT(*) FROM message_attachment_join f WHERE f.message_id = m.ROWID)
+           (SELECT COUNT(*) FROM message_attachment_join f WHERE f.message_id = m.ROWID), m.is_read
     FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID
     LEFT JOIN handle h ON h.ROWID = m.handle_id
     WHERE m.date >= ? AND m.date < ? AND \(real)
@@ -240,7 +242,7 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
     // One with no words and no file, such as a payment, is told as one that can't be read.
     said[key, default: []].append(MessageEntry(
       from: row.int(1) != 0 ? nil : named(row.text(2)), date: time.string(from: date), text: String(words.prefix(mostOfText)),
-      attached: row.int(6)))
+      attached: row.int(6), unread: row.int(1) == 0 && row.int(7) == 0))
     latest[key] = row.int(3)
   }
   let found = try said.compactMap { key, messages -> (Int, ConversationEntry)? in

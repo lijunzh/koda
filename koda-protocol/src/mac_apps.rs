@@ -75,6 +75,9 @@ pub struct MacAppReading {
     /// answered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unanswered: bool,
+    /// Whether it looked only for what the user hasn't opened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
     /// Whom it looked for in Messages, if not for everyone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub with: Option<String>,
@@ -146,6 +149,10 @@ pub struct MacAppsAccessRequestParams {
 pub struct MacAppsResponse {
     /// Whether this Koda can read them at all: it is a Mac.
     pub supported: bool,
+    /// Where the program is that reads them, `Koda.app`, once it was needed: what the
+    /// user adds to macOS's Full Disk Access list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<String>,
     /// Whether a thread asks the user before it first reads them.
     pub ask: bool,
     /// Calendar.

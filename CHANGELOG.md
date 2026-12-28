@@ -6,10 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Koda can look for unread emails and messages.** Ask for unread ones, and it finds what you haven't opened on the days you name, by the marks of Mail and Messages. A thread couldn't tell an unread message from a read one.
+- **Open… beside Mail and Messages also shows Koda in a Finder window,** to drag into macOS's Full Disk Access list. Newer versions of macOS don't list it by themselves.
+
 ### Fixed
 
 - **The manual says how to give Koda Full Disk Access where macOS doesn't list it,** as on macOS 27.3.1, and so does the model when it can't read Mail or Messages. Koda has to be added to the list by hand there. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
-- **Koda has the app's icon in System Settings,** without a gray plate around it, for the program that reads Calendar, Mail and Messages. macOS takes the changed program for a new one: allow Calendar again after this update, and for Mail and Messages take Koda out of the Full Disk Access list and add it again.
+- **Koda has the app's icon in System Settings,** without a gray plate around it, for the program that reads Calendar, Mail and Messages. macOS takes the changed program for a new one: after this update, open **Settings > Mac apps** and allow Calendar again, and for Mail and Messages take Koda out of the Full Disk Access list and add it again.
 
 ## [0.10.6] - 2026-12-28
 

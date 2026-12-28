@@ -65,6 +65,11 @@ impl Tool for ReadMessagesTool {
                         "description": "Only conversations where the last word isn't the user's. \
                             One that they only reacted to is among them, and says so"
                     },
+                    "unread": {
+                        "type": "boolean",
+                        "description": "Only conversations with messages of these days that \
+                            the user hasn't opened, as Messages marks them"
+                    },
                     "reason": {
                         "type": "string",
                         "description": "One short sentence for the user on why, such as \"To see \
@@ -91,6 +96,7 @@ pub(crate) struct Ask {
     pub to: String,
     pub with: Option<String>,
     pub unanswered: bool,
+    pub unread: bool,
     pub reason: String,
 }
 
@@ -102,6 +108,8 @@ pub(crate) fn parse(args: &Value) -> Result<Ask, String> {
         with: Option<String>,
         #[serde(default)]
         unanswered: bool,
+        #[serde(default)]
+        unread: bool,
         reason: String,
     }
     let args: Args = serde_json::from_value(args.clone()).map_err(|e| format!("{NAME}: {e}"))?;
@@ -114,8 +122,14 @@ pub(crate) fn parse(args: &Value) -> Result<Ask, String> {
             .map(|name| cut(&one_line(&name), 100))
             .filter(|name| !name.is_empty()),
         unanswered: args.unanswered,
+        unread: args.unread,
         reason: reason_of(&args.reason)?,
     })
+}
+
+/// How many of its messages the user hasn't opened.
+fn unread(one: &Conversation) -> usize {
+    one.messages.iter().filter(|message| message.unread).count()
 }
 
 /// The conversations that `ask` leaves.
@@ -140,6 +154,7 @@ pub(crate) fn matching(all: Vec<Conversation>, ask: &Ask) -> Vec<Conversation> {
         );
         let named = named.to_lowercase();
         !(ask.unanswered && one.answered)
+            && (!ask.unread || unread(one) > 0)
             && (words.split_whitespace().all(|word| named.contains(word))
                 || is_number && one.addresses.iter().any(has_number))
     };
@@ -194,6 +209,9 @@ fn in_words(
     if ask.unanswered {
         text.push_str(", not answered");
     }
+    if ask.unread {
+        text.push_str(", with unread messages");
+    }
     text.push_str(". Times are local.\n");
     if read.nameless {
         text.push_str(
@@ -224,6 +242,9 @@ fn in_words(
         if let Some(reaction) = &one.reaction {
             text.push_str(&format!(", but the user reacted with {reaction} since"));
         }
+        if unread(one) > 0 {
+            text.push_str(&format!(", {} unread", unread(one)));
+        }
         if one.unknown_sender {
             text.push_str(", kept apart by macOS as from an unknown sender");
         }
@@ -250,7 +271,8 @@ fn in_words(
             } else if said.is_empty() {
                 said = "[a message that Koda can't read]".into();
             }
-            text.push_str(&format!("- {day} {at} from {from}: {said}\n"));
+            let mark = if message.unread { " (unread)" } else { "" };
+            text.push_str(&format!("- {day} {at} from {from}{mark}: {said}\n"));
         }
     }
     text
@@ -267,6 +289,7 @@ mod tests {
             date: "2027-01-10T14:02:00-06:00".into(),
             text: text.into(),
             attached: 0,
+            unread: false,
         }
     }
 
@@ -283,6 +306,25 @@ mod tests {
             conversations,
             nameless: false,
         }
+    }
+
+    #[test]
+    fn unread_messages_are_told_and_asked_for() {
+        let mut all = two();
+        all[0].messages[1].unread = true;
+        let wanted = ask(json!({"unread": true}));
+        let left = matching(all, &wanted);
+        assert_eq!(left.len(), 1);
+        let (text, _) = told(&wanted, &read(left), 10_000);
+        for part in [
+            "1 conversation from 2027-01-04 to 2027-01-10, with unread messages. ",
+            "With \"Dana\": not answered, 1 unread\n",
+            "from the user: Hi\n",
+            "from \"Dana\" (unread): Saturday at 2?\n",
+        ] {
+            assert!(text.contains(part), "no {part:?} in {text}");
+        }
+        assert!(matching(two(), &wanted).is_empty());
     }
 
     #[test]

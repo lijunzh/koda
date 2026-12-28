@@ -117,6 +117,7 @@ struct MacMessage {
     date: String,
     text: String,
     attached: usize,
+    unread: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,8 +204,14 @@ impl Reader {
         Ok(told.collect())
     }
 
-    /// Whether macOS lets it read what Mail keeps, and the accounts, if so. The
-    /// first try puts it on the list in System Settings where the user can.
+    /// Where it is, as the app that the user finds, once it was needed.
+    pub(crate) fn app(&self) -> Option<String> {
+        let app = self.folder.join("Koda.app");
+        (self.instead.is_none() && app.exists()).then(|| app.display().to_string())
+    }
+
+    /// Whether macOS lets it read what Mail keeps, and the accounts, if so. Some versions
+    /// of macOS put it on the list in System Settings, where the user can, at the first try.
     pub(crate) async fn mail_accounts(&self) -> Result<(MacAppAccess, Vec<MacAccount>), String> {
         let answer = self.ask(json!({"do": "mailAccounts"}), TO_READ).await?;
         let access = answer.access.ok_or("the reader gave no answer")?;
@@ -222,7 +229,7 @@ impl Reader {
         let question = json!({
             "do": "mail", "accounts": ids, "from": sought.from, "to": sought.to,
             "search": sought.search, "unanswered": sought.unanswered,
-            "inbox": sought.inbox,
+            "inbox": sought.inbox, "unread": sought.unread,
         });
         let answer = self.ask(question, TO_READ).await?;
         let mail = answer.mail.ok_or("the reader gave no mail")?;
@@ -279,6 +286,7 @@ impl Reader {
             date: one.date,
             text: one.text,
             attached: one.attached,
+            unread: one.unread,
         };
         let told = all.into_iter().map(|one| Conversation {
             with: one.with,
@@ -495,7 +503,10 @@ mod tests {
             folder: dir.path().join("reader"),
             writing: Default::default(),
         };
+        assert_eq!(reader.app(), None, "not needed yet");
         let wrong = reader.ask(json!({"do": "sing"}), TO_READ).await;
+        let app = dir.path().join("reader/Koda.app").display().to_string();
+        assert_eq!(reader.app(), Some(app));
         assert_eq!(wrong.unwrap_err(), "the reader can't do sing");
         let signed = std::process::Command::new("codesign")
             .args(["--verify", "--strict"])
@@ -650,6 +661,17 @@ mod tests {
         );
         let waiting = week("UTC", json!({"accounts": ["MINE"], "unanswered": true}));
         assert_eq!(waiting, ["No id B", "No id A", "Trip form"]);
+        // Opened in one mailbox, it isn't unread for being unopened in another.
+        let unread = json!({"accounts": ["MINE"], "unread": true});
+        let unopened = ["+Shared", "No id B", "No id A", "Trip form"];
+        assert_eq!(week("UTC", unread.clone()), unopened);
+        let opened = |read: u8| {
+            let sql_text = format!("UPDATE messages SET read = {read} WHERE ROWID = 7;");
+            sql(&mail.join("MailData/Envelope Index"), &sql_text);
+        };
+        opened(1);
+        assert_eq!(week("UTC", unread), unopened[..3]);
+        opened(0);
         // A reply that was begun, or thrown away, answers no one.
         for (mailbox, deleted) in [(60, 0), (6, 0), (2, 1)] {
             let reply = format!(
@@ -811,6 +833,13 @@ mod tests {
             ]
         );
         assert_eq!(all[0].people, ["Dana Doe", "Sam"]);
+        // Only Dana's last one, and none of the user's own.
+        let unread = all.iter().flat_map(|one| &one.messages);
+        let unread: Vec<_> = unread
+            .filter(|one| one.unread)
+            .map(|one| &one.date)
+            .collect();
+        assert_eq!(unread, ["2026-01-05T12:03:00Z"]);
         // Of the user's own since the last word, the latest that they left there.
         let reactions: Vec<_> = all.iter().map(|one| one.reaction.as_deref()).collect();
         assert_eq!(reactions, [None, Some("a thumbs up"), None, None, None]);

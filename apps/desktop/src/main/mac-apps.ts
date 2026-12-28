@@ -30,7 +30,7 @@ const APPS = new Set<unknown>(['calendar', 'mail', 'messages']);
 
 /**
  * Turn an app on or off. On, macOS asks the user whether Koda may read Calendar, the
- * first time; for Mail and Messages it puts Koda on the list in
+ * first time; for Mail and Messages, some versions of it put Koda on the list in
  * System Settings, where they can.
  */
 export async function setMacAppOn(deps: MacAppsDeps, sent: unknown): Promise<MacAppsResponse> {
@@ -82,6 +82,17 @@ export async function setMacAppsAsk(deps: MacAppsDeps, ask: unknown): Promise<Ma
   if (typeof ask !== 'boolean') throw new Error('refused: ask or not');
   await next(() => write(deps, 'mac_apps.ask', ask));
   return read(deps);
+}
+
+/**
+ * Show where in System Settings the user lets Koda read `app`. For Mail and Messages,
+ * also the program that reads them, in Finder: macOS 27.3 leaves it to the user to
+ * bring it into the list. The settings last, as they are to be in front.
+ */
+export async function openPrivacy(deps: MacAppsDeps, app: unknown, { show, open }: { show(path: string): void; open(url: string): Promise<void> }): Promise<void> {
+  const reader = app === 'calendar' ? null : (await read(deps)).reader;
+  if (reader) show(reader);
+  await open(privacyPage(app));
 }
 
 /** The page of System Settings where the user lets Koda read `app`. */

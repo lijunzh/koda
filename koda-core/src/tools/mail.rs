@@ -73,6 +73,10 @@ impl Tool for SearchMailTool {
                         "type": "boolean",
                         "description": "Only emails that the user hasn't answered"
                     },
+                    "unread": {
+                        "type": "boolean",
+                        "description": "Only emails that the user hasn't opened, as Mail marks them"
+                    },
                     "inbox": {
                         "type": "boolean",
                         "description": "Only emails that are in the inbox still. Newsletters \
@@ -153,6 +157,8 @@ pub(crate) fn parse_search(args: &Value) -> Result<Search, String> {
         #[serde(default)]
         unanswered: bool,
         #[serde(default)]
+        unread: bool,
+        #[serde(default)]
         inbox: bool,
         reason: String,
     }
@@ -165,6 +171,7 @@ pub(crate) fn parse_search(args: &Value) -> Result<Search, String> {
             to,
             search: search.filter(|words| !words.is_empty()),
             unanswered: args.unanswered,
+            unread: args.unread,
             inbox: args.inbox,
         },
         reason: reason_of(&args.reason)?,
@@ -213,6 +220,9 @@ fn found_in_words(ask: &Sought, read: &MailRead, shown: usize) -> String {
     }
     if ask.unanswered {
         text.push_str(", not answered");
+    }
+    if ask.unread {
+        text.push_str(", unread");
     }
     if let Some(search) = &ask.search {
         text.push_str(&format!(", with \"{}\"", cut(search, MAX_WORDS)));

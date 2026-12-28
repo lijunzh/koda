@@ -4111,6 +4111,10 @@
           "description": "Whether it looked only for emails or conversations that the user hasn't\nanswered.",
           "type": "boolean"
         },
+        "unread": {
+          "description": "Whether it looked only for what the user hasn't opened.",
+          "type": "boolean"
+        },
         "with": {
           "description": "Whom it looked for in Messages, if not for everyone.",
           "type": [
@@ -4227,6 +4231,13 @@
         "messages": {
           "$ref": "#/$defs/MessagesState",
           "description": "Messages."
+        },
+        "reader": {
+          "description": "Where the program is that reads them, `Koda.app`, once it was needed: what the\nuser adds to macOS's Full Disk Access list.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "supported": {
           "description": "Whether this Koda can read them at all: it is a Mac.",

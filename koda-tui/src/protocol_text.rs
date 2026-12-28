@@ -185,6 +185,9 @@ pub fn mac_app_read(read: &koda_client::protocol::mac_apps::MacAppReading) -> St
     if read.unanswered {
         said.push_str(", not answered");
     }
+    if read.unread {
+        said.push_str(", unread");
+    }
     if read.place == ModelPlace::Provider {
         let to = match &read.host {
             Some(host) => host.as_str(),
