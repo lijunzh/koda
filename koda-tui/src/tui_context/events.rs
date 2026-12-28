@@ -836,19 +836,22 @@ impl TuiContext {
                 clippy::string_slice,
                 reason = "start is the byte index of an ASCII '@' from char_indices on text, so start + 1 and start are char boundaries"
             )]
-            (Some(start), _) => {
-                let partial = &text[start + 1..];
+            // A file already picked (`@"my dir/notes.md"`) closes the list, so
+            // a late answer for it doesn't reopen it and take the next Enter.
+            (Some(start), _) if !crate::completer::is_closed_file_mention(&text[start + 1..]) => {
+                // Without its quotes, so `@"my dir/"no` searches `my dir/no`.
+                let partial = crate::completer::unquoted(&text[start + 1..]);
                 // Skills before files, as Codex's `@` list orders them, so
                 // a skill isn't buried under its own folder's files. A path
                 // being typed (`@src/`) isn't a skill's name.
                 let mut items: Vec<FileItem> = if partial.contains('/') {
                     Vec::new()
                 } else {
-                    skills(partial).collect()
+                    skills(&partial).collect()
                 };
                 items.extend(
                     self.file_search
-                        .matches(partial)
+                        .matches(&partial)
                         .into_iter()
                         .map(|path| FileItem {
                             is_dir: path.ends_with('/'),
@@ -860,7 +863,7 @@ impl TuiContext {
                 // The servers' resources, as Claude Code lists them with files.
                 items.extend(
                     self.mcp
-                        .resource_matches(partial)
+                        .resource_matches(&partial)
                         .into_iter()
                         .map(|(mention, about)| FileItem::resource(&mention, &about)),
                 );
