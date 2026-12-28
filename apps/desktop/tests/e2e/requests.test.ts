@@ -102,7 +102,8 @@ describe.skipIf(!koda)('requests', () => {
     await settings.getByRole('checkbox', { name: /Home/ }).check();
     await settings.getByText('1 of 2 calendars').waitFor({ timeout: 15_000 });
     expect(await settings.getByRole('checkbox', { name: /Work/ }).isChecked()).toBe(false);
-    expect(readFileSync(path.join(home, 'koda', 'config.toml'), 'utf8')).toContain('cal-home');
+    // The tick shows before it is saved.
+    await expect.poll(() => readFileSync(path.join(home, 'koda', 'config.toml'), 'utf8')).toContain('cal-home');
     await settings.getByRole('button', { name: 'Close settings' }).click();
 
     const box = page.getByRole('textbox', { name: 'Prompt' });
