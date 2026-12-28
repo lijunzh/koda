@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What the app is made of, in it.
-const FILES: [&str; 4] = [
+const FILES: [&str; 5] = [
     "Contents/Info.plist",
     "Contents/MacOS/Koda",
     "Contents/Resources/Koda.icns",
+    "Contents/Resources/Assets.car",
     "Contents/_CodeSignature/CodeResources",
 ];
 
@@ -61,7 +62,13 @@ fn build(app: &Path, out: &Path) -> Result<(), String> {
     for folder in ["Contents/MacOS", "Contents/Resources"] {
         fs::create_dir_all(app.join(folder)).map_err(failed)?;
     }
-    for (file, at) in [("Info.plist", FILES[0]), ("Koda.icns", FILES[2])] {
+    // `Assets.car` is the app's icon (a link to it): macOS 26 and later draw the other
+    // kind small, on a gray plate.
+    for (file, at) in [
+        ("Info.plist", FILES[0]),
+        ("Koda.icns", FILES[2]),
+        ("Assets.car", FILES[3]),
+    ] {
         fs::copy(source.join(file), app.join(at)).map_err(failed)?;
     }
     run(Command::new("xcrun")

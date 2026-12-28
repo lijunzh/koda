@@ -38,12 +38,12 @@ const CHANGED: &str = "The user changed what Koda may read while this waited, so
 const GONE: &str = "None of the calendars that the user picked is on this Mac now. They can pick \
      others in the desktop app under Settings > Mac apps.";
 
-const MAIL_NOT_LET: &str = "macOS doesn't let Koda read the mail. The user can turn it on for Koda \
-     in System Settings > Privacy & Security > Full Disk Access, or from Koda's Settings > Mac \
-     apps.";
-const MESSAGES_NOT_LET: &str = "macOS doesn't let Koda read the messages. The user can turn it on for \
-     Koda in System Settings > Privacy & Security > Full Disk Access, or from Koda's Settings > \
-     Mac apps.";
+const MAIL_NOT_LET: &str = "macOS doesn't let Koda read the mail. The user can switch Koda on in \
+     System Settings > Privacy & Security > Full Disk Access. If it isn't in that list, they have \
+     to add it: https://lijunzh.github.io/koda/mac-apps.html#full-disk-access says how.";
+const MESSAGES_NOT_LET: &str = "macOS doesn't let Koda read the messages. The user can switch Koda \
+     on in System Settings > Privacy & Security > Full Disk Access. If it isn't in that list, they \
+     have to add it: https://lijunzh.github.io/koda/mac-apps.html#full-disk-access says how.";
 const MAIL_GONE: &str = "None of the accounts that the user picked is in this Mac's Mail now. They \
      can pick others in the desktop app under Settings > Mac apps.";
 

@@ -12,13 +12,10 @@ In the desktop app, open **Settings > Mac apps**.
 - **Calendar:** switch it on. macOS asks once whether Koda may have full access to your calendar; it
   has no permission for reading alone, nor for some calendars. Then pick the calendars. If you said
   no to macOS, **Open…** shows the page of System Settings where you can change it.
-- **Mail:** switch it on, and **Open…** shows **Full Disk Access** in System Settings, where you turn
-  on **Koda**. macOS has no narrower permission for mail. Then pick the accounts.
+- **Mail:** switch it on, and give Koda [Full Disk Access](#full-disk-access). macOS has no narrower
+  permission for mail. Then pick the accounts.
 - **Messages:** switch it on. The same Full Disk Access covers it. There is nothing to pick: threads
   can read every conversation.
-
-**Switching an app off** stops Koda from reading it. macOS keeps its yes for **Koda** until you take it
-back in System Settings, under **Privacy & Security > Calendars** and **Full Disk Access**.
 
 Threads read the calendars and accounts you picked and no others; none is picked for you. After some
 updates of Koda macOS wants its yes again.
@@ -48,6 +45,27 @@ it is called later. Without an `id`, it goes by its name. Where two have the sam
 
 If one you picked isn't on the Mac any more, as when its account is signed out, the settings and the
 model are told so.
+
+### Full Disk Access
+
+**Open…** beside Mail or Messages shows **Full Disk Access** in System Settings. If **Koda** is in the
+list, switch it on. Some versions of macOS, 27.3.1 among them, don't put it there by themselves. Then
+add it:
+
+1. Click **+** below the list.
+2. Press **⌘⇧G**, paste `~/.config/koda/reader/Koda.app` and press Return.
+3. Click **Add**, and see that the switch beside **Koda** is on.
+
+If **Koda** is on there and Mail still waits, as it can after an update of Koda, take it out with **−**
+and add it again.
+
+That is the small program that reads for Koda, not the app that you open. The Koda in your
+Applications folder has the same name, and adding that one doesn't help.
+
+### Taking it back
+
+**Switching an app off** stops Koda from reading it. macOS keeps its yes for **Koda** until you take it
+back in System Settings, under **Privacy & Security > Calendars** and **Full Disk Access**.
 
 ## What Koda asks
 

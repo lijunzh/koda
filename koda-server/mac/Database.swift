@@ -6,8 +6,9 @@ import SQLite3
 let home = getenv("KODA_READER_HOME").map { String(cString: $0) } ?? NSHomeDirectory()
 
 /// Whether macOS lets the reader open the file at `path`, under the home folder.
-/// It asks nobody: the user turns Full Disk Access on by themselves, and the
-/// first try puts the reader on that list.
+/// It asks nobody: the user turns Full Disk Access on by themselves. Older
+/// versions of macOS put the reader on that list at the first try; since about
+/// 27.3 the user has to add it.
 func fileAccess(_ path: String, of app: String) throws -> String {
   let file = open("\(home)/\(path)", O_RDONLY)
   if file >= 0 {
