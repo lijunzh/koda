@@ -62,6 +62,7 @@ pub mod tool_trait;
 pub use tool_trait::{DynTool, Tool, ToolExecCtx, boxed};
 /// Background sub-agents, as in Claude Code.
 pub mod bg_agents;
+pub mod calendar;
 /// File CRUD tools (`Read`, `Write`, `Edit`, `Delete`, `List`).
 pub mod file_tools;
 pub mod folder_request;
@@ -310,6 +311,8 @@ pub struct ToolRegistry {
 
     /// The scheduled jobs, for `ScheduleJob` ([`Self::set_job_keeper`]).
     job_keeper: std::sync::RwLock<Option<Arc<dyn jobs::JobKeeper>>>,
+    /// The Mac's own apps ([`Self::set_mac_apps`]).
+    mac_apps: std::sync::RwLock<Option<Arc<dyn crate::mac_apps::MacApps>>>,
     /// The way to the other threads, for the tools that write to them
     /// ([`Self::set_thread_post`]).
     thread_post: std::sync::RwLock<Option<Arc<dyn thread_messages::ThreadPost>>>,
@@ -489,6 +492,7 @@ impl ToolRegistry {
             thread_id: std::sync::RwLock::new(None),
             thread_archive: std::sync::RwLock::new(None),
             job_keeper: std::sync::RwLock::new(None),
+            mac_apps: std::sync::RwLock::new(None),
             thread_post: std::sync::RwLock::new(None),
             outbox: Arc::default(),
             web_searcher: std::sync::RwLock::new(None),
@@ -670,6 +674,19 @@ impl ToolRegistry {
     /// What keeps the scheduled jobs, where a scheduler runs.
     pub(crate) fn job_keeper(&self) -> Option<Arc<dyn jobs::JobKeeper>> {
         self.job_keeper.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Let the model read what the user turned on of the Mac's own apps, through
+    /// `apps`. Without them it isn't offered [`calendar`]'s tool.
+    pub fn set_mac_apps(&self, apps: Arc<dyn crate::mac_apps::MacApps>) {
+        if let Ok(mut guard) = self.mac_apps.write() {
+            *guard = Some(apps);
+        }
+    }
+
+    /// The Mac's own apps, where there are any.
+    pub(crate) fn mac_apps(&self) -> Option<Arc<dyn crate::mac_apps::MacApps>> {
+        self.mac_apps.read().ok().and_then(|g| g.clone())
     }
 
     /// Let the model write to the user's other threads, through `post`. Without

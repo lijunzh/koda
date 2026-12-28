@@ -146,14 +146,14 @@ impl InputCompleter {
     async fn complete_file(&mut self, prefix: &str, partial: &str) -> Option<String> {
         let partial = unquoted(partial);
         // Check if the partial is already one of our matches (user is cycling)
-        let is_cycling = !self.matches.is_empty() && self.matches.iter().any(|m| m == partial);
+        let is_cycling = !self.matches.is_empty() && self.matches.contains(&partial);
 
         if !is_cycling {
             self.token = format!("@{partial}");
             self.matches = match &self.files {
                 // Tab waits for the answer, so not for long: a walk of a
                 // very large folder gives nothing rather than a stuck TUI.
-                Some(files) => tokio::time::timeout(TAB_SEARCH_WAIT, files.search(partial))
+                Some(files) => tokio::time::timeout(TAB_SEARCH_WAIT, files.search(&partial))
                     .await
                     .unwrap_or_default(),
                 None => Vec::new(),
@@ -185,15 +185,28 @@ pub(crate) fn mention(path: &str) -> String {
     format!("@{quote}{path}{quote}")
 }
 
-/// What a mention being typed names so far: without its quotes, the closing
-/// one of which may be missing.
-fn unquoted(partial: &str) -> &str {
+/// What a mention being typed names so far: without its quotes. The closing
+/// one may be missing, or may stand before more text (`"my dir/"no`), which
+/// is typed on into the folder after a picked folder.
+pub(crate) fn unquoted(partial: &str) -> String {
     for quote in ['"', '\''] {
         if let Some(inner) = partial.strip_prefix(quote) {
-            return inner.strip_suffix(quote).unwrap_or(inner);
+            return inner.replacen(quote, "", 1);
         }
     }
-    partial
+    partial.to_string()
+}
+
+/// Whether `mention` (the text after its `@`) is a file already picked: quoted
+/// with its closing quote in place. A folder (`"my dir/"`) is not: the list
+/// goes on into it.
+pub(crate) fn is_closed_file_mention(mention: &str) -> bool {
+    ['"', '\''].into_iter().any(|quote| {
+        mention
+            .strip_prefix(quote)
+            .and_then(|inner| inner.strip_suffix(quote))
+            .is_some_and(|inner| !inner.is_empty() && !inner.ends_with('/'))
+    })
 }
 
 /// Find the byte position of the last `@` that starts a file reference.

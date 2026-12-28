@@ -31,8 +31,8 @@
 //! verbatim (at openai/codex `05ae1b0fdd5ab412d24248acc76c5d9f6f275440`,
 //! unchanged at `8e5955ebab`). `review_prompts/exit_success.xml` and
 //! `exit_interrupted.xml` are Codex's `prompts/templates/review/` files
-//! verbatim, and the request texts ([`review_prompt`](crate::review::review_prompt)), the findings block
-//! ([`format_review_findings_block`](crate::review::format_review_findings_block), [`render_review_output_text`](crate::review::render_review_output_text)) and the
+//! verbatim, and the request texts ([`review_prompt`]), the findings block
+//! ([`format_review_findings_block`], [`render_review_output_text`]) and the
 //! interrupted answer are Codex's (`prompts/src/review_request.rs`,
 //! `protocol/src/review_format.rs`, `core/src/tasks/review.rs`), at
 //! `8e5955ebab2f6a9d8a7d531cd2791d478d44b5ac`, under the Apache License 2.0

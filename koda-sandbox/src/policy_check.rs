@@ -47,10 +47,18 @@ fn is_fully_denied_in(path: &Path, home: Option<&str>, xdg: Option<&Path>) -> bo
         .into_iter()
         .chain(xdg.map(Path::to_path_buf))
         .collect();
+    // By where each is, too: `~/.config/koda` may be a link, as with dotfiles that
+    // are kept in a repository.
+    let real: Vec<std::path::PathBuf> = configs
+        .iter()
+        .flat_map(|config| fully_denied_subdirs().map(|rel| config.join(rel)))
+        .filter_map(|folder| folder.canonicalize().ok())
+        .collect();
     std::iter::once(path)
         .chain(resolved.as_deref())
         .any(|path| {
             is_fully_denied_with_home(path, home)
+                || real.iter().any(|folder| path.starts_with(folder))
                 || configs.iter().any(|config| {
                     denied_in(path, config)
                         || config
@@ -253,6 +261,26 @@ mod tests {
             assert!(!denied_in(&config.join(path), config), "{path}");
         }
         assert!(!denied_in(Path::new("/elsewhere/koda/db"), config));
+    }
+
+    /// Koda's folder may be a link: its keys are where that leads.
+    #[test]
+    #[cfg(unix)]
+    fn fully_denied_folders_are_denied_by_where_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let kept = home.join("dotfiles/koda");
+        for folder in ["db", "mcp_oauth", "skills"] {
+            std::fs::create_dir_all(kept.join(folder)).unwrap();
+        }
+        std::fs::create_dir(home.join(".config")).unwrap();
+        std::os::unix::fs::symlink(&kept, home.join(".config/koda")).unwrap();
+        let denied = |path: &Path| is_fully_denied_in(path, home.to_str(), None);
+        assert!(denied(&kept.join("mcp_oauth/server.json")));
+        assert!(denied(&home.join(".config/koda/db/koda.db")));
+        assert!(denied(&kept.join("db")));
+        assert!(!denied(&kept.join("skills/one/SKILL.md")));
+        assert!(!denied(&kept));
     }
 
     #[test]

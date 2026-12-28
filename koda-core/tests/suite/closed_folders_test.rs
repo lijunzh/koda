@@ -574,6 +574,42 @@ async fn no_skill_tells_of_a_closed_folder() {
     assert!(!closed.output.contains(SECRET), "{}", closed.output);
 }
 
+/// The prompt's line about git tells what commits say and which files changed, but
+/// not where the history is on the list: by its folder, or by a worktree's or a
+/// link's way there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_prompt_tells_nothing_of_a_closed_history() {
+    let vault = Vault::new();
+    git(
+        &vault.root,
+        &["commit", "-q", "--allow-empty", "-m", SECRET],
+    );
+    let beside = vault.root.with_file_name("beside");
+    let named = beside.to_string_lossy().into_owned();
+    git(&vault.root, &["worktree", "add", "-q", &named]);
+    let line = async |root: &Path| {
+        let snapshot = koda_core::git::GitSnapshot::new(false);
+        snapshot.open_line(root, &vault.tools).await.to_string()
+    };
+    // The folder alone is private.
+    for root in [&vault.root, &beside, &vault.root.join("shared")] {
+        assert!(line(root).await.contains(SECRET), "{}", root.display());
+    }
+    vault.set(".git", FolderAccess::Ask);
+    for root in [&vault.root, &beside, &vault.root.join("shared")] {
+        assert_eq!(line(root).await, "", "{}", root.display());
+    }
+    // Kept somewhere else, and closed there.
+    let kept = vault.root.with_file_name("kept.git");
+    std::fs::rename(vault.root.join(".git"), &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, vault.root.join(".git")).unwrap();
+    vault.list.0.lock().unwrap().clear();
+    vault.set("private", FolderAccess::Ask);
+    assert!(line(&vault.root).await.contains(SECRET));
+    vault.set("../kept.git", FolderAccess::Ask);
+    assert_eq!(line(&vault.root).await, "");
+}
+
 /// A change of the list holds from the next call on, either way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_change_holds_at_once() {

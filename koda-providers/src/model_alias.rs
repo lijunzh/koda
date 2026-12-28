@@ -17,7 +17,7 @@
 //! ## Usage
 //!
 //! - `/model` picker shows aliases (user-facing)
-//! - [`ensure_live_claude_ids`](crate::model_alias::ensure_live_claude_ids) before showing or resolving a Claude
+//! - [`ensure_live_claude_ids`] before showing or resolving a Claude
 //!   alias (the host does this when a thread starts or changes model)
 //! - `resolve("claude-sonnet")` → `Some(ResolvedAlias { model_id, provider })`
 //! - `resolve("local")` → `Some(ResolvedAlias { model_id: "auto-detect", provider: LMStudio })`

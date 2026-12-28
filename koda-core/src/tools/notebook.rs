@@ -5,9 +5,9 @@
 //! images and becomes a one-line note for one that doesn't.
 //!
 //! The limits are Claude Code's: cells that come to more than
-//! [`MAX_RENDERED_BYTES`](crate::tools::notebook::MAX_RENDERED_BYTES) (or more than one tool result holds) are an error
+//! [`MAX_RENDERED_BYTES`] (or more than one tool result holds) are an error
 //! that says how to read part of the notebook, and a file over
-//! [`MAX_NOTEBOOK_FILE_BYTES`](crate::tools::notebook::MAX_NOTEBOOK_FILE_BYTES) is refused before it is read. A read with
+//! [`MAX_NOTEBOOK_FILE_BYTES`] is refused before it is read. A read with
 //! `start_line` or `num_lines` returns the JSON's numbered lines instead,
 //! which is what an `Edit` of the file matches against.
 

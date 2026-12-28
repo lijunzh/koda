@@ -50,7 +50,8 @@ Only the preview is shortened.
 **When the model asks a question** with choices, pick one with `↑`/`↓` and `Enter`, or press
 its number. To answer in your own words, start typing. `Esc` stops the turn. When it asks to
 read something in a [private folder](./private-folders.md#opening-one-thing-to-one-thread),
-only its three answers count, and `Esc` keeps it closed.
+only its three answers count, and `Esc` keeps it closed. The same goes for the question whether a
+thread may read [the Mac's calendar](./mac-apps.md), where `Esc` means no.
 
 **The panel above the status bar** lists running sub-agents and background commands.
 `↓` on an empty prompt goes into it: `x` stops a row, and `Enter` opens a sub-agent's own

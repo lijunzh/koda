@@ -266,6 +266,16 @@ client_requests! {
         params: crate::config::WebSearchApiKeyRemoveParams,
         response: crate::config::WebSearchApiKeyResponse,
     },
+    /// Which of the Mac's own apps threads may read, and whether macOS lets Koda.
+    MacAppsRead => "macApps/read" {
+        params: crate::mac_apps::MacAppsReadParams,
+        response: crate::mac_apps::MacAppsResponse,
+    },
+    /// Have macOS ask the user whether Koda may read one of them.
+    MacAppsAccessRequest => "macApps/access/request" {
+        params: crate::mac_apps::MacAppsAccessRequestParams,
+        response: crate::mac_apps::MacAppsResponse,
+    },
     /// The models a provider offers.
     ModelList => "model/list" {
         params: crate::model::ModelListParams,

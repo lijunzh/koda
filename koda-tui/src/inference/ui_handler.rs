@@ -77,6 +77,7 @@ pub(crate) fn show_request(
                 // Without the paths, which can say what is private.
                 subject: match params.folder_access {
                     Some(_) => "reading something in a private folder".into(),
+                    None if params.mac_apps.is_some() => "reading your calendar".into(),
                     None => format!("{asker}{}: {}", params.tool, params.detail),
                 },
             });
@@ -84,6 +85,12 @@ pub(crate) fn show_request(
             if let Some(folders) = &params.folder_access {
                 *menu = MenuContent::Question(Box::new(
                     crate::widgets::question_menu::QuestionMenu::folders(id.clone(), folders),
+                ));
+                return;
+            }
+            if let Some(apps) = &params.mac_apps {
+                *menu = MenuContent::Question(Box::new(
+                    crate::widgets::question_menu::QuestionMenu::mac_apps(id.clone(), apps),
                 ));
                 return;
             }
