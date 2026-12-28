@@ -16,7 +16,7 @@ use koda_client::protocol::folders::{FolderAccessRequest, PrivatePathKind};
 use koda_client::protocol::item::{
     ApprovalDecision, ToolCallApprovalResponse, UserInputOption, UserInputResponse,
 };
-use koda_client::protocol::mac_apps::{MacApp, MacAppScope, MacAppsRequest, ModelPlace};
+use koda_client::protocol::mac_apps::{MacApp, MacAppsRequest, ModelPlace};
 use koda_client::protocol::rpc::RequestId;
 use ratatui::{
     layout::Rect,
@@ -137,60 +137,61 @@ impl QuestionMenu {
         }
     }
 
-    /// Whether the thread may read what the Mac's own apps keep.
+    /// Whether Koda may read what one of the Mac's own apps keeps.
     pub fn mac_apps(id: RequestId, request: &MacAppsRequest) -> Self {
+        let app = app_name(request.app);
         let mut facts = vec![(request.reason.clone(), DIM), (String::new(), DIM)];
-        facts.extend(request.apps.iter().map(|scope| {
-            let app = app_name(scope.app);
-            (
-                format!("  {app:<10}{}", what_of(&scope.names)),
-                Style::new(),
-            )
-        }));
-        let named = |scope: &MacAppScope| app_name(scope.app).to_lowercase();
-        let apps: Vec<String> = request.apps.iter().map(named).collect();
-        let (model, yellow) = (&request.model, Style::new().fg(Color::Yellow));
-        facts.push(match request.place {
-            ModelPlace::Provider => {
-                let company = match &request.host {
+        facts.push((format!("  {}", what_of(&request.names)), Style::new()));
+        let stays = match request.place {
+            ModelPlace::Provider => None,
+            ModelPlace::Network => Some("Stays in your network"),
+            ModelPlace::ThisComputer => Some("Stays on this Mac"),
+        };
+        match stays {
+            Some(stays) => {
+                facts.push((format!("  {stays}"), Style::new().fg(Color::Green)));
+                let later = "  If this thread moves to a remote model, or a thread on one reads \
+                             it, what was read goes there too";
+                facts.push((later.into(), DIM));
+            }
+            None => {
+                let to = match &request.host {
                     Some(host) => host.as_str(),
                     None => company(&request.model_provider),
                 };
-                let goes =
-                    format!("  What it reads goes to {company}: this thread runs on {model}");
-                (goes, yellow)
+                facts.push((format!("  Sent to {to}"), Style::new().fg(Color::Yellow)));
             }
-            here => {
-                let place = match here {
-                    ModelPlace::Network => "in your network",
-                    _ => "on this Mac",
-                };
-                let stays = format!(
-                    "  Stays {place}: this thread runs on {model}. What was read leaves it if \
-                     you switch to a remote model later, or if a thread on one reads this thread"
-                );
-                (stays, Style::new())
-            }
-        });
+        }
+        let all = match stays {
+            Some(_) => format!("Koda doesn\u{2019}t ask about {app} again, also on a remote model"),
+            None => format!("Koda doesn\u{2019}t ask about {app} again"),
+        };
+        let off = format!(
+            "Turns {app} off. Turn it back on in the desktop app under Settings > Mac apps"
+        );
         let options = [
-            "Yes, in this thread",
-            match request.place {
-                ModelPlace::Provider => "Yes, and don\u{2019}t ask in any thread",
-                _ => "Yes, and don\u{2019}t ask in any thread, also on a remote model",
-            },
-            "No",
+            (
+                "Allow in this thread",
+                "Other threads ask you first".to_string(),
+            ),
+            ("Allow in all threads", all),
+            ("Don\u{2019}t allow in any thread", off),
         ];
+        let option = |(label, description): (&str, String)| UserInputOption {
+            label: label.into(),
+            description,
+        };
         Self {
             facts,
             decisions: vec![
                 ApprovalDecision::AcceptForSession,
                 ApprovalDecision::AcceptAlways,
-                ApprovalDecision::Decline,
+                ApprovalDecision::DeclineAlways,
             ],
             ..Self::new(
                 id,
-                format!("Let this thread read your {}?", listed(&apps)),
-                options.into_iter().map(Into::into).collect(),
+                format!("Let Koda read your {}?", app.to_lowercase()),
+                options.into_iter().map(option).collect(),
             )
         }
     }
@@ -492,7 +493,7 @@ impl QuestionMenu {
             true => {
                 let no = self.options.last().map_or("", |no| no.label.as_str());
                 let esc = match no {
-                    "No" => "means no",
+                    no if no.contains("thread") => "not now",
                     no if no.contains("them") => "keeps them closed",
                     _ => "keeps it closed",
                 };

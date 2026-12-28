@@ -8257,6 +8257,8 @@ async fn a_thread_asks_once_before_it_reads_the_calendar() {
         (json!("acceptForSession"), true, false, true),
         (json!("acceptAlways"), true, false, false),
         (json!("decline"), false, true, true),
+        // Off, so there is nothing to ask about.
+        (json!("declineAlways"), false, false, false),
         (
             json!({"declineWithFeedback": {"feedback": "Look at the note."}}),
             false,
@@ -8285,8 +8287,8 @@ async fn a_thread_asks_once_before_it_reads_the_calendar() {
         client.request("turn/start", turn).await.unwrap();
         let lines = client.until_method("item/toolCall/requestApproval").await;
         let asked = &lines.last().unwrap()["params"];
-        let apps = json!([{"app": "calendar", "names": ["Home"]}]);
-        assert_eq!(asked["macApps"]["apps"], apps);
+        assert_eq!(asked["macApps"]["app"], "calendar");
+        assert_eq!(asked["macApps"]["names"], json!(["Home"]));
         assert_eq!(asked["macApps"]["reason"], "To see the week.");
         assert_eq!(asked["macApps"]["place"], "thisComputer");
         let id = lines.last().unwrap()["id"].clone();
@@ -8406,15 +8408,15 @@ async fn settings_shows_the_macs_calendars() {
     let shown = json!({
         "supported": true, "ask": true,
         "calendar": {
-            "enabled": true, "access": "granted",
+            "enabled": true, "ask": true, "access": "granted",
             "calendars": [
                 {"id": "cal-home", "name": "Home", "account": "iCloud", "chosen": true},
                 {"id": "cal-other", "name": "Work", "account": "Exchange", "chosen": false},
             ],
         },
         // Not looked at while it is off, as that can put Koda on a list of macOS's.
-        "mail": {"enabled": false, "access": "notAsked", "accounts": []},
-        "messages": {"enabled": false, "access": "notAsked"},
+        "mail": {"enabled": false, "ask": true, "access": "notAsked", "accounts": []},
+        "messages": {"enabled": false, "ask": true, "access": "notAsked"},
     });
     let read = client.request("macApps/read", json!({})).await.unwrap();
     assert_eq!(read, shown);
@@ -8579,9 +8581,9 @@ async fn a_yes_doesnt_cover_what_changed_meanwhile() {
     }
 }
 
-/// One question covers the calendar and the mail, and only what came to the accounts
-/// picked is found and read. A thread with a yes from before mail was turned on asks
-/// again.
+/// Each app has its own question: a yes to the calendar is none to the mail, and the
+/// one to the mail covers its search and its emails. Only what came to the accounts
+/// picked is found and read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mail_is_found_and_read_after_one_question() {
     let dir = tempfile::tempdir().unwrap();
@@ -8612,8 +8614,8 @@ async fn mail_is_found_and_read_after_one_question() {
         client.request("turn/start", turn).await.unwrap();
         let lines = client.until_method("item/toolCall/requestApproval").await;
         let asked = lines.last().unwrap();
-        let apps = asked["params"]["macApps"]["apps"].as_array().unwrap();
-        assert_eq!(apps.len(), 1 + calls.len().min(1), "{asked}");
+        let app = if calls.is_empty() { "calendar" } else { "mail" };
+        assert_eq!(asked["params"]["macApps"]["app"], app, "{asked}");
         let yes = json!({"decision": "acceptForSession"});
         client.answer(&asked["id"], yes).await;
         let lines = client.until_method("turn/completed").await;
@@ -8676,15 +8678,18 @@ async fn messages_are_read_once_they_are_on() {
     let write = json!({"edits": [edit]});
     client.request("config/batchWrite", write).await.unwrap();
     let shown = client.request("macApps/read", json!({})).await.unwrap();
-    let on = json!({"enabled": true, "access": "granted"});
+    let on = json!({"enabled": true, "ask": true, "access": "granted"});
     assert_eq!(shown["messages"], on);
     let input = json!([{"type": "text", "typed": true, "text": "And now?"}]);
     let turn = json!({"threadId": thread, "input": input});
     client.request("turn/start", turn).await.unwrap();
     let lines = client.until_method("item/toolCall/requestApproval").await;
     let asked = lines.last().unwrap();
-    let apps = &asked["params"]["macApps"]["apps"];
-    assert_eq!(apps[1], json!({"app": "messages", "names": []}));
+    let about = &asked["params"]["macApps"];
+    assert_eq!(
+        (&about["app"], &about["names"]),
+        (&json!("messages"), &json!([]))
+    );
     let yes = json!({"decision": "acceptForSession"});
     client.answer(&asked["id"], yes).await;
     let lines = client.until_method("turn/completed").await;

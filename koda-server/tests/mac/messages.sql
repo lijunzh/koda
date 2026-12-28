@@ -55,6 +55,8 @@ INSERT INTO chat_message_join VALUES (21,130),(22,131),(22,132),(23,133),(24,134
 -- Taken back, as macOS 27 keeps it.
 INSERT INTO message (ROWID,handle_id,date,date_edited) VALUES (18,1,789307500000000000,789307600000000000);
 UPDATE message SET guid = 'M-' || ROWID;
+-- One Max's heart stays when the other takes a thumbs up back.
+INSERT INTO handle VALUES (31,'+15552220004'),(32,'+15552220005');
 -- To which messages: the user's to Dana's long one, and Dana's to the user's first; to Sam's in the group
 -- Dana's laugh in place of a heart, the user's emoji, and a heart of Claire's that she took back.
 UPDATE message SET associated_message_guid = 'p:0/M-11' WHERE ROWID IN (20,21,22);
@@ -62,7 +64,9 @@ UPDATE message SET associated_message_guid = 'p:0/M-1' WHERE ROWID = 23;
 INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_type,associated_message_guid,associated_message_emoji) VALUES
  (201,'Loved',1,789393610000000000,0,2000,'p:0/M-4',NULL),(202,'Laughed',1,789393611000000000,0,2003,'p:0/M-4',NULL),
  (203,'Reacted',0,789393612000000000,1,2006,'bp:M-4','🎉'),
+ (206,'Loved',31,789393612500000000,0,2000,'M-4',NULL),(207,'Liked',32,789393612600000000,0,2001,'M-4',NULL),(208,'Removed',32,789393612700000000,0,3001,'M-4',NULL),
  (204,'Loved',5,789393613000000000,0,2000,'M-4',NULL),(205,'Removed',5,789393614000000000,0,3000,'M-4',NULL);
+INSERT INTO chat_message_join VALUES (2,206),(2,207),(2,208);
 INSERT INTO chat_message_join VALUES (2,201),(2,202),(2,203),(2,204),(2,205);
 INSERT INTO chat_message_join VALUES (1,20),(1,21),(1,22),(4,23),(5,24),(5,25),(1,18),(6,16),(8,19),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
 INSERT INTO message_attachment_join VALUES (5,1);

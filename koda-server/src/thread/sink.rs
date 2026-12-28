@@ -1116,6 +1116,7 @@ pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> E
                         ApprovalDecision::ApproveForRepository
                     }
                     item::ApprovalDecision::AcceptAlways => ApprovalDecision::ApproveAlways,
+                    item::ApprovalDecision::DeclineAlways => ApprovalDecision::RejectAlways,
                     item::ApprovalDecision::AcceptWithMessage { text, request } => {
                         ApprovalDecision::ApproveMessage { text, request }
                     }

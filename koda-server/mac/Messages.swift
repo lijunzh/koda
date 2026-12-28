@@ -48,17 +48,19 @@ func reaction(_ kind: Int, _ emoji: String) -> String? {
 
 /// The reactions there are to each message, by its id: of each person the last to it, or to
 /// one part of it, unless it was taken back.
-func reactions(_ rows: [Row], _ named: (String) -> String) -> [String: [ReactionEntry]] {
+func reactions(_ rows: [Row], _ people: Contacts) -> [String: [ReactionEntry]] {
   var found: [String: [(key: String, entry: ReactionEntry)]] = [:]
   for row in rows {
     // `p:0/<id>`, `bp:<id>`, or the id alone.
     let part = row.text(0)
     let id = String(part.split(whereSeparator: { "/:".contains($0) }).last ?? "")
-    let from = row.int(1) != 0 ? nil : named(row.text(2))
-    let key = "\(part) \(from.map { "from \($0)" } ?? "")"
+    let address = row.int(1) != 0 ? nil : row.text(2)
+    let person = address.flatMap(people.person(at:))
+    // Not by the name, which another can have too.
+    let key = "\(part) \(address.map { "from \(person?.id ?? $0.lowercased())" } ?? "")"
     found[id]?.removeAll { $0.key == key }
     if let with = reaction(row.int(3), row.text(4)) {
-      found[id, default: []].append((key, ReactionEntry(from: from, with: with)))
+      found[id, default: []].append((key, ReactionEntry(from: address.map { person?.name ?? $0 }, with: with)))
     }
   }
   return found.mapValues { $0.map(\.entry) }
@@ -266,7 +268,7 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
       SELECT m.associated_message_guid, m.is_from_me, h.id, m.associated_message_type, \(emoji)
       FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
       WHERE m.date >= ? AND m.associated_message_type BETWEEN 2000 AND 3999 AND \(there) ORDER BY m.date, m.ROWID
-      """, [stamp(from)]), named)
+      """, [stamp(from)]), people)
 
   let time = ISO8601DateFormatter()
   time.timeZone = .current

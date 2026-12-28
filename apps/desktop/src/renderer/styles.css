@@ -4938,6 +4938,36 @@ button.link {
 .private-goes {
   color: var(--private);
 }
+/* The question about one of the Mac's apps: where its text goes, and what is behind Details */
+.mac-goes {
+  padding: 6px 10px;
+}
+.mac-goes.stays {
+  color: var(--green);
+}
+.mac-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 4px 10px 6px;
+}
+.mac-foot details {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.mac-foot ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.mac-foot li {
+  display: block;
+  padding-left: 18px;
+}
 .approval-head {
   display: flex;
   flex-direction: column;

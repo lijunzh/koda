@@ -11,8 +11,8 @@ export interface MacAppsDeps {
 
 const read = async (deps: MacAppsDeps) => (await deps.request('macApps/read', {})) as MacAppsResponse;
 
-async function write(deps: MacAppsDeps, keyPath: string, value: unknown): Promise<void> {
-  await deps.request('config/batchWrite', { edits: [{ keyPath, value, mergeStrategy: 'replace' }] });
+async function write(deps: MacAppsDeps, ...settings: Array<[keyPath: string, value: unknown]>): Promise<void> {
+  await deps.request('config/batchWrite', { edits: settings.map(([keyPath, value]) => ({ keyPath, value, mergeStrategy: 'replace' })) });
 }
 
 /** The change under way, which the next one waits for. */
@@ -36,7 +36,9 @@ const APPS = new Set<unknown>(['calendar', 'mail', 'messages']);
 export async function setMacAppOn(deps: MacAppsDeps, sent: unknown): Promise<MacAppsResponse> {
   const { app, on } = (sent ?? {}) as { app?: unknown; on?: unknown };
   if (!APPS.has(app) || typeof on !== 'boolean') throw new Error('refused: an app of the Mac’s, on or off');
-  await next(() => write(deps, `mac_apps.${app as MacApp}.enabled`, on));
+  const table = `mac_apps.${app as MacApp}`;
+  // Turned on again, a thread asks about it again.
+  await next(() => write(deps, [`${table}.enabled`, on], ...(on ? [] : [[`${table}.ask`, null] as [string, null]])));
   // Not one after the other: the user may take minutes to answer, and can turn it off meanwhile.
   return on ? ((await deps.request('macApps/access/request', { app })) as MacAppsResponse) : read(deps);
 }
@@ -72,15 +74,16 @@ export function chooseMacAppPart(deps: MacAppsDeps, sent: unknown): Promise<MacA
     // Those that aren't on the Mac now stay picked, as their account may come back.
     const picked = parts.filter((one) => (meant(one) ? chosen : one.chosen));
     const [key, field] = app === 'calendar' ? ['mac_apps.calendar.calendars', 'account'] : ['mac_apps.mail.accounts', 'address'];
-    await write(deps, key, picked.map((one) => ({ ...(one.id && { id: one.id }), name: one.name, [field]: one.more })));
+    await write(deps, [key, picked.map((one) => ({ ...(one.id && { id: one.id }), name: one.name, [field]: one.more }))]);
     return read(deps);
   });
 }
 
-/** Whether a thread asks before it first reads them. */
+/** Whether a thread asks before it first reads each of them, whatever was answered about one. */
 export async function setMacAppsAsk(deps: MacAppsDeps, ask: unknown): Promise<MacAppsResponse> {
   if (typeof ask !== 'boolean') throw new Error('refused: ask or not');
-  await next(() => write(deps, 'mac_apps.ask', ask));
+  const own = [...APPS].map((app): [string, null] => [`mac_apps.${app as MacApp}.ask`, null]);
+  await next(() => write(deps, ['mac_apps.ask', ask], ...own));
   return read(deps);
 }
 

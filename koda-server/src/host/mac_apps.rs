@@ -11,12 +11,12 @@ use std::sync::Weak;
 
 use koda_config::{CalendarNameToml, MacAppsToml, MailAccountToml};
 use koda_core::mac_apps::{
-    CalendarRead, EmailText, MacApps, MailRead, MessagesRead, Readable, Sought,
+    CalendarRead, EmailText, MacAppScope, MacApps, MailRead, MessagesRead, Readable, Sought,
 };
 use koda_protocol::config::{ConfigBatchWriteParams, ConfigEdit, MergeStrategy};
 use koda_protocol::mac_apps::{
-    CalendarEntry, CalendarState, MacApp, MacAppAccess, MacAppScope, MacAppsResponse,
-    MailAccountEntry, MailState, MessagesState, ModelPlace,
+    CalendarEntry, CalendarState, MacApp, MacAppAccess, MacAppsResponse, MailAccountEntry,
+    MailState, MessagesState, ModelPlace,
 };
 use koda_state::thread_store::ThreadStore as _;
 
@@ -71,22 +71,75 @@ impl HostMacApps {
 fn on(settings: &MacAppsToml) -> Vec<MacAppScope> {
     let (calendar, mail) = (&settings.calendar, &settings.mail);
     let scope = |app, enabled: Option<bool>, names: Vec<String>| {
-        (enabled == Some(true) && !names.is_empty()).then_some(MacAppScope { app, names })
+        (enabled == Some(true)).then(|| MacAppScope {
+            app,
+            names,
+            ask: asks(settings, app),
+        })
     };
-    let calendars = names(&calendar.calendars);
-    let accounts = names(&mail.accounts);
-    let messages = (settings.messages.enabled == Some(true)).then_some(MacAppScope {
-        app: MacApp::Messages,
-        names: Vec::new(),
-    });
+    // Of these two there is nothing to read until something is picked.
+    let picked = |scope: Option<MacAppScope>| scope.filter(|scope| !scope.names.is_empty());
     [
-        scope(MacApp::Calendar, calendar.enabled, calendars),
-        scope(MacApp::Mail, mail.enabled, accounts),
-        messages,
+        picked(scope(
+            MacApp::Calendar,
+            calendar.enabled,
+            names(&calendar.calendars),
+        )),
+        picked(scope(MacApp::Mail, mail.enabled, names(&mail.accounts))),
+        scope(MacApp::Messages, settings.messages.enabled, Vec::new()),
     ]
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Write settings of `app` in the user's config.
+fn write<const N: usize>(
+    host: &Host,
+    app: MacApp,
+    settings: [(&str, serde_json::Value); N],
+) -> Result<(), String> {
+    let edit = |(name, value): (&str, serde_json::Value)| ConfigEdit {
+        key_path: format!("mac_apps.{}.{name}", key(app)),
+        value,
+        merge_strategy: MergeStrategy::Replace,
+    };
+    let change = ConfigBatchWriteParams {
+        edits: settings.into_iter().map(edit).collect(),
+        expected_version: None,
+    };
+    let file = koda_config::ConfigFile::new(host.context.config_file.path());
+    crate::config_file::write(&file, change).map_err(|e| e.message)?;
+    Ok(())
+}
+
+/// The settings that say what can be read, without those on asking: a yes for all
+/// threads changes one of those, and what may be read stays as it was.
+fn picks(mut settings: MacAppsToml) -> MacAppsToml {
+    settings.ask = None;
+    settings.calendar.ask = None;
+    settings.mail.ask = None;
+    settings.messages.ask = None;
+    settings
+}
+
+/// Its table in `[mac_apps]`.
+fn key(app: MacApp) -> &'static str {
+    match app {
+        MacApp::Calendar => "calendar",
+        MacApp::Mail => "mail",
+        MacApp::Messages => "messages",
+    }
+}
+
+/// Whether a thread asks before it first reads `app`.
+fn asks(settings: &MacAppsToml, app: MacApp) -> bool {
+    let own = match app {
+        MacApp::Calendar => settings.calendar.ask,
+        MacApp::Mail => settings.mail.ask,
+        MacApp::Messages => settings.messages.ask,
+    };
+    own.or(settings.ask).unwrap_or(true)
 }
 
 /// Something that the user picks to be read: its id, its name, and what tells two of
@@ -164,50 +217,44 @@ impl MacApps for HostMacApps {
             return Ok(Readable::default());
         }
         let settings = host.mac_settings()?;
-        let apps = on(&settings);
-        let ask = !apps.is_empty() && settings.ask != Some(false) && {
+        let mut apps = on(&settings);
+        if apps.iter().any(|scope| scope.ask) {
             let allowed = host.allowed(&self.thread_id).await?;
-            let has = |app: &MacApp| allowed.get(app).is_some_and(|to| *to >= place);
-            !apps.iter().all(|scope| has(&scope.app))
-        };
+            for scope in &mut apps {
+                scope.ask &= allowed.get(&scope.app).is_none_or(|to| *to < place);
+            }
+        }
         Ok(Readable {
             apps,
-            ask,
-            settings,
+            settings: picks(settings),
         })
     }
 
     async fn allow(
         &self,
-        asked: &Readable,
+        app: MacApp,
         place: ModelPlace,
         every_thread: bool,
     ) -> Result<(), String> {
         let host = self.host()?;
         // In this thread too: asked again later, it keeps its yes.
         let mut allowed = host.allowed(&self.thread_id).await?;
-        for scope in &asked.apps {
-            let to = allowed.entry(scope.app).or_insert(place);
-            *to = (*to).max(place);
-        }
+        let to = allowed.entry(app).or_insert(place);
+        *to = (*to).max(place);
         let kept = serde_json::to_string(&allowed).map_err(|e| e.to_string())?;
         let db = &host.context.db;
         let kept = db.set_metadata(&self.thread_id, ALLOWED_KEY, &kept).await;
         kept.map_err(|e| format!("{e:#}"))?;
         if every_thread {
-            let edit = ConfigEdit {
-                key_path: "mac_apps.ask".into(),
-                value: false.into(),
-                merge_strategy: MergeStrategy::Replace,
-            };
-            let change = ConfigBatchWriteParams {
-                edits: vec![edit],
-                expected_version: None,
-            };
-            let file = koda_config::ConfigFile::new(host.context.config_file.path());
-            crate::config_file::write(&file, change).map_err(|e| e.message)?;
+            write(&host, app, [("ask", false.into())])?;
         }
         Ok(())
+    }
+
+    async fn turn_off(&self, app: MacApp) -> Result<(), String> {
+        // Turned on again, it is asked about again.
+        let edits = [("enabled", false.into()), ("ask", serde_json::Value::Null)];
+        write(&*self.host()?, app, edits)
     }
 
     async fn events(
@@ -227,7 +274,7 @@ impl MacApps for HostMacApps {
             return Err(NOT_LET.into());
         }
         // Koda's question can wait for hours, and macOS's for minutes.
-        if host.mac_settings()?.calendar != asked.settings.calendar {
+        if picks(host.mac_settings()?).calendar != asked.settings.calendar {
             return Err(CHANGED.into());
         }
         let (calendars, missing) = chosen(&asked.settings.calendar.calendars, &calendars);
@@ -272,7 +319,7 @@ impl MacApps for HostMacApps {
         if reader.messages_access().await? != MacAppAccess::Granted {
             return Err(MESSAGES_NOT_LET.into());
         }
-        if host.mac_settings()?.messages != asked.settings.messages {
+        if picks(host.mac_settings()?).messages != asked.settings.messages {
             return Err(CHANGED.into());
         }
         reader.messages(from, to).await
@@ -302,7 +349,7 @@ impl Host {
         if access != MacAppAccess::Granted {
             return Err(MAIL_NOT_LET.into());
         }
-        if self.mac_settings()?.mail != asked.settings.mail {
+        if picks(self.mac_settings()?).mail != asked.settings.mail {
             return Err(CHANGED.into());
         }
         let (accounts, missing) = chosen(&asked.settings.mail.accounts, &accounts);
@@ -342,18 +389,21 @@ impl Host {
             None => (
                 CalendarState {
                     enabled: false,
+                    ask: false,
                     access: MacAppAccess::Refused,
                     calendars: Vec::new(),
                     error: None,
                 },
                 MailState {
                     enabled: false,
+                    ask: false,
                     access: MacAppAccess::Refused,
                     accounts: Vec::new(),
                     error: None,
                 },
                 MessagesState {
                     enabled: false,
+                    ask: false,
                     access: MacAppAccess::Refused,
                     error: None,
                 },
@@ -362,7 +412,7 @@ impl Host {
         Ok(MacAppsResponse {
             supported: self.mac_reader.is_some(),
             reader: self.mac_reader.as_ref().and_then(Reader::app),
-            ask: settings.ask.unwrap_or(true),
+            ask: calendar.ask || mail.ask || messages.ask,
             calendar,
             mail,
             messages,
@@ -402,6 +452,7 @@ async fn mail(reader: &Reader, settings: &MacAppsToml, ask: bool) -> MailState {
     accounts.sort_by_cached_key(|one| (one.name.to_lowercase(), one.address.clone()));
     MailState {
         enabled,
+        ask: asks(settings, MacApp::Mail),
         access,
         accounts,
         error,
@@ -420,6 +471,7 @@ async fn messages(reader: &Reader, settings: &MacAppsToml, ask: bool) -> Message
     };
     MessagesState {
         enabled,
+        ask: asks(settings, MacApp::Messages),
         access,
         error,
     }
@@ -455,6 +507,7 @@ async fn calendar(reader: &Reader, settings: &MacAppsToml, ask: bool) -> Calenda
     calendars.sort_by_cached_key(|one| (one.name.to_lowercase(), one.account.clone()));
     CalendarState {
         enabled,
+        ask: asks(settings, MacApp::Calendar),
         access,
         calendars,
         error,
@@ -539,17 +592,35 @@ mod tests {
         let on = "[mac_apps.calendar]\nenabled = true\ncalendars = [{ name = \"Home\" }]\n";
         std::fs::write(bench.root.join("config.toml"), on).unwrap();
         let thread = HostMacApps::new(bench.host.me.clone(), bench.caller.clone());
-        let asks = async |place| thread.readable(place).await.unwrap().ask;
+        let calendar = MacApp::Calendar;
+        let asks = async |place| {
+            let readable = thread.readable(place).await.unwrap();
+            readable.scope(calendar).unwrap().ask
+        };
         assert!(asks(ThisComputer).await);
-        let asked = thread.readable(ThisComputer).await.unwrap();
-        thread.allow(&asked, ThisComputer, false).await.unwrap();
+        thread.allow(calendar, ThisComputer, false).await.unwrap();
         assert!(!asks(ThisComputer).await);
         assert!(asks(Network).await && asks(Provider).await);
-        thread.allow(&asked, Provider, false).await.unwrap();
-        thread.allow(&asked, ThisComputer, false).await.unwrap();
+        thread.allow(calendar, Provider, false).await.unwrap();
+        thread.allow(calendar, ThisComputer, false).await.unwrap();
         assert!(!asks(Provider).await && !asks(Network).await);
-        thread.allow(&asked, ThisComputer, true).await.unwrap();
+        thread.allow(calendar, ThisComputer, true).await.unwrap();
         let config = std::fs::read_to_string(bench.root.join("config.toml")).unwrap();
         assert!(config.contains("ask = false"), "{config}");
+        // That app alone.
+        let config = format!("{config}\n[mac_apps.messages]\nenabled = true\n");
+        std::fs::write(bench.root.join("config.toml"), config).unwrap();
+        let other = HostMacApps::new(bench.host.me.clone(), "another".into());
+        let readable = other.readable(Provider).await.unwrap();
+        assert!(!readable.scope(calendar).unwrap().ask);
+        assert!(readable.scope(MacApp::Messages).unwrap().ask);
+        other.turn_off(calendar).await.unwrap();
+        let readable = other.readable(Provider).await.unwrap();
+        assert!(readable.scope(calendar).is_none() && readable.scope(MacApp::Messages).is_some());
+        let config = std::fs::read_to_string(bench.root.join("config.toml")).unwrap();
+        assert!(
+            !config.contains("ask") && config.contains("Home"),
+            "{config}"
+        );
     }
 }

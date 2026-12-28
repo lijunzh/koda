@@ -864,7 +864,8 @@ mod tests {
         let dana = Some("Dana Doe".to_string());
         assert_eq!(to(0, 0), []);
         let laugh = (dana.clone(), "a laugh".into());
-        assert_eq!(to(0, 1), [laugh, (None, "\u{1f389}".into())]);
+        let max = (Some("Max".into()), "a heart".into());
+        assert_eq!(to(0, 1), [laugh, (None, "\u{1f389}".into()), max]);
         assert_eq!(to(1, 0), [(dana, "a heart".into())]);
         assert_eq!(to(1, 2), [(None, "a thumbs up".into())]);
         assert_eq!(answer["nameless"], false);

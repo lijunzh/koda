@@ -21,15 +21,19 @@ pub enum MacApp {
 }
 
 /// What the user is asked before a thread first reads one of these apps: on
-/// `item/toolCall/requestApproval`. One question for all that are on.
-/// `acceptForSession` lets this thread read them from now on, until its model runs
+/// `item/toolCall/requestApproval`. The answer is for this app alone.
+/// `acceptForSession` lets this thread read it from now on, until its model runs
 /// farther away than now ([`ModelPlace`]), and `acceptAlways` every thread, on any
-/// model. Only the user answers it.
+/// model. `declineAlways` turns the app off, and `decline` is for this time. Only the
+/// user answers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MacAppsRequest {
-    /// The apps that are on, each with what of it can be read.
-    pub apps: Vec<MacAppScope>,
+    /// The app.
+    pub app: MacApp,
+    /// The calendars or mail accounts the user picked, by name; none for Messages,
+    /// which is read whole.
+    pub names: Vec<String>,
     /// Why, in the model's words.
     pub reason: String,
     /// The model that will read it, by its id.
@@ -42,17 +46,6 @@ pub struct MacAppsRequest {
     /// server of someone else's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-}
-
-/// An app, and what of it threads can read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct MacAppScope {
-    /// The app.
-    pub app: MacApp,
-    /// The calendars or mail accounts the user picked, by name; none for Messages,
-    /// which is read whole.
-    pub names: Vec<String>,
 }
 
 /// What a call read from one of these apps, on its item: for a client to say how
@@ -153,7 +146,8 @@ pub struct MacAppsResponse {
     /// user adds to macOS's Full Disk Access list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reader: Option<String>,
-    /// Whether a thread asks the user before it first reads them.
+    /// Whether a thread asks the user before it first reads one of them, at least for
+    /// one that is on.
     pub ask: bool,
     /// Calendar.
     pub calendar: CalendarState,
@@ -169,6 +163,8 @@ pub struct MacAppsResponse {
 pub struct CalendarState {
     /// Whether the user turned it on.
     pub enabled: bool,
+    /// Whether a thread asks the user before it first reads it.
+    pub ask: bool,
     /// Whether macOS lets Koda read it.
     pub access: MacAppAccess,
     /// The Mac's calendars, once macOS lets Koda read them.
@@ -202,6 +198,8 @@ pub struct CalendarEntry {
 pub struct MailState {
     /// Whether the user turned it on.
     pub enabled: bool,
+    /// Whether a thread asks the user before it first reads it.
+    pub ask: bool,
     /// Whether macOS lets Koda read it.
     pub access: MacAppAccess,
     /// The accounts in Mail, once macOS lets Koda read them.
@@ -217,6 +215,8 @@ pub struct MailState {
 pub struct MessagesState {
     /// Whether the user turned it on.
     pub enabled: bool,
+    /// Whether a thread asks the user before it first reads it.
+    pub ask: bool,
     /// Whether macOS lets Koda read it.
     pub access: MacAppAccess,
     /// Why that couldn't be told, if it couldn't.

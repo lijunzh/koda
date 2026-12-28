@@ -17,6 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The manual says how to give Koda Full Disk Access where macOS doesn't list it,** as on macOS 27.3.1, and so does the model when it can't read Mail or Messages. Koda has to be added to the list by hand there. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
 - **Koda has the app's icon in System Settings,** without a gray plate around it, for the program that reads Calendar, Mail and Messages. macOS takes the changed program for a new one: after this update, open **Settings > Mac apps** and allow Calendar again, and for Mail and Messages take Koda out of the Full Disk Access list and add it again.
 
+### Changed
+
+- **Koda asks about one of the Mac's apps at a time, with answers that are easier to tell apart:** **Allow in this thread**, **Allow in all threads** and **Don't allow in any thread**, which turns the app off. **Not now** is a no for this time. A question about your messages no longer covers your calendar and mail, and what most people don't need to read is behind **Details**.
+
+### For programs that speak to `koda serve`
+
+- A request to read the Mac's apps is about one: `macApps` has `app` and `names` in place of `apps`. It can be answered with `declineAlways`. In `macApps/read`, each app has its own `ask`, and `reader` says where the program is that reads them. `macAppReading` has `unread`.
+
 ## [0.10.6] - 2026-12-28
 
 ### Added

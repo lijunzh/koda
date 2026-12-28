@@ -168,40 +168,53 @@ function together(names: readonly string[]): string {
 }
 
 /** What the Mac's apps are called. */
-const APPS: Record<MacAppsRequest['apps'][number]['app'], string> = { calendar: 'Calendar', mail: 'Mail', messages: 'Messages' };
+const APPS: Record<MacAppsRequest['app'], string> = { calendar: 'Calendar', mail: 'Mail', messages: 'Messages' };
 
 /** Who gets the text, by its host where that isn't the provider's own; null if it stays with the user. */
 const wentTo = ({ place, host, modelProvider }: Pick<MacAppsRequest, 'place' | 'host' | 'modelProvider'>) =>
   place === 'provider' ? (host ?? COMPANIES[modelProvider] ?? modelProvider) : null;
 
 /**
- * What a thread's first read of the Mac's own apps asks (`macApps`): the question,
- * what it could read, where that goes (`model`, as the model menu calls it), and
- * the answers. `leaves` is the company it goes to, if any.
+ * What a thread's first read of one of the Mac's own apps asks (`macApps`): the
+ * question, where the text goes, the answers, and what is behind Details (`model`, as
+ * the model menu calls it). `leaves` is the company it goes to, if any.
  */
-export function macAppsQuestion(
-  request: MacAppsRequest,
-  model: string,
-): { question: string; apps: { app: MacAppsRequest['apps'][number]['app']; name: string; what: string }[]; leaves: string | null; goes: string; answers: MacAppsAnswer[] } {
+export function macAppsQuestion(request: MacAppsRequest, model: string): { question: string; leaves: string | null; goes: string; answers: MacAppsAnswer[]; details: { about: string; text: string }[] } {
   const leaves = wentTo(request);
-  const here = request.place === 'network' ? 'Stays in your network' : 'Stays on this Mac';
+  const app = APPS[request.app];
+  const parts = request.app === 'calendar' ? 'calendar' : 'mail account';
+  const what = request.names.length ? `the ${parts}${request.names.length === 1 ? '' : 's'} ${together(request.names)}` : 'all your conversations';
+  const only = request.app === 'calendar' ? 'Koda can’t change anything.' : 'Koda can’t send or change anything.';
+  const here = request.place === 'network' ? 'in your network' : 'on this Mac';
   return {
-    question: `Let this thread read your ${together(request.apps.map(({ app }) => APPS[app].toLowerCase()))}?`,
-    apps: request.apps.map(({ app, names }) => ({ app, name: APPS[app], what: names.length ? together(names) : 'all conversations' })),
+    question: `Let Koda read your ${app.toLowerCase()}?`,
     leaves,
-    goes: leaves ? `: this thread runs on ${model}` : `${here}: this thread runs on ${model}. What was read leaves it if you switch to a remote model later, or if a thread on one reads this thread`,
+    goes: leaves ? `Sent to ${leaves}` : `Stays ${here}`,
     answers: [
-      { label: 'Yes, in this thread', description: 'It won’t ask here again', decision: 'acceptForSession' },
-      { label: 'Yes, and don’t ask in any thread', description: leaves ? 'You can change it in Settings' : 'Also on a remote model. You can change it in Settings', decision: 'acceptAlways' },
-      { label: 'No', description: 'Koda goes on without it', decision: 'decline' },
+      { say: 'Allow in', mark: 'this thread', description: 'Other threads ask you first', decision: 'acceptForSession' },
+      { say: 'Allow in', mark: 'all threads', description: `Koda doesn’t ask about ${app} again`, decision: 'acceptAlways' },
+      { mark: 'Don’t allow', then: 'in any thread', description: `Turns ${app} off. Turn it back on in Settings > Mac apps`, decision: 'declineAlways' },
+    ],
+    details: [
+      { about: 'What it can read:', text: `${what}. ${only}` },
+      {
+        about: 'Where it goes:',
+        text: leaves
+          ? `this thread runs on ${model}, so what Koda reads goes to ${leaves}, like the rest of the thread. Other threads can read it here too.`
+          : `this thread’s model, ${model}, runs ${here}. If you switch the thread to a remote model, or a thread on one reads this thread, what was read goes there too.`,
+      },
+      ...(leaves ? [] : [{ about: 'All threads', text: 'includes threads on a remote model.' }]),
     ],
   };
 }
 
+/** An answer: `Allow in` **this thread**, with what tells it from the others marked. */
 export interface MacAppsAnswer {
-  label: string;
+  say?: string;
+  mark: string;
+  then?: string;
   description: string;
-  decision: 'acceptForSession' | 'acceptAlways' | 'decline';
+  decision: 'acceptForSession' | 'acceptAlways' | 'declineAlways';
 }
 
 /** The days a read looked at: `Monday to Sunday` within a week, else their dates. */

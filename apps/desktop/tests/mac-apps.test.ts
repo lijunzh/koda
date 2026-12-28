@@ -33,12 +33,13 @@ function server(answer: MacAppAccess = 'granted') {
     request: async (method, params) => {
       await new Promise((resolve) => setTimeout(resolve, 1));
       if (method === 'config/batchWrite') {
-        const [{ keyPath, value }] = (params as { edits: Array<{ keyPath: string; value: unknown }> }).edits;
-        state.written.push([keyPath, value]);
-        const app = keyPath.split('.')[1] as MacApp;
-        if (keyPath === 'mac_apps.ask') state.ask = value as boolean;
-        else if (keyPath.endsWith('.enabled')) state.on[app] = value as boolean;
-        else state.picked = (value as Array<{ id: string }>).map((one) => one.id);
+        for (const { keyPath, value } of (params as { edits: Array<{ keyPath: string; value: unknown }> }).edits) {
+          state.written.push([keyPath, value]);
+          const app = keyPath.split('.')[1] as MacApp;
+          if (keyPath === 'mac_apps.ask') state.ask = value as boolean;
+          else if (keyPath.endsWith('.enabled')) state.on[app] = value as boolean;
+          else if (!keyPath.endsWith('.ask')) state.picked = (value as Array<{ id: string }>).map((one) => one.id);
+        }
         return {};
       }
       if (method === 'macApps/access/request') state.access[(params as { app: MacApp }).app] = answer;
@@ -48,9 +49,9 @@ function server(answer: MacAppAccess = 'granted') {
         supported: true,
         reader: '/koda/reader/Koda.app',
         ask: state.ask,
-        calendar: { enabled: state.on.calendar, access: state.access.calendar, calendars: there('calendar', [FAMILY, OTHER]) },
-        mail: { enabled: state.on.mail, access: state.access.mail, accounts: there('mail', [MINE, THEIRS]) },
-        messages: { enabled: state.on.messages, access: state.access.messages },
+        calendar: { enabled: state.on.calendar, ask: state.ask, access: state.access.calendar, calendars: there('calendar', [FAMILY, OTHER]) },
+        mail: { enabled: state.on.mail, ask: state.ask, access: state.access.mail, accounts: there('mail', [MINE, THEIRS]) },
+        messages: { enabled: state.on.messages, ask: state.ask, access: state.access.messages },
       };
     },
   };
@@ -85,6 +86,7 @@ describe('Mac apps in Settings', () => {
     expect(state.written).toEqual([
       ['mac_apps.calendar.enabled', true],
       ['mac_apps.calendar.enabled', false],
+      ['mac_apps.calendar.ask', null],
     ]);
   });
 
@@ -150,6 +152,9 @@ describe('Mac apps in Settings', () => {
     expect(state({ access: 'notAsked' })).toEqual({ text: 'Needs your yes to macOS', blocked: true });
     expect(state({ error: 'it broke' }).text).toContain('it broke');
     expect(state({ enabled: false })).toEqual({ text: 'Off', blocked: false });
+    const freely = { access: 'granted', calendars: [{ ...FAMILY, chosen: true }], ask: false };
+    const free = { ...apps, calendar: { ...apps.calendar, ...freely } } as MacAppsResponse;
+    expect(note(free).text).toBe('1 of 1 calendar, without asking');
     const mail = await setMacAppOn(server('notAsked').deps, on('mail'));
     expect(note(mail, 'mail')).toEqual({ text: 'Waiting for Full Disk Access in System Settings', blocked: true });
     expect(privacyPage('calendar')).toMatch(/Privacy_Calendars$/);
@@ -158,7 +163,8 @@ describe('Mac apps in Settings', () => {
 });
 
 const request: MacAppsRequest = {
-  apps: [{ app: 'calendar', names: ['Family', 'Home'] }],
+  app: 'calendar',
+  names: ['Family', 'Home'],
   reason: 'To see what is planned this week.',
   model: 'claude-opus-5-6',
   modelProvider: 'anthropic',
@@ -166,30 +172,38 @@ const request: MacAppsRequest = {
 };
 
 describe('the question before a thread reads', () => {
-  it('says what it could read and where that goes', () => {
+  it('is about one app, with where its text goes and three answers', () => {
     const remote = macAppsQuestion(request, 'Claude Opus');
-    expect(remote.question).toBe('Let this thread read your calendar?');
-    expect(remote.apps).toEqual([{ app: 'calendar', name: 'Calendar', what: 'Family and Home' }]);
-    expect(remote.leaves! + remote.goes).toBe('Anthropic: this thread runs on Claude Opus');
-    expect(remote.answers.map((answer) => answer.decision)).toEqual(['acceptForSession', 'acceptAlways', 'decline']);
-    const both = macAppsQuestion({ ...request, apps: [...request.apps, { app: 'mail', names: ['iCloud'] }, { app: 'messages', names: [] }] }, 'Opus');
-    expect(both.question).toBe('Let this thread read your calendar, mail and messages?');
-    expect(both.apps[1]).toEqual({ app: 'mail', name: 'Mail', what: 'iCloud' });
-    expect(both.apps[2].what).toBe('all conversations');
-    const here = macAppsQuestion({ ...request, place: 'thisComputer' }, 'Qwen');
-    expect(here.leaves).toBeNull();
-    expect(here.goes).toContain('Stays on this Mac: this thread runs on Qwen. What was read leaves it if');
-    expect(here.answers[1].description).toContain('Also on a remote model');
-    expect(remote.answers[1].description).toBe('You can change it in Settings');
+    expect(remote.question).toBe('Let Koda read your calendar?');
+    expect(remote.goes).toBe('Sent to Anthropic');
+    expect(remote.answers.map(({ say, mark, then, decision }) => [[say, mark, then].filter(Boolean).join(' '), decision])).toEqual([
+      ['Allow in this thread', 'acceptForSession'],
+      ['Allow in all threads', 'acceptAlways'],
+      ['Don’t allow in any thread', 'declineAlways'],
+    ]);
+    const behind = (question: typeof remote) => question.details.map(({ about, text }) => `${about} ${text}`);
+    expect(behind(remote)[0]).toBe('What it can read: the calendars Family and Home. Koda can’t change anything.');
+    expect(behind(remote)[1]).toContain('runs on Claude Opus, so what Koda reads goes to Anthropic');
+    expect(behind(remote)).toHaveLength(2);
+    const messages = macAppsQuestion({ ...request, app: 'messages', names: [], place: 'thisComputer' }, 'Qwen');
+    expect(messages.question).toBe('Let Koda read your messages?');
+    expect([messages.leaves, messages.goes]).toEqual([null, 'Stays on this Mac']);
+    expect(messages.answers[1].description).toBe('Koda doesn’t ask about Messages again');
+    expect(messages.answers[2].description).toBe('Turns Messages off. Turn it back on in Settings > Mac apps');
+    expect(behind(messages)[0]).toBe('What it can read: all your conversations. Koda can’t send or change anything.');
+    expect(behind(messages)[1]).toContain('Qwen, runs on this Mac. If you switch the thread to a remote model');
+    expect(behind(messages)[2]).toBe('All threads includes threads on a remote model.');
+    expect(behind(macAppsQuestion({ ...request, app: 'mail', names: ['iCloud'] }, 'Opus'))[0]).toContain('the mail account iCloud.');
     // Not the provider's own servers.
-    expect(macAppsQuestion({ ...request, host: 'proxy.example.com' }, 'Opus').leaves).toBe('proxy.example.com');
-    expect(macAppsQuestion({ ...request, place: 'network' }, 'Qwen').goes).toContain('Stays in your network');
+    expect(macAppsQuestion({ ...request, host: 'proxy.example.com' }, 'Opus').goes).toBe('Sent to proxy.example.com');
+    expect(macAppsQuestion({ ...request, place: 'network' }, 'Qwen').goes).toBe('Stays in your network');
   });
 
   it('is the only one that “in any thread” answers', () => {
     const asked = (params: Record<string, unknown>) => ({ method: 'item/toolCall/requestApproval', params });
     expect(answerRefusal(asked({ macApps: request }), { decision: 'acceptAlways' })).toBeNull();
-    expect(answerRefusal(asked({ command: 'ls', repository: '/r' }), { decision: 'acceptAlways' })).toContain('no "in any thread"');
+    expect(answerRefusal(asked({ macApps: request }), { decision: 'declineAlways' })).toBeNull();
+    for (const decision of ['acceptAlways', 'declineAlways']) expect(answerRefusal(asked({ command: 'ls', repository: '/r' }), { decision })).toContain('no "in any thread"');
   });
 });
 

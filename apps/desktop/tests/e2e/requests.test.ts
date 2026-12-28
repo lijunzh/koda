@@ -112,8 +112,8 @@ describe.skipIf(!koda)('requests', () => {
     const card = page.getByTestId('mac-apps-approval');
     await card.waitFor({ timeout: 30_000 });
     const text = await card.textContent();
-    for (const said of ['Let this thread read your calendar?', 'To see what is planned.', 'Calendar: Home', 'Stays on this Mac']) expect(text).toContain(said);
-    await card.getByRole('button', { name: /Yes, in this thread/ }).click();
+    for (const said of ['Let Koda read your calendar?', 'To see what is planned.', 'Stays on this Mac', 'the calendar Home']) expect(text).toContain(said);
+    await card.getByRole('button', { name: /Allow in this thread/ }).click();
     const event = page.getByRole('link', { name: 'Calendar, Tuesday' });
     await event.waitFor({ timeout: 30_000 });
     await page.getByRole('button', { name: 'Read 2 events' }).click();

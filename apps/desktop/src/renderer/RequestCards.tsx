@@ -5,7 +5,6 @@ import { createContext, type ReactNode, type RefObject, useContext, useEffect, u
 import type { CommandReading, FileUpdateChange, FolderAccessRequest, HeldBackCommand, MacAppsRequest, ThreadMessageRequest } from '../protocol/types.gen';
 import { homeShort } from './BackgroundTasks';
 import { FileIcon, FolderIcon } from './Icons';
-import { MacAppIcon } from './MacAppIcon';
 import { call } from './bridge';
 import { useModelName } from './jobs';
 import { DiffText } from './Markdown';
@@ -122,11 +121,16 @@ function cardOwnsKey(e: KeyboardEvent, card: HTMLElement): boolean {
 
 /** Answer by letter: `pick` one of the first `count` answers, unless a text field has the key. */
 function useAnswerLetters(count: number, pick: (at: number) => void) {
+  useAnswerKeys(count, 'A', pick);
+}
+
+/** The answers' keys, from `first` on: A, B and C, or 1, 2 and 3. */
+function useAnswerKeys(count: number, first: string, pick: (at: number) => void) {
   const pressed = useRef(-1);
   useCardKey(
     (e) => {
       const typing = e.repeat || e.metaKey || e.ctrlKey || e.altKey || (e.target && isTextField(e.target as Element));
-      const at = typing ? -1 : e.key.length === 1 ? e.key.toUpperCase().charCodeAt(0) - 65 : -1;
+      const at = typing ? -1 : e.key.length === 1 ? e.key.toUpperCase().charCodeAt(0) - first.charCodeAt(0) : -1;
       pressed.current = at < count ? at : -1;
       return pressed.current >= 0;
     },
@@ -554,67 +558,66 @@ function FolderApproval({ request, send }: { request: FolderAccessRequest; send:
 }
 
 /**
- * Whether this thread may read what the Mac's own apps keep: one question for
- * all that are on. Only the user answers, in every mode.
+ * Whether Koda may read what one of the Mac's own apps keeps. Only the user
+ * answers, in every mode. Esc and Not now are a no for this time.
  */
 function MacAppsApproval({ request, send }: { request: MacAppsRequest; send: Send }) {
   const model = useModelName(request.modelProvider, request.model);
-  const { question, apps, leaves, goes, answers } = macAppsQuestion(request, model);
+  const { question, leaves, goes, answers, details } = macAppsQuestion(request, model);
   const [marked, setMarked] = useState(0);
   const pick = (at: number) => void send({ decision: answers[at].decision });
-  useEscape(() => void send({ decision: 'decline' }));
+  const notNow = () => void send({ decision: 'decline' });
+  useEscape(notNow);
   useCardKey(
     (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
     () => pick(marked),
   );
-  useAnswerLetters(answers.length, pick);
+  useAnswerKeys(answers.length, '1', pick);
   return (
     <div className="approval" data-testid="mac-apps-approval">
       <div className="approval-head">
         <strong>{question}</strong>
         <span className="meta">“{request.reason}”</span>
       </div>
-      <ul className="private-paths">
-        {apps.map(({ app, name, what }) => (
-          <li key={app}>
-            <MacAppIcon app={app} />
-            <span>
-              {name}: {what}
-            </span>
-          </li>
-        ))}
-        <li className={leaves ? 'private-goes' : 'meta'}>
-          <span aria-hidden>{leaves ? '!' : '✓'}</span>
-          <span>
-            {leaves && (
-              <>
-                What it reads goes to <strong>{leaves}</strong>
-              </>
-            )}
-            {goes}
-          </span>
-        </li>
-      </ul>
+      <div className={`mac-goes ${leaves ? 'private-goes' : 'stays'}`}>
+        <span aria-hidden>{leaves ? '!' : '✓'}</span> {goes}
+      </div>
       <div className="passed-answers" role="group" aria-label={question}>
-        {answers.map(({ label, description }, i) => (
+        {answers.map(({ say, mark, then, description, decision }, i) => (
           <button
-            key={label}
+            key={decision}
             className="choice"
             aria-current={marked === i ? 'true' : undefined}
             onFocus={() => setMarked(i)}
             onClick={(e) => e.detail <= 1 && pick(i)}
           >
             <span className="choice-letter" aria-hidden>
-              {letter(i)}
+              {i + 1}
             </span>
             <span className="choice-text">
-              {label}
-              <span className="meta"> {description}</span>
+              {say} <strong>{mark}</strong> {then}
+              <span className="choice-description">{description}</span>
             </span>
           </button>
         ))}
       </div>
-      <div className="meta approval-esc">Only you can answer this, in Auto too · read only · Esc means no</div>
+      <div className="mac-foot">
+        <details className="context-items">
+          <summary>
+            <span>Details</span>
+          </summary>
+          <ul>
+            {details.map(({ about, text }) => (
+              <li key={about}>
+                <strong>{about}</strong> {text}
+              </li>
+            ))}
+          </ul>
+        </details>
+        <button onClick={notNow}>
+          Not now <span className="meta">Esc</span>
+        </button>
+      </div>
     </div>
   );
 }

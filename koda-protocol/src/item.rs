@@ -671,6 +671,9 @@ pub enum ApprovalDecision {
     /// Yes, and never ask again in any thread; only for the request's `macApps`.
     /// Settings takes it back. Koda's own.
     AcceptAlways,
+    /// No, in any thread: turns the app of the request's `macApps` off, until the user
+    /// turns it on in Settings. Only for those. Koda's own.
+    DeclineAlways,
     /// Save the host's rule for good, as Codex's
     /// `applyNetworkPolicyAmendment`: allowing it runs the command, refusing
     /// it declines. Only for a network request, with one of its

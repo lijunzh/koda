@@ -1049,6 +1049,8 @@ pub enum ApprovalDecision {
     /// Approve, and never ask again in any thread: only for a question about
     /// the Mac's own apps ([`crate::mac_apps`]). A no to any other.
     ApproveAlways,
+    /// Reject, and turn the app off for every thread: only for that question, too.
+    RejectAlways,
     /// Send the request's message to another thread as the user changed it. A
     /// no to any other request.
     ApproveMessage {
