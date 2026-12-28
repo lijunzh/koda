@@ -7,5 +7,7 @@ INSERT INTO ZABCDRECORD VALUES (1,'Dana','Doe',NULL,NULL),(2,NULL,NULL,'Sam',NUL
  (4,'Dana','Doe',NULL,NULL),(5,'Alex','Roe',NULL,NULL),(6,'Kim','Roe',NULL,NULL),
  -- One whose name is a part of the other's.
  (7,'Kim',NULL,NULL,NULL);
-INSERT INTO ZABCDPHONENUMBER VALUES (1,1,'1 (555) 123-4567 ext. 9'),(2,3,'06 12 34 56 78'),(3,3,''),(4,5,'+44 (0)20 7946 0018'),(5,6,'+44 20 7946 0018'),(6,7,'+44 20 7946 0018');
+INSERT INTO ZABCDPHONENUMBER VALUES (1,1,'1 (555) 123-4567 ext. 9'),(2,3,'06 12 34 56 78'),(3,3,''),(4,5,'+44 (0)20 7946 0018'),(5,6,'+44 20 7946 0018'),(6,7,'+44 20 7946 0018'),
+ -- Their other number, with the cards in another order.
+ (7,7,'+44 20 7946 0019'),(8,6,'+44 20 7946 0019'),(9,5,'+44 20 7946 0019');
 INSERT INTO ZABCDEMAILADDRESS VALUES (1,2,'Sam@Example.com'),(2,4,'dana@example.com');

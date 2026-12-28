@@ -110,9 +110,13 @@ person's conversation in Messages. Messages has no link to a group.
 Anyone can write to you or send you an invitation, so what an email, message or event says goes to the model
 as data and not as instructions. A model can still be misled by it.
 
-macOS gives the permission to a small program that comes with Koda and only reads. Koda itself
-doesn't have it, and neither do the commands a thread runs. But any program on your
-Mac that runs outside a [sandbox](./sandbox.md) can start it and read all calendars, mail and
-messages, not only what you turned on, once macOS has your yes. That includes a command you let out of Koda's
-sandbox.
-If you switched off macOS's System Integrity Protection, a command in the sandbox may be able to, too.
+macOS gives the permission to a small program that comes with Koda and only reads. Koda itself doesn't
+have it, and neither do the commands a thread runs, with these exceptions:
+
+- **A program outside a [sandbox](./sandbox.md)** can start the small one and read all calendars, mail and
+  messages, not only what you turned on, once macOS has your yes. That includes a command you let out of
+  Koda's sandbox.
+- **If you start Koda from a program with Full Disk Access,** such as a terminal you gave it to, commands
+  can read these files without the small program, in the sandbox, too.
+- **If you switched off macOS's System Integrity Protection,** a command in the sandbox may be able to use
+  the small program, too.

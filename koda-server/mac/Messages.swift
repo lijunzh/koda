@@ -66,9 +66,13 @@ func contacts() -> [String: Person] {
             people[key] = person
             continue
           }
-          // A number two people share, as at home, is either's.
-          if other.id != person.id, !other.name.components(separatedBy: " or ").contains(person.name) {
-            people[key] = Person(id: "\(other.id) or \(person.id)", name: "\(other.name) or \(person.name)")
+          // A number two people share, as at home, is either's, in whatever order the cards
+          // come: two such numbers are one conversation.
+          let (names, ids) = (other.name.components(separatedBy: " or "), other.id.components(separatedBy: " or "))
+          if !ids.contains(person.id), !names.contains(person.name) {
+            people[key] = Person(
+              id: (ids + [person.id]).sorted().joined(separator: " or "),
+              name: (names + [person.name]).sorted().joined(separator: " or "))
           }
         }
       }

@@ -741,9 +741,12 @@ mod tests {
                     said(&["Claire: Tu viens ? +0", "Claire:  +0"])
                 ),
                 (
-                    "Alex Roe or Kim Roe or Kim".into(),
+                    "Alex Roe or Kim or Kim Roe".into(),
                     false,
-                    said(&["Alex Roe or Kim Roe or Kim: Tea? +0"])
+                    said(&[
+                        "Alex Roe or Kim or Kim Roe: Tea? +0",
+                        "Alex Roe or Kim or Kim Roe: And cake? +0"
+                    ])
                 ),
             ]
         );

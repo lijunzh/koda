@@ -9,11 +9,11 @@ CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
 -- Dana by number and by address, Sam, a stranger whose number ends as Dana's does, and
 -- Claire in France.
-INSERT INTO handle VALUES (1,'+15551234567'),(2,'sam@example.com'),(3,'+8615551234567'),(4,'dana@example.com'),(5,'+33612345678'),(6,'+442079460018');
+INSERT INTO handle VALUES (1,'+15551234567'),(2,'sam@example.com'),(3,'+8615551234567'),(4,'dana@example.com'),(5,'+33612345678'),(6,'+442079460018'),(7,'+442079460019');
 INSERT INTO chat VALUES (1,45,'+15551234567','',0),(2,43,'chat99','Carpool',0),(3,45,'+8615551234567',NULL,1),(4,45,'dana@example.com',NULL,0),(5,45,'+33612345678',NULL,0),(6,45,'+442079460018',NULL,0),
  -- The same group again.
- (7,43,'chat98','Carpool',0);
-INSERT INTO chat_handle_join VALUES (1,1),(2,1),(2,2),(3,3),(4,4),(5,5),(6,6),(7,1),(7,2);
+ (7,43,'chat98','Carpool',0),(8,45,'+442079460019',NULL,0);
+INSERT INTO chat_handle_join VALUES (1,1),(2,1),(2,2),(3,3),(4,4),(5,5),(6,6),(7,1),(7,2),(8,7);
 INSERT INTO message (ROWID,text,attributedBody,handle_id,date,is_from_me,item_type,associated_message_type,is_spam,date_retracted,error) VALUES
  (1,'Hi Dana',NULL,0,789307200000000000,1,0,0,0,0,0),
  -- "Can we do Saturday at 2?", as macOS keeps the words of most messages.
@@ -34,8 +34,8 @@ INSERT INTO message (ROWID,text,attributedBody,handle_id,date,is_from_me,item_ty
  (14,NULL,NULL,5,789220920000000000,0,0,0,0,0,0);
 -- To be sent years from now.
 INSERT INTO message (ROWID,text,handle_id,date,is_from_me) VALUES (15,'LATER',0,3000000000000000000,1);
-INSERT INTO message (ROWID,text,handle_id,date) VALUES (16,'Tea?',6,789220200000000000),(17,'Who drives?',2,789393540000000000);
+INSERT INTO message (ROWID,text,handle_id,date) VALUES (16,'Tea?',6,789220200000000000),(19,'And cake?',7,789220260000000000),(17,'Who drives?',2,789393540000000000);
 -- Taken back, as macOS 27 keeps it.
 INSERT INTO message (ROWID,handle_id,date,date_edited) VALUES (18,1,789307500000000000,789307600000000000);
-INSERT INTO chat_message_join VALUES (1,18),(6,16),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
+INSERT INTO chat_message_join VALUES (1,18),(6,16),(8,19),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
 INSERT INTO message_attachment_join VALUES (5,1);
