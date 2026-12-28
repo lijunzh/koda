@@ -120,7 +120,8 @@ The conversations of the days it asks for, the latest first, with who wrote what
   and son of one name are told as one. So do two that share a number if one's name is a part of the
   other's, but not a card for two, such as "Dana & Sam". A number that two of your contacts share is told
   as either's, apart from what each writes from elsewhere.
-- **Left out** are junk, other people's reactions, what was taken back and what you wrote that wasn't sent.
+- **Reactions** are told with their message, with who they are from.
+- **Left out** are junk, what was taken back and what you wrote that wasn't sent.
 - **Attached files** are counted and not read.
 - **Where there is much,** the beginning of each conversation goes first.
 

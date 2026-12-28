@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Koda can look for unread emails and messages.** Ask for unread ones, and it finds what you haven't opened on the days you name, by the marks of Mail and Messages. A thread couldn't tell an unread message from a read one.
 - **Open… beside Mail and Messages also shows Koda in a Finder window,** to drag into macOS's Full Disk Access list. Newer versions of macOS don't list it by themselves.
+- **Koda sees who reacted to a message, and with what.** It told a thread only of your own reactions.
 
 ### Fixed
 

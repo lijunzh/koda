@@ -13,7 +13,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use koda_core::mac_apps::{
-    CalendarEvent, Conversation, Email, EmailText, Message, MessagesRead, Sought,
+    CalendarEvent, Conversation, Email, EmailText, Message, MessagesRead, Reaction, Sought,
 };
 use koda_protocol::mac_apps::MacAppAccess;
 use serde::Deserialize;
@@ -118,6 +118,13 @@ struct MacMessage {
     text: String,
     attached: usize,
     unread: bool,
+    reactions: Vec<MacReaction>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MacReaction {
+    from: Option<String>,
+    with: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -281,12 +288,17 @@ impl Reader {
         let question = json!({"do": "messages", "from": from, "to": to});
         let answer = self.ask(question, TO_READ).await?;
         let all = answer.conversations.ok_or("the reader gave no messages")?;
+        let reaction = |one: MacReaction| Reaction {
+            from: one.from,
+            with: one.with,
+        };
         let message = |one: MacMessage| Message {
             from: one.from,
             date: one.date,
             text: one.text,
             attached: one.attached,
             unread: one.unread,
+            reactions: one.reactions.into_iter().map(reaction).collect(),
         };
         let told = all.into_iter().map(|one| Conversation {
             with: one.with,
@@ -843,6 +855,18 @@ mod tests {
         // Of the user's own since the last word, the latest that they left there.
         let reactions: Vec<_> = all.iter().map(|one| one.reaction.as_deref()).collect();
         assert_eq!(reactions, [None, Some("a thumbs up"), None, None, None]);
+        // Told with the message they are to, the last of each person that is still there.
+        let to = |talk: usize, message: usize| {
+            let there = all[talk].messages[message].reactions.iter();
+            let one = |one: &MacReaction| (one.from.clone(), one.with.clone());
+            there.map(one).collect::<Vec<_>>()
+        };
+        let dana = Some("Dana Doe".to_string());
+        assert_eq!(to(0, 0), []);
+        let laugh = (dana.clone(), "a laugh".into());
+        assert_eq!(to(0, 1), [laugh, (None, "\u{1f389}".into())]);
+        assert_eq!(to(1, 0), [(dana, "a heart".into())]);
+        assert_eq!(to(1, 2), [(None, "a thumbs up".into())]);
         assert_eq!(answer["nameless"], false);
         assert!(all[0].group && all[0].link.is_empty());
         assert_eq!(all[1].addresses, ["+15551234567", "dana@example.com"]);
@@ -864,6 +888,15 @@ mod tests {
                 ("Pat or Pat & Robin", false, None),
             ]
         );
+        // An older macOS, without reactions of any emoji.
+        let store = home.join("Library/Messages/chat.db");
+        sql(
+            &store,
+            "ALTER TABLE message DROP COLUMN associated_message_emoji;",
+        );
+        let week = json!({"do": "messages", "from": "2026-01-04", "to": "2026-01-10"});
+        let old = run_reader(&program, &home, week)["conversations"][0].clone();
+        assert_eq!(old["messages"][1]["reactions"][1]["with"], "an emoji");
         let broken = home.join("Library/Application Support/AddressBook/Sources/B");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("AddressBook-v22.abcddb"), "not a database").unwrap();

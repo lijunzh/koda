@@ -60,8 +60,8 @@ JSON
 *'"messages"'*)
   cat <<'JSON'
 {"access":"granted","conversations":[
-{"with":"Dana","people":["Dana"],"addresses":["+15551234567"],"group":false,"answered":false,"unknownSender":false,"link":"imessage://+15551234567","messages":[{"from":"Dana","date":"2027-01-10T14:02:00-06:00","text":"Can we do Saturday at 2?","attached":0,"unread":false}]},
-{"with":"Sam","people":["Sam"],"addresses":["sam@example.com"],"group":false,"answered":true,"unknownSender":false,"link":"","messages":[{"date":"2027-01-09T14:02:00-06:00","text":"See you","attached":0,"unread":false}]}
+{"with":"Dana","people":["Dana"],"addresses":["+15551234567"],"group":false,"answered":false,"unknownSender":false,"link":"imessage://+15551234567","messages":[{"from":"Dana","date":"2027-01-10T14:02:00-06:00","text":"Can we do Saturday at 2?","attached":0,"unread":false,"reactions":[]}]},
+{"with":"Sam","people":["Sam"],"addresses":["sam@example.com"],"group":false,"answered":true,"unknownSender":false,"link":"","messages":[{"date":"2027-01-09T14:02:00-06:00","text":"See you","attached":0,"unread":false,"reactions":[]}]}
 ]}
 JSON
   ;;
