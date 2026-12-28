@@ -730,6 +730,16 @@ impl KodaThread {
         if !matches!(&closed, Ok(Some(closed)) if can_be_asked(closed)) {
             tool_defs.retain(|tool| tool.name != crate::tools::folder_request::NAME);
         }
+        let on = match self.agent.tools.mac_apps() {
+            Some(apps) => apps.readable().await.unwrap_or_default(),
+            None => Default::default(),
+        };
+        if on
+            .scope(koda_protocol::mac_apps::MacApp::Calendar)
+            .is_none()
+        {
+            tool_defs.retain(|tool| tool.name != crate::tools::calendar::NAME);
+        }
         let open = |path: &std::path::Path| {
             closed
                 .as_ref()

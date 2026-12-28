@@ -149,6 +149,10 @@ pub enum Item {
         /// completion, for the client's link. Absent when none was sent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sent_message: Option<Box<crate::message::SentThreadMessage>>,
+        /// What the call read from one of the Mac's own apps, on completion.
+        /// Absent when it read none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mac_app_reading: Option<Box<crate::mac_apps::MacAppReading>>,
     },
     /// A review (`review/start`) began: the reviewer's tool calls follow in
     /// the turn, but not its own text. Codex's.
@@ -472,6 +476,10 @@ pub struct ToolCallApprovalParams {
     /// to the thread. `detail` says the same in lines. Only the user answers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_access: Option<Box<crate::folders::FolderAccessRequest>>,
+    /// The Mac's own apps a call would have opened to the thread. `detail` says
+    /// the same in lines. Only the user answers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_apps: Option<Box<crate::mac_apps::MacAppsRequest>>,
     /// The command a `Bash` call would run, as Codex's command
     /// approval's `command`. `detail` says the same in a line; this is for
     /// a client that lays the dialog out itself.
@@ -660,6 +668,9 @@ pub enum ApprovalDecision {
     /// Run it, and never ask again for its `sessionCommands` in the
     /// request's `repository`; only when the request names one.
     AcceptForRepository,
+    /// Yes, and never ask again in any thread; only for the request's `macApps`.
+    /// Settings takes it back. Koda's own.
+    AcceptAlways,
     /// Save the host's rule for good, as Codex's
     /// `applyNetworkPolicyAmendment`: allowing it runs the command, refusing
     /// it declines. Only for a network request, with one of its
@@ -725,9 +736,8 @@ impl ToolKind {
     /// server's) is `Other`, as ACP's MCP bridges send it.
     pub fn of(name: &str) -> Self {
         match name {
-            "Read" | "List" | "ListAgents" | "ListSkills" | "ActivateSkill" | "ReadThread" => {
-                Self::Read
-            }
+            "Read" | "List" | "ListAgents" | "ListSkills" | "ActivateSkill" | "ReadThread"
+            | "ReadCalendar" => Self::Read,
             "Edit" | "Write" => Self::Edit,
             "Grep" | "Glob" | "RecallContext" | "SearchThreads" | "WebSearch" => Self::Search,
             "Bash" | "WriteStdin" | "Monitor" => Self::Execute,

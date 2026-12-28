@@ -8332,3 +8332,193 @@ async fn a_message_holds_up_no_other_while_its_sender_is_away() {
     }
     koda.stop().await;
 }
+
+/// Koda with a stand-in for what reads the Mac's apps, and Calendar on for the
+/// made-up calendar "Home".
+fn with_calendar(dir: &Path) {
+    let reader = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-mac-reader.sh");
+    koda_config::runtime_env::set("KODA_MAC_READER", reader);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    let on = "[mac_apps.calendar]\nenabled = true\n\
+              calendars = [{ id = \"cal-home\", name = \"Home\", account = \"iCloud\" }]\n";
+    std::fs::write(dir.join("config/config.toml"), on).unwrap();
+}
+
+fn week(id: &str) -> ResponseTemplate {
+    let week = json!({"from": "2027-01-04", "to": "2027-01-10", "reason": "To see the  week."});
+    tool_call(id, "ReadCalendar", week)
+}
+
+/// The first read in a thread asks the user, in Auto too, and names what would be
+/// read and where it goes. A yes for the thread holds after Koda starts again; one
+/// for every thread is kept in the settings; a no reads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_asks_once_before_it_reads_the_calendar() {
+    for (decision, reads, asks_again, asks_elsewhere) in [
+        (json!("accept"), true, true, true),
+        (json!("acceptForSession"), true, false, true),
+        (json!("acceptAlways"), true, false, false),
+        (json!("decline"), false, true, true),
+        (
+            json!({"declineWithFeedback": {"feedback": "Look at the note."}}),
+            false,
+            true,
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let model = model(vec![
+            week("c1"),
+            text("One."),
+            week("c2"),
+            text("Two."),
+            week("c3"),
+            text("Three."),
+        ])
+        .await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let turn = json!({
+            "threadId": thread, "input": [{"type": "text", "typed": true, "text": "This week?"}],
+        });
+        client.request("turn/start", turn).await.unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let asked = &lines.last().unwrap()["params"];
+        let apps = json!([{"app": "calendar", "names": ["Home"]}]);
+        assert_eq!(asked["macApps"]["apps"], apps);
+        assert_eq!(asked["macApps"]["reason"], "To see the week.");
+        assert_eq!(asked["macApps"]["place"], "thisComputer");
+        let id = lines.last().unwrap()["id"].clone();
+        client.answer(&id, json!({"decision": decision})).await;
+        let lines = client.until_method("turn/completed").await;
+        let done = |l: &&Value| {
+            l["method"] == "item/completed" && l["params"]["item"]["tool"] == "ReadCalendar"
+        };
+        let item = lines.iter().find(done).unwrap()["params"]["item"].clone();
+        let output = item["output"].as_str().unwrap();
+        assert_eq!(output.contains("Dentist"), reads, "{decision}: {output}");
+        assert!(!output.contains("NOT-PICKED"), "{output}");
+        let reading = &item["macAppReading"];
+        assert_eq!(reading.is_object(), reads, "{decision}: {item}");
+        if reads {
+            assert_eq!(reading["count"], 2);
+            assert_eq!(reading["names"], json!(["Home"]));
+            assert_eq!(reading["from"], "2027-01-04");
+        }
+        // The thread as it is opened again, by another Koda.
+        koda.stop().await;
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let resume = json!({"threadId": thread});
+        client.request("thread/resume", resume).await.unwrap();
+        let other = client.start_thread().await;
+        for (thread, asks_there) in [(&thread, asks_again), (&other, asks_elsewhere)] {
+            let turn = json!({
+                "threadId": thread, "input": [{"type": "text", "typed": true, "text": "And?"}],
+            });
+            client.request("turn/start", turn).await.unwrap();
+            let next = |l: &Value| asks(l) || l["method"] == "turn/completed";
+            let lines = client.until(next).await;
+            let last = lines.last().unwrap();
+            assert_eq!(asks(last), asks_there, "{decision}: {last}");
+            if asks_there {
+                let no = json!({"decision": "decline"});
+                client.answer(&last["id"], no).await;
+                client.until_method("turn/completed").await;
+            }
+        }
+        koda.stop().await;
+    }
+}
+
+/// The tool is there only while Calendar is on with a calendar picked, from the
+/// next turn on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_calendar_is_offered_only_while_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    std::fs::write(dir.path().join("config/config.toml"), "").unwrap();
+    let model = model(vec![week("c1"), text("1"), text("2"), text("3"), text("4")]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    // Called though it wasn't offered.
+    let lines = typed(&mut client, &thread, "One").await;
+    assert!(!lines.iter().any(asks), "{lines:#?}");
+    assert!(!json!(lines).to_string().contains("Dentist"));
+    let picked = json!([{"id": "cal-home", "name": "Home", "account": "iCloud"}]);
+    for (key, value) in [
+        ("mac_apps.calendar.enabled", json!(true)),
+        ("mac_apps.calendar.calendars", picked),
+        ("mac_apps.calendar.enabled", json!(false)),
+    ] {
+        let edit = json!({"keyPath": key, "value": value, "mergeStrategy": "replace"});
+        let write = json!({"edits": [edit]});
+        client.request("config/batchWrite", write).await.unwrap();
+        typed(&mut client, &thread, "Next").await;
+    }
+    let offered: Vec<bool> = chat_requests(&model)
+        .await
+        .iter()
+        .map(|request| request["tools"].to_string().contains("ReadCalendar"))
+        .collect();
+    assert_eq!(offered, [false, false, false, true, false]);
+    koda.stop().await;
+}
+
+/// A scheduled run has nobody to say yes, so it reads only where the user turned
+/// the question off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_run_reads_the_calendar_only_without_the_question() {
+    for ask in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let file = dir.path().join("config/config.toml");
+        let on = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("[mac_apps]\nask = {ask}\n{on}")).unwrap();
+        let model = model(vec![week("c1"), text("Done.")]).await;
+        let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+        let config = config(&model);
+        let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+        let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+        db.create_job(new, 0).await.unwrap();
+        let mut client = Client::ready(&koda).await;
+        clock.set("2026-12-26T09:00:05-06:00");
+        run_that_is(&mut client, "completed").await;
+        let sent = chat_requests(&model).await.last().unwrap()["messages"].to_string();
+        assert_eq!(sent.contains("Dentist"), !ask, "{sent}");
+        assert_eq!(sent.contains("Nobody is here to say"), ask, "{sent}");
+        koda.stop().await;
+    }
+}
+
+/// Settings gets the Mac's calendars with those that are picked marked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_shows_the_macs_calendars() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    let model = model(vec![]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let shown = json!({
+        "supported": true, "ask": true,
+        "calendar": {
+            "enabled": true, "access": "granted",
+            "calendars": [
+                {"id": "cal-home", "name": "Home", "account": "iCloud", "chosen": true},
+                {"id": "cal-other", "name": "Work", "account": "Exchange", "chosen": false},
+            ],
+        },
+    });
+    let read = client.request("macApps/read", json!({})).await.unwrap();
+    assert_eq!(read, shown);
+    let ask = json!({"app": "calendar"});
+    let asked = client.request("macApps/access/request", ask).await.unwrap();
+    assert_eq!(asked, shown);
+    koda.stop().await;
+}

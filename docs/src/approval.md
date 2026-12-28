@@ -18,6 +18,7 @@ that is running keeps the mode it started in; `Esc` stops it.
 |------|------|------|
 | Read a file, anywhere on the machine but Koda's own keys and sign-ins and your [private folders](./private-folders.md) | runs | runs |
 | Read something in a [private folder](./private-folders.md#opening-one-thing-to-one-thread) marked `"ask"` | **asks** | **asks** |
+| Read [the Mac's calendar](./mac-apps.md), if you turned that on | **asks**, once in a thread | **asks**, once in a thread |
 | Edit a file in the project or a temporary folder | runs | refused |
 | Run a command inside the sandbox | runs | runs, read-only and offline |
 | A **destructive** command | **a second model checks it** | refused |

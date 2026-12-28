@@ -181,6 +181,13 @@ contextBridge.exposeInMainWorld('koda', {
   privateFolders: () => ipcRenderer.invoke('koda:privateFolders'),
   addPrivateFolder: () => ipcRenderer.invoke('koda:addPrivateFolder'),
   setPrivateFolder: (change: { path: string; access: string | null }) => ipcRenderer.invoke('koda:setPrivateFolder', change),
+  /** What threads may read of the Mac's own apps (config.toml's `[mac_apps]`). Turning Calendar on has macOS ask, the first time. Each resolves with how things stand now. */
+  macApps: () => ipcRenderer.invoke('koda:macApps'),
+  setCalendarOn: (on: boolean) => ipcRenderer.invoke('koda:setCalendarOn', on),
+  chooseCalendar: (change: { id: string; chosen: boolean }) => ipcRenderer.invoke('koda:chooseCalendar', change),
+  setMacAppsAsk: (ask: boolean) => ipcRenderer.invoke('koda:setMacAppsAsk', ask),
+  /** Show the page of System Settings that says which programs may read the calendar. */
+  openCalendarPrivacy: () => ipcRenderer.invoke('koda:openCalendarPrivacy'),
   /** The same for one project's threads: what it opens of them, and closes more. */
   projectFolders: (projectId: string) => ipcRenderer.invoke('koda:projectFolders', projectId),
   addProjectFolder: (projectId: string) => ipcRenderer.invoke('koda:addProjectFolder', projectId),

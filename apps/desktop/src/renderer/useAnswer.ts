@@ -1,0 +1,26 @@
+// What a Settings page shows from the main process: the answer to its first
+// question, and then to each change made there.
+import { useEffect, useRef, useState } from 'react';
+
+/**
+ * `load`'s answer, the last error, and what runs an action that answers with it
+ * anew; `meanwhile` shows until that answer comes. Loaded again for another `key`.
+ */
+export function useAnswer<T>(load: () => Promise<T>, key: string): [T | null, string | null, (action: () => Promise<T>, meanwhile?: T) => void] {
+  const [answer, setAnswer] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const asked = useRef(0);
+  const run = (action: () => Promise<T>, meanwhile?: T) => {
+    setError(null);
+    if (meanwhile !== undefined) setAnswer(meanwhile);
+    const at = ++asked.current;
+    action().then(
+      // A later action's answer is newer.
+      (answer) => at === asked.current && setAnswer(answer),
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  };
+  // Again only for another `key`.
+  useEffect(() => run(load), [key]);
+  return [answer, error, run];
+}

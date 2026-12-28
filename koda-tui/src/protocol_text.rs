@@ -158,6 +158,25 @@ pub fn plan_change(before: &[PlanStep], after: &[PlanStep]) -> (usize, usize, us
     (added, changed, removed)
 }
 
+/// What a call read from one of the Mac's own apps: how much and from where, and
+/// whose servers it went to, if any.
+pub fn mac_app_read(read: &koda_client::protocol::mac_apps::MacAppReading) -> String {
+    use crate::widgets::question_menu::{company, listed};
+    use koda_client::protocol::mac_apps::ModelPlace;
+    let events = if read.count == 1 { "event" } else { "events" };
+    let days = match read.from == read.to {
+        true => read.from.clone(),
+        false => format!("{} to {}", read.from, read.to),
+    };
+    let from = listed(&read.names);
+    let mut said = format!("{} {events} \u{00b7} {from}, {days}", read.count);
+    if read.place == ModelPlace::Provider {
+        let company = company(&read.model_provider);
+        said.push_str(&format!("\nThis text went to {company}"));
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

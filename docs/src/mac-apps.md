@@ -1,0 +1,65 @@
+# The Mac's calendar
+
+Koda can read the events in the Mac's Calendar app, so you can ask what is on this week or when you
+are free. It is off until you turn it on. It only reads: Koda can't add, change, answer or delete
+an event.
+
+## Turning it on
+
+In the desktop app, open **Settings > Mac apps** and switch **Calendar** on. macOS asks once
+whether Koda may have full access to your calendar. macOS has no permission for reading alone, nor for some
+calendars. Then pick the calendars. Threads read those and no others; none is picked for you.
+
+If you said no to macOS, **Open…** shows the page of System Settings where you can change it. After
+some updates of Koda macOS asks again.
+
+The settings are in `config.toml`, and hold from the next thing a thread does:
+
+```toml
+# ~/.config/koda/config.toml
+[mac_apps]
+ask = true        # a thread asks you before it first reads
+
+[mac_apps.calendar]
+enabled = true
+calendars = [{ name = "Family", account = "iCloud" }]
+```
+
+The app also writes each calendar's `id`, which finds it after you rename it. Where two calendars have the same
+name, give the `account` too, or neither is read.
+
+## What Koda asks
+
+The first time a thread wants to read, you are asked. The question says why, which calendars, and
+where the text goes. Only you can answer it, in Auto too.
+
+| Your answer | What it does |
+|---|---|
+| **Yes, in this thread** | The thread, and a copy you make of it, can read from now on |
+| **Yes, and don't ask in any thread** | Every thread can. **Before a thread reads it** in the settings turns the question back on |
+| **No** | Koda goes on without it |
+
+Where nobody is there to answer, as in a [scheduled job](./scheduled-jobs.md) or [`koda
+exec`](./headless.md), the calendar is read only if you chose **Don't ask**. Sub-agents can't
+read it.
+
+## In the reply
+
+The row above the reply says how many events were read. Open it to see from which calendars and
+days, and which provider got them. A link in the reply, such as *Calendar, Thursday*, opens the
+event in Calendar.
+
+## Where the text goes
+
+- **With a model on this Mac,** what Koda reads stays here. If you switch the thread to a remote
+  model later, that one gets it with the rest of the thread.
+- **With a remote model,** it goes to the model's provider, like the rest of the thread.
+- **It stays in the thread** in Koda's [database](./privacy.md#what-stays-on-your-machine), and [other
+  threads](./tools.md#other-threads) can read it there.
+
+Anyone can send you an invitation, so what an event says goes to the model as data and not as
+instructions. A model can still be misled by it.
+
+macOS gives the permission to a small program that comes with Koda and only reads. Koda itself
+doesn't have it, and neither do the commands a thread runs. A command that you let out of the
+[sandbox](./sandbox.md) could start that program.

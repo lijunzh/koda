@@ -90,6 +90,8 @@ import { type TerminalDeps, Terminals } from './terminal';
 import { fileExists, type FilesDeps, FileWatches, listFolder, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, writeFileIn } from './files';
 import { openByKind } from './open-file';
 import { BrowserViews } from './browser-views';
+import { chooseCalendar, type MacAppsDeps, readMacApps, setCalendarOn, setMacAppsAsk } from './mac-apps';
+import { opensOutside } from './outside-links';
 import { pageMayUse } from './permissions';
 import { Dictation } from './dictation';
 import { openOnceQuit, Updates } from './updates';
@@ -558,6 +560,12 @@ async function main() {
   ipcMain.handle('koda:privateFolders', guarded(() => readPrivateFolders(privateDeps)));
   ipcMain.handle('koda:addPrivateFolder', guarded(() => addPrivateFolder(privateDeps)));
   ipcMain.handle('koda:setPrivateFolder', guarded((sent: unknown) => setPrivateFolder(privateDeps, sent)));
+  const macAppsDeps: MacAppsDeps = { request: (method, params) => conn.request(method, params) };
+  ipcMain.handle('koda:macApps', guarded(() => readMacApps(macAppsDeps)));
+  ipcMain.handle('koda:setCalendarOn', guarded((on: unknown) => setCalendarOn(macAppsDeps, on)));
+  ipcMain.handle('koda:chooseCalendar', guarded((sent: unknown) => chooseCalendar(macAppsDeps, sent)));
+  ipcMain.handle('koda:setMacAppsAsk', guarded((ask: unknown) => setMacAppsAsk(macAppsDeps, ask)));
+  ipcMain.handle('koda:openCalendarPrivacy', guarded(() => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars')));
   ipcMain.handle('koda:projectFolders', guarded((id: unknown) => readProjectFolders(privateDeps, id)));
   ipcMain.handle('koda:addProjectFolder', guarded((id: unknown) => addProjectFolder(privateDeps, id)));
   ipcMain.handle('koda:setProjectFolder', guarded((sent: unknown) => setProjectFolder(privateDeps, sent)));
@@ -844,8 +852,8 @@ async function main() {
         },
       };
     }
-    // A link opens in the browser; only web links, never file: or app schemes.
-    if (url.startsWith('https://') || url.startsWith('http://')) void shell.openExternal(url);
+    // A link opens in the browser, and an event in Calendar; never file: or another app's.
+    if (opensOutside(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
@@ -882,7 +890,7 @@ async function main() {
   win.webContents.on('did-create-window', (child) => {
     if (TEST) child.showInactive();
     child.webContents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith('https://') || url.startsWith('http://')) void shell.openExternal(url);
+      if (opensOutside(url)) void shell.openExternal(url);
       return { action: 'deny' };
     });
     child.webContents.on('will-navigate', (event) => event.preventDefault());
