@@ -1,4 +1,4 @@
-//! The program that reads what the Mac's own apps keep (`mac/Reader.swift`):
+//! The program that reads what the Mac's own apps keep (`mac/main.swift`):
 //! where it is, and asking it something. macOS gives its permission to that
 //! program, by its signature, so neither this server has it nor a command that
 //! a thread runs.
@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use koda_core::mac_apps::CalendarEvent;
+use koda_core::mac_apps::{
+    CalendarEvent, Conversation, Email, EmailText, Message, MessagesRead, Sought,
+};
 use koda_protocol::mac_apps::MacAppAccess;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,11 +63,73 @@ struct MacEvent {
     canceled: bool,
 }
 
+/// An account in Mail.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct MacAccount {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+}
+
+/// An email as the reader finds it.
+#[derive(Debug, Deserialize)]
+struct MacEmail {
+    id: i64,
+    account: String,
+    from: String,
+    address: String,
+    subject: String,
+    date: String,
+    read: bool,
+    answered: bool,
+    inbox: bool,
+    summary: String,
+    link: String,
+}
+
+/// An email as it came, in base64.
+#[derive(Debug, Deserialize)]
+struct MacEmailText {
+    id: i64,
+    account: String,
+    source: String,
+    cut: bool,
+}
+
+/// A conversation as the reader tells it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MacConversation {
+    with: String,
+    people: Vec<String>,
+    addresses: Vec<String>,
+    group: bool,
+    answered: bool,
+    reaction: Option<String>,
+    unknown_sender: bool,
+    link: String,
+    messages: Vec<MacMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MacMessage {
+    from: Option<String>,
+    date: String,
+    text: String,
+    attached: usize,
+}
+
 #[derive(Debug, Deserialize)]
 struct Answer {
     access: Option<MacAppAccess>,
     calendars: Option<Vec<MacCalendar>>,
     events: Option<Vec<MacEvent>>,
+    accounts: Option<Vec<MacAccount>>,
+    mail: Option<Vec<MacEmail>>,
+    total: Option<usize>,
+    texts: Option<Vec<MacEmailText>>,
+    conversations: Option<Vec<MacConversation>>,
+    nameless: Option<bool>,
     error: Option<String>,
 }
 
@@ -139,6 +203,100 @@ impl Reader {
         Ok(told.collect())
     }
 
+    /// Whether macOS lets it read what Mail keeps, and the accounts, if so. The
+    /// first try puts it on the list in System Settings where the user can.
+    pub(crate) async fn mail_accounts(&self) -> Result<(MacAppAccess, Vec<MacAccount>), String> {
+        let answer = self.ask(json!({"do": "mailAccounts"}), TO_READ).await?;
+        let access = answer.access.ok_or("the reader gave no answer")?;
+        Ok((access, answer.accounts.unwrap_or_default()))
+    }
+
+    /// The emails that came to `accounts` and that `sought` is about, newest first,
+    /// and how many there are: of very many, only the newest are given.
+    pub(crate) async fn mail(
+        &self,
+        accounts: &[MacAccount],
+        sought: &Sought,
+    ) -> Result<(Vec<Email>, usize), String> {
+        let ids: Vec<&str> = accounts.iter().map(|one| one.id.as_str()).collect();
+        let question = json!({
+            "do": "mail", "accounts": ids, "from": sought.from, "to": sought.to,
+            "search": sought.search, "unanswered": sought.unanswered,
+            "inbox": sought.inbox,
+        });
+        let answer = self.ask(question, TO_READ).await?;
+        let mail = answer.mail.ok_or("the reader gave no mail")?;
+        let total = answer.total.unwrap_or(mail.len());
+        // Only from the accounts that were asked for, whatever it says.
+        let mail = mail.into_iter().filter(|one| ids.contains(&&*one.account));
+        let told = mail.map(|one| Email {
+            id: one.id,
+            from: one.from,
+            address: one.address,
+            subject: one.subject,
+            date: one.date,
+            read: one.read,
+            answered: one.answered,
+            inbox: one.inbox,
+            beginning: one.summary,
+            link: one.link,
+        });
+        Ok((told.collect(), total))
+    }
+
+    /// Those of the emails `ids` that came to `accounts`, whole, in that order.
+    pub(crate) async fn mail_texts(
+        &self,
+        accounts: &[MacAccount],
+        ids: &[i64],
+    ) -> Result<Vec<EmailText>, String> {
+        let own: Vec<&str> = accounts.iter().map(|one| one.id.as_str()).collect();
+        let question = json!({"do": "mailTexts", "accounts": own, "ids": ids});
+        let answer = self.ask(question, TO_READ).await?;
+        let texts = answer.texts.ok_or("the reader gave no emails")?;
+        let find = |id: &i64| {
+            let one = texts.iter().find(|one| one.id == *id)?;
+            let source = own.contains(&&*one.account).then_some(&one.source)?;
+            let source = base64::Engine::decode(&base64::prelude::BASE64_STANDARD, source).ok()?;
+            Some(email_text(one.id, &source, one.cut))
+        };
+        Ok(ids.iter().filter_map(find).collect())
+    }
+
+    /// Whether macOS lets it read what Messages keeps.
+    pub(crate) async fn messages_access(&self) -> Result<MacAppAccess, String> {
+        let answer = self.ask(json!({"do": "messagesAccess"}), TO_READ).await?;
+        Ok(answer.access.ok_or("the reader gave no answer")?)
+    }
+
+    /// The conversations with a message from one day to another, that one included.
+    pub(crate) async fn messages(&self, from: &str, to: &str) -> Result<MessagesRead, String> {
+        let question = json!({"do": "messages", "from": from, "to": to});
+        let answer = self.ask(question, TO_READ).await?;
+        let all = answer.conversations.ok_or("the reader gave no messages")?;
+        let message = |one: MacMessage| Message {
+            from: one.from,
+            date: one.date,
+            text: one.text,
+            attached: one.attached,
+        };
+        let told = all.into_iter().map(|one| Conversation {
+            with: one.with,
+            people: one.people,
+            addresses: one.addresses,
+            group: one.group,
+            answered: one.answered,
+            reaction: one.reaction,
+            unknown_sender: one.unknown_sender,
+            link: one.link,
+            messages: one.messages.into_iter().map(message).collect(),
+        });
+        Ok(MessagesRead {
+            conversations: told.collect(),
+            nameless: answer.nameless == Some(true),
+        })
+    }
+
     async fn ask(&self, question: Value, within: Duration) -> Result<Answer, String> {
         let program = self.program().await?;
         let answered = tokio::time::timeout(within, run(&program, question.to_string()));
@@ -146,6 +304,9 @@ impl Reader {
             Ok(answer) => answer.map_err(|e| format!("the reader didn't run: {e}"))?,
             Err(_) => return Err("the reader took too long".into()),
         };
+        if answer.len() as u64 >= MOST {
+            return Err("that is too much to read at once: ask for fewer days".into());
+        }
         // Without what it holds, which is the user's.
         let answer: Answer =
             serde_json::from_slice(&answer).map_err(|_| "the reader's answer can't be read")?;
@@ -169,12 +330,84 @@ impl Reader {
     }
 }
 
+/// An email as it came, in words: its text, or its page as text where it has none.
+fn email_text(id: i64, source: &[u8], cut: bool) -> EmailText {
+    let Some(email) = mail_parser::MessageParser::default().parse(source) else {
+        return EmailText {
+            id,
+            text: String::from_utf8_lossy(source).into_owned(),
+            cut,
+            ..Default::default()
+        };
+    };
+    let people = |list: Option<mail_parser::AddressList>| {
+        let one = |addr: mail_parser::Mailbox| match (addr.name(), addr.address()) {
+            (Some(name), Some(address)) => format!("{name} <{address}>"),
+            (name, address) => name.or(address).unwrap_or_default().to_string(),
+        };
+        let all = list.map(|list| list.mailboxes().map(one).collect::<Vec<_>>());
+        all.unwrap_or_default().join(", ")
+    };
+    let part = |count: usize, text: &dyn Fn(usize) -> Option<String>| {
+        let parts: Vec<String> = (0..count).filter_map(text).collect();
+        parts.join("\n")
+    };
+    let plain = part(email.text_body().len(), &|at| {
+        Some(email.body_text(at)?.into_owned())
+    });
+    let page = part(email.html_body().len(), &|at| {
+        Some(mail_parser::html_to_text(&email.body_html(at)?))
+    });
+    // Some senders leave the text empty, or have it say only that there is a page.
+    let (long, short) = (page.trim().chars().count(), plain.trim().chars().count());
+    let text = if long > 4 * short + 50 || short == 0 {
+        page
+    } else {
+        plain
+    };
+    // Also a picture shown in the text, which isn't an attachment to the parser.
+    let is_file = |part: &mail_parser::MessagePart| {
+        let text = part.in_text_body() || part.in_html_body();
+        !part.is_multipart() && !(text && part.is_text())
+    };
+    let files = email.parts().filter(is_file);
+    let files = files.map(|part| match part.attachment_name() {
+        Some(name) => name.to_string(),
+        None if part.is_message() => "a forwarded email".to_string(),
+        None => "a file without a name".to_string(),
+    });
+    let attached: Vec<String> = files.collect();
+    EmailText {
+        id,
+        from: people(email.from()),
+        to: people(email.to()),
+        date: email
+            .date()
+            .map(|date| date.to_rfc3339())
+            .unwrap_or_default(),
+        subject: email.subject().unwrap_or_default().to_string(),
+        text,
+        attached,
+        cut,
+    }
+}
+
 /// Start it, ask, and take what it answers.
 async fn run(program: &Path, question: String) -> std::io::Result<Vec<u8>> {
     let mut command = tokio::process::Command::new(program);
     // Koda's own environment can hold keys, which it has no use for.
     command.env_clear();
-    for name in ["HOME", "USER", "LOGNAME", "TMPDIR", "PATH", "LANG", "TZ"] {
+    // The last is for tests: another home folder, with made-up data in it.
+    for name in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "PATH",
+        "LANG",
+        "TZ",
+        "KODA_READER_HOME",
+    ] {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
@@ -325,6 +558,331 @@ mod tests {
             .args(["--force", "--sign", "-"])
             .arg(app));
         assert_eq!(started(), "loaded");
+    }
+
+    /// What the carried reader answers with `home` for the user's home folder.
+    #[cfg(target_os = "macos")]
+    fn run_reader(program: &Path, home: &Path, question: Value) -> Value {
+        run_reader_in("UTC", program, home, question)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn run_reader_in(zone: &str, program: &Path, home: &Path, question: Value) -> Value {
+        use std::io::Write as _;
+        let mut reader = std::process::Command::new(program)
+            .env("KODA_READER_HOME", home)
+            .env("TZ", zone)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = reader.stdin.take().unwrap();
+        stdin.write_all(question.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        serde_json::from_slice(&reader.wait_with_output().unwrap().stdout).unwrap()
+    }
+
+    /// Make the database `file` from `text`.
+    #[cfg(target_os = "macos")]
+    fn sql(file: &Path, text: &str) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut sqlite = std::process::Command::new("sqlite3");
+        let made = sqlite.arg(file).arg(format!("\n{text}")).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    /// Mail's own files, made up: only what came to the accounts named and isn't
+    /// junk, once each, with whether it was answered, and its text from the file.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_carried_reader_finds_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = write_out(&dir.path().join("reader"), FILES).unwrap();
+        let home = dir.path().join("home");
+        let mail = home.join("Library/Mail/V10");
+        let index = include_str!("../tests/mac/mail.sql");
+        sql(&mail.join("MailData/Envelope Index"), index);
+        let accounts = include_str!("../tests/mac/accounts.sql");
+        sql(&home.join("Library/Accounts/Accounts4.sqlite"), accounts);
+        let message = "Subject: Trip form\r\n\r\nPlease send the form.\r\n";
+        for file in [
+            "MINE/INBOX.mbox/S/Data/3/2/1/Messages/123456.partial.emlx",
+            "MINE/Junk.mbox/S/Data/Messages/10.emlx",
+            "MINE/INBOX.mbox/S/Data/Messages/17.emlx",
+            "OTHERS/INBOX.mbox/S/Data/Messages/11.emlx",
+            "OTHERS/INBOX.mbox/S/Data/Messages/19.emlx",
+        ] {
+            let file = mail.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let text = format!("{:<10}\n{message}<?xml notes?>", message.len());
+            std::fs::write(file, text).unwrap();
+        }
+        let ask = |question: Value| run_reader(&program, &home, question);
+        let accounts = ask(json!({"do": "mailAccounts"}));
+        let none = tempfile::tempdir().unwrap();
+        let nothing = run_reader(&program, none.path(), json!({"do": "mailAccounts"}));
+        assert_eq!(nothing["error"], "Mail keeps nothing on this Mac");
+        let mine = json!({"id": "MINE", "name": "iCloud", "address": "me@example.com"});
+        let theirs = json!({"id": "OTHERS", "name": "Others", "address": "other@example.com"});
+        let mut listed = accounts["accounts"].as_array().unwrap().clone();
+        listed.sort_by_key(|one| one["id"].to_string());
+        listed.retain(|one| one["id"] != "GMAIL");
+        assert_eq!(listed, [mine, theirs]);
+
+        let week = |zone, more: Value| {
+            let mut week = json!({"do": "mail", "from": "2027-01-04", "to": "2027-01-10"});
+            let more = more.as_object().unwrap().clone();
+            week.as_object_mut().unwrap().extend(more);
+            let answer = run_reader_in(zone, &program, &home, week);
+            let found = answer["mail"].as_array().unwrap().clone();
+            assert_eq!(answer["total"], found.len());
+            let told = |one: &Value| {
+                let mark = if one["answered"] == true { "+" } else { "" };
+                format!("{mark}{}", one["subject"].as_str().unwrap())
+            };
+            found.iter().map(told).collect::<Vec<_>>()
+        };
+        let mine = week("UTC", json!({"accounts": ["MINE"]}));
+        let all = ["+Shared", "No id B", "No id A", "+Re: Lesson", "Trip form"];
+        assert_eq!(
+            mine, all,
+            "newest first, once each, and what is answered marked"
+        );
+        let waiting = week("UTC", json!({"accounts": ["MINE"], "unanswered": true}));
+        assert_eq!(waiting, ["No id B", "No id A", "Trip form"]);
+        // A reply that was begun, or thrown away, answers no one.
+        for (mailbox, deleted) in [(60, 0), (6, 0), (2, 1)] {
+            let reply = format!(
+                "INSERT OR IGNORE INTO mailboxes VALUES (60, 'imap://MINE/Drafts', NULL); \
+                 INSERT OR REPLACE INTO messages (ROWID, message_id, global_message_id, sender, \
+                 subject, date_received, mailbox, deleted, conversation_id) \
+                 VALUES (60, 60, 3, 2, 1, 1799157600, {mailbox}, {deleted}, 7);"
+            );
+            sql(&mail.join("MailData/Envelope Index"), &reply);
+            let still = week("UTC", json!({"accounts": ["MINE"], "unanswered": true}));
+            assert_eq!(still, waiting, "{mailbox}");
+        }
+        let search = json!({"accounts": ["MINE"], "search": "wednesday SCHOOL"});
+        assert_eq!(week("UTC", search), ["Trip form"]);
+        // Its own answer is a label's there.
+        assert_eq!(week("UTC", json!({"accounts": ["GMAIL"]})), ["+Question"]);
+        // The newer one of these two was put away, or never came there.
+        let away = "INSERT INTO messages (ROWID, message_id, global_message_id, sender, \
+             subject, date_received, mailbox) VALUES (40, 40, 3, 1, 5, 1799163600, 7);";
+        sql(&mail.join("MailData/Envelope Index"), away);
+        let gmail = |inbox: bool| week("UTC", json!({"accounts": ["GMAIL"], "inbox": inbox}));
+        assert_eq!(gmail(false), ["No id A", "+Question"]);
+        assert_eq!(gmail(true), ["+Question"]);
+        assert_eq!(week("UTC", json!({"accounts": ["OTHERS"]})).len(), 2);
+        // Another server's "All Mail" really has all of it, also what is a draft or junk.
+        let all_mail = "INSERT INTO mailboxes VALUES (70, 'imap://ALL/INBOX', NULL), \
+             (71, 'imap://ALL/All%20Mail', NULL), (72, 'imap://ALL/Drafts', NULL), \
+             (73, 'imap://ALL/Spam', NULL), (74, 'imap://ALL/Sent', NULL); \
+             INSERT INTO addresses VALUES (70, 'me@all.example', 'Me'); \
+             INSERT INTO messages (ROWID, message_id, global_message_id, sender, subject, \
+             date_received, mailbox, conversation_id) VALUES \
+             (70, 70, 70, 1, 1, 1799150400, 70, 70), (71, 70, 70, 1, 1, 1799150400, 71, 70), \
+             (72, 71, 71, 70, 1, 1799154000, 72, 70), (73, 71, 71, 70, 1, 1799154000, 71, 70), \
+             (74, 72, 72, 1, 3, 1799154000, 73, 0), (75, 72, 72, 1, 3, 1799154000, 71, 0), \
+             (76, 73, 73, 1, 5, 1799154000, 71, 0);";
+        sql(&mail.join("MailData/Envelope Index"), all_mail);
+        let account =
+            "INSERT INTO ZACCOUNT (ZIDENTIFIER, ZUSERNAME) VALUES ('ALL', 'me@all.example');";
+        sql(&home.join("Library/Accounts/Accounts4.sqlite"), account);
+        let all_mail = || week("UTC", json!({"accounts": ["ALL"]}));
+        assert_eq!(all_mail(), ["No id A", "Trip form"]);
+        let sent = "INSERT INTO messages (ROWID, message_id, global_message_id, sender, subject, \
+             date_received, mailbox, conversation_id) VALUES (77, 71, 71, 70, 1, 1799154000, 74, 70);";
+        sql(&mail.join("MailData/Envelope Index"), sent);
+        assert_eq!(all_mail(), ["No id A", "+Trip form"]);
+
+        // An Exchange server's inbox has a name in its own language; where Koda doesn't
+        // know it, nothing is said to be elsewhere.
+        for (inbox, waiting) in [
+            ("Posteingang", vec!["Trip form"]),
+            ("Innboks", vec!["No id A", "Trip form"]),
+        ] {
+            let work = format!(
+                "INSERT OR REPLACE INTO mailboxes VALUES (30, 'ews://WORK/{inbox}', NULL), \
+                 (31, 'ews://WORK/Archiv', NULL); \
+                 INSERT OR REPLACE INTO messages (ROWID, message_id, global_message_id, sender, \
+                 subject, date_received, mailbox) VALUES (50, 50, 3, 1, 1, 1799154000, 30), \
+                 (51, 51, 4, 1, 5, 1799163600, 31);"
+            );
+            sql(&mail.join("MailData/Envelope Index"), &work);
+            let inbox = json!({"accounts": ["WORK"], "inbox": true});
+            assert_eq!(week("UTC", inbox), waiting);
+        }
+        assert!(week("UTC", json!({"accounts": []})).is_empty());
+        // The days are the user's: January 10 ends six hours later in Chicago.
+        let there = week("America/Chicago", json!({"accounts": ["MINE"]}));
+        assert_eq!(there.len(), all.len() + 1);
+        assert_eq!(there[0], "Trip form");
+
+        // 7 is a copy whose file isn't there, 11 another account's, 18 has its file only
+        // in that one, 10 is junk, and 16 isn't the same as 17 for having no id either.
+        let ids = [7, 11, 18, 10, 16, 17, 123456];
+        let texts = ask(json!({"do": "mailTexts", "accounts": ["MINE"], "ids": ids}));
+        let texts: Vec<MacEmailText> = serde_json::from_value(texts["texts"].clone()).unwrap();
+        let ids: Vec<i64> = texts.iter().map(|one| one.id).collect();
+        assert_eq!(ids, [7, 17, 123456]);
+        let source = base64::Engine::decode(&base64::prelude::BASE64_STANDARD, &texts[0].source);
+        assert_eq!(source.unwrap(), message.as_bytes());
+    }
+
+    /// Messages' own store, made up: words however macOS keeps them, people by their
+    /// names in Contacts, and no reactions, notes, junk or what was taken back.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_carried_reader_reads_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = write_out(&dir.path().join("reader"), FILES).unwrap();
+        let home = dir.path().join("home");
+        let store = include_str!("../tests/mac/messages.sql");
+        sql(&home.join("Library/Messages/chat.db"), store);
+        let book = home.join("Library/Application Support/AddressBook/Sources/A");
+        let contacts = include_str!("../tests/mac/contacts.sql");
+        sql(&book.join("AddressBook-v22.abcddb"), contacts);
+        let week = json!({"do": "messages", "from": "2026-01-04", "to": "2026-01-10"});
+        let answer = run_reader(&program, &home, week);
+        let all: Vec<MacConversation> =
+            serde_json::from_value(answer["conversations"].clone()).unwrap();
+        let told = |one: &MacConversation| {
+            let said = one.messages.iter().map(|message| {
+                let from = message.from.as_deref().unwrap_or("me");
+                format!("{from}: {} +{}", message.text, message.attached)
+            });
+            (one.with.clone(), one.answered, said.collect::<Vec<_>>())
+        };
+        let told: Vec<_> = all.iter().map(told).collect();
+        let said = |all: &[&str]| all.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let long = format!("Dana Doe: {}the end +0", "Long story ".repeat(14));
+        let dana = [
+            "me: Hi Dana +0",
+            "Dana Doe: Can we do Saturday at 2? +0",
+            long.as_str(),
+        ];
+        let stranger = "+8615551234567";
+        assert_eq!(
+            told,
+            [
+                (
+                    "Carpool".into(),
+                    true,
+                    said(&["Sam: Who drives? +0", "Sam: I drive +0", "me:  +1"])
+                ),
+                ("Dana Doe".into(), false, said(&dana)),
+                (
+                    stranger.into(),
+                    false,
+                    said(&["+8615551234567: WIN NOW +0"])
+                ),
+                (
+                    "Claire".into(),
+                    false,
+                    said(&["Claire: Tu viens ? +0", "Claire:  +0"])
+                ),
+                (
+                    "Al or Alex Roe or Kim Roe".into(),
+                    false,
+                    said(&[
+                        "Al or Alex Roe or Kim Roe: Tea? +0",
+                        "Al or Alex Roe or Kim Roe: And cake? +0"
+                    ])
+                ),
+            ]
+        );
+        assert_eq!(all[0].people, ["Dana Doe", "Sam"]);
+        // Of the user's own since the last word, the latest that they left there.
+        let reactions: Vec<_> = all.iter().map(|one| one.reaction.as_deref()).collect();
+        assert_eq!(reactions, [None, Some("a thumbs up"), None, None, None]);
+        assert_eq!(answer["nameless"], false);
+        assert!(all[0].group && all[0].link.is_empty());
+        assert_eq!(all[1].addresses, ["+15551234567", "dana@example.com"]);
+        assert_eq!(all[1].link, "imessage://+15551234567");
+        assert!(all[2].unknown_sender && !all[1].unknown_sender);
+        assert_eq!(all[1].messages[0].date, "2026-01-05T12:00:00Z");
+        let broken = home.join("Library/Application Support/AddressBook/Sources/B");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("AddressBook-v22.abcddb"), "not a database").unwrap();
+        let week = json!({"do": "messages", "from": "2026-01-04", "to": "2026-01-10"});
+        assert_eq!(run_reader(&program, &home, week)["nameless"], true);
+        let days = |from: &str, to: &str| {
+            let days = json!({"do": "messages", "from": from, "to": to});
+            run_reader(&program, &home, days)["conversations"].clone()
+        };
+        // The last day counts whole, and the last word also where it is of another day.
+        assert_eq!(
+            days("2026-01-04", "2026-01-06").as_array().unwrap().len(),
+            5
+        );
+        let old = &days("2025-09-01", "2025-09-30")[0];
+        assert_eq!(old["messages"][0]["text"], "OLD");
+        assert_eq!(old["answered"], false);
+        let carpool = home.join("Library/Messages/chat.db");
+        let answer = "INSERT INTO message (ROWID, text, handle_id, date, is_from_me) \
+             VALUES (30, 'Yes!', 0, 789464000000000000, 1); \
+             INSERT INTO chat_message_join VALUES (4, 30);";
+        sql(&carpool, answer);
+        // Answered at her address, what she asked from her number.
+        assert_eq!(days("2025-09-01", "2025-09-30")[0]["answered"], true);
+    }
+
+    #[test]
+    fn an_email_is_read_in_words() {
+        let source = "From: =?utf-8?q?Jos=C3=A9?= <jose@example.com>\r\n\
+            To: Me <me@example.com>, you@example.com\r\n\
+            Date: Tue, 5 Jan 2027 08:00:00 -0600\r\nSubject: =?utf-8?b?w5xiZXI=?=\r\n\
+            MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/html; charset=utf-8\r\n\
+            Content-Transfer-Encoding: quoted-printable\r\n\r\n\
+            <style>p{}</style><p>Caf=C3=A9 at 8</p>\r\n\
+            --b\r\nContent-Type: application/pdf\r\n\
+            Content-Disposition: attachment; filename=form.pdf\r\n\r\nJVBERi0=\r\n--b--\r\n";
+        let email = email_text(3, source.as_bytes(), false);
+        assert_eq!(email.from, "Jos\u{e9} <jose@example.com>");
+        assert_eq!(email.to, "Me <me@example.com>, you@example.com");
+        assert_eq!(email.subject, "\u{dc}ber");
+        assert_eq!(email.date, "2027-01-05T08:00:00-06:00");
+        assert_eq!(email.text.trim(), "Caf\u{e9} at 8");
+        assert_eq!(email.attached, ["form.pdf"]);
+        let read = |source: &[u8]| email_text(3, source, true);
+        // Chinese, as gb2312 has it.
+        let chinese = [
+            &b"Content-Type: text/plain; charset=gb2312\r\n\r\n"[..],
+            &[0xc4, 0xe3, 0xba, 0xc3],
+        ];
+        assert_eq!(read(&chinese.concat()).text.trim(), "\u{4f60}\u{597d}");
+        let two = |plain: &str, page: &str| {
+            let email = format!(
+                "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=b\r\n\r\n\
+                 --b\r\nContent-Type: text/plain\r\n\r\n{plain}\r\n\
+                 --b\r\nContent-Type: text/html\r\n\r\n{page}\r\n--b--\r\n"
+            );
+            read(email.as_bytes()).text.trim().to_string()
+        };
+        assert_eq!(two(" ", "<p>Due Wednesday</p>"), "Due Wednesday");
+        assert_eq!(
+            two("Due Wednesday", "<p>Due <b>Wednesday</b></p>"),
+            "Due Wednesday"
+        );
+        let long = "The form is due on Wednesday, says the school. ".repeat(6);
+        let page = two("Your client has no HTML.", &format!("<p>{long}</p>"));
+        assert_eq!(page, long.trim());
+        let forwarded = "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nSee below\r\n\
+            --b\r\nContent-Type: message/rfc822\r\n\r\nSubject: x\r\n\r\ny\r\n--b--\r\n";
+        let forwarded = read(forwarded.as_bytes());
+        assert_eq!(forwarded.attached, ["a forwarded email"]);
+        let picture = "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\n\r\n\
+            --b\r\nContent-Type: image/jpeg\r\n\
+            Content-Disposition: inline; filename=form.jpg\r\n\r\nxx\r\n\
+            --b\r\nContent-Type: text/plain\r\n\r\nSent from my phone\r\n--b--\r\n";
+        let picture = read(picture.as_bytes());
+        assert_eq!(picture.attached, ["form.jpg"]);
+        assert_eq!(picture.text.trim(), "Sent from my phone");
+        assert!(read(b"Subject: x\r\n\r\nvery long").cut);
     }
 
     #[test]

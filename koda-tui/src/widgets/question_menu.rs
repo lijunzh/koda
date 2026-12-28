@@ -16,7 +16,7 @@ use koda_client::protocol::folders::{FolderAccessRequest, PrivatePathKind};
 use koda_client::protocol::item::{
     ApprovalDecision, ToolCallApprovalResponse, UserInputOption, UserInputResponse,
 };
-use koda_client::protocol::mac_apps::{MacApp, MacAppsRequest, ModelPlace};
+use koda_client::protocol::mac_apps::{MacApp, MacAppScope, MacAppsRequest, ModelPlace};
 use koda_client::protocol::rpc::RequestId;
 use ratatui::{
     layout::Rect,
@@ -141,11 +141,14 @@ impl QuestionMenu {
     pub fn mac_apps(id: RequestId, request: &MacAppsRequest) -> Self {
         let mut facts = vec![(request.reason.clone(), DIM), (String::new(), DIM)];
         facts.extend(request.apps.iter().map(|scope| {
-            let app = match scope.app {
-                MacApp::Calendar => "Calendar",
-            };
-            (format!("  {app}  {}", listed(&scope.names)), Style::new())
+            let app = app_name(scope.app);
+            (
+                format!("  {app:<10}{}", what_of(&scope.names)),
+                Style::new(),
+            )
         }));
+        let named = |scope: &MacAppScope| app_name(scope.app).to_lowercase();
+        let apps: Vec<String> = request.apps.iter().map(named).collect();
         let (model, yellow) = (&request.model, Style::new().fg(Color::Yellow));
         facts.push(match request.place {
             ModelPlace::Provider => {
@@ -186,7 +189,7 @@ impl QuestionMenu {
             ],
             ..Self::new(
                 id,
-                "Let this thread read your calendar?".into(),
+                format!("Let this thread read your {}?", listed(&apps)),
                 options.into_iter().map(Into::into).collect(),
             )
         }
@@ -506,6 +509,23 @@ impl QuestionMenu {
 
 fn decision(decision: ApprovalDecision) -> serde_json::Value {
     serde_json::to_value(ToolCallApprovalResponse { decision }).unwrap_or_default()
+}
+
+/// What of an app is read: these calendars or accounts, or all there is.
+pub(crate) fn what_of(names: &[String]) -> String {
+    match names.is_empty() {
+        true => "All conversations".into(),
+        false => listed(names),
+    }
+}
+
+/// What the Mac's app is called.
+pub(crate) fn app_name(app: MacApp) -> &'static str {
+    match app {
+        MacApp::Calendar => "Calendar",
+        MacApp::Mail => "Mail",
+        MacApp::Messages => "Messages",
+    }
 }
 
 /// `Family, Home and Work`.

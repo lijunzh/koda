@@ -1,9 +1,9 @@
-// The Mac's own apps in Settings: whether threads may read Calendar, and which
-// of its calendars (`[mac_apps]` in Koda's config.toml). The server reads the
-// calendars; the main process writes the settings, as the page can't touch
-// Koda's config. Changes go one after the other, since the list of calendars
-// is written whole.
-import type { CalendarEntry, MacAppsResponse } from '../protocol/types.gen';
+// The Mac's own apps in Settings: whether threads may read Calendar and Mail,
+// and which calendars and accounts (`[mac_apps]` in Koda's config.toml). The server reads what
+// there is; the main process writes the settings, as the page can't touch
+// Koda's config. Changes go one after the other, since a list is
+// written whole.
+import type { MacApp, MacAppsResponse } from '../protocol/types.gen';
 
 export interface MacAppsDeps {
   request(method: string, params: unknown): Promise<unknown>;
@@ -26,24 +26,53 @@ function next<T>(change: () => Promise<T>): Promise<T> {
 
 export const readMacApps = read;
 
-/** Turn Calendar on or off. On, macOS asks the user whether Koda may read it, the first time. */
-export async function setCalendarOn(deps: MacAppsDeps, on: unknown): Promise<MacAppsResponse> {
-  if (typeof on !== 'boolean') throw new Error('refused: on or off');
-  await next(() => write(deps, 'mac_apps.calendar.enabled', on));
+const APPS = new Set<unknown>(['calendar', 'mail', 'messages']);
+
+/**
+ * Turn an app on or off. On, macOS asks the user whether Koda may read Calendar, the
+ * first time; for Mail and Messages it puts Koda on the list in
+ * System Settings, where they can.
+ */
+export async function setMacAppOn(deps: MacAppsDeps, sent: unknown): Promise<MacAppsResponse> {
+  const { app, on } = (sent ?? {}) as { app?: unknown; on?: unknown };
+  if (!APPS.has(app) || typeof on !== 'boolean') throw new Error('refused: an app of the Mac’s, on or off');
+  await next(() => write(deps, `mac_apps.${app as MacApp}.enabled`, on));
   // Not one after the other: the user may take minutes to answer, and can turn it off meanwhile.
-  return on ? ((await deps.request('macApps/access/request', { app: 'calendar' })) as MacAppsResponse) : read(deps);
+  return on ? ((await deps.request('macApps/access/request', { app })) as MacAppsResponse) : read(deps);
 }
 
-/** Let threads read a calendar, as the page was given it, or not. */
-export function chooseCalendar(deps: MacAppsDeps, sent: unknown): Promise<MacAppsResponse> {
-  const { id, name, account, chosen } = (sent ?? {}) as { id?: unknown; name?: unknown; account?: unknown; chosen?: unknown };
+/** What of an app the user picks: a calendar, or a mail account. */
+export interface Part {
+  id: string;
+  name: string;
+  /** What tells two of one name apart: a calendar's account, a mail account's address. */
+  more: string;
+  chosen: boolean;
+  missing: boolean;
+}
+
+/** The parts of an app, the same for each; none for Messages, which is read whole. */
+export function partsOf(apps: MacAppsResponse, app: MacApp): Part[] {
+  const parts =
+    app === 'calendar'
+      ? apps.calendar.calendars.map(({ account, ...one }) => ({ ...one, more: account }))
+      : app === 'messages'
+        ? []
+        : apps.mail.accounts.map(({ address, ...one }) => ({ ...one, more: address }));
+  return parts.map(({ missing, ...one }) => ({ ...one, missing: missing ?? false }));
+}
+
+/** Let threads read a part of an app, as the page was given it, or not. */
+export function chooseMacAppPart(deps: MacAppsDeps, sent: unknown): Promise<MacAppsResponse> {
+  const { app, id, name, more, chosen } = (sent ?? {}) as { app?: unknown; id?: unknown; name?: unknown; more?: unknown; chosen?: unknown };
   return next(async () => {
-    const { calendar } = await read(deps);
-    const meant = (one: CalendarEntry) => one.id === id && one.name === name && one.account === account;
-    if (typeof chosen !== 'boolean' || !calendar.calendars.some(meant)) throw new Error('refused: a calendar of this Mac, and yes or no');
+    const parts = APPS.has(app) ? partsOf(await read(deps), app as MacApp) : [];
+    const meant = (one: Part) => one.id === id && one.name === name && one.more === more;
+    if (typeof chosen !== 'boolean' || !parts.some(meant)) throw new Error('refused: a calendar or account of this Mac, and yes or no');
     // Those that aren't on the Mac now stay picked, as their account may come back.
-    const picked = calendar.calendars.filter((one) => (meant(one) ? chosen : one.chosen));
-    await write(deps, 'mac_apps.calendar.calendars', picked.map(({ id, name, account }) => ({ ...(id && { id }), name, account })));
+    const picked = parts.filter((one) => (meant(one) ? chosen : one.chosen));
+    const [key, field] = app === 'calendar' ? ['mac_apps.calendar.calendars', 'account'] : ['mac_apps.mail.accounts', 'address'];
+    await write(deps, key, picked.map((one) => ({ ...(one.id && { id: one.id }), name: one.name, [field]: one.more })));
     return read(deps);
   });
 }
@@ -54,3 +83,7 @@ export async function setMacAppsAsk(deps: MacAppsDeps, ask: unknown): Promise<Ma
   await next(() => write(deps, 'mac_apps.ask', ask));
   return read(deps);
 }
+
+/** The page of System Settings where the user lets Koda read `app`. */
+export const privacyPage = (app: unknown) =>
+  `x-apple.systempreferences:com.apple.preference.security?${app === 'calendar' ? 'Privacy_Calendars' : 'Privacy_AllFiles'}`;

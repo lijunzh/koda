@@ -1,8 +1,9 @@
-//! What the Mac's own apps keep, for a thread to read: today Calendar's events.
+//! What the Mac's own apps keep, for a thread to read: Calendar's events, and what
+//! came in Mail and Messages.
 //!
-//! **Who decides.** The user turns an app on and picks the calendars, in Koda's
-//! own config (`[mac_apps]`); macOS asks them once whether Koda may read it at
-//! all. A thread then asks before it first reads: one question for all the apps
+//! **Who decides.** The user turns an app on and picks the calendars and the mail
+//! accounts, in Koda's own config (`[mac_apps]`); macOS asks them once whether
+//! Koda may read it at all. A thread then asks before it first reads: one question for all the apps
 //! that are on, which only a person answers, in every mode, as with a closed
 //! folder ([`crate::closed_folders`]). They can turn that question off.
 //!
@@ -75,6 +76,128 @@ pub struct CalendarRead {
     pub missing: Vec<String>,
 }
 
+/// An email that came to the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Email {
+    /// The Mac's number for it.
+    pub id: i64,
+    /// The name of who wrote it.
+    pub from: String,
+    /// Their address.
+    pub address: String,
+    /// What it is about.
+    pub subject: String,
+    /// When it came: `2026-01-05T08:00:00-06:00`.
+    pub date: String,
+    /// Whether the user has opened it.
+    pub read: bool,
+    /// Whether the user answered it, or wrote later in the same conversation.
+    pub answered: bool,
+    /// Whether it is in the inbox still, and not put away or kept out of it by a rule.
+    pub inbox: bool,
+    /// How it begins, where Mail has noted that.
+    pub beginning: String,
+    /// What opens it in Mail; empty for none.
+    pub link: String,
+}
+
+/// Which emails to find.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sought {
+    /// The first day they came, as `2026-01-05`.
+    pub from: String,
+    /// The last day, that one included.
+    pub to: String,
+    /// Words that are all in the sender, the subject or the beginning.
+    pub search: Option<String>,
+    /// Only those that the user hasn't answered.
+    pub unanswered: bool,
+    /// Only those that are in an inbox.
+    pub inbox: bool,
+}
+
+/// What a look through the mail found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MailRead {
+    /// The emails, newest first; of very many, only the newest.
+    pub emails: Vec<Email>,
+    /// How many there are.
+    pub total: usize,
+    /// The accounts they came to, by name: also those with none.
+    pub names: Vec<String>,
+    /// The accounts that the user picked and that aren't in Mail now.
+    pub missing: Vec<String>,
+}
+
+/// An email whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EmailText {
+    /// The Mac's number for it.
+    pub id: i64,
+    /// Who wrote it.
+    pub from: String,
+    /// To whom.
+    pub to: String,
+    /// When it was sent, as it says itself.
+    pub date: String,
+    /// What it is about.
+    pub subject: String,
+    /// What it says.
+    pub text: String,
+    /// The files that came with it, by name.
+    pub attached: Vec<String>,
+    /// Whether the end of a very long one isn't here.
+    pub cut: bool,
+}
+
+/// What was read in Messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessagesRead {
+    /// The conversations, the latest first.
+    pub conversations: Vec<Conversation>,
+    /// Whether the Mac's Contacts couldn't be read: people are then told by their
+    /// numbers and addresses.
+    pub nameless: bool,
+}
+
+/// A conversation in Messages, with what was said on the days asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Conversation {
+    /// Who it is with: the group's name, or the people's.
+    pub with: String,
+    /// The people in it besides the user, by name or number.
+    pub people: Vec<String>,
+    /// Their numbers and addresses.
+    pub addresses: Vec<String>,
+    /// Whether it is a group's.
+    pub group: bool,
+    /// Whether the last word in it is the user's.
+    pub answered: bool,
+    /// What the user reacted with since the last word, if that isn't theirs, such as
+    /// `a thumbs up`.
+    pub reaction: Option<String>,
+    /// Whether macOS keeps it apart, as from someone the user doesn't know.
+    pub unknown_sender: bool,
+    /// What opens it in Messages; empty for none.
+    pub link: String,
+    /// Its messages of those days, in their order.
+    pub messages: Vec<Message>,
+}
+
+/// A message in a [`Conversation`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Message {
+    /// Who wrote it, empty where the Mac doesn't say; `None` for the user.
+    pub from: Option<String>,
+    /// When: `2026-01-05T08:00:00-06:00`.
+    pub date: String,
+    /// What it says; empty with no file either for one that can't be read, such as
+    /// a payment.
+    pub text: String,
+    /// How many files came with it.
+    pub attached: usize,
+}
+
 /// The way of one thread to the Mac's apps: the host, asked as that thread.
 #[async_trait]
 pub trait MacApps: Send + Sync {
@@ -103,12 +226,48 @@ pub trait MacApps: Send + Sync {
         to: &str,
         attended: bool,
     ) -> Result<CalendarRead, String>;
+
+    /// The emails that `sought` is about, of the accounts in `asked`; an error if the
+    /// user has changed those since.
+    async fn mail(&self, asked: &Readable, sought: &Sought) -> Result<MailRead, String>;
+
+    /// The conversations with a message from the day `from` to the day `to`, that one
+    /// included, the latest first.
+    async fn messages(
+        &self,
+        asked: &Readable,
+        from: &str,
+        to: &str,
+    ) -> Result<MessagesRead, String>;
+
+    /// Those of the emails `ids` that came to these accounts, and the names of the
+    /// accounts.
+    async fn mail_texts(
+        &self,
+        asked: &Readable,
+        ids: &[i64],
+    ) -> Result<(Vec<EmailText>, Vec<String>), String>;
+}
+
+/// The tools that read these apps, and which each reads.
+pub const TOOLS: [(&str, MacApp); 4] = [
+    (crate::tools::calendar::NAME, MacApp::Calendar),
+    (crate::tools::mail::SEARCH, MacApp::Mail),
+    (crate::tools::mail::READ, MacApp::Mail),
+    (crate::tools::messages::NAME, MacApp::Messages),
+];
+
+/// The app that the tool `name` reads, if it reads one.
+pub fn app_of(name: &str) -> Option<MacApp> {
+    TOOLS.iter().find(|tool| tool.0 == name).map(|tool| tool.1)
 }
 
 /// The name of an app, in a sentence.
 fn named(app: MacApp) -> &'static str {
     match app {
         MacApp::Calendar => "calendar",
+        MacApp::Mail => "mail",
+        MacApp::Messages => "messages",
     }
 }
 
@@ -165,7 +324,10 @@ pub(crate) fn request(
 /// The question in lines, for one that doesn't.
 pub(crate) fn in_words(request: &MacAppsRequest) -> String {
     let apps = request.apps.iter().map(|scope| {
-        let names = scope.names.join(", ");
+        let names = match scope.names.is_empty() {
+            true => "all conversations".to_string(),
+            false => scope.names.join(", "),
+        };
         format!("  {}: {names}", named(scope.app))
     });
     let mut lines = vec!["Read what the Mac's own apps keep:".to_string()];

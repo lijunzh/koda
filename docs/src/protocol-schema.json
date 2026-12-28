@@ -4009,6 +4009,16 @@
           "const": "calendar",
           "description": "Calendar: the events of the calendars the user picked.",
           "type": "string"
+        },
+        {
+          "const": "mail",
+          "description": "Mail: the emails that came to the accounts the user picked.",
+          "type": "string"
+        },
+        {
+          "const": "messages",
+          "description": "Messages: every conversation.",
+          "type": "string"
         }
       ]
     },
@@ -4022,7 +4032,7 @@
         },
         {
           "const": "notAsked",
-          "description": "It hasn't asked the user yet.",
+          "description": "It hasn't asked the user yet. For Mail and Messages it never asks: the user turns Full\nDisk Access on in System Settings.",
           "type": "string"
         },
         {
@@ -4040,14 +4050,26 @@
           "description": "The app."
         },
         "count": {
-          "description": "How many events the model was given.",
+          "description": "How many events, whole emails or conversations the model was given.",
           "format": "uint",
           "minimum": 0,
           "type": "integer"
         },
+        "found": {
+          "description": "For a search in mail: how many emails it found. The model was given who\nwrote, the subject and the beginning of each, up to a limit.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "from": {
-          "description": "The first day it looked at, such as `2026-01-05`.",
-          "type": "string"
+          "description": "The first day it looked at, such as `2026-01-05`; absent for emails read by\ntheir ids.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "host": {
           "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
@@ -4061,7 +4083,7 @@
           "type": "string"
         },
         "names": {
-          "description": "The calendars it read, by name: not those that aren't on the Mac now.",
+          "description": "The calendars or mail accounts it read, by name: not those that aren't on\nthe Mac now.",
           "items": {
             "type": "string"
           },
@@ -4071,17 +4093,36 @@
           "$ref": "#/$defs/ModelPlace",
           "description": "Where that model runs, and so where the text goes."
         },
+        "search": {
+          "description": "The words it looked for in Calendar or Mail, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "to": {
           "description": "The last day.",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unanswered": {
+          "description": "Whether it looked only for emails or conversations that the user hasn't\nanswered.",
+          "type": "boolean"
+        },
+        "with": {
+          "description": "Whom it looked for in Messages, if not for everyone.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "app",
         "names",
         "count",
-        "from",
-        "to",
         "modelProvider",
         "place"
       ],
@@ -4095,7 +4136,7 @@
           "description": "The app."
         },
         "names": {
-          "description": "The calendars the user picked, by name.",
+          "description": "The calendars or mail accounts the user picked, by name; none for Messages,\nwhich is read whole.",
           "items": {
             "type": "string"
           },
@@ -4179,6 +4220,14 @@
           "$ref": "#/$defs/CalendarState",
           "description": "Calendar."
         },
+        "mail": {
+          "$ref": "#/$defs/MailState",
+          "description": "Mail."
+        },
+        "messages": {
+          "$ref": "#/$defs/MessagesState",
+          "description": "Messages."
+        },
         "supported": {
           "description": "Whether this Koda can read them at all: it is a Mac.",
           "type": "boolean"
@@ -4187,7 +4236,74 @@
       "required": [
         "supported",
         "ask",
-        "calendar"
+        "calendar",
+        "mail",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "MailAccountEntry": {
+      "description": "An account in the Mac's Mail.",
+      "properties": {
+        "address": {
+          "description": "The address it is for; empty where the Mac doesn't say.",
+          "type": "string"
+        },
+        "chosen": {
+          "description": "Whether the user lets threads read it.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The Mac's own name for it; empty for one that `missing` says isn't there and\nthat the user wrote down without it.",
+          "type": "string"
+        },
+        "missing": {
+          "description": "Picked, but not in Mail now.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its name, such as `iCloud`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "address",
+        "chosen"
+      ],
+      "type": "object"
+    },
+    "MailState": {
+      "description": "Mail, as Settings shows it.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/MacAppAccess",
+          "description": "Whether macOS lets Koda read it."
+        },
+        "accounts": {
+          "description": "The accounts in Mail, once macOS lets Koda read them.",
+          "items": {
+            "$ref": "#/$defs/MailAccountEntry"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Whether the user turned it on.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why they couldn't be read, if they couldn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "access",
+        "accounts"
       ],
       "type": "object"
     },
@@ -4793,6 +4909,31 @@
           "type": "string"
         }
       ]
+    },
+    "MessagesState": {
+      "description": "Messages, as Settings shows it.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/MacAppAccess",
+          "description": "Whether macOS lets Koda read it."
+        },
+        "enabled": {
+          "description": "Whether the user turned it on.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why that couldn't be told, if it couldn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "access"
+      ],
+      "type": "object"
     },
     "Model": {
       "description": "One model a provider offers.",

@@ -3,52 +3,72 @@
 // reply says was read.
 import { describe, expect, it } from 'vitest';
 import { answerRefusal } from '../src/main/answers';
-import { chooseCalendar, type MacAppsDeps, readMacApps, setCalendarOn, setMacAppsAsk } from '../src/main/mac-apps';
+import { chooseMacAppPart, type MacAppsDeps, partsOf, privacyPage, readMacApps, setMacAppOn, setMacAppsAsk } from '../src/main/mac-apps';
 import { opensOutside } from '../src/main/outside-links';
-import type { CalendarEntry, MacAppAccess, MacAppReading, MacAppsRequest } from '../src/protocol/types.gen';
-import { calendarNote } from '../src/renderer/MacApps';
+import type { CalendarEntry, MacApp, MacAppAccess, MacAppReading, MacAppsRequest, MacAppsResponse } from '../src/protocol/types.gen';
+import { appNote, withChoice } from '../src/renderer/MacApps';
 import { linkAddress } from '../src/renderer/Markdown';
-import { macAppsQuestion, readingLine } from '../src/renderer/requests';
+import { macAppsQuestion, readingLines } from '../src/renderer/requests';
 import { fromThread, turnRows, type TurnView } from '../src/renderer/transcript';
 
 const LINK = 'ical://ekevent/20270107T230000Z/5A2B-C%3A1?method=show&options=more';
 
+const EMAIL = 'message://%3Ctrip%2B1%40school.example%3E';
 const FAMILY = { id: '1', name: 'Family', account: 'iCloud' };
 const OTHER = { id: '2', name: 'Family', account: 'Google' };
 const GONE: CalendarEntry = { id: '', name: 'Travel', account: 'Work', chosen: true, missing: true };
+const MINE = { id: 'm', name: 'iCloud', address: 'me@example.com' };
+const THEIRS = { id: 't', name: 'iCloud', address: 'other@example.com' };
 
-/** A server on a Mac with two calendars, whose user answers macOS with `answer`. */
+/** A server on a Mac with two calendars and two mail accounts, whose user answers macOS with `answer`. */
 function server(answer: MacAppAccess = 'granted') {
-  const state = { enabled: false, ask: true, access: 'notAsked' as MacAppAccess, picked: [] as string[], written: [] as unknown[] };
-  const names = [FAMILY, OTHER];
+  const state = {
+    ask: true,
+    on: { calendar: false, mail: false, messages: false },
+    access: { calendar: 'notAsked', mail: 'notAsked', messages: 'notAsked' } as Record<MacApp, MacAppAccess>,
+    picked: [] as string[],
+    written: [] as unknown[],
+  };
   const deps: MacAppsDeps = {
     request: async (method, params) => {
       await new Promise((resolve) => setTimeout(resolve, 1));
       if (method === 'config/batchWrite') {
         const [{ keyPath, value }] = (params as { edits: Array<{ keyPath: string; value: unknown }> }).edits;
         state.written.push([keyPath, value]);
+        const app = keyPath.split('.')[1] as MacApp;
         if (keyPath === 'mac_apps.ask') state.ask = value as boolean;
-        else if (keyPath === 'mac_apps.calendar.enabled') state.enabled = value as boolean;
+        else if (keyPath.endsWith('.enabled')) state.on[app] = value as boolean;
         else state.picked = (value as Array<{ id: string }>).map((one) => one.id);
         return {};
       }
-      if (method === 'macApps/access/request') state.access = answer;
+      if (method === 'macApps/access/request') state.access[(params as { app: MacApp }).app] = answer;
       else if (method !== 'macApps/read') throw new Error(method);
-      const calendars: CalendarEntry[] = state.access === 'granted' ? names.map((one) => ({ ...one, chosen: state.picked.includes(one.id) })) : [];
-      return { supported: true, ask: state.ask, calendar: { enabled: state.enabled, access: state.access, calendars } };
+      const there = <T extends { id: string }>(app: MacApp, all: T[]) => (state.access[app] === 'granted' ? all.map((one) => ({ ...one, chosen: state.picked.includes(one.id) })) : []);
+      return {
+        supported: true,
+        ask: state.ask,
+        calendar: { enabled: state.on.calendar, access: state.access.calendar, calendars: there('calendar', [FAMILY, OTHER]) },
+        mail: { enabled: state.on.mail, access: state.access.mail, accounts: there('mail', [MINE, THEIRS]) },
+        messages: { enabled: state.on.messages, access: state.access.messages },
+      };
     },
   };
   return { deps, state };
 }
 
+const calendar = (one: { id: string; name: string; account: string }, chosen?: boolean) => ({ app: 'calendar', id: one.id, name: one.name, more: one.account, chosen });
+const on = (app: MacApp, on = true) => ({ app, on });
+const note = (apps: MacAppsResponse, app: MacApp = 'calendar') => appNote(app, apps[app], partsOf(apps, app));
+
 describe('Mac apps in Settings', () => {
   it('has macOS ask when Calendar is turned on, and picks nothing by itself', async () => {
     const { deps, state } = server();
     expect((await readMacApps(deps)).calendar.access).toBe('notAsked');
-    const { calendar } = await setCalendarOn(deps, true);
-    expect(calendar.calendars.map((one) => one.chosen)).toEqual([false, false]);
-    expect(calendarNote(calendar).text).toBe('Pick the calendars Koda may read');
-    await setCalendarOn(deps, false);
+    const apps = await setMacAppOn(deps, on('calendar'));
+    expect(partsOf(apps, 'calendar').map((one) => one.chosen)).toEqual([false, false]);
+    expect(note(apps).text).toBe('Pick the calendars Koda may read');
+    expect(note(apps, 'mail').text).toBe('Off');
+    await setMacAppOn(deps, on('calendar', false));
     expect(state.written).toEqual([
       ['mac_apps.calendar.enabled', true],
       ['mac_apps.calendar.enabled', false],
@@ -57,43 +77,70 @@ describe('Mac apps in Settings', () => {
 
   it('keeps the calendars picked, also when two are picked at once, and tells two of one name apart', async () => {
     const { deps, state } = server();
-    await setCalendarOn(deps, true);
-    await Promise.all([chooseCalendar(deps, { ...FAMILY, chosen: true }), chooseCalendar(deps, { ...OTHER, chosen: true })]);
+    await setMacAppOn(deps, on('calendar'));
+    await Promise.all([chooseMacAppPart(deps, calendar(FAMILY, true)), chooseMacAppPart(deps, calendar(OTHER, true))]);
     expect(state.picked).toEqual(['1', '2']);
-    const { calendar } = await chooseCalendar(deps, { ...FAMILY, chosen: false });
-    expect(state.written.at(-1)).toEqual(['mac_apps.calendar.calendars', [{ id: '2', name: 'Family', account: 'Google' }]]);
-    expect(calendarNote(calendar).text).toBe('1 of 2 calendars');
+    const apps = await chooseMacAppPart(deps, calendar(FAMILY, false));
+    expect(state.written.at(-1)).toEqual(['mac_apps.calendar.calendars', [OTHER]]);
+    expect(note(apps).text).toBe('1 of 2 calendars');
+  });
+
+  it('lets one mail account be read and leaves the other out', async () => {
+    const { deps, state } = server();
+    await setMacAppOn(deps, on('mail'));
+    const apps = await chooseMacAppPart(deps, { app: 'mail', id: 'm', name: 'iCloud', more: 'me@example.com', chosen: true });
+    expect(state.written.at(-1)).toEqual(['mac_apps.mail.accounts', [MINE]]);
+    expect(note(apps, 'mail').text).toBe('1 of 2 accounts');
+    // What shows until the server answers: that one, and not the other of its name.
+    const both = withChoice(apps, { app: 'mail', id: 't', name: 'iCloud', more: 'other@example.com', chosen: true });
+    expect(both.mail.accounts.map((one) => one.chosen)).toEqual([true, true]);
+    const none = withChoice(apps, { app: 'mail', id: 'm', name: 'iCloud', more: 'me@example.com', chosen: false });
+    expect(none.mail.accounts.map((one) => one.chosen)).toEqual([false, false]);
+  });
+
+  it('reads Messages whole, with nothing to pick', async () => {
+    const { deps, state } = server();
+    const apps = await setMacAppOn(deps, on('messages'));
+    expect(state.written).toEqual([['mac_apps.messages.enabled', true]]);
+    expect(note(apps, 'messages').text).toBe('All conversations');
+    await expect(chooseMacAppPart(deps, { app: 'messages', id: '1', name: 'Dana', more: '', chosen: true })).rejects.toThrow('refused');
   });
 
   it('keeps a pick that isn’t on the Mac now, and says so', async () => {
     const { deps, state } = server();
-    await setCalendarOn(deps, true);
+    await setMacAppOn(deps, on('calendar'));
     const request = async (method: string, params: unknown) => {
       const answer = (await deps.request(method, params)) as { calendar?: { calendars: CalendarEntry[] } };
       answer.calendar?.calendars.push(GONE);
       return answer;
     };
-    const { calendar } = await chooseCalendar({ request }, { ...FAMILY, chosen: true });
+    const apps = await chooseMacAppPart({ request }, calendar(FAMILY, true));
     expect(state.written.at(-1)).toEqual(['mac_apps.calendar.calendars', [FAMILY, { name: 'Travel', account: 'Work' }]]);
-    expect(calendarNote(calendar).text).toBe('1 of 2 calendars');
-    await chooseCalendar({ request }, { ...GONE, chosen: false });
+    expect(note(apps).text).toBe('1 of 2 calendars');
+    await chooseMacAppPart({ request }, calendar(GONE, false));
     expect(state.written.at(-1)).toEqual(['mac_apps.calendar.calendars', [FAMILY]]);
   });
 
-  it('writes nothing for what isn’t a calendar of the Mac', async () => {
+  it('writes nothing for what isn’t on the Mac', async () => {
     const { deps, state } = server();
-    for (const sent of [{ ...FAMILY, chosen: true }, { ...FAMILY, id: '9', chosen: true }, FAMILY, null]) await expect(chooseCalendar(deps, sent)).rejects.toThrow('refused');
-    await expect(setCalendarOn(deps, 'yes')).rejects.toThrow('refused');
+    const family = calendar(FAMILY, true);
+    for (const sent of [family, { ...family, id: '9' }, { ...family, app: 'notes' }, calendar(FAMILY), null]) await expect(chooseMacAppPart(deps, sent)).rejects.toThrow('refused');
+    for (const sent of [{ app: 'notes', on: true }, { app: 'mail', on: 'yes' }, null]) await expect(setMacAppOn(deps, sent)).rejects.toThrow('refused');
     await expect(setMacAppsAsk(deps, null)).rejects.toThrow('refused');
     expect(state.written).toEqual([]);
   });
 
-  it('says what keeps Koda from reading', async () => {
-    const { calendar } = await setCalendarOn(server('refused').deps, true);
-    expect(calendarNote(calendar)).toEqual({ text: 'macOS doesn’t let Koda read it', blocked: true });
-    expect(calendarNote({ ...calendar, access: 'notAsked' }).blocked).toBe(true);
-    expect(calendarNote({ ...calendar, error: 'it broke' }).text).toContain('it broke');
-    expect(calendarNote({ ...calendar, enabled: false })).toEqual({ text: 'Off', blocked: false });
+  it('says what keeps Koda from reading, and where that is changed', async () => {
+    const apps = await setMacAppOn(server('refused').deps, on('calendar'));
+    expect(note(apps)).toEqual({ text: 'macOS doesn’t let Koda read it', blocked: true });
+    const state = (change: object) => note({ ...apps, calendar: { ...apps.calendar, ...change } });
+    expect(state({ access: 'notAsked' })).toEqual({ text: 'Needs your yes to macOS', blocked: true });
+    expect(state({ error: 'it broke' }).text).toContain('it broke');
+    expect(state({ enabled: false })).toEqual({ text: 'Off', blocked: false });
+    const mail = await setMacAppOn(server('notAsked').deps, on('mail'));
+    expect(note(mail, 'mail')).toEqual({ text: 'Waiting for Full Disk Access in System Settings', blocked: true });
+    expect(privacyPage('calendar')).toMatch(/Privacy_Calendars$/);
+    expect(privacyPage('mail')).toMatch(/Privacy_AllFiles$/);
   });
 });
 
@@ -112,6 +159,10 @@ describe('the question before a thread reads', () => {
     expect(remote.apps).toEqual([{ app: 'calendar', name: 'Calendar', what: 'Family and Home' }]);
     expect(remote.leaves! + remote.goes).toBe('Anthropic: this thread runs on Claude Opus');
     expect(remote.answers.map((answer) => answer.decision)).toEqual(['acceptForSession', 'acceptAlways', 'decline']);
+    const both = macAppsQuestion({ ...request, apps: [...request.apps, { app: 'mail', names: ['iCloud'] }, { app: 'messages', names: [] }] }, 'Opus');
+    expect(both.question).toBe('Let this thread read your calendar, mail and messages?');
+    expect(both.apps[1]).toEqual({ app: 'mail', name: 'Mail', what: 'iCloud' });
+    expect(both.apps[2].what).toBe('all conversations');
     const here = macAppsQuestion({ ...request, place: 'thisComputer' }, 'Qwen');
     expect(here.leaves).toBeNull();
     expect(here.goes).toContain('Stays on this Mac: this thread runs on Qwen. What was read leaves it if');
@@ -140,14 +191,30 @@ describe('what a reply says was read', () => {
     place: 'provider',
   };
 
+  const line = (change: object) => readingLines([{ ...reading, ...change }])[0];
+
   it('is how much, from where, and who got it', () => {
-    expect(readingLine(reading)).toEqual({ app: 'calendar', name: 'Calendar', what: 'Family and Home, Monday to Sunday', count: '7 events', wentTo: 'Anthropic' });
-    expect(readingLine({ ...reading, count: 1, to: '2027-01-04', place: 'thisComputer' })).toMatchObject({ what: 'Family and Home, Monday', count: '1 event', wentTo: null });
+    expect(line({})).toEqual({ app: 'calendar', name: 'Calendar', what: 'Family and Home, Monday to Sunday', count: '7 events', wentTo: 'Anthropic' });
+    expect(line({ count: 1, to: '2027-01-04', place: 'thisComputer' })).toMatchObject({ what: 'Family and Home, Monday', count: '1 event', wentTo: null });
     // A week later is another Monday.
-    expect(readingLine({ ...reading, to: '2027-01-11' }).what).toBe('Family and Home, January 4 to January 11');
+    expect(line({ to: '2027-01-11' }).what).toBe('Family and Home, January 4 to January 11');
     // Also over the day that is an hour short.
-    expect(readingLine({ ...reading, from: '2027-03-08', to: '2027-03-15' }).what).toContain('March 8 to March 15');
-    expect(readingLine({ ...reading, from: '2026-12-30', to: '2027-01-12' }).what).toBe('Family and Home, December 30, 2026 to January 12, 2027');
+    expect(line({ from: '2027-03-08', to: '2027-03-15' }).what).toContain('March 8 to March 15');
+    expect(line({ from: '2026-12-30', to: '2027-01-12' }).what).toBe('Family and Home, December 30, 2026 to January 12, 2027');
+  });
+
+  const search: MacAppReading = { ...reading, app: 'mail', names: ['iCloud'], count: 0, found: 19, unanswered: true };
+  const whole: MacAppReading = { ...reading, app: 'mail', names: ['iCloud'], count: 3, from: undefined, to: undefined };
+
+  it('puts the emails read in the line of the search that found them', () => {
+    const lines = readingLines([reading, search, whole, { ...whole, count: 1 }]);
+    expect(lines.map((one) => [one.name, one.what, one.count])).toEqual([
+      ['Calendar', 'Family and Home, Monday to Sunday', '7 events'],
+      ['Mail', 'iCloud, Monday to Sunday, not answered', '19 found, 4 read'],
+    ]);
+    // Read by another provider's model, or with no search before it: a line of its own.
+    expect(readingLines([search, { ...whole, place: 'thisComputer' }]).map((one) => one.count)).toEqual(['19 found', '3 emails']);
+    expect(readingLines([whole])[0]).toMatchObject({ what: 'iCloud', count: '3 emails' });
   });
 
   it('counts the events in the row of work', () => {
@@ -159,25 +226,41 @@ describe('what a reply says was read', () => {
     };
     expect(fromThread({ id: 'x' } as never).turns).toEqual([]);
     expect(label(call({ macAppReading: reading }), call({ id: 'd', macAppReading: { ...reading, count: 2 } }))).toBe('Read 9 events');
-    expect(label(call({ macAppReading: { ...reading, count: 0 } }))).toBe('Read no events');
-    expect(label(call({ status: 'inProgress' }))).toBe('Reading your calendar…');
+    expect(label(call({ macAppReading: { ...reading, count: 0 } }))).toBe('Looked through your calendar');
+    expect(label(call({ status: 'inProgress' }))).toBe('Looking through your calendar…');
     expect(label(call({ status: 'declined' }))).toBe('Used 1 tool');
+    const [found, read] = [call({ id: 's', tool: 'SearchMail', macAppReading: search }), call({ id: 'r', tool: 'ReadMail', macAppReading: whole })];
+    expect(label(call({ macAppReading: reading }), found, read)).toBe('Read 7 events and 3 emails');
+    const talk = call({ id: 'm', tool: 'ReadMessages', macAppReading: { ...reading, app: 'messages', names: [], count: 2, unanswered: true } });
+    expect(label(call({ macAppReading: reading }), found, read, talk)).toBe('Read 7 events, 3 emails and 2 conversations');
+    expect(line({ app: 'messages', names: [], count: 2, unanswered: true })).toMatchObject({ what: 'all conversations, Monday to Sunday, not answered', count: '2 conversations' });
+    expect(line({ search: 'dentist' }).what).toBe('Family and Home, Monday to Sunday, “dentist”');
+    expect(line({ app: 'messages', names: [], count: 1, with: 'Dana' })).toMatchObject({ what: 'with “Dana”, Monday to Sunday', count: '1 conversation' });
+    expect(label(found)).toBe('Looked through your mail');
   });
 });
 
 describe('a link to an event', () => {
   it('opens in Calendar, and no other scheme does', () => {
-    for (const url of [LINK, 'ical://ekevent/5A2B-C1?method=show&options=more', 'https://example.com', 'http://example.com']) expect(opensOutside(url)).toBe(true);
+    for (const url of [LINK, EMAIL, 'imessage://+15551234567', 'imessage://dana@example.com', 'ical://ekevent/5A2B-C1?method=show&options=more', 'https://example.com', 'http://example.com']) expect(opensOutside(url)).toBe(true);
     for (const url of [
       'ical://example.com/feed.ics',
       'ical://ekevent/../x?method=show&options=more',
       'ical://ekevent/5A2B?method=delete',
+      'message://%3Ca%3E?x=1',
+      'message:compose',
+      'imessage://+15551234567&body=hi',
+      'imessage://+1555?body=hi',
+      'sms:+15551234567',
+      'imessage://open',
+      'imessage://+15551234567%3Fbody%3Dhi',
       'file:///etc/passwd',
       'x-apple.systempreferences:com.apple.preference.security',
       'shortcuts://run-shortcut?name=x',
     ])
       expect(opensOutside(url)).toBe(false);
     expect(linkAddress(LINK)).toBe(LINK);
+    expect(linkAddress(EMAIL)).toBe(EMAIL);
     expect(linkAddress('shortcuts://run')).toBe('');
   });
 });

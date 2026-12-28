@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 pub enum MacApp {
     /// Calendar: the events of the calendars the user picked.
     Calendar,
+    /// Mail: the emails that came to the accounts the user picked.
+    Mail,
+    /// Messages: every conversation.
+    Messages,
 }
 
 /// What the user is asked before a thread first reads one of these apps: on
@@ -46,7 +50,8 @@ pub struct MacAppsRequest {
 pub struct MacAppScope {
     /// The app.
     pub app: MacApp,
-    /// The calendars the user picked, by name.
+    /// The calendars or mail accounts the user picked, by name; none for Messages,
+    /// which is read whole.
     pub names: Vec<String>,
 }
 
@@ -57,14 +62,32 @@ pub struct MacAppScope {
 pub struct MacAppReading {
     /// The app.
     pub app: MacApp,
-    /// The calendars it read, by name: not those that aren't on the Mac now.
+    /// The calendars or mail accounts it read, by name: not those that aren't on
+    /// the Mac now.
     pub names: Vec<String>,
-    /// How many events the model was given.
+    /// How many events, whole emails or conversations the model was given.
     pub count: usize,
-    /// The first day it looked at, such as `2026-01-05`.
-    pub from: String,
+    /// For a search in mail: how many emails it found. The model was given who
+    /// wrote, the subject and the beginning of each, up to a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<usize>,
+    /// Whether it looked only for emails or conversations that the user hasn't
+    /// answered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
+    /// Whom it looked for in Messages, if not for everyone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<String>,
+    /// The words it looked for in Calendar or Mail, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<String>,
+    /// The first day it looked at, such as `2026-01-05`; absent for emails read by
+    /// their ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// The last day.
-    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
     /// The provider of the model that read it, by its id.
     pub model_provider: String,
     /// Where that model runs, and so where the text goes.
@@ -95,7 +118,8 @@ pub enum ModelPlace {
 pub enum MacAppAccess {
     /// It does.
     Granted,
-    /// It hasn't asked the user yet.
+    /// It hasn't asked the user yet. For Mail and Messages it never asks: the user turns Full
+    /// Disk Access on in System Settings.
     NotAsked,
     /// The user said no, or the computer's administrator did. Only System
     /// Settings changes it.
@@ -126,6 +150,10 @@ pub struct MacAppsResponse {
     pub ask: bool,
     /// Calendar.
     pub calendar: CalendarState,
+    /// Mail.
+    pub mail: MailState,
+    /// Messages.
+    pub messages: MessagesState,
 }
 
 /// Calendar, as Settings shows it.
@@ -157,6 +185,52 @@ pub struct CalendarEntry {
     /// Whether the user lets threads read it.
     pub chosen: bool,
     /// Picked, but not on the Mac now, as when its account is signed out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
+}
+
+/// Mail, as Settings shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailState {
+    /// Whether the user turned it on.
+    pub enabled: bool,
+    /// Whether macOS lets Koda read it.
+    pub access: MacAppAccess,
+    /// The accounts in Mail, once macOS lets Koda read them.
+    pub accounts: Vec<MailAccountEntry>,
+    /// Why they couldn't be read, if they couldn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Messages, as Settings shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagesState {
+    /// Whether the user turned it on.
+    pub enabled: bool,
+    /// Whether macOS lets Koda read it.
+    pub access: MacAppAccess,
+    /// Why that couldn't be told, if it couldn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// An account in the Mac's Mail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAccountEntry {
+    /// The Mac's own name for it; empty for one that `missing` says isn't there and
+    /// that the user wrote down without it.
+    pub id: String,
+    /// Its name, such as `iCloud`.
+    pub name: String,
+    /// The address it is for; empty where the Mac doesn't say.
+    pub address: String,
+    /// Whether the user lets threads read it.
+    pub chosen: bool,
+    /// Picked, but not in Mail now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
 }

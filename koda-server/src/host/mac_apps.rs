@@ -9,16 +9,19 @@
 use std::collections::BTreeMap;
 use std::sync::Weak;
 
-use koda_config::{CalendarNameToml, MacAppsToml};
-use koda_core::mac_apps::{CalendarRead, MacApps, Readable};
+use koda_config::{CalendarNameToml, MacAppsToml, MailAccountToml};
+use koda_core::mac_apps::{
+    CalendarRead, EmailText, MacApps, MailRead, MessagesRead, Readable, Sought,
+};
 use koda_protocol::config::{ConfigBatchWriteParams, ConfigEdit, MergeStrategy};
 use koda_protocol::mac_apps::{
-    CalendarEntry, CalendarState, MacApp, MacAppAccess, MacAppScope, MacAppsResponse, ModelPlace,
+    CalendarEntry, CalendarState, MacApp, MacAppAccess, MacAppScope, MacAppsResponse,
+    MailAccountEntry, MailState, MessagesState, ModelPlace,
 };
 use koda_state::thread_store::ThreadStore as _;
 
 use super::Host;
-use crate::mac_apps::{MacCalendar, Reader};
+use crate::mac_apps::{MacAccount, MacCalendar, Reader};
 
 /// Where a thread's yes is kept ([`Allowed`]).
 const ALLOWED_KEY: &str = "mac_apps";
@@ -34,6 +37,15 @@ const CHANGED: &str = "The user changed what Koda may read while this waited, so
      again.";
 const GONE: &str = "None of the calendars that the user picked is on this Mac now. They can pick \
      others in the desktop app under Settings > Mac apps.";
+
+const MAIL_NOT_LET: &str = "macOS doesn't let Koda read the mail. The user can turn it on for Koda \
+     in System Settings > Privacy & Security > Full Disk Access, or from Koda's Settings > Mac \
+     apps.";
+const MESSAGES_NOT_LET: &str = "macOS doesn't let Koda read the messages. The user can turn it on for \
+     Koda in System Settings > Privacy & Security > Full Disk Access, or from Koda's Settings > \
+     Mac apps.";
+const MAIL_GONE: &str = "None of the accounts that the user picked is in this Mac's Mail now. They \
+     can pick others in the desktop app under Settings > Mac apps.";
 
 /// [`MacApps`] for one thread: the host, asked as that thread.
 pub(super) struct HostMacApps {
@@ -53,56 +65,93 @@ impl HostMacApps {
     }
 }
 
-/// The names of the calendars picked, with the account where two have one name.
-fn told_apart(picked: &[CalendarNameToml]) -> Vec<String> {
-    let twice = |name: &str| picked.iter().filter(|other| other.name == name).count() > 1;
-    let name = |pick: &CalendarNameToml| match twice(&pick.name) && !pick.account.is_empty() {
-        true => format!("{} ({})", pick.name, pick.account),
-        false => pick.name.clone(),
-    };
-    picked.iter().map(name).collect()
-}
-
 /// The apps that are on, each with what of it.
 fn on(settings: &MacAppsToml) -> Vec<MacAppScope> {
-    let calendar = &settings.calendar;
-    let picked = calendar.enabled == Some(true) && !calendar.calendars.is_empty();
-    let scope = || MacAppScope {
-        app: MacApp::Calendar,
-        names: told_apart(&calendar.calendars),
+    let (calendar, mail) = (&settings.calendar, &settings.mail);
+    let scope = |app, enabled: Option<bool>, names: Vec<String>| {
+        (enabled == Some(true) && !names.is_empty()).then_some(MacAppScope { app, names })
     };
-    picked.then(scope).into_iter().collect()
+    let calendars = names(&calendar.calendars);
+    let accounts = names(&mail.accounts);
+    let messages = (settings.messages.enabled == Some(true)).then_some(MacAppScope {
+        app: MacApp::Messages,
+        names: Vec::new(),
+    });
+    [
+        scope(MacApp::Calendar, calendar.enabled, calendars),
+        scope(MacApp::Mail, mail.enabled, accounts),
+        messages,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
-/// The calendar of the Mac's that a `pick` stands for: by its id or, for one
-/// written down without it, by the name and account if they are one calendar's
-/// alone. One whose id is gone is nobody else's: another calendar can have its name.
-fn find<'a>(pick: &CalendarNameToml, calendars: &'a [MacCalendar]) -> Option<&'a MacCalendar> {
-    if let Some(id) = &pick.id {
-        return calendars.iter().find(|one| one.id == *id);
+/// Something that the user picks to be read: its id, its name, and what tells two of
+/// one name apart, the account of a calendar or the address of an account.
+trait Part: Clone + PartialEq {
+    fn parts(&self) -> (Option<&str>, &str, &str);
+}
+
+impl Part for CalendarNameToml {
+    fn parts(&self) -> (Option<&str>, &str, &str) {
+        (self.id.as_deref(), &self.name, &self.account)
     }
-    let same = |one: &&MacCalendar| {
-        one.name == pick.name && (pick.account.is_empty() || one.account == pick.account)
-    };
-    let mut same = calendars.iter().filter(same);
+}
+
+impl Part for MacCalendar {
+    fn parts(&self) -> (Option<&str>, &str, &str) {
+        (Some(&self.id), &self.name, &self.account)
+    }
+}
+
+impl Part for MailAccountToml {
+    fn parts(&self) -> (Option<&str>, &str, &str) {
+        (self.id.as_deref(), &self.name, &self.address)
+    }
+}
+
+impl Part for MacAccount {
+    fn parts(&self) -> (Option<&str>, &str, &str) {
+        (Some(&self.id), &self.name, &self.address)
+    }
+}
+
+/// The one on the Mac that a `pick` stands for: by its id or, for one written down
+/// without it, by its name if that is one's alone. One whose id is gone is nobody
+/// else's: another calendar can have its name.
+fn find<'a, T: Part>(pick: &impl Part, there: &'a [T]) -> Option<&'a T> {
+    let (id, name, more) = pick.parts();
+    if id.is_some() {
+        return there.iter().find(|one| one.parts().0 == id);
+    }
+    let same = |one: &&T| one.parts().1 == name && (more.is_empty() || one.parts().2 == more);
+    let mut same = there.iter().filter(same);
     same.next().filter(|_| same.next().is_none())
 }
 
-/// Those of the Mac's `calendars` that the user `picked`, and the picks that are
-/// none of them.
-fn chosen<'a>(
-    picked: &'a [CalendarNameToml],
-    calendars: &[MacCalendar],
-) -> (Vec<MacCalendar>, Vec<&'a CalendarNameToml>) {
+/// Those `there` on the Mac that the user `picked`, and the picks that are none of
+/// them.
+fn chosen<P: Part, T: Part>(picked: &[P], there: &[T]) -> (Vec<T>, Vec<P>) {
     let (mut found, mut missing) = (Vec::new(), Vec::new());
     for pick in picked {
-        match find(pick, calendars) {
+        match find(pick, there) {
             Some(one) if found.contains(one) => {}
             Some(one) => found.push(one.clone()),
-            None => missing.push(pick),
+            None => missing.push(pick.clone()),
         }
     }
     (found, missing)
+}
+
+/// Their names, with what tells them apart where two have one name.
+fn names<T: Part>(all: &[T]) -> Vec<String> {
+    let twice = |name: &str| all.iter().filter(|other| other.parts().1 == name).count() > 1;
+    let name = |one: &T| match one.parts() {
+        (_, name, more) if twice(name) && !more.is_empty() => format!("{name} ({more})"),
+        (_, name, _) => name.to_string(),
+    };
+    all.iter().map(name).collect()
 }
 
 #[async_trait::async_trait]
@@ -183,15 +232,84 @@ impl MacApps for HostMacApps {
         if calendars.is_empty() {
             return Err(GONE.into());
         }
+        let names_read = names(&calendars);
+        let named = calendars.into_iter().zip(&names_read);
+        let named = named.map(|(one, name)| MacCalendar {
+            name: name.clone(),
+            ..one
+        });
+        let calendars: Vec<MacCalendar> = named.collect();
         Ok(CalendarRead {
             events: reader.events(&calendars, from, to).await?,
-            names: calendars.into_iter().map(|one| one.name).collect(),
-            missing: missing.into_iter().map(|pick| pick.name.clone()).collect(),
+            names: names_read,
+            missing: names(&missing),
         })
+    }
+
+    async fn mail(&self, asked: &Readable, sought: &Sought) -> Result<MailRead, String> {
+        let host = self.host()?;
+        let reader = host.mac_reader.as_ref().ok_or(MAIL_NOT_LET)?;
+        let (accounts, missing) = host.mail_accounts(reader, asked).await?;
+        let (emails, total) = reader.mail(&accounts, sought).await?;
+        Ok(MailRead {
+            emails,
+            total,
+            names: names(&accounts),
+            missing,
+        })
+    }
+
+    async fn messages(
+        &self,
+        asked: &Readable,
+        from: &str,
+        to: &str,
+    ) -> Result<MessagesRead, String> {
+        let host = self.host()?;
+        let reader = host.mac_reader.as_ref().ok_or(MESSAGES_NOT_LET)?;
+        if reader.messages_access().await? != MacAppAccess::Granted {
+            return Err(MESSAGES_NOT_LET.into());
+        }
+        if host.mac_settings()?.messages != asked.settings.messages {
+            return Err(CHANGED.into());
+        }
+        reader.messages(from, to).await
+    }
+
+    async fn mail_texts(
+        &self,
+        asked: &Readable,
+        ids: &[i64],
+    ) -> Result<(Vec<EmailText>, Vec<String>), String> {
+        let host = self.host()?;
+        let reader = host.mac_reader.as_ref().ok_or(MAIL_NOT_LET)?;
+        let (accounts, _) = host.mail_accounts(reader, asked).await?;
+        Ok((reader.mail_texts(&accounts, ids).await?, names(&accounts)))
     }
 }
 
 impl Host {
+    /// The accounts that can be read of those in `asked`, and the names of those that
+    /// aren't in Mail now.
+    async fn mail_accounts(
+        &self,
+        reader: &Reader,
+        asked: &Readable,
+    ) -> Result<(Vec<MacAccount>, Vec<String>), String> {
+        let (access, accounts) = reader.mail_accounts().await?;
+        if access != MacAppAccess::Granted {
+            return Err(MAIL_NOT_LET.into());
+        }
+        if self.mac_settings()?.mail != asked.settings.mail {
+            return Err(CHANGED.into());
+        }
+        let (accounts, missing) = chosen(&asked.settings.mail.accounts, &accounts);
+        if accounts.is_empty() {
+            return Err(MAIL_GONE.into());
+        }
+        Ok((accounts, names(&missing)))
+    }
+
     fn mac_settings(&self) -> Result<MacAppsToml, String> {
         let loaded = crate::config_file::load(&self.context.config_file);
         Ok(loaded.map_err(|e| e.message)?.config.mac_apps)
@@ -213,20 +331,94 @@ impl Host {
         ask: Option<MacApp>,
     ) -> Result<MacAppsResponse, koda_protocol::rpc::ErrorObject> {
         let settings = self.mac_settings().map_err(super::internal)?;
-        let calendar = match &self.mac_reader {
-            Some(reader) => calendar(reader, &settings, ask == Some(MacApp::Calendar)).await,
-            None => CalendarState {
-                enabled: false,
-                access: MacAppAccess::Refused,
-                calendars: Vec::new(),
-                error: None,
-            },
+        let (calendar, mail, messages) = match &self.mac_reader {
+            Some(reader) => tokio::join!(
+                calendar(reader, &settings, ask == Some(MacApp::Calendar)),
+                mail(reader, &settings, ask == Some(MacApp::Mail)),
+                messages(reader, &settings, ask == Some(MacApp::Messages)),
+            ),
+            None => (
+                CalendarState {
+                    enabled: false,
+                    access: MacAppAccess::Refused,
+                    calendars: Vec::new(),
+                    error: None,
+                },
+                MailState {
+                    enabled: false,
+                    access: MacAppAccess::Refused,
+                    accounts: Vec::new(),
+                    error: None,
+                },
+                MessagesState {
+                    enabled: false,
+                    access: MacAppAccess::Refused,
+                    error: None,
+                },
+            ),
         };
         Ok(MacAppsResponse {
             supported: self.mac_reader.is_some(),
             ask: settings.ask.unwrap_or(true),
             calendar,
+            mail,
+            messages,
         })
+    }
+}
+
+/// Mail as Settings shows it. Looked at only while it is on, or to turn it on: the
+/// first look puts Koda on a list in System Settings.
+async fn mail(reader: &Reader, settings: &MacAppsToml, ask: bool) -> MailState {
+    let enabled = settings.mail.enabled == Some(true);
+    let (access, accounts, error) = match enabled || ask {
+        false => (MacAppAccess::NotAsked, Vec::new(), None),
+        true => match reader.mail_accounts().await {
+            Ok((access, accounts)) => (access, accounts, None),
+            Err(why) => (MacAppAccess::NotAsked, Vec::new(), Some(why)),
+        },
+    };
+    let (picked, gone) = chosen(&settings.mail.accounts, &accounts);
+    let gone = gone.into_iter().filter(|_| access == MacAppAccess::Granted);
+    let gone = gone.map(|pick| MailAccountEntry {
+        id: pick.id.clone().unwrap_or_default(),
+        name: pick.name.clone(),
+        address: pick.address.clone(),
+        chosen: true,
+        missing: true,
+    });
+    let gone: Vec<MailAccountEntry> = gone.collect();
+    let there = accounts.into_iter().map(|one| MailAccountEntry {
+        chosen: picked.contains(&one),
+        id: one.id,
+        name: one.name,
+        address: one.address,
+        missing: false,
+    });
+    let mut accounts: Vec<MailAccountEntry> = there.chain(gone).collect();
+    accounts.sort_by_cached_key(|one| (one.name.to_lowercase(), one.address.clone()));
+    MailState {
+        enabled,
+        access,
+        accounts,
+        error,
+    }
+}
+
+/// Messages as Settings shows it, looked at as Mail is.
+async fn messages(reader: &Reader, settings: &MacAppsToml, ask: bool) -> MessagesState {
+    let enabled = settings.messages.enabled == Some(true);
+    let (access, error) = match enabled || ask {
+        false => (MacAppAccess::NotAsked, None),
+        true => match reader.messages_access().await {
+            Ok(access) => (access, None),
+            Err(why) => (MacAppAccess::NotAsked, Some(why)),
+        },
+    };
+    MessagesState {
+        enabled,
+        access,
+        error,
     }
 }
 
@@ -329,7 +521,7 @@ mod tests {
             pick("Home", "iCloud"),
         ];
         let names = ["Family (iCloud)", "Family (Google)", "Home"];
-        assert_eq!(told_apart(&picked), names);
+        assert_eq!(super::names(&picked), names);
     }
 
     /// A yes for a model on this computer is none for one with a provider, where

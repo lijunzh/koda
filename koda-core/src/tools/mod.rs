@@ -76,10 +76,12 @@ pub mod grep;
 pub mod jobs;
 /// The web addresses that open without asking.
 pub mod known_addresses;
+pub mod mail;
 /// Images sent from files: scaled and recompressed to the model's limits.
 pub mod media;
 /// `@` mentions, read under the Read tool's rules.
 pub mod mention;
+pub mod messages;
 /// `Monitor` and `TaskStop`, as in Claude Code.
 pub mod monitor;
 /// What Read returns for a Jupyter notebook.
@@ -677,7 +679,8 @@ impl ToolRegistry {
     }
 
     /// Let the model read what the user turned on of the Mac's own apps, through
-    /// `apps`. Without them it isn't offered [`calendar`]'s tool.
+    /// `apps`. Without them it isn't offered the tools of [`calendar`],
+    /// [`mail`] and [`messages`].
     pub fn set_mac_apps(&self, apps: Arc<dyn crate::mac_apps::MacApps>) {
         if let Ok(mut guard) = self.mac_apps.write() {
             *guard = Some(apps);

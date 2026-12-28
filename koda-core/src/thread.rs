@@ -737,12 +737,8 @@ impl KodaThread {
                 .unwrap_or_default(),
             None => Default::default(),
         };
-        if on
-            .scope(koda_protocol::mac_apps::MacApp::Calendar)
-            .is_none()
-        {
-            tool_defs.retain(|tool| tool.name != crate::tools::calendar::NAME);
-        }
+        let is_on = |app| on.scope(app).is_some();
+        tool_defs.retain(|tool| crate::mac_apps::app_of(&tool.name).is_none_or(is_on));
         let open = |path: &std::path::Path| {
             closed
                 .as_ref()

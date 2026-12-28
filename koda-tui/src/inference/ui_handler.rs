@@ -77,7 +77,7 @@ pub(crate) fn show_request(
                 // Without the paths, which can say what is private.
                 subject: match params.folder_access {
                     Some(_) => "reading something in a private folder".into(),
-                    None if params.mac_apps.is_some() => "reading your calendar".into(),
+                    None if params.mac_apps.is_some() => "reading your Mac\u{2019}s apps".into(),
                     None => format!("{asker}{}: {}", params.tool, params.detail),
                 },
             });

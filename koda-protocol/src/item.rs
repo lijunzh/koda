@@ -737,9 +737,11 @@ impl ToolKind {
     pub fn of(name: &str) -> Self {
         match name {
             "Read" | "List" | "ListAgents" | "ListSkills" | "ActivateSkill" | "ReadThread"
-            | "ReadCalendar" => Self::Read,
+            | "ReadCalendar" | "ReadMail" | "ReadMessages" => Self::Read,
             "Edit" | "Write" => Self::Edit,
-            "Grep" | "Glob" | "RecallContext" | "SearchThreads" | "WebSearch" => Self::Search,
+            "Grep" | "Glob" | "RecallContext" | "SearchThreads" | "SearchMail" | "WebSearch" => {
+                Self::Search
+            }
             "Bash" | "WriteStdin" | "Monitor" => Self::Execute,
             "TodoWrite" | "AskUser" | "WrapUp" | "RequestFolderAccess" => Self::Think,
             "WebFetch" => Self::Fetch,

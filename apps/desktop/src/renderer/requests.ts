@@ -168,7 +168,7 @@ function together(names: readonly string[]): string {
 }
 
 /** What the Mac's apps are called. */
-const APPS: Record<MacAppsRequest['apps'][number]['app'], string> = { calendar: 'Calendar' };
+const APPS: Record<MacAppsRequest['apps'][number]['app'], string> = { calendar: 'Calendar', mail: 'Mail', messages: 'Messages' };
 
 /** Who gets the text, by its host where that isn't the provider's own; null if it stays with the user. */
 const wentTo = ({ place, host, modelProvider }: Pick<MacAppsRequest, 'place' | 'host' | 'modelProvider'>) =>
@@ -187,7 +187,7 @@ export function macAppsQuestion(
   const here = request.place === 'network' ? 'Stays in your network' : 'Stays on this Mac';
   return {
     question: `Let this thread read your ${together(request.apps.map(({ app }) => APPS[app].toLowerCase()))}?`,
-    apps: request.apps.map(({ app, names }) => ({ app, name: APPS[app], what: together(names) })),
+    apps: request.apps.map(({ app, names }) => ({ app, name: APPS[app], what: names.length ? together(names) : 'all conversations' })),
     leaves,
     goes: leaves ? `: this thread runs on ${model}` : `${here}: this thread runs on ${model}. What was read leaves it if you switch to a remote model later, or if a thread on one reads this thread`,
     answers: [
@@ -214,15 +214,42 @@ function days(from: string, to: string): string {
   return from === to ? day(first) : `${day(first)} to ${day(last)}`;
 }
 
-/** What a call read from one of the Mac's apps: from where, how much, and the company it went to, if any. */
-export function readingLine(reading: MacAppReading): { app: MacAppReading['app']; name: string; what: string; count: string; wentTo: string | null } {
-  return {
-    app: reading.app,
-    name: APPS[reading.app],
-    what: `${together(reading.names)}, ${days(reading.from, reading.to)}`,
-    count: `${reading.count} event${reading.count === 1 ? '' : 's'}`,
-    wentTo: wentTo(reading),
-  };
+/** What is counted of each. */
+const UNITS: Record<MacAppReading['app'], string> = { calendar: 'event', mail: 'email', messages: 'conversation' };
+
+/** A line on what was read from one of the Mac's apps: from where, how much, and who got it, if anyone. */
+export interface ReadingLine {
+  app: MacAppReading['app'];
+  name: string;
+  what: string;
+  count: string;
+  wentTo: string | null;
+}
+
+/**
+ * What a row of work read from the Mac's apps, a line each. The emails read whole go
+ * in the line of the search that found them, as a person thinks of one look at their mail.
+ */
+export function readingLines(readings: readonly MacAppReading[]): ReadingLine[] {
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const lines: ReadingLine[] = [];
+  let search = null as { line: ReadingLine; found: number; read: number; names: string } | null;
+  for (const reading of readings) {
+    const { app, from, to, unanswered, found } = reading;
+    const names = together(reading.names);
+    const went = wentTo(reading);
+    if (app === 'mail' && found == null && search?.names === names && search.line.wentTo === went) {
+      search.read += reading.count;
+      search.line.count = `${search.found} found, ${search.read} read`;
+      continue;
+    }
+    const whom = app !== 'messages' ? null : reading.with ? `with “${reading.with}”` : 'all conversations';
+    const what = [names || whom, from && to ? days(from, to) : null, reading.search ? `“${reading.search}”` : null, unanswered ? 'not answered' : null].filter(Boolean).join(', ');
+    const line: ReadingLine = { app, name: APPS[app], what, count: found != null ? `${found} found` : count(reading.count, UNITS[app]), wentTo: went };
+    lines.push(line);
+    if (app === 'mail') search = found != null ? { line, found, read: 0, names } : null;
+  }
+  return lines;
 }
 
 /** Whether only the user answers `request`, with nothing that covers the next one: a message to another thread, or something private. */
