@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-28
+
 ### Added
 
 - **Koda can read the Mac's Messages.** Under **Settings > Mac apps**, with the same Full Disk Access as Mail and in the same question. Koda sees who wrote what and which conversations wait for your answer. It can't write or send a message.
@@ -18,6 +20,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`WebFetch` asks the site again after an HTTP error,** such as a 503 or a 404. Koda kept the error for 15 minutes, in every thread, so trying again got the old answer. Thanks to [arthurMPBBY](https://github.com/arthurMPBBY).
 - **Koda starts when its config folder's path has a `%` or a `?`,** as in `/tmp/c%20d`. The path was read as part of a URL, so the database couldn't be opened. Thanks to [fournarin](https://github.com/fournarin).
 - **The terminal's `@` list goes on into a folder with a space in its name,** and Tab does too. It showed nothing after the folder was picked. Thanks to [jay23606](https://github.com/jay23606).
+
+### Changed
+
+- **Building Koda needs Rust 1.101.0** (`rust-version`), up from 1.100.1.
+
+### For programs that speak to `koda serve`
+
+- New are `macApps/read` and `macApps/access/request`, and `mac_apps` in `config/batchWrite`. `item/toolCall/requestApproval` has `macApps` for a request to read them, and can be answered with `acceptAlways`. A `toolCall` item has `macAppReading`, with how much was read.
 
 ## [0.10.5] - 2026-12-28
 

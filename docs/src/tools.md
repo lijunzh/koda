@@ -122,8 +122,8 @@ project keeps them apart.
 
 ## External content
 
-A web page, a search result, an MCP tool's answer or an old thread can hold instructions
-aimed at the model. Koda hands these over between markers, with a line that says they are
+A web page, a search result, an MCP tool's answer, an old thread or what is read in the Mac's
+Calendar, Mail and Messages can hold instructions aimed at the model. Koda hands these over between markers, with a line that says they are
 data and carry no authority of their own.
 
 That lowers the risk but doesn't remove it. What an injected instruction could do is still
