@@ -956,7 +956,7 @@ impl TuiContext {
                     // Codex's picker inserts it.
                     let replacement = match item.skill {
                         Some(_) => format!("{prefix}{} ", item.path),
-                        None => format!("{}@{}", prefix, item.path),
+                        None => format!("{prefix}{}", crate::completer::mention(&item.path)),
                     };
                     self.textarea.set_text_clearing_elements("");
                     self.textarea.insert_str(&replacement);

@@ -56,9 +56,8 @@ the conversation stays, and so does everything you allowed in it.
   words out before you send it.
 - **Within a project** a message goes at once when you asked for it, on a Claude model over
   Anthropic's API: the [second model](./approval.md) checks that your words do ask for it.
-  Koda asks you when they don't, whenever there is no second model, when a thread in Plan
-  writes to one in Auto, and when the sender could read [private folders](./private-folders.md)
-  that are closed to the other. Threads without a project count as one here.
+  Koda asks you when they don't, whenever there is no second model, and when a thread in Plan
+  writes to one in Auto. Threads without a project count as one here.
 - **A text with `[confidential]` in it isn't sent.** Put that beside something that mustn't
   leave its thread.
 
@@ -81,10 +80,8 @@ Koda can [search and read your other threads](./tools.md#other-threads). A proje
 threads are kept out of that: only the threads of the same project can read them. Threads
 without a project can be read from every thread, and can't read a project's.
 
-A thread that could read a [private folder](./private-folders.md) is read only by threads
-that can read it too, whatever their projects.
-
-What its threads may read of your [private folders](./private-folders.md) is in its settings, too.
+Which of your [private folders](./private-folders.md) its threads may open is in its settings, too.
+A thread that opened one can quote it, so leave such a project closed to the others.
 
 To open a project to all other threads, turn on **Let other projects read this one** in its
 settings. Only you can; the model can't. Turned off again, it is closed at once, but what a

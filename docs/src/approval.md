@@ -90,7 +90,7 @@ does either always asks you. What a script does inside, Koda can't read; there t
 model decides.
 
 **It can be wrong.** What it lets through runs with your full access, as after a yes of
-yours, but for your [private folders](./private-folders.md).
+yours, but that it can't open your [private folders](./private-folders.md) itself.
 
 **It costs money:** one short request to Claude Sonnet for each check, about a cent, or up to
 three in a very long thread, on the same key as the thread. With a `base_url` of your own

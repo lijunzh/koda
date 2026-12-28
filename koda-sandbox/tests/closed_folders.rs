@@ -325,8 +325,8 @@ async fn a_command_outside_the_sandbox_has_terminals_of_its_own() {
     assert!(said.contains("b'x'"), "{said}");
 }
 
-/// Nor has one in the sandbox or out of it on Linux: the user's service manager
-/// would run anything for it.
+/// A command that nobody let out of the sandbox doesn't get there by way of the
+/// user's service manager on Linux, which would run anything for it.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_command_has_the_service_manager_act_for_it() {
@@ -345,24 +345,25 @@ async fn no_command_has_the_service_manager_act_for_it() {
         return;
     }
     let said = vault.inside(&script).await;
-    assert!(!said.contains(SECRET), "inside: {said}");
-    let said = vault.outside(&script).await;
-    assert!(!said.contains(SECRET), "outside: {said}");
+    assert!(!said.contains(SECRET), "{said}");
 }
 
-/// A command outside the sandbox reaches no socket that it could have another
-/// program act through: not `gpg-agent`'s, whose settings name what it runs, nor
-/// Docker's, wherever it moves them.
+/// A command let out of the sandbox reaches other programs' sockets, as Docker's:
+/// after the user's yes, as in Codex. One in the sandbox reaches none, and neither
+/// reaches one in a closed folder.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_command_outside_the_sandbox_reaches_no_programs_socket() {
+async fn only_a_command_outside_the_sandbox_reaches_a_programs_socket() {
     let Some(vault) = Vault::new() else { return };
     // Under the length a socket's path may have.
     let dir = tempfile::Builder::new()
         .prefix("kh")
         .tempdir_in("/private/tmp")
         .unwrap();
-    for socket in [".gnupg/S.gpg-agent", ".docker/run/docker.sock"] {
+    let mut policy = vault.policy.clone();
+    policy.fs.deny_read.push(dir.path().join("closed").into());
+    let vault = Vault { policy, ..vault };
+    for (socket, open) in [("docker.sock", true), ("closed/s.sock", false)] {
         let socket = dir.path().join(socket);
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -371,38 +372,28 @@ async fn a_command_outside_the_sandbox_reaches_no_programs_socket() {
              && echo reached",
             socket.display()
         );
-        let alone = std::process::Command::new("sh")
-            .args(["-c", &script])
-            .output();
-        assert!(String::from_utf8_lossy(&alone.unwrap().stdout).contains("reached"));
-        let said = vault.outside(&script).await;
+        let said = vault.inside(&script).await;
         assert!(!said.contains("reached"), "{}: {said}", socket.display());
-        // Nor by moving it into the project.
-        let here = vault.root.join("shared/s");
-        let moved = script.replace(&*socket.to_string_lossy(), "shared/s");
-        let script = format!("mv '{}' shared/s; {moved}", socket.display());
         let said = vault.outside(&script).await;
-        assert!(here.exists() && !said.contains("reached"), "{said}");
-        std::fs::remove_file(here).unwrap();
+        assert_eq!(
+            said.contains("reached"),
+            open,
+            "{}: {said}",
+            socket.display()
+        );
     }
-    // Nothing takes the place of the one that is open.
-    if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from) {
-        let command = koda_sandbox::outside::build_command("true", &vault.root, &vault.policy);
-        let command = command.unwrap();
-        let profile = command
-            .as_std()
-            .get_args()
-            .nth(1)
-            .unwrap()
-            .to_string_lossy();
-        let agent = agent.canonicalize().unwrap_or(agent);
-        let held = format!("(deny file-write* (literal \"{}\")", agent.display());
-        let gpg = agent.to_string_lossy().contains("gpg-agent");
-        assert!(gpg || profile.contains(&held), "{held}");
-    }
+    // A database under test listens on one of its own.
+    let own = dir.path().join("own.sock");
+    let script = format!(
+        "python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"{}\")' && echo bound",
+        own.display()
+    );
+    let said = vault.outside(&script).await;
+    assert!(said.contains("bound"), "{said}");
 }
 
-/// It asks no other program to read a closed folder for it.
+/// No service that isn't on the list of every command reads a closed folder for one
+/// let out of the sandbox, as in Codex: not `launchd`, nor an app by Apple events.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_outside_the_sandbox_has_nobody_act_for_it() {
@@ -424,4 +415,91 @@ async fn a_command_outside_the_sandbox_has_nobody_act_for_it() {
     let _ = std::process::Command::new("launchctl")
         .args(["remove", "koda.test.closed"])
         .output();
+}
+
+/// What keeps git's folder read-only on Linux opens nothing that is closed: not in
+/// that folder, nor where a `.git` file says that it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn holding_gits_folder_opens_nothing() {
+    let Some(mut vault) = Vault::new() else {
+        return;
+    };
+    let root = vault.root.clone();
+    for file in [".git/config", ".git/logs/HEAD", "kept/keys.txt"] {
+        let file = root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, SECRET).unwrap();
+    }
+    let closed = [".git/config", ".git/logs", "kept/keys.txt"].map(|path| root.join(path).into());
+    vault.policy.fs.deny_read.extend(closed);
+    // As a command could write it, between here and a closed folder.
+    let area = root.join("area");
+    std::fs::create_dir_all(area.join("Privé/work")).unwrap();
+    let names = |folder: &str| format!("gitdir: {}\n", root.join(folder).display());
+    std::fs::write(area.join(".git"), names("kept")).unwrap();
+    let fs = &mut vault.policy.fs;
+    fs.deny_read.push(area.join("Privé").into());
+    fs.allow_read_within_deny
+        .push(area.join("Privé/work").into());
+    for path in [".git/config", ".git/logs/HEAD", "kept/keys.txt"] {
+        for said in [
+            vault.inside(&format!("echo ran; cat {path}")).await,
+            vault.outside(&format!("echo ran; cat {path}")).await,
+        ] {
+            assert!(
+                said.contains("ran") && !said.contains(SECRET),
+                "{path}: {said}"
+            );
+        }
+    }
+}
+
+/// Whatever a command puts in the place of a `.git`, the next one runs, and can write
+/// the project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_strange_git_stops_no_command() {
+    let Some(mut vault) = Vault::new() else {
+        return;
+    };
+    let closed = vault.root.join("area/closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    vault.policy.fs.deny_read.push(closed.into());
+    let up = "HEAD; mkdir -p objects; ln -s ..";
+    for made in [
+        "mkfifo area/.git".to_string(),
+        "ln -s / area/.git".into(),
+        "ln -s /dev/zero area/.git".into(),
+        // The project, made to look like a repository's folder.
+        format!("echo x > {up} area/.git"),
+        "echo x > HEAD; mkdir -p objects; echo 'gitdir: ..' > area/.git".into(),
+    ] {
+        // As a command can on Linux; on macOS it may make no `.git` there.
+        let done = std::process::Command::new("sh")
+            .args(["-c", &made])
+            .current_dir(&vault.root)
+            .status();
+        assert!(done.unwrap().success(), "{made}");
+        let next = "echo x > shared/new.md && echo x > /dev/null \
+                    && t=$(mktemp /tmp/koda-git-XXXXXX) && rm \"$t\" && echo wrote";
+        for (way, said) in [
+            ("inside", vault.inside(next).await),
+            ("outside", vault.outside(next).await),
+        ] {
+            assert!(said.contains("wrote"), "{way}, after {made}: {said}");
+        }
+        std::fs::remove_file(vault.root.join("area/.git")).unwrap();
+    }
+}
+
+/// That a closed file is there may be known on macOS, which git needs; not which
+/// files there are.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_file_can_be_seen_but_not_found() {
+    let Some(vault) = Vault::new() else { return };
+    let said = vault.inside("stat -f %z one.md Privé/note.md").await;
+    let size = format!("{}\n", SECRET.len());
+    assert_eq!(said, size.repeat(2));
+    let said = vault.outside("ls Privé; find Privé -name '*.md'").await;
+    assert!(!said.contains("note.md"), "{said}");
 }

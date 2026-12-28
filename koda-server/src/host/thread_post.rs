@@ -17,8 +17,7 @@ use koda_state::thread_store::{ThreadInfo, ThreadListQuery, ThreadStore as _};
 use serde_json::json;
 
 use super::Host;
-use super::folder_access;
-use super::thread_archive::{Reach, a_persons};
+use super::thread_archive::a_persons;
 use crate::courier::{Place, beginning, name_of, runs_locally, same_provider, told_name};
 use crate::thread::HostSink;
 
@@ -186,7 +185,6 @@ impl HostPost {
                     to_project_name: None,
                     to_other_project: another,
                     can_read_sender: false,
-                    from_open_folders: false,
                     local_model: runs_locally(&settings.model_provider, &settings.base_url),
                     model: settings.model,
                     model_provider: settings.model_provider,
@@ -241,7 +239,6 @@ impl HostPost {
                     to_project_id: stored.project_id,
                     to_project_name: None,
                     can_read_sender: false,
-                    from_open_folders: false,
                     local_model: runs_locally(&model_provider, &base_url),
                     model,
                     model_provider,
@@ -259,9 +256,7 @@ impl HostPost {
         let from = project(own.project_id.as_deref());
         message.from_project_name = from.map(|p| p.project.name.clone());
         let reach = host.reach_from(to).await.map_err(|e| format!("{e:#}"))?;
-        message.from_open_folders = reach.knows_more(&own);
-        message.can_read_sender =
-            reach.closed_project(own.project_id.as_deref()).is_none() && !message.from_open_folders;
+        message.can_read_sender = reach.closed_project(own.project_id.as_deref()).is_none();
         Ok(message)
     }
 
@@ -278,14 +273,8 @@ impl HostPost {
         }
     }
 
-    /// `project`'s threads on a line each, or those in none, but for those that
-    /// could read what is closed to this one: a line can quote it.
-    async fn lines(
-        &self,
-        host: &Host,
-        project: Option<&str>,
-        reach: &Reach,
-    ) -> Result<String, String> {
+    /// `project`'s threads on a line each, or those in none.
+    async fn lines(&self, host: &Host, project: Option<&str>) -> Result<String, String> {
         let query = ThreadListQuery {
             project_id: Some(project.map(str::to_string)),
             by_updated: true,
@@ -297,7 +286,7 @@ impl HostPost {
         let threads: Vec<ThreadInfo> = threads
             .map_err(unread)?
             .into_iter()
-            .filter(|stored| a_persons(&self.thread_id, stored) && !reach.knows_more(stored))
+            .filter(|stored| a_persons(&self.thread_id, stored))
             .collect();
         let statuses = host
             .context
@@ -352,7 +341,6 @@ fn same_place(now: &ThreadMessageRequest, seen: &ThreadMessageRequest) -> bool {
     now.to_project_id == seen.to_project_id
         && now.to_other_project == seen.to_other_project
         && now.can_read_sender == seen.can_read_sender
-        && now.from_open_folders == seen.from_open_folders
         && same_provider(&now.model_provider, &seen.model_provider)
         && now.local_model == seen.local_model
         && now.mode == seen.mode
@@ -385,7 +373,7 @@ impl ThreadPost for HostPost {
                 let purpose = koda_core::tools::jobs::one_line(purpose);
                 out.push_str(&format!("\n  For: {}", beginning(&purpose, MAX_PURPOSE)));
             }
-            out.push_str(&self.lines(&host, Some(id), &reach).await?);
+            out.push_str(&self.lines(&host, Some(id)).await?);
             out.push('\n');
         }
         if projects.is_empty() {
@@ -396,7 +384,7 @@ impl ThreadPost for HostPost {
             Some(_) => "",
         };
         out.push_str(&format!("- Threads in no project{here}"));
-        out.push_str(&self.lines(&host, None, &reach).await?);
+        out.push_str(&self.lines(&host, None).await?);
         Ok(out)
     }
 
@@ -480,7 +468,6 @@ impl ThreadPost for HostPost {
         let settings = self.sink.upgrade().and_then(|sink| sink.settings());
         // In a task: a turn isn't polled while its thread takes a client's
         // request, and a message half sent would be sent again.
-        let sender = self.thread_id.clone();
         let sending = tokio::spawn(async move {
             let jobs = host.context.jobs.clone();
             let courier = &jobs
@@ -488,9 +475,6 @@ impl ThreadPost for HostPost {
                 .ok_or("Koda's shared server isn't running")?
                 .courier;
             let name = message.to_thread_name;
-            // The user let this one read it, not every thread that has the same
-            // folders closed.
-            let maker = message.from_open_folders.then_some(sender.as_str());
             let place = match &message.to_project_name {
                 Some(project) => format!(" in the project {project:?}"),
                 None => String::new(),
@@ -503,14 +487,6 @@ impl ThreadPost for HostPost {
                         provider: message.model_provider.clone(),
                         local_model: message.local_model,
                     };
-                    // Before it is there to be read.
-                    if let Some(maker) = maker {
-                        folder_access::told_by(&host.context.db, &id, maker)
-                            .await
-                            .map_err(|e| {
-                                format!("couldn't note what the thread may quote: {e:#}")
-                            })?;
-                    }
                     let taken = courier.give(&id, input, Some(to)).await?;
                     // Not by its name, which the user saw and this thread
                     // may not have.
@@ -542,9 +518,7 @@ impl ThreadPost for HostPost {
                         config: Some(config),
                         ..Default::default()
                     };
-                    let id = courier
-                        .start_thread(params, name.clone(), input, maker)
-                        .await?;
+                    let id = courier.start_thread(params, name.clone(), input).await?;
                     let told = format!(
                         "Started the thread {name:?}{place}, id {id}. It works by itself, and \
                          answers the user there."

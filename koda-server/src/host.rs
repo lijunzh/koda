@@ -3067,14 +3067,10 @@ impl Host {
                 made.root.display()
             );
         }
-        // Before anything runs in it. A new thread has read nothing yet; one that
-        // can't be told of counts as having read everything.
+        // Before anything runs in it.
         opened.handles.agent.tools.set_folder_access(Some(Arc::new(
             folder_access::HostFolders::new(self.me.clone(), id.clone()),
         )));
-        if !resuming && let Err(e) = self.keep_first_rules(&id).await {
-            tracing::warn!("which folders are closed to thread {id} wasn't kept: {e:#}");
-        }
         self.connect_tools(&opened, &id);
         // A resumed thread comes back with its turns, as Codex's
         // `thread/resume` does.

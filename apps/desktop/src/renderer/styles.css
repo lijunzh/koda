@@ -4935,12 +4935,8 @@ button.link {
   flex: none;
   margin-top: 2px;
 }
-.private-goes,
-.approval-private {
+.private-goes {
   color: var(--private);
-}
-.approval-private {
-  margin: 8px 10px;
 }
 .approval-head {
   display: flex;
