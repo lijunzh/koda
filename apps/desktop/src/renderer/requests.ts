@@ -189,7 +189,7 @@ export function macAppsQuestion(
     question: `Let this thread read your ${together(request.apps.map(({ app }) => APPS[app].toLowerCase()))}?`,
     apps: request.apps.map(({ app, names }) => ({ app, name: APPS[app], what: together(names) })),
     leaves,
-    goes: leaves ? `: this thread runs on ${model}` : `${here}: this thread runs on ${model}. If you switch to a remote model later, what was read goes along, and Koda asks before it reads more`,
+    goes: leaves ? `: this thread runs on ${model}` : `${here}: this thread runs on ${model}. What was read leaves it if you switch to a remote model later, or if a thread on one reads this thread`,
     answers: [
       { label: 'Yes, in this thread', description: 'It won’t ask here again', decision: 'acceptForSession' },
       { label: 'Yes, and don’t ask in any thread', description: leaves ? 'You can change it in Settings' : 'Also on a remote model. You can change it in Settings', decision: 'acceptAlways' },
@@ -207,7 +207,8 @@ export interface MacAppsAnswer {
 /** The days a read looked at: `Monday to Sunday` within a week, else their dates. */
 function days(from: string, to: string): string {
   const [first, last] = [new Date(`${from}T12:00`), new Date(`${to}T12:00`)];
-  const near = last.getTime() - first.getTime() < 7 * 24 * 60 * 60 * 1000;
+  // Rounded: a day is an hour shorter or longer where the clocks change.
+  const near = Math.round((last.getTime() - first.getTime()) / (24 * 60 * 60 * 1000)) < 7;
   const year = first.getFullYear() === last.getFullYear() ? undefined : 'numeric';
   const day = (date: Date) => date.toLocaleDateString('en-US', near ? { weekday: 'long' } : { month: 'long', day: 'numeric', year });
   return from === to ? day(first) : `${day(first)} to ${day(last)}`;

@@ -53,13 +53,23 @@ impl HostMacApps {
     }
 }
 
+/// The names of the calendars picked, with the account where two have one name.
+fn told_apart(picked: &[CalendarNameToml]) -> Vec<String> {
+    let twice = |name: &str| picked.iter().filter(|other| other.name == name).count() > 1;
+    let name = |pick: &CalendarNameToml| match twice(&pick.name) && !pick.account.is_empty() {
+        true => format!("{} ({})", pick.name, pick.account),
+        false => pick.name.clone(),
+    };
+    picked.iter().map(name).collect()
+}
+
 /// The apps that are on, each with what of it.
 fn on(settings: &MacAppsToml) -> Vec<MacAppScope> {
     let calendar = &settings.calendar;
     let picked = calendar.enabled == Some(true) && !calendar.calendars.is_empty();
     let scope = || MacAppScope {
         app: MacApp::Calendar,
-        names: calendar.calendars.iter().map(|c| c.name.clone()).collect(),
+        names: told_apart(&calendar.calendars),
     };
     picked.then(scope).into_iter().collect()
 }
@@ -304,6 +314,22 @@ mod tests {
                 "{name} {account}"
             );
         }
+    }
+
+    #[test]
+    fn two_of_one_name_are_told_apart() {
+        let pick = |name: &str, account: &str| CalendarNameToml {
+            name: name.into(),
+            account: account.into(),
+            ..Default::default()
+        };
+        let picked = [
+            pick("Family", "iCloud"),
+            pick("Family", "Google"),
+            pick("Home", "iCloud"),
+        ];
+        let names = ["Family (iCloud)", "Family (Google)", "Home"];
+        assert_eq!(told_apart(&picked), names);
     }
 
     /// A yes for a model on this computer is none for one with a provider, where

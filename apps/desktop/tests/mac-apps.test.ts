@@ -114,7 +114,7 @@ describe('the question before a thread reads', () => {
     expect(remote.answers.map((answer) => answer.decision)).toEqual(['acceptForSession', 'acceptAlways', 'decline']);
     const here = macAppsQuestion({ ...request, place: 'thisComputer' }, 'Qwen');
     expect(here.leaves).toBeNull();
-    expect(here.goes).toContain('Stays on this Mac: this thread runs on Qwen. If you switch');
+    expect(here.goes).toContain('Stays on this Mac: this thread runs on Qwen. What was read leaves it if');
     expect(here.answers[1].description).toContain('Also on a remote model');
     expect(remote.answers[1].description).toBe('You can change it in Settings');
     // Not the provider's own servers.
@@ -145,6 +145,8 @@ describe('what a reply says was read', () => {
     expect(readingLine({ ...reading, count: 1, to: '2027-01-04', place: 'thisComputer' })).toMatchObject({ what: 'Family and Home, Monday', count: '1 event', wentTo: null });
     // A week later is another Monday.
     expect(readingLine({ ...reading, to: '2027-01-11' }).what).toBe('Family and Home, January 4 to January 11');
+    // Also over the day that is an hour short.
+    expect(readingLine({ ...reading, from: '2027-03-08', to: '2027-03-15' }).what).toContain('March 8 to March 15');
     expect(readingLine({ ...reading, from: '2026-12-30', to: '2027-01-12' }).what).toBe('Family and Home, December 30, 2026 to January 12, 2027');
   });
 

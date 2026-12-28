@@ -25,11 +25,14 @@ const FILES: [&str; 4] = [
 fn main() {
     println!("cargo:rerun-if-changed=mac");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=KODA_REQUIRE_MAC_READER");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let app = out.join("Koda.app");
     let built = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => build(&app, &out)
             .inspect_err(|why| {
+                // A release isn't made without it.
+                assert!(env::var_os("KODA_REQUIRE_MAC_READER").is_none(), "{why}");
                 println!(
                     "cargo:warning=Koda is built without its reader for the Mac's apps: {why}"
                 );

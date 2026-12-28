@@ -163,8 +163,8 @@ impl QuestionMenu {
                     _ => "on this Mac",
                 };
                 let stays = format!(
-                    "  Stays {place}: this thread runs on {model}. If you switch to a remote \
-                     model later, what was read goes along, and Koda asks before it reads more"
+                    "  Stays {place}: this thread runs on {model}. What was read leaves it if \
+                     you switch to a remote model later, or if a thread on one reads this thread"
                 );
                 (stays, Style::new())
             }

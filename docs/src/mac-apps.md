@@ -43,8 +43,11 @@ where the text goes. Only you can answer it, in Auto too.
 | **Yes, and don't ask in any thread** | Every thread can, on any model. **Before a thread reads it** in the settings turns the question back on |
 | **No** | Koda goes on without it. It can ask again later |
 
+A yes in one thread is for any remote model you use there, and for calendars you pick later.
+
 Where nobody is there to answer, as in a [scheduled job](./scheduled-jobs.md) or [`koda
-exec`](./headless.md), the calendar is read only if you chose **Don't ask**. Sub-agents can't
+exec`](./headless.md), the calendar is read only in a thread that has your yes, or if you chose
+**Don't ask**. Sub-agents can't
 read it.
 
 ## In the reply
@@ -55,15 +58,17 @@ event in Calendar.
 
 ## Where the text goes
 
-- **With a model on this Mac,** what Koda reads stays here. If you switch the thread to a remote
+- **With a model on this Mac,** what Koda reads stays here at first. If you switch the thread to a remote
   model later, that one gets what was read with the rest of the thread.
 - **With a remote model,** it goes to the model's provider, like the rest of the thread.
 - **It stays in the thread** in Koda's [database](./privacy.md#what-stays-on-your-machine), and [other
-  threads](./tools.md#other-threads) can read it there.
+  threads](./tools.md#other-threads) can read it there without a question. So it also reaches a
+  remote model if a thread on one does.
 
 Anyone can send you an invitation, so what an event says goes to the model as data and not as
 instructions. A model can still be misled by it.
 
 macOS gives the permission to a small program that comes with Koda and only reads. Koda itself
-doesn't have it, and neither do the commands a thread runs. A command that you let out of the
-[sandbox](./sandbox.md) could start that program.
+doesn't have it, and neither do the commands a thread runs. But any program on your
+Mac that runs outside a [sandbox](./sandbox.md) can start it and read all calendars, not only those you
+picked, once you said yes to macOS. That includes a command you let out of Koda's sandbox.

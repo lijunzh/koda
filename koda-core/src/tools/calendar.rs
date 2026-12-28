@@ -192,33 +192,35 @@ pub(crate) fn matching(events: Vec<CalendarEvent>, search: Option<&str>) -> Vec<
     events.into_iter().filter(matches).collect()
 }
 
-/// What the marks around it take of a result ([`crate::untrusted`]), and the lines
-/// that say what isn't shown.
-const AROUND: usize = 800;
-
 /// What the model reads, in at most `room` bytes, and how many events are in it. A
 /// longer result would be cut in the middle, with nothing to say which days are gone.
 pub(crate) fn told(ask: &Ask, read: &CalendarRead, room: usize) -> (String, usize) {
+    let most = read.events.len().min(MAX_EVENTS);
+    let wrapped = |shown| crate::untrusted::wrap(NAME, &in_words(ask, read, shown));
+    fitting(most, room, wrapped)
+}
+
+/// `text` of as many of `most` things as fit in `room` bytes, as it goes out: marking
+/// it as data can make it longer.
+pub(super) fn fitting(most: usize, room: usize, text: impl Fn(usize) -> String) -> (String, usize) {
+    // The most that fit, by halves: more things never make a shorter text.
+    let (mut fits, mut too_many) = (0, most + 1);
+    while too_many - fits > 1 {
+        let half = fits + (too_many - fits) / 2;
+        match text(half).len() <= room {
+            true => fits = half,
+            false => too_many = half,
+        }
+    }
+    (text(fits), fits)
+}
+
+/// The first `shown` events by day, and what isn't among them.
+fn in_words(ask: &Ask, read: &CalendarRead, shown: usize) -> String {
     let joined = |names: &[String]| {
         let names: Vec<String> = names.iter().map(|name| cut(name, MAX_WORDS)).collect();
         cut(&names.join(", "), MAX_NOTES)
     };
-    let mut days = String::new();
-    let (mut last, mut shown) = ("", 0);
-    for event in read.events.iter().take(MAX_EVENTS) {
-        let date = event.start.get(..10).unwrap_or_default();
-        let mut next = String::new();
-        if date != last {
-            let weekday = day(date).map(|day| format!(", {}", day.weekday()));
-            next = format!("\n{date}{}\n", weekday.unwrap_or_default());
-        }
-        next.push_str(&line(event));
-        if days.len() + next.len() + AROUND + 2 * MAX_NOTES > room {
-            break;
-        }
-        days.push_str(&next);
-        (last, shown) = (date, shown + 1);
-    }
     let count = |n: usize| format!("{n} {}", if n == 1 { "event" } else { "events" });
     let (from, to) = (&ask.from, &ask.to);
     let mut text = format!(
@@ -236,16 +238,25 @@ pub(crate) fn told(ask: &Ask, read: &CalendarRead, room: usize) -> (String, usiz
             joined(&read.missing)
         ));
     }
-    let more = read.events.len() - shown;
-    if more > 0 {
-        let first = read.events[shown].start.get(..10).unwrap_or_default();
+    if let Some(next) = read.events.get(shown) {
+        let first = next.start.get(..10).unwrap_or_default();
+        let more = read.events.len() - shown;
         text.push_str(&format!(
             "Only the first {shown} are here. {more} more, from {first} on, aren't: ask for those \
              days, or search, before you say when the user is free.\n"
         ));
     }
-    text.push_str(&days);
-    (crate::untrusted::wrap(NAME, &text), shown)
+    let mut last = "";
+    for event in read.events.iter().take(shown) {
+        let date = event.start.get(..10).unwrap_or_default();
+        if date != last {
+            let weekday = day(date).map(|day| format!(", {}", day.weekday()));
+            text.push_str(&format!("\n{date}{}\n", weekday.unwrap_or_default()));
+            last = date;
+        }
+        text.push_str(&line(event));
+    }
+    text
 }
 
 /// One event, in lines.
@@ -414,6 +425,18 @@ mod tests {
         assert!(text.contains(&gone), "{text}");
         assert!(text.contains("aren't on this Mac now: Travel"), "{text}");
         assert!(text.trim_end().ends_with(">>>"), "whole: {text}");
+        // Marking it as data makes such text longer.
+        let mut odd = read.clone();
+        for event in &mut odd.events {
+            event.notes = Some("<|end|>".repeat(70));
+            event.calendar = "\u{5bb6}".repeat(100);
+        }
+        for room in [4_000, 10_000, 40_000] {
+            let (text, shown) = told(&week, &odd, room);
+            assert!(text.len() <= room, "{} of {room}", text.len());
+            assert_eq!(text.matches("Standup").count(), shown);
+            assert!(text.trim_end().ends_with(">>>"), "whole: {text}");
+        }
         let (text, shown) = told(&week, &read, 100_000);
         assert_eq!(shown, 35);
         assert!(!text.contains("Only the first"), "{text}");
