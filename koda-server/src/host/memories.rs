@@ -72,7 +72,7 @@ use koda_protocol::item::{Item, MessagePhase, ToolCallStatus, TurnItem};
 use koda_protocol::thread::ThreadStatus;
 use koda_protocol::turn::Turn;
 use koda_state::memories::{Stage1ClaimParams, Stage1JobClaim};
-use koda_state::thread_store::{ThreadStore as _, source};
+use koda_state::thread_store::{ThreadInfo, ThreadStore as _, source};
 use tokio_util::sync::CancellationToken;
 
 use super::Host;
@@ -358,6 +358,15 @@ impl PassStart {
 }
 
 impl Host {
+    /// Whether every thread may read `stored`, whatever its project.
+    pub(super) async fn open_to_others(&self, stored: &ThreadInfo) -> anyhow::Result<bool> {
+        let projects = self.context.db.list_projects().await?;
+        let own = projects
+            .iter()
+            .find(|project| Some(&project.id) == stored.project_id.as_ref());
+        Ok(own.is_none_or(|own| own.project.open_to_others))
+    }
+
     /// A user's message started a turn in `thread_id`
     /// ([`crate::thread::TurnWatch::user_turn`]): start a pass beside it
     /// on a remote provider, or note that one is wanted on a local model,
@@ -677,13 +686,12 @@ impl Host {
                 return self.job_failed(&claim, &why).await;
             }
         };
-        // What is kept is for every thread, those that have the folder closed
-        // that this one could read among them.
-        match self.readable_by_all(&thread).await {
+        // What is kept is for every thread, whatever its project.
+        match self.open_to_others(&thread).await {
             Ok(true) => {}
             Ok(false) => return self.job_empty(&claim).await,
             Err(e) => {
-                let why = format!("couldn't tell which folders are closed: {e:#}");
+                let why = format!("couldn't read the thread's project: {e:#}");
                 return self.job_failed(&claim, &why).await;
             }
         }

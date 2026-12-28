@@ -7807,40 +7807,9 @@ async fn a_jobs_run_reads_no_closed_folder() {
     koda.stop().await;
 }
 
-/// A job's run is told what its maker wrote, so its thread is as closed to the
-/// others as the maker's, though it has read nothing itself.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_jobs_run_is_as_closed_as_the_thread_that_made_it() {
-    let dir = tempfile::tempdir().unwrap();
-    closed_note(dir.path());
-    let model = model(vec![text("One."), text("Two.")]).await;
-    let clock = TestClock::at("2026-12-26T08:59:00-06:00");
-    let config = config(&model);
-    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
-    let family = dir.path().canonicalize().unwrap().join("family");
-    let closed = format!("{{{family:?}:\"ask\"}}");
-    for (day, kept) in [("26", "{}"), ("27", closed.as_str())] {
-        let maker = db.create_thread("default", dir.path()).await.unwrap();
-        db.set_folder_rules(&maker, Some(kept)).await.unwrap();
-        let due = format!("2026-12-{day}T09:00:00-06:00");
-        let new = NewJob {
-            created_by: Some(maker),
-            ..job(dir.path(), &config, JobSchedule::Once(seconds(&due)), &due)
-        };
-        db.create_job(new, 0).await.unwrap();
-        let mut client = Client::ready(&koda).await;
-        clock.set(&format!("2026-12-{day}T09:00:05-06:00"));
-        let run = run_that_is(&mut client, "completed").await;
-        let thread = db.get_thread(run["threadId"].as_str().unwrap()).await;
-        let rules = thread.unwrap().unwrap().folder_rules.unwrap();
-        assert_eq!(rules.contains("\"ask\""), kept == closed, "{rules}");
-    }
-    koda.stop().await;
-}
-
 /// The model asks the user to open a closed file, and only they answer, in Auto
 /// too. A yes for the turn ends with it, one for the thread doesn't; a no opens
-/// nothing. A thread that was let in counts as one that could read it.
+/// nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_user_opens_a_closed_file_to_one_thread() {
     let dir = tempfile::tempdir().unwrap();
@@ -7916,9 +7885,6 @@ async fn the_user_opens_a_closed_file_to_one_thread() {
             given(2)
         );
         assert_eq!(given(4).contains(SECRET), after, "{decision}: {}", given(4));
-        let db = Database::init(&dir.path().join("config")).await.unwrap();
-        let rules = db.get_thread(&thread).await.unwrap().unwrap().folder_rules;
-        assert_eq!(rules.unwrap().contains("note.md"), in_turn, "{decision}");
         koda.stop().await;
     }
 }
@@ -8011,74 +7977,6 @@ async fn a_stop_closes_what_was_open_for_the_turn() {
             .contains("RequestFolderAccess")
     };
     assert!(offered(3) && !offered(4));
-    koda.stop().await;
-}
-
-/// A thread that could read a folder closed to another asks the user before it
-/// writes to that, in one project too and though they asked for the message:
-/// something from the folder may be in it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_from_a_thread_that_could_read_more_is_asked_about() {
-    let dir = tempfile::tempdir().unwrap();
-    let note = closed_note(dir.path());
-    let start = json!({
-        "title": "Tests", "message": "Write the missing tests.",
-        "request": "have the tests written in a thread of their own",
-    });
-    let replies = vec![
-        calls("r1", "Read", json!({"file_path": note})),
-        says("Read it."),
-        calls("s1", "StartThread", start),
-        says("Started."),
-    ];
-    let model = checked_claude(replies, |_| "allow").await;
-    let minute = Duration::from_secs(60);
-    let koda = Server::start_in(dir.path(), claude_config(&model), minute).await;
-    let mut client = Client::ready(&koda).await;
-    let folder = dir.path().join("project");
-    let mut made = Vec::new();
-    for (name, access) in [("Family", "open"), ("Home", "ask")] {
-        let family = dir.path().join("family").display().to_string();
-        let new = json!({
-            "name": name, "roots": [{"path": folder}], "folderAccess": {(family): access},
-        });
-        let project = client.request("project/create", new).await.unwrap();
-        made.push(project["project"]["id"].clone());
-    }
-    let sender = thread_in(&mut client, made[0].as_str().unwrap()).await;
-    let lines = typed(&mut client, &sender, "Read the note").await;
-    assert!(
-        json!(lines).to_string().contains(SECRET),
-        "it is open there"
-    );
-    let moved = json!({"threadId": sender, "projectId": made[1]});
-    client
-        .request("thread/metadata/update", moved)
-        .await
-        .unwrap();
-
-    let words = "Please have the tests written in a thread of their own";
-    let asked = asked_to_send(&mut client, &sender, words).await;
-    let message = &asked["params"]["threadMessage"];
-    for (field, expected) in [
-        ("toOtherProject", false),
-        ("fromOpenFolders", true),
-        ("canReadSender", false),
-    ] {
-        assert_eq!(message[field], expected, "{field}");
-    }
-    client
-        .answer(&asked["id"], json!({"decision": "accept"}))
-        .await;
-    client.until_method("turn/completed").await;
-    // What it told that thread, others may not read there.
-    let in_home = json!({"projectId": made[1]});
-    let threads = listed_ids(&mut client, in_home).await;
-    let started = threads.iter().find(|id| **id != sender).unwrap();
-    let db = Database::init(&dir.path().join("config")).await.unwrap();
-    let rules = db.get_thread(started).await.unwrap().unwrap().folder_rules;
-    let rules = rules.unwrap();
-    assert!(!rules.contains("\"ask\""), "{rules}");
     koda.stop().await;
 }
 

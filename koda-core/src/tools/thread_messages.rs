@@ -306,13 +306,6 @@ pub(crate) fn in_words(message: &ThreadMessageRequest) -> String {
         "Says it is from: \u{201c}{}\u{201d}{project}",
         message.from_thread_name
     ));
-    if message.from_open_folders {
-        lines.push(
-            "This thread could read folders that are closed to that one: check that nothing from \
-             them is in it."
-                .into(),
-        );
-    }
     lines.push(match message.can_read_sender {
         true => "Stays here: the rest of this conversation. That thread can open it.".into(),
         false => "Stays here: the rest of this conversation. That thread can't open it.".into(),
@@ -555,7 +548,6 @@ mod tests {
             to_project_name: Some("Weather app".into()),
             to_other_project: true,
             can_read_sender: false,
-            from_open_folders: false,
             model: "claude-opus-5-6".into(),
             model_provider: "anthropic".into(),
             local_model: false,
@@ -586,7 +578,6 @@ mod tests {
             to_thread_id: Some("t".into()),
             to_other_project: false,
             can_read_sender: true,
-            from_open_folders: false,
             local_model: true,
             request: None,
             files: Vec::new(),
