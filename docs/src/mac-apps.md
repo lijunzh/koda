@@ -80,7 +80,7 @@ it, in Auto too.
 | Your answer | What it does |
 |---|---|
 | **Allow in this thread** | The thread, and a copy you make of it, can read this app from now on. If its model ran on your Mac and you switch to a remote one, Koda asks again before it reads more |
-| **Allow in all threads** | Every thread can read this app, on any model. To be asked again, turn the app off and on in the settings |
+| **Allow in all threads** | Every thread can read this app, on any model. To be asked again in threads that don't have your yes, turn the app off and on in the settings |
 | **Don't allow in any thread** | Turns this app off, for all threads. You can turn it on again in the settings |
 | **Not now**, or `Esc` | Koda goes on without it. It can ask again later |
 

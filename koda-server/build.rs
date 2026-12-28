@@ -3,8 +3,9 @@
 //! name and signature. `koda` carries its files and writes them out when it
 //! first needs them (`src/mac_apps.rs`).
 //!
-//! The same sources make the same bytes, so macOS keeps the permission over
-//! updates of Koda that don't change the reader. Where it can't be built (no
+//! The same sources and the same Xcode make the same bytes, so macOS keeps the
+//! permission over updates of Koda that don't change the reader. Releases are
+//! held to that ([`XCODE`], [`SIGNED_AS`]). Where it can't be built (no
 //! Swift compiler, or not a Mac), Koda goes without: Settings then doesn't
 //! offer the Mac's apps.
 
@@ -23,10 +24,21 @@ const FILES: [&str; 5] = [
     "Contents/_CodeSignature/CodeResources",
 ];
 
+/// The Xcode that a release builds it with (`KODA_RELEASE_MAC_READER`): with another,
+/// the same sources make another program for macOS, and every user has to allow it anew.
+const XCODE: &str = "/Applications/Xcode_26.6.app/Contents/Developer";
+
+/// The signature (`CDHash`) that this gives, with the `codesign` of GitHub's machines. A
+/// build for a release fails where it comes out differently, and names the new one. Put
+/// that here only for a change that is worth asking every user again, and say so in the
+/// changelog.
+const SIGNED_AS: &str = "9d6b6d5e94336e35bac1eb6522d1a637c3e3101f";
+
 fn main() {
     println!("cargo:rerun-if-changed=mac");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=KODA_REQUIRE_MAC_READER");
+    println!("cargo:rerun-if-env-changed=KODA_RELEASE_MAC_READER");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let app = out.join("Koda.app");
     let built = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
@@ -99,7 +111,29 @@ fn build(app: &Path, out: &Path) -> Result<(), String> {
         .args(["--force", "--sign", "-", "--options", "runtime"])
         .arg("--entitlements")
         .arg(source.join("Koda.entitlements"))
-        .arg(app))
+        .arg(app))?;
+    match for_release() {
+        true => signed_as_before(app),
+        false => Ok(()),
+    }
+}
+
+fn for_release() -> bool {
+    env::var_os("KODA_RELEASE_MAC_READER").is_some()
+}
+
+fn signed_as_before(app: &Path) -> Result<(), String> {
+    let shown = Command::new("codesign").args(["-dvvv"]).arg(app).output();
+    let shown = shown.map_err(|e| format!("codesign: {e}"))?;
+    let shown = String::from_utf8_lossy(&shown.stderr);
+    match shown.lines().find_map(|line| line.strip_prefix("CDHash=")) {
+        Some(SIGNED_AS) => Ok(()),
+        other => Err(format!(
+            "the reader's signature is {}, not {SIGNED_AS} as before: users would have to allow it \
+             again (see SIGNED_AS in koda-server/build.rs)",
+            other.unwrap_or("missing")
+        )),
+    }
 }
 
 fn run(command: &mut Command) -> Result<(), String> {
@@ -107,6 +141,9 @@ fn run(command: &mut Command) -> Result<(), String> {
     // Cargo's own settings for the linker aren't meant for these.
     command.env_remove("SDKROOT");
     command.env_remove("MACOSX_DEPLOYMENT_TARGET");
+    if for_release() {
+        command.env("DEVELOPER_DIR", XCODE);
+    }
     let output = command.output().map_err(|e| format!("{program}: {e}"))?;
     if output.status.success() {
         return Ok(());
