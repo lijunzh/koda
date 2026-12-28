@@ -100,8 +100,10 @@ closed. To take back what you opened for a thread, close the thread, or mark the
 - **Copies:** another checkout of the repository, also one Koda makes for a thread or a sub-agent
   that works in a [worktree](./threads.md#a-thread-in-its-own-worktree); a clone, a backup, a second name for the file (a
   hard link). List those folders as well.
-- **Koda's log and the prompts you typed,** which can quote a file. They are in `~/.config/koda`. Its
-  saved keys, sign-ins and threads there are always closed to commands and file tools.
+- **The prompts you typed,** which can quote a file, and [a log you have Koda
+  write](./troubleshooting.md#the-log) with `log_dir`. The prompts are in
+  `~/.config/koda/history.jsonl`. Koda's saved keys, sign-ins, threads and own log there are always
+  closed to commands and file tools.
 - **Commands that you approve.** One that you let out of the sandbox can ask a program that isn't
   held to the list, as Docker, which can open any folder, or your service manager on Linux. In
   Auto the [second model](./approval.md) can give that yes in your place. It can also reach a server
