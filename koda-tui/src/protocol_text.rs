@@ -161,15 +161,30 @@ pub fn plan_change(before: &[PlanStep], after: &[PlanStep]) -> (usize, usize, us
 /// What a call read from one of the Mac's own apps: how much and from where, and
 /// whose servers it went to, if any.
 pub fn mac_app_read(read: &koda_client::protocol::mac_apps::MacAppReading) -> String {
-    use crate::widgets::question_menu::{company, listed};
-    use koda_client::protocol::mac_apps::ModelPlace;
-    let events = if read.count == 1 { "event" } else { "events" };
-    let days = match read.from == read.to {
-        true => read.from.clone(),
-        false => format!("{} to {}", read.from, read.to),
+    use crate::widgets::question_menu::{company, what_of};
+    use koda_client::protocol::mac_apps::{MacApp, ModelPlace};
+    let one = |n: usize, one, many| format!("{n} {}", if n == 1 { one } else { many });
+    let how_many = match (read.app, read.found) {
+        (MacApp::Calendar, _) => one(read.count, "event", "events"),
+        (MacApp::Mail, Some(found)) => format!("{} found", one(found, "email", "emails")),
+        (MacApp::Mail, None) => one(read.count, "email", "emails"),
+        (MacApp::Messages, _) => one(read.count, "conversation", "conversations"),
     };
-    let from = listed(&read.names);
-    let mut said = format!("{} {events} \u{00b7} {from}, {days}", read.count);
+    let mut said = match &read.with {
+        Some(with) => format!("{how_many} \u{00b7} with \u{201c}{with}\u{201d}"),
+        None => format!("{how_many} \u{00b7} {}", what_of(&read.names)),
+    };
+    match (&read.from, &read.to) {
+        (Some(from), Some(to)) if from == to => said.push_str(&format!(", {from}")),
+        (Some(from), Some(to)) => said.push_str(&format!(", {from} to {to}")),
+        _ => {}
+    }
+    if let Some(search) = &read.search {
+        said.push_str(&format!(", \u{201c}{search}\u{201d}"));
+    }
+    if read.unanswered {
+        said.push_str(", not answered");
+    }
     if read.place == ModelPlace::Provider {
         let to = match &read.host {
             Some(host) => host.as_str(),

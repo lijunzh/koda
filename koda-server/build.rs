@@ -1,4 +1,4 @@
-//! Builds the program that reads the Mac's own apps (`mac/Reader.swift`), as a
+//! Builds the program that reads the Mac's own apps (`mac/main.swift`), as a
 //! small app of its own: macOS asks for and remembers a permission by an app's
 //! name and signature. `koda` carries its files and writes them out when it
 //! first needs them (`src/mac_apps.rs`).
@@ -77,7 +77,13 @@ fn build(app: &Path, out: &Path) -> Result<(), String> {
         .arg(app.join(FILES[1]))
         // By its name alone, so that no path gets into the program.
         .current_dir(&source)
-        .arg("Reader.swift"))?;
+        .args([
+            "main.swift",
+            "Calendar.swift",
+            "Database.swift",
+            "Mail.swift",
+            "Messages.swift",
+        ]))?;
     // Ad hoc, as the desktop app is: no Apple Developer ID.
     run(Command::new("codesign")
         .args(["--force", "--sign", "-"])

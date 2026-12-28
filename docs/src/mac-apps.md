@@ -1,17 +1,24 @@
-# The Mac's calendar
+# The Mac's calendar, mail and messages
 
-Koda can read the events in the Mac's Calendar app, so you can ask what is on this week or when you
-are free. It is off until you turn it on. It only reads: Koda can't add, change, answer or delete
-an event.
+Koda can read the events in the Mac's Calendar app, the emails in Mail and the conversations in
+Messages, so you can ask what is on this week and who is waiting for an answer. All three are off
+until you turn them on. Koda only reads: it can't change an event, nor write, send or change an email
+or a message.
 
-## Turning it on
+## Turning them on
 
-In the desktop app, open **Settings > Mac apps** and switch **Calendar** on. macOS asks once
-whether Koda may have full access to your calendar. macOS has no permission for reading alone, nor for some
-calendars. Then pick the calendars. Threads read those and no others; none is picked for you.
+In the desktop app, open **Settings > Mac apps**.
 
-If you said no to macOS, **Open…** shows the page of System Settings where you can change it. After
-some updates of Koda macOS asks again.
+- **Calendar:** switch it on. macOS asks once whether Koda may have full access to your calendar; it
+  has no permission for reading alone, nor for some calendars. Then pick the calendars. If you said
+  no to macOS, **Open…** shows the page of System Settings where you can change it.
+- **Mail:** switch it on, and **Open…** shows **Full Disk Access** in System Settings, where you turn
+  on **Koda**. macOS has no narrower permission for mail. Then pick the accounts.
+- **Messages:** switch it on. The same Full Disk Access covers it. There is nothing to pick: threads
+  can read every conversation.
+
+Threads read the calendars and accounts you picked and no others; none is picked for you. After some
+updates of Koda macOS wants its yes again.
 
 The settings are in `config.toml`, and hold from the next thing a thread does:
 
@@ -23,52 +30,83 @@ ask = true        # a thread asks you before it first reads
 [mac_apps.calendar]
 enabled = true
 calendars = [{ name = "Family", account = "iCloud" }]
+
+[mac_apps.mail]
+enabled = true
+accounts = [{ name = "iCloud", address = "me@example.com" }]
+
+[mac_apps.messages]
+enabled = true
 ```
 
-The app also writes each calendar's `id`, and then only that calendar counts, whatever it is called
-later. Without an `id`, a calendar goes by its name. Where two have the same name, give the
-`account` too, or neither is read.
+The app also writes the `id` of each calendar and account, and then only that one counts, whatever
+it is called later. Without an `id`, it goes by its name. Where two have the same name, give the
+`account` or `address` too, or neither is read.
 
-If a calendar you picked isn't on the Mac any more, as when its account is signed out, the settings
-and the model are told so.
+If one you picked isn't on the Mac any more, as when its account is signed out, the settings and the
+model are told so.
 
 ## What Koda asks
 
-The first time a thread wants to read, you are asked. The question says why, which calendars, and
-where the text goes. Only you can answer it, in Auto too.
+The first time a thread wants to read, you are asked: one question for all that is on. It says why,
+which calendars and accounts, and where the text goes. Only you can answer it, in Auto too.
 
 | Your answer | What it does |
 |---|---|
-| **Yes, in this thread** | The thread, and a copy you make of it, can read from now on. If its model ran on your Mac and you switch to a remote one, Koda asks again before it reads more |
-| **Yes, and don't ask in any thread** | Every thread can, on any model. **Before a thread reads it** in the settings turns the question back on |
+| **Yes, in this thread** | The thread, and a copy you make of it, can read from now on. If its model ran on your Mac and you switch to a remote one, Koda asks again before it reads more. So it does once you turn on another app |
+| **Yes, and don't ask in any thread** | Every thread can, on any model. **Before a thread reads them** in the settings turns the question back on |
 | **No** | Koda goes on without it. It can ask again later |
 
-A yes in one thread is for any remote model you use there, and for calendars you pick later.
+A yes in one thread is for any remote model you use there, and for calendars and accounts you pick
+later.
 
 Where nobody is there to answer, as in a [scheduled job](./scheduled-jobs.md) or [`koda
-exec`](./headless.md), the calendar is read only in a thread that has your yes, or if you chose
-**Don't ask**. Sub-agents can't
-read it.
+exec`](./headless.md), they are read only in a thread that has your yes, or if you chose
+**Don't ask**. Sub-agents can't read them.
+
+## What it finds in Mail
+
+A search gives the model who wrote, when, the subject, how the email begins, and whether you
+answered, for up to 100 emails of the days it asks for. It then reads the ones it needs, up to ten at
+a time.
+
+- **"Answered"** means that Mail marks the email so, or that you wrote later in the same conversation,
+  also to someone else.
+- **Left out** are the trash, junk, drafts and what you sent. Koda knows those mailboxes by their usual
+  names in a few languages; one with another name counts as your mail.
+- **A search** looks at the sender, the subject and the beginning, not at the whole email.
+- **Attached files** are named and not read. Mail keeps only the beginning of some emails on the Mac;
+  Koda can't read more of those.
+
+## What it reads in Messages
+
+The conversations of the days it asks for, the latest first, with who wrote what and whether the last
+word is yours. It names people as your Contacts do, and puts together what someone writes from
+several numbers and addresses. A number that two of your contacts share is told as either's. It leaves out reactions, junk, what was taken back and what you wrote
+that wasn't sent. Attached files are counted and not read. Where there is much, the beginning of each
+conversation goes first.
 
 ## In the reply
 
-The row above the reply says how many events were read. Open it to see from which calendars and
-days, and which provider got them. A link in the reply, such as *Calendar, Thursday*, opens the
-event in Calendar.
+The row above the reply says how many events, emails and conversations were read. Open it to see from which
+calendars, accounts and days, and who got them. A link in the reply, such as *Calendar, Thursday*,
+opens the event in Calendar, the email in Mail or a
+person's conversation in Messages. Messages has no link to a group.
 
 ## Where the text goes
 
-- **With a model on this Mac,** what Koda reads stays here at first. If you switch the thread to a remote
-  model later, that one gets what was read with the rest of the thread.
+- **With a model on this Mac,** what Koda reads stays here at first. If you switch the thread to a
+  remote model later, that one gets what was read with the rest of the thread.
 - **With a remote model,** it goes to the model's provider, like the rest of the thread.
 - **It stays in the thread** in Koda's [database](./privacy.md#what-stays-on-your-machine), and [other
   threads](./tools.md#other-threads) can read it there without a question. So it also reaches a
   remote model if a thread on one does.
 
-Anyone can send you an invitation, so what an event says goes to the model as data and not as
-instructions. A model can still be misled by it.
+Anyone can write to you or send you an invitation, so what an email, message or event says goes to the model
+as data and not as instructions. A model can still be misled by it.
 
 macOS gives the permission to a small program that comes with Koda and only reads. Koda itself
 doesn't have it, and neither do the commands a thread runs. But any program on your
-Mac that runs outside a [sandbox](./sandbox.md) can start it and read all calendars, not only those you
-picked, once you said yes to macOS. That includes a command you let out of Koda's sandbox.
+Mac that runs outside a [sandbox](./sandbox.md) can start it and read all calendars, mail and
+messages, not only what you turned on, once macOS has your yes. That includes a command you let out of Koda's
+sandbox.

@@ -90,7 +90,7 @@ import { type TerminalDeps, Terminals } from './terminal';
 import { fileExists, type FilesDeps, FileWatches, listFolder, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, writeFileIn } from './files';
 import { openByKind } from './open-file';
 import { BrowserViews } from './browser-views';
-import { chooseCalendar, type MacAppsDeps, readMacApps, setCalendarOn, setMacAppsAsk } from './mac-apps';
+import { chooseMacAppPart, type MacAppsDeps, privacyPage, readMacApps, setMacAppOn, setMacAppsAsk } from './mac-apps';
 import { opensOutside } from './outside-links';
 import { pageMayUse } from './permissions';
 import { Dictation } from './dictation';
@@ -141,7 +141,7 @@ function notice(message: { method?: string; id?: unknown; params?: Record<string
     case 'item/toolCall/requestApproval':
       // Without the paths, which can say what is private.
       if (p.folderAccess) return 'Koda asks to read something in a private folder.';
-      if (p.macApps) return 'Koda asks to read your calendar.';
+      if (p.macApps) return 'Koda asks to read your Mac’s apps.';
       return `Koda needs your approval: ${String(p.detail ?? p.tool ?? '')}`.trim();
     case 'item/tool/requestUserInput':
       return `Koda asks: ${String(p.question ?? '')}`;
@@ -563,10 +563,10 @@ async function main() {
   ipcMain.handle('koda:setPrivateFolder', guarded((sent: unknown) => setPrivateFolder(privateDeps, sent)));
   const macAppsDeps: MacAppsDeps = { request: (method, params) => conn.request(method, params) };
   ipcMain.handle('koda:macApps', guarded(() => readMacApps(macAppsDeps)));
-  ipcMain.handle('koda:setCalendarOn', guarded((on: unknown) => setCalendarOn(macAppsDeps, on)));
-  ipcMain.handle('koda:chooseCalendar', guarded((sent: unknown) => chooseCalendar(macAppsDeps, sent)));
+  ipcMain.handle('koda:setMacAppOn', guarded((sent: unknown) => setMacAppOn(macAppsDeps, sent)));
+  ipcMain.handle('koda:chooseMacAppPart', guarded((sent: unknown) => chooseMacAppPart(macAppsDeps, sent)));
   ipcMain.handle('koda:setMacAppsAsk', guarded((ask: unknown) => setMacAppsAsk(macAppsDeps, ask)));
-  ipcMain.handle('koda:openCalendarPrivacy', guarded(() => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars')));
+  ipcMain.handle('koda:openMacAppPrivacy', guarded((app: unknown) => shell.openExternal(privacyPage(app))));
   ipcMain.handle('koda:projectFolders', guarded((id: unknown) => readProjectFolders(privateDeps, id)));
   ipcMain.handle('koda:addProjectFolder', guarded((id: unknown) => addProjectFolder(privateDeps, id)));
   ipcMain.handle('koda:setProjectFolder', guarded((sent: unknown) => setProjectFolder(privateDeps, sent)));
@@ -853,7 +853,7 @@ async function main() {
         },
       };
     }
-    // A link opens in the browser, and an event in Calendar; never file: or another app's.
+    // A link opens in the browser, an event in Calendar and an email in Mail; never file: or another app's.
     if (opensOutside(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });

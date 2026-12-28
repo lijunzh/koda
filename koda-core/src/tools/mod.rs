@@ -76,10 +76,12 @@ pub mod grep;
 pub mod jobs;
 /// The web addresses that open without asking.
 pub mod known_addresses;
+pub mod mail;
 /// Images sent from files: scaled and recompressed to the model's limits.
 pub mod media;
 /// `@` mentions, read under the Read tool's rules.
 pub mod mention;
+pub mod messages;
 /// `Monitor` and `TaskStop`, as in Claude Code.
 pub mod monitor;
 /// What Read returns for a Jupyter notebook.

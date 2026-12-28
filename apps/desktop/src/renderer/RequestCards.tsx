@@ -4,7 +4,8 @@
 import { createContext, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react';
 import type { CommandReading, FileUpdateChange, FolderAccessRequest, HeldBackCommand, MacAppsRequest, ThreadMessageRequest } from '../protocol/types.gen';
 import { homeShort } from './BackgroundTasks';
-import { CalendarIcon, FileIcon, FolderIcon } from './Icons';
+import { FileIcon, FolderIcon } from './Icons';
+import { MacAppIcon } from './MacAppIcon';
 import { call } from './bridge';
 import { useModelName } from './jobs';
 import { DiffText } from './Markdown';
@@ -576,7 +577,7 @@ function MacAppsApproval({ request, send }: { request: MacAppsRequest; send: Sen
       <ul className="private-paths">
         {apps.map(({ app, name, what }) => (
           <li key={app}>
-            <CalendarIcon size={16} />
+            <MacAppIcon app={app} />
             <span>
               {name}: {what}
             </span>

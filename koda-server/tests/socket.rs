@@ -8412,6 +8412,9 @@ async fn settings_shows_the_macs_calendars() {
                 {"id": "cal-other", "name": "Work", "account": "Exchange", "chosen": false},
             ],
         },
+        // Not looked at while it is off, as that puts Koda on a list of macOS's.
+        "mail": {"enabled": false, "access": "notAsked", "accounts": []},
+        "messages": {"enabled": false, "access": "notAsked"},
     });
     let read = client.request("macApps/read", json!({})).await.unwrap();
     assert_eq!(read, shown);
@@ -8537,13 +8540,22 @@ async fn a_picked_calendar_that_is_gone_is_said() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_doesnt_cover_what_changed_meanwhile() {
     let other = json!([{"id": "cal-other", "name": "Work", "account": "Exchange"}]);
-    for (key, value) in [
-        ("mac_apps.calendar.enabled", json!(false)),
-        ("mac_apps.calendar.calendars", other),
+    let days = json!({"from": "2027-01-04", "to": "2027-01-10", "reason": "To see."});
+    let others = json!([{"id": "acc-other", "name": "Others", "address": "other@example.com"}]);
+    for (tool, key, value) in [
+        ("ReadCalendar", "mac_apps.calendar.enabled", json!(false)),
+        ("ReadCalendar", "mac_apps.calendar.calendars", other),
+        ("SearchMail", "mac_apps.mail.accounts", others),
+        ("ReadMessages", "mac_apps.messages.enabled", json!(false)),
     ] {
         let dir = tempfile::tempdir().unwrap();
         with_calendar(dir.path());
-        let model = model(vec![week("c1"), text("Done.")]).await;
+        let file = dir.path().join("config/config.toml");
+        let mut on = std::fs::read_to_string(&file).unwrap();
+        on.push_str("[mac_apps.mail]\nenabled = true\naccounts = [{ name = \"iCloud\" }]\n");
+        on.push_str("[mac_apps.messages]\nenabled = true\n");
+        std::fs::write(&file, on).unwrap();
+        let model = model(vec![tool_call("c1", tool, days.clone()), text("Done.")]).await;
         let minute = Duration::from_secs(60);
         let koda = Server::start_in(dir.path(), config(&model), minute).await;
         let mut client = Client::ready(&koda).await;
@@ -8560,7 +8572,127 @@ async fn a_yes_doesnt_cover_what_changed_meanwhile() {
         client.answer(&id, yes).await;
         let lines = json!(client.until_method("turn/completed").await).to_string();
         assert!(lines.contains("so nothing was read"), "{key}: {lines}");
-        assert!(!lines.contains("Dentist") && !lines.contains("NOT-PICKED"));
+        for read in ["Dentist", "NOT-PICKED", "Trip form", "Saturday at 2"] {
+            assert!(!lines.contains(read), "{key}: {lines}");
+        }
         koda.stop().await;
     }
+}
+
+/// One question covers the calendar and the mail, and only what came to the accounts
+/// picked is found and read. A thread with a yes from before mail was turned on asks
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_is_found_and_read_after_one_question() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    let search = json!({
+        "from": "2027-01-04", "to": "2027-01-10", "unanswered": true,
+        "reason": "To see who waits.",
+    });
+    let whole = json!({"ids": [1, 3], "reason": "To see what they need."});
+    let model = model(vec![
+        week("c1"),
+        text("One."),
+        tool_call("m1", "SearchMail", search),
+        tool_call("m2", "ReadMail", whole),
+        week("c2"),
+        text("Two."),
+    ])
+    .await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let mine = json!([{"id": "acc-mine", "name": "iCloud", "address": "me@example.com"}]);
+    let mut calls = Vec::new();
+    for turn in ["The week?", "Who waits for me?"] {
+        let input = json!([{"type": "text", "typed": true, "text": turn}]);
+        let turn = json!({"threadId": thread, "input": input});
+        client.request("turn/start", turn).await.unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let asked = lines.last().unwrap();
+        let apps = asked["params"]["macApps"]["apps"].as_array().unwrap();
+        assert_eq!(apps.len(), 1 + calls.len().min(1), "{asked}");
+        let yes = json!({"decision": "acceptForSession"});
+        client.answer(&asked["id"], yes).await;
+        let lines = client.until_method("turn/completed").await;
+        assert!(!lines.iter().any(asks), "one question: {lines:#?}");
+        let done = lines.iter().filter(|l| {
+            l["method"] == "item/completed" && l["params"]["item"]["type"] == "toolCall"
+        });
+        calls.extend(done.map(|l| l["params"]["item"].clone()));
+        for (key, value) in [("enabled", json!(true)), ("accounts", mine.clone())] {
+            let key = format!("mac_apps.mail.{key}");
+            let edit = json!({"keyPath": key, "value": value, "mergeStrategy": "replace"});
+            let write = json!({"edits": [edit]});
+            client.request("config/batchWrite", write).await.unwrap();
+        }
+    }
+    assert_eq!(calls.len(), 4, "{calls:#?}");
+    let output = |at: usize| calls[at]["output"].as_str().unwrap();
+    assert!(output(1).contains("Trip form") && !output(1).contains("Lesson"));
+    assert!(output(2).contains("send it by Wednesday"), "{}", output(2));
+    assert!(output(2).contains("account you can read: 3."));
+    assert!(!json!(calls).to_string().contains("NOT-PICKED"));
+    let search = &calls[1]["macAppReading"];
+    assert_eq!(
+        (&search["found"], &search["unanswered"]),
+        (&json!(1), &json!(true))
+    );
+    let read = &calls[2]["macAppReading"];
+    assert_eq!(
+        (&read["count"], &read["names"]),
+        (&json!(1), &json!(["iCloud"]))
+    );
+    koda.stop().await;
+}
+
+/// Messages is read once it is on, after the same question, and only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_are_read_once_they_are_on() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    let read = |id: &str| {
+        let ask = json!({
+            "from": "2027-01-04", "to": "2027-01-10", "unanswered": true,
+            "reason": "To see who waits.",
+        });
+        tool_call(id, "ReadMessages", ask)
+    };
+    let model = model(vec![read("m1"), text("One."), read("m2"), text("Two.")]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let lines = typed(&mut client, &thread, "Who waits?").await;
+    let lines = json!(lines).to_string();
+    assert!(!lines.contains("Saturday at 2") && !lines.contains("requestApproval"));
+    let edit = json!({
+        "keyPath": "mac_apps.messages.enabled", "value": true, "mergeStrategy": "replace",
+    });
+    let write = json!({"edits": [edit]});
+    client.request("config/batchWrite", write).await.unwrap();
+    let shown = client.request("macApps/read", json!({})).await.unwrap();
+    let on = json!({"enabled": true, "access": "granted"});
+    assert_eq!(shown["messages"], on);
+    let input = json!([{"type": "text", "typed": true, "text": "And now?"}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let lines = client.until_method("item/toolCall/requestApproval").await;
+    let asked = lines.last().unwrap();
+    let apps = &asked["params"]["macApps"]["apps"];
+    assert_eq!(apps[1], json!({"app": "messages", "names": []}));
+    let yes = json!({"decision": "acceptForSession"});
+    client.answer(&asked["id"], yes).await;
+    let lines = client.until_method("turn/completed").await;
+    let done = |l: &&Value| {
+        l["method"] == "item/completed" && l["params"]["item"]["tool"] == "ReadMessages"
+    };
+    let item = &lines.iter().find(done).unwrap()["params"]["item"];
+    let output = item["output"].as_str().unwrap();
+    assert!(output.contains("Can we do Saturday at 2?"), "{output}");
+    assert!(!output.contains("See you"), "answered: {output}");
+    assert_eq!(item["macAppReading"]["count"], 1);
+    koda.stop().await;
 }

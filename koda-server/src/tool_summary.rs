@@ -187,7 +187,7 @@ impl ToolCallSummary {
                 value: first_string(args, &["title", "thread"]),
             },
             // The days it looks at.
-            "ReadCalendar" => ToolCallKind::Generic {
+            "ReadCalendar" | "SearchMail" | "ReadMessages" => ToolCallKind::Generic {
                 value: Some(
                     [first_string(args, &["from"]), first_string(args, &["to"])]
                         .into_iter()

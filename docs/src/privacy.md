@@ -5,7 +5,8 @@ Koda has **no telemetry**. It collects no usage data, crash reports or analytics
 ## What leaves your machine
 
 - **To the provider you chose:** the conversation, with the files, command output and web
-  pages in it, and the events it read if you let it read [the Mac's calendar](./mac-apps.md). With a
+  pages in it, and the events, emails and messages it read if you let it read [the Mac's
+  calendar, mail and messages](./mac-apps.md). With a
   local model, that stays on your machine.
 - **To sites and MCP servers,** when the model calls `WebFetch`, `WebSearch` or an MCP tool, or
   a command reaches the network.

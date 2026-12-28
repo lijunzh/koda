@@ -732,6 +732,51 @@ pub struct MacAppsToml {
     /// `[mac_apps.calendar]`: Calendar.
     #[serde(default, skip_serializing_if = "CalendarToml::is_empty")]
     pub calendar: CalendarToml,
+    /// `[mac_apps.mail]`: Mail.
+    #[serde(default, skip_serializing_if = "MailToml::is_empty")]
+    pub mail: MailToml,
+    /// `[mac_apps.messages]`: Messages.
+    #[serde(default, skip_serializing_if = "MessagesToml::is_empty")]
+    pub messages: MessagesToml,
+}
+
+/// `[mac_apps.messages]`: Messages, with all its conversations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagesToml {
+    /// Whether threads may read it. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl MessagesToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// `[mac_apps.mail]`: Mail, and which of its accounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailToml {
+    /// Whether threads may read it. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// The accounts they may read; the others stay out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<MailAccountToml>,
+}
+
+/// An account in Mail as the user picked it. Its id finds it; without one, its
+/// name and address do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailAccountToml {
+    /// The Mac's own name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// The address it is for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
 }
 
 /// `[mac_apps.calendar]`: Calendar, and which of its calendars.
@@ -760,6 +805,12 @@ pub struct CalendarNameToml {
 }
 
 impl MacAppsToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+impl MailToml {
     fn is_empty(&self) -> bool {
         self == &Self::default()
     }

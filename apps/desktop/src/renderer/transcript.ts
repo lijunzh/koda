@@ -488,6 +488,10 @@ export interface Counts {
   command: number;
   /** Events read from the Mac's Calendar; null when it wasn't read. */
   event?: number | null;
+  /** Emails read from its Mail; null when it wasn't looked at. */
+  email?: number | null;
+  /** Conversations read from its Messages; null when it wasn't read. */
+  conversation?: number | null;
   /** Files edited or written. */
   edit?: number;
   /** Calls of any other tool. */
@@ -547,7 +551,6 @@ export function lookupLabel(counts: Counts, running: boolean, edits: readonly Fi
   const parts = (
     [
       [counts.read, 'read', 'reading', 'file', 'files'],
-      [counts.event ?? 0, 'read', 'reading', 'event', 'events'],
       [counts.search, 'searched', 'searching', 'pattern', 'patterns'],
       [counts.list, 'listed', 'listing', 'directory', 'directories'],
       [counts.command, 'ran', 'running', 'command', 'commands'],
@@ -561,9 +564,25 @@ export function lookupLabel(counts: Counts, running: boolean, edits: readonly Fi
         ? `${one.created ? 'created' : 'edited'} ${one.path.split('/').pop()}`
         : `${running ? doing : done} ${n} ${n === 1 ? single : many}`,
     );
-  if (counts.event === 0) parts.unshift(running ? 'reading your calendar' : 'read no events');
+  const apps = macAppsLabel(counts, running);
+  if (apps) parts.unshift(apps);
   const words = parts.join(', ');
   return (words.charAt(0).toUpperCase() + words.slice(1)) + (running ? '…' : '');
+}
+
+/** What a row of work read from the Mac's apps: `read 7 events, 4 emails and 2 conversations`. */
+function macAppsLabel({ event, email, conversation }: Counts, running: boolean): string | null {
+  const looked = [event, email, conversation].filter((n) => n != null);
+  if (!looked.length) return null;
+  const names = [
+    [event, 'event', 'your calendar'],
+    [email, 'email', 'your mail'],
+    [conversation, 'conversation', 'your messages'],
+  ] as const;
+  const list = (all: string[]) => (all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`);
+  // Nothing read yet, or nothing there: where it looked.
+  if (!looked.some((n) => n > 0)) return `${running ? 'looking' : 'looked'} through ${list(names.flatMap(([n, , where]) => (n != null ? [where] : [])))}`;
+  return `${running ? 'reading' : 'read'} ${list(names.flatMap(([n, one]) => (n ? [`${n} ${one}${n === 1 ? '' : 's'}`] : [])))}`;
 }
 
 /** A duration as Codex's TUI writes it: `<1s`, `12s`, `3m 4s`, `1h 2m 3s`. */
@@ -761,6 +780,14 @@ function repeatsReview(items: readonly ItemView[], i: number): boolean {
   return exited?.type === 'exitedReviewMode' && exited.review.trim().startsWith(item.text.trim());
 }
 
+/** The tools that read the Mac's own apps, and what each counts. */
+const MAC_APP_TOOLS: Record<string, 'event' | 'email' | 'conversation' | undefined> = {
+  ReadCalendar: 'event',
+  SearchMail: 'email',
+  ReadMail: 'email',
+  ReadMessages: 'conversation',
+};
+
 /** The rows of one turn, in the view asked for. */
 export function turnRows(turn: TurnView, view: View): Row[] {
   // A review's calls are the turn's own work (Codex forwards them flat):
@@ -800,7 +827,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
     // the calls between two things said become one row that says what was
     // done and opens to the calls. Verbose shows each call.
     let group: Extract<Row, { kind: 'lookups' }> | null = null;
-    let counts: Required<Counts> = { read: 0, search: 0, list: 0, command: 0, event: null, edit: 0, tool: 0 };
+    let counts: Required<Counts> = { read: 0, search: 0, list: 0, command: 0, event: null, email: null, conversation: null, edit: 0, tool: 0 };
     let groupRunning = false;
     const closeGroup = () => {
       if (group) {
@@ -832,7 +859,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         if (!group) {
           // Its own key: its first call can be opened apart from it.
           group = { kind: 'lookups', key: `lookups-${item.id}`, label: '', failed: 0, notRun: 0, calls: [], children: {}, edits: [] };
-          counts = { read: 0, search: 0, list: 0, command: 0, event: null, edit: 0, tool: 0 };
+          counts = { read: 0, search: 0, list: 0, command: 0, event: null, email: null, conversation: null, edit: 0, tool: 0 };
           groupRunning = false;
           rows.push(group);
         }
@@ -851,8 +878,8 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         const kids = children(item.id);
         if (kids.length) g.children[item.id] = kids;
         const looked = lookups(item);
-        const reading = item.tool === 'ReadCalendar' && (item.macAppReading || item.status === 'inProgress');
-        if (reading) counts.event = (counts.event ?? 0) + (item.macAppReading?.count ?? 0);
+        const kind = MAC_APP_TOOLS[item.tool];
+        if (kind && (item.macAppReading || item.status === 'inProgress')) counts[kind] = (counts[kind] ?? 0) + (item.macAppReading?.count ?? 0);
         else if (looked) for (const l of looked) counts[l]++;
         else if (item.tool === 'Bash') counts.command++;
         else if (item.tool === 'Edit' || item.tool === 'Write') counts.edit++;
@@ -1068,5 +1095,7 @@ export function statusLine(turn: TurnView): string {
   if (live.tool === 'Bash') return commandName(live) ?? 'Running a command';
   if (live.tool === WRAP_UP) return 'Wrapping up';
   if (live.tool === 'ReadCalendar') return 'Reading your calendar';
+  if (live.tool === 'ReadMessages') return 'Reading your messages';
+  if (MAC_APP_TOOLS[live.tool]) return 'Reading your mail';
   return `Running ${live.tool}`;
 }

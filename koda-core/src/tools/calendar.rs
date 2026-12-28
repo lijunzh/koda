@@ -28,11 +28,11 @@ const MAX_PEOPLE: usize = 15;
 const MAX_REASON: usize = 300;
 
 /// What the model reads where nobody can answer.
-pub(crate) const NOBODY: &str = "Nobody is here to say whether this thread may read the calendar, \
-     so it can't. Go on without it, and say in your report that you couldn't.";
+pub(crate) const NOBODY: &str = "Nobody is here to say whether this thread may read this, so it \
+     can't. Go on without it, and say in your report that you couldn't.";
 /// What it reads after a no.
 pub(crate) const NO: &str =
-    "The user said no: this thread can't read the calendar. Go on without it, and don't ask again.";
+    "The user said no: this thread can't read it. Go on without it, and don't ask again.";
 /// What it reads where Calendar is off.
 pub(crate) const OFF: &str = "Reading the calendar is off. The user can turn it on, and pick the \
      calendars, in the desktop app under Settings > Mac apps.";
@@ -88,13 +88,17 @@ impl Tool for ReadCalendarTool {
         ToolEffect::ReadOnly
     }
     async fn execute(&self, _ctx: &ToolExecCtx<'_>, _args: &Value) -> ToolResult {
-        ToolResult {
-            output: format!("{NAME} is handled by the inference loop."),
-            success: false,
-            full_output: None,
-            images: Vec::new(),
-            exit_code: None,
-        }
+        handled_elsewhere(NAME)
+    }
+}
+
+pub(super) fn handled_elsewhere(name: &str) -> ToolResult {
+    ToolResult {
+        output: format!("{name} is handled by the inference loop."),
+        success: false,
+        full_output: None,
+        images: Vec::new(),
+        exit_code: None,
     }
 }
 
@@ -117,29 +121,44 @@ pub(crate) fn parse(args: &Value) -> Result<Ask, String> {
         reason: String,
     }
     let args: Args = serde_json::from_value(args.clone()).map_err(|e| format!("{NAME}: {e}"))?;
-    let (from, to) = (day(&args.from)?, day(&args.to)?);
+    let (from, to) = period(&args.from, &args.to)?;
+    let reason = reason_of(&args.reason)?;
+    let search = args.search.map(|words| one_line(&words));
+    Ok(Ask {
+        from,
+        to,
+        search: search.filter(|words| !words.is_empty()),
+        reason,
+    })
+}
+
+/// Two days in their order, at most a year apart, as `2026-01-05`.
+pub(super) fn period(from: &str, to: &str) -> Result<(String, String), String> {
+    let (from, to) = (day(from)?, day(to)?);
+    if !(1900..=2200).contains(&from.year()) || !(1900..=2200).contains(&to.year()) {
+        return Err("the days must be from 1900 to 2200".into());
+    }
     let days = (to - from).whole_days();
     if !(0..MAX_DAYS).contains(&days) {
         return Err(format!(
             "`to` must be the same day as `from` or a later one, at most {MAX_DAYS} days in all"
         ));
     }
-    let reason = one_line(&args.reason);
+    Ok((from.to_string(), to.to_string()))
+}
+
+/// The model's reason, for the user to read on one line.
+pub(super) fn reason_of(text: &str) -> Result<String, String> {
+    let reason = one_line(text);
     if reason.is_empty() || reason.chars().count() > MAX_REASON {
         return Err(format!(
             "`reason` must say why in at most {MAX_REASON} characters"
         ));
     }
-    let search = args.search.map(|words| one_line(&words));
-    Ok(Ask {
-        from: from.to_string(),
-        to: to.to_string(),
-        search: search.filter(|words| !words.is_empty()),
-        reason,
-    })
+    Ok(reason)
 }
 
-fn day(text: &str) -> Result<Date, String> {
+pub(super) fn day(text: &str) -> Result<Date, String> {
     let wrong = || format!("{text:?} isn't a day such as 2026-01-05");
     let mut parts = text.trim().split('-');
     let mut next = || parts.next().ok_or_else(wrong);
@@ -157,7 +176,7 @@ fn day(text: &str) -> Result<Date, String> {
 }
 
 /// `text` on one line, without characters that nobody sees.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     let seen = text.chars().map(|c| match c.is_whitespace() {
         true => ' ',
         false => c,
@@ -167,13 +186,18 @@ fn one_line(text: &str) -> String {
 }
 
 /// `text` on one line, at most `most` characters of it.
-fn cut(text: &str, most: usize) -> String {
+pub(super) fn cut(text: &str, most: usize) -> String {
     let line = one_line(text);
     if line.chars().count() <= most {
         return line;
     }
     let kept: String = line.chars().take(most).collect();
     format!("{}\u{2026}", kept.trim_end())
+}
+
+/// A name between quotes, so that what follows can't be taken for a part of it.
+pub(super) fn quoted(name: &str) -> String {
+    format!("\"{}\"", cut(name, MAX_WORDS).replace('"', "'"))
 }
 
 /// The events that a search leaves: with each of its words, in any case and order.
@@ -203,8 +227,13 @@ pub(crate) fn told(ask: &Ask, read: &CalendarRead, room: usize) -> (String, usiz
 /// `text` of as many of `most` things as fit in `room` bytes, as it goes out: marking
 /// it as data can make it longer.
 pub(super) fn fitting(most: usize, room: usize, text: impl Fn(usize) -> String) -> (String, usize) {
+    // Whole, it doesn't have to say what is left out.
+    let whole = text(most);
+    if whole.len() <= room {
+        return (whole, most);
+    }
     // The most that fit, by halves: more things never make a shorter text.
-    let (mut fits, mut too_many) = (0, most + 1);
+    let (mut fits, mut too_many) = (0, most.max(1));
     while too_many - fits > 1 {
         let half = fits + (too_many - fits) / 2;
         match text(half).len() <= room {
@@ -331,6 +360,7 @@ mod tests {
             ("tomorrow", "2027-03-01", "\"tomorrow\" isn't a day"),
             ("27-01-04", "2027-03-01", "\"27-01-04\" isn't a day"),
             ("2027-01-04T10:00", "2027-03-01", "isn't a day"),
+            ("0001-01-01", "0001-01-02", "from 1900 to 2200"),
         ] {
             let wrong = ask(from, to).unwrap_err();
             assert!(wrong.contains(why), "{from} to {to}: {wrong}");

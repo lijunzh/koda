@@ -126,7 +126,7 @@ const components: Components = {
     const text = textOf(children);
     return className || text.includes('\n') ? code : <FileLink text={text}>{code}</FileLink>;
   },
-  // Links open in the browser, or an event in Calendar (the main process allows
+  // Links open in the browser, an event in Calendar or an email in Mail (the main process allows
   // nothing else),
   // and say where they go.
   a({ href, children }) {
@@ -176,8 +176,8 @@ export function DiffText({ text }: { text: string }) {
   );
 }
 
-/** A link's address as it may be followed: a web page's, or an event's in Calendar. The main process checks it again (`outside-links.ts`). */
-export const linkAddress = (url: string) => (url.startsWith('ical://ekevent/') ? url : defaultUrlTransform(url));
+/** A link's address as it may be followed: a web page's, an event's in Calendar, an email's in Mail or a conversation's in Messages. The main process checks it again (`outside-links.ts`). */
+export const linkAddress = (url: string) => (/^(ical:\/\/ekevent\/|message:\/\/%3C|imessage:\/\/[\w+])/i.test(url) ? url : defaultUrlTransform(url));
 
 const Chunk = memo(function Chunk({ text }: { text: string }) {
   return (

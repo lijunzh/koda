@@ -41,6 +41,19 @@ export const CalendarIcon = ({ size }: { size?: number }) => (
     <path d="M2 6.5h12M5.3 1.6v2.6M10.7 1.6v2.6" />
   </Icon>
 );
+/** An envelope: Mail. */
+export const MailIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}>
+    <rect x="1.8" y="3.2" width="12.4" height="9.6" rx="1.6" />
+    <path d="M2.2 4.4L8 8.8l5.8-4.4" />
+  </Icon>
+);
+/** A speech bubble: Messages. */
+export const MessagesIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M8 2.4c3.5 0 6.2 2.2 6.2 5s-2.7 5-6.2 5c-.7 0-1.4-.1-2-.3L3 13.6l.6-2.5C2.5 10.2 1.8 8.9 1.8 7.4c0-2.8 2.7-5 6.2-5z" />
+  </Icon>
+);
 /** A clock: scheduled jobs. */
 export const ClockIcon = ({ size }: { size?: number }) => (
   <Icon size={size}>

@@ -233,7 +233,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # "~/notes/family" = "ask"
 # "~/notes/passwords.md" = "deny"
 
-# ── The Mac's calendar ─────────────────────────────────────────────────
+# ── The Mac's calendar, mail and messages ──────────────────────────────
 
 # What threads may read of the Mac's own apps. Reading only.
 # [mac_apps]
@@ -244,6 +244,13 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # enabled = true
 # Only these are read. The account tells two of one name apart.
 # calendars = [{ name = "Family", account = "iCloud" }]
+
+# [mac_apps.mail]
+# enabled = true
+# accounts = [{ name = "iCloud", address = "me@example.com" }]
+
+# [mac_apps.messages]
+# enabled = true
 
 # ── Memory from past threads ──────────────────────────────────────────
 # Experimental and unfinished: nothing uses the summaries yet.
