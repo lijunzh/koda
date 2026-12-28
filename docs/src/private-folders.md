@@ -54,12 +54,13 @@ It is on the project's page in the desktop app, under **Settings**. Programs tha
     size, dates, owner and permissions, and where a link leads. Git needs that, or it would take
     the private files for deleted. What is in them, and which files there are, stays closed.
 - **Some of git, in a repository with a private folder in it.** It can't read or change those files.
-  - **On macOS** a commit of all changes fails when you changed one of them. A checkout or a merge
-    that has another version of one can go through and leave yours as it was, which git then shows
-    as changed.
+  - **On macOS** a commit of all changes fails when you changed one of them. A checkout that has
+    another version of one goes through and leaves yours as it was, which git then shows as changed.
+    A merge or a rebase stops, and can leave some of its other files in the project.
   - **On Linux** git can't tell that they are there, and would commit that they are deleted. So its
-    own folder is read-only: no commit, `git add`, new branch or fetch, in none of the
-    repository's worktrees, also when git ignores the private file.
+    own folder is read-only: no commit, `git add`, new branch or fetch, also when git ignores the
+    private file. That holds for all of the repository's worktrees if the private folder is in the
+    main one. If it is in a linked worktree, only that one can't commit.
 
   Do that in a terminal.
 - **Sub-agents and scheduled jobs.** They have what their thread or project has. A thread can't
