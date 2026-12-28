@@ -444,7 +444,7 @@ async fn stream_text(tx: &mpsc::Sender<StreamChunk>, mut text: &str) {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn streaming_keeps_multibyte_characters_whole() {
         let text = format!("{}é{}—end", "a".repeat(19), "b".repeat(18));
         let settings = ModelSettings::defaults_for(
