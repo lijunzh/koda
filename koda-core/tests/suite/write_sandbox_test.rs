@@ -353,3 +353,188 @@ async fn an_approved_write_lands_in_a_vault_outside_the_sandbox() {
     assert!(!unapproved.success, "{}", unapproved.output);
     assert!(!vault.join("b.md").exists());
 }
+
+/// The searches of [`a_search_leaves_out_what_read_refuses`], in a process with a
+/// made-up home of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run by a_search_leaves_out_what_read_refuses"]
+async fn searches_in_a_made_up_home() {
+    use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules, Opened};
+    struct List(PathBuf, Opened);
+    #[async_trait]
+    impl FolderAccessSource for List {
+        async fn rules(&self) -> anyhow::Result<FolderRules> {
+            let list = [(self.0.display().to_string(), FolderAccess::Ask)];
+            FolderRules::new(&list.into(), &Default::default())
+        }
+        fn opened(&self) -> &Opened {
+            &self.1
+        }
+    }
+    // Without `HOME` as the test sets it these are the user's own files.
+    let Some(home) = std::env::var_os("MADE_UP_HOME").map(PathBuf::from) else {
+        return;
+    };
+    assert_eq!(std::env::var_os("HOME").as_deref(), Some(home.as_os_str()));
+    let project = home.join("project");
+    for closed in [false, true] {
+        let koda = Some(home.join(".config/koda"));
+        let tools = ToolRegistry::with_trust_in(project.clone(), 100_000, TrustMode::Auto, koda);
+        if closed {
+            let list = List(home.join("private"), Opened::default());
+            tools.set_folder_access(Some(Arc::new(list)));
+        }
+        for path in [".", "..", "../.config", "../.config/koda", "links"] {
+            for (tool, more) in [
+                ("Grep", json!({"output_mode": "content", "context": 1})),
+                (
+                    "Grep",
+                    json!({"output_mode": "content", "multiline": true, "context": 1}),
+                ),
+                ("Grep", json!({"output_mode": "count", "multiline": true})),
+                ("Grep", json!({})),
+                ("Glob", json!({"pattern": "**/*"})),
+                ("List", json!({"recursive": true})),
+                ("List", json!({})),
+            ] {
+                let mut args = json!({"pattern": "made-up", "path": path});
+                args.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                let said = tools.execute(tool, &args.to_string(), None, None).await;
+                let output = said.output;
+                assert!(
+                    !output.contains("made-up-key") && !output.contains("server.json"),
+                    "closed {closed}, {tool} {args}: {output}"
+                );
+                // A list names a link; a search doesn't find what it leads to.
+                assert!(
+                    tool == "List" || !(output.contains("one.json") || output.contains("two.txt")),
+                    "closed {closed}, {tool} {args}: {output}"
+                );
+                // What is beside them is found.
+                if path == "../.config/koda" && (tool != "List" || more != json!({})) {
+                    assert!(output.contains("SKILL.md"), "{tool} {args}: {output}");
+                }
+            }
+        }
+    }
+    println!("searched");
+}
+
+/// A search leaves out the files that `Read` refuses, whether it starts in a folder
+/// above them or meets a link to one; with a folder closed, too, and with Koda's
+/// folder in another place than the usual one.
+#[test]
+fn a_search_leaves_out_what_read_refuses() {
+    for elsewhere in [false, true] {
+        let dir = outside();
+        let home = dir.path().canonicalize().unwrap();
+        for (file, text) in [
+            (".config/koda/mcp_oauth/server.json", "a made-up-key\n"),
+            (".config/koda/db/note.txt", "a made-up-key\n"),
+            (".config/koda/skills/one/SKILL.md", "a made-up skill\n"),
+            ("project/open.md", "a made-up text\n"),
+            ("project/links/open.md", "a made-up text\n"),
+            ("private/note.md", "closed\n"),
+        ] {
+            let file = home.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let koda = home.join(".config/koda");
+        for (to, link) in [
+            ("mcp_oauth/server.json", "one.json"),
+            ("db/note.txt", "two.txt"),
+        ] {
+            std::os::unix::fs::symlink(koda.join(to), home.join("project/links").join(link))
+                .unwrap();
+        }
+        std::os::unix::fs::symlink(koda.join("mcp_oauth"), home.join("project/links/all")).unwrap();
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args([
+            "--exact",
+            "suite::write_sandbox_test::searches_in_a_made_up_home",
+        ])
+        .args(["--ignored", "--nocapture"])
+        .env("HOME", &home)
+        .env("MADE_UP_HOME", &home)
+        .env_remove("XDG_CONFIG_HOME");
+        if elsewhere {
+            run.env("XDG_CONFIG_HOME", home.join("xdg"));
+        }
+        let done = run.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned()
+            + &String::from_utf8_lossy(&done.stderr);
+        assert!(
+            done.status.success() && said.contains("searched"),
+            "elsewhere {elsewhere}: {said}"
+        );
+    }
+}
+
+/// Lists `most` files, those that `Read` refuses first.
+struct ManyFiles {
+    refused: PathBuf,
+    open: PathBuf,
+    asked: Arc<AtomicUsize>,
+}
+
+const REFUSED: usize = 5_000;
+
+#[async_trait]
+impl FileSystem for ManyFiles {
+    async fn read(&self, path: &Path, max: Option<usize>) -> FsResult<Vec<u8>> {
+        LocalFileSystem::new().read(path, max).await
+    }
+    async fn write(&self, _: &Path, _: &[u8]) -> FsResult<usize> {
+        unreachable!()
+    }
+    async fn edit(&self, _: &Path, _: &str, _: &str, _: bool) -> FsResult<usize> {
+        unreachable!()
+    }
+    async fn glob(&self, _: &str, _: &Path) -> FsResult<Vec<PathBuf>> {
+        unreachable!()
+    }
+    async fn grep(&self, _: &str, _: &Path, _: Option<&str>) -> FsResult<Vec<GrepMatch>> {
+        unreachable!()
+    }
+    async fn list(&self, _: &Path, _: bool, most: usize) -> FsResult<Vec<Entry>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let refused = (0..REFUSED).map(|n| self.refused.join(format!("{n}.db")));
+        let open = (0..REFUSED).map(|n| self.open.join(format!("{n}.md")));
+        let entry = |path| Entry {
+            path,
+            is_dir: false,
+        };
+        Ok(refused.chain(open).take(most).map(entry).collect())
+    }
+    async fn stat(&self, path: &Path) -> FsResult<Metadata> {
+        LocalFileSystem::new().stat(path).await
+    }
+}
+
+/// A list that leaves something out has as many as were asked for all the same, and
+/// says that it was cut short. It doesn't ask again for every few.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_has_as_many_as_were_asked_for() {
+    let dir = outside();
+    let root = dir.path().canonicalize().unwrap();
+    let home = std::env::var("HOME").unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::with_trust(root.clone(), 100_000, TrustMode::Auto);
+    tools.set_fs(Arc::new(ManyFiles {
+        refused: Path::new(&home).join(".config/koda/db"),
+        open: root,
+        asked: asked.clone(),
+    }));
+    let args = json!({"path": ".", "recursive": true}).to_string();
+    let output = tools.execute("List", &args, None, None).await.output;
+    assert!(output.contains("CAPPED"), "{output}");
+    assert!(
+        output.contains(".md") && !output.contains(".db"),
+        "{output}"
+    );
+    let asked = asked.load(Ordering::SeqCst);
+    assert!((2..12).contains(&asked), "asked {asked} times");
+}
