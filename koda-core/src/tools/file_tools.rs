@@ -837,11 +837,7 @@ pub(crate) fn apply_edit(
                     changes.push(format!("+{line}"));
                 }
                 changes.push("(fuzzy match: trailing whitespace ignored)".into());
-                #[expect(
-                    clippy::string_slice,
-                    reason = "fuzzy ranges start and end at line starts or '\\n' positions, char boundaries"
-                )]
-                let spliced = format!("{}{}{}", &content[..r.start], new_str, &content[r.end..]);
+                let spliced = splice_lines(&content, r, new_str);
                 content = spliced;
             }
             n => anyhow::bail!(
@@ -858,6 +854,32 @@ pub(crate) fn apply_edit(
     }
 
     Ok((content, changes))
+}
+
+/// Put `new_str` in place of the lines at `range`, with their line endings.
+/// `Read` shows no `\r`, so the model can't know of them.
+#[expect(
+    clippy::string_slice,
+    reason = "fuzzy ranges start and end at line starts or '\\n' positions, and `\\r` is ASCII: char boundaries"
+)]
+fn splice_lines(content: &str, range: std::ops::Range<usize>, new_str: &str) -> String {
+    let (before, replaced) = (&content[..range.start], &content[range.start..]);
+    let crlf = match replaced.find('\n') {
+        Some(end) => replaced[..end].ends_with('\r'),
+        // The last line of a file has no ending of its own.
+        None => before.ends_with("\r\n"),
+    };
+    // A range without the last line's `\n` has its `\r`, which belongs to it.
+    let mut after = &content[range.end..];
+    if after.starts_with('\n') && content[range.clone()].ends_with('\r') {
+        after = &content[range.end - 1..];
+    }
+    if crlf {
+        let new_str = new_str.replace("\r\n", "\n").replace('\n', "\r\n");
+        format!("{before}{new_str}{after}")
+    } else {
+        format!("{before}{new_str}{after}")
+    }
 }
 
 /// Apply targeted find-and-replace edits to an existing file.
@@ -2259,5 +2281,51 @@ mod tests {
             "error output should be prefixed: {}",
             result.output
         );
+    }
+
+    #[test]
+    fn an_edit_keeps_windows_line_endings() {
+        for (content, old, new, expected) in [
+            (
+                "one\r\ntwo\r\nthree\r\n",
+                "one\ntwo",
+                "ONE\nTWO",
+                "ONE\r\nTWO\r\nthree\r\n",
+            ),
+            // With the last line's ending, and with more lines than before.
+            (
+                "one\r\ntwo\r\nthree\r\n",
+                "one\ntwo\n",
+                "1\n2\n3\n",
+                "1\r\n2\r\n3\r\nthree\r\n",
+            ),
+            // A `\r\n` the model wrote itself isn't doubled.
+            ("one\r\ntwo\r\n", "one\ntwo", "ONE\r\nTWO", "ONE\r\nTWO\r\n"),
+            // The last line has no ending; those before it tell.
+            ("one\r\ntwo  ", "two\t", "2\n3", "one\r\n2\r\n3"),
+        ] {
+            let (edited, _) = apply_edit(content, old, new, false, "a.txt").unwrap();
+            assert_eq!(edited, expected, "{content:?} {old:?}");
+        }
+    }
+
+    #[test]
+    fn an_edit_leaves_other_line_endings_as_they_are() {
+        for (content, old, new, expected) in [
+            // Matched without trailing spaces, in a file with `\n`.
+            ("one  \ntwo\n", "one\ntwo", "ONE\nTWO", "ONE\nTWO\n"),
+            // Lines with `\n` in a file that also has `\r\n`.
+            (
+                "one  \ntwo\nthree\r\n",
+                "one\ntwo",
+                "ONE\nTWO",
+                "ONE\nTWO\nthree\r\n",
+            ),
+            // An exact match goes in byte for byte.
+            ("one\r\ntwo\r\n", "one", "1\n2", "1\n2\r\ntwo\r\n"),
+        ] {
+            let (edited, _) = apply_edit(content, old, new, false, "a.txt").unwrap();
+            assert_eq!(edited, expected, "{content:?} {old:?}");
+        }
     }
 }
