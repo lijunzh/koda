@@ -495,6 +495,15 @@ mod tests {
             .output()
             .unwrap();
         assert!(signed.status.success(), "{signed:?}");
+        let shown = std::process::Command::new("codesign")
+            .args(["--display", "--verbose", "--entitlements", "-"])
+            .arg(dir.path().join("reader/Koda.app"))
+            .output()
+            .unwrap();
+        let hardened = String::from_utf8_lossy(&shown.stderr);
+        assert!(hardened.contains("(adhoc,runtime)"), "{hardened}");
+        let may = String::from_utf8_lossy(&shown.stdout);
+        assert!(may.contains("personal-information.calendars"), "{may}");
         // A command of a thread's gets nothing from it.
         let sandboxed = std::process::Command::new("sandbox-exec")
             .args(["-p", "(version 1)(allow default)"])
@@ -528,8 +537,13 @@ mod tests {
             .args([&library, &source]));
         let started =
             || run(std::process::Command::new(&program).env("DYLD_INSERT_LIBRARIES", &library));
-        let said = started();
-        assert!(said.starts_with("{\"error\":"), "{said}");
+        // macOS holds it so, but where its own protection is switched off, as on
+        // GitHub's machines.
+        let protection = run(std::process::Command::new("csrutil").arg("status"));
+        if protection.contains("enabled") {
+            let said = started();
+            assert!(said.starts_with("{\"error\":"), "{said}");
+        }
         // The same program signed the plain way would load it.
         let app = dir.path().join("reader/Koda.app");
         run(std::process::Command::new("codesign")

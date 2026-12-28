@@ -115,3 +115,4 @@ doesn't have it, and neither do the commands a thread runs. But any program on y
 Mac that runs outside a [sandbox](./sandbox.md) can start it and read all calendars, mail and
 messages, not only what you turned on, once macOS has your yes. That includes a command you let out of Koda's
 sandbox.
+If you switched off macOS's System Integrity Protection, a command in the sandbox may be able to, too.
