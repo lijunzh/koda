@@ -1,7 +1,8 @@
 # Private folders
 
 By default the model can read any file you can. A private folder is closed to it: no thread
-opens or changes the files in one, unless its [project](./projects.md) opens it, or you say yes.
+opens or changes the files in one, unless its [project](./projects.md) opens it, or you let the
+thread read something there.
 
 **It keeps the folder closed, not what is in it a secret.** The same words can stand elsewhere:
 in git's history, in an earlier thread, in a copy. And a command that you approve can have
@@ -46,11 +47,15 @@ It is on the project's page in the desktop app, under **Settings**. Programs tha
   - **On macOS some programs don't work there,** also after your yes: `sudo`, `ps`, `top` and
     `pgrep`, the clipboard, Apple events, and what starts a sandbox of its own, as Homebrew
     and Swift do for a build. Run those in a terminal.
-  - **On Linux a command in the sandbox reaches no program that would act for it,** such as
-    Docker or your service manager, and your folder in `/run/user` is closed to it. If your
-    `TMPDIR` or project is in there, the rest is closed.
-  - **On Linux git can't commit** in a repository where a private folder has an open one in it:
-    it would take the private files for deleted.
+  - **On Linux a command in the sandbox doesn't reach Docker, your service manager and the like,**
+    and your folder in `/run/user` is closed to it. If your `TMPDIR` or project is in there, the
+    rest is closed. It can connect to another program's socket elsewhere.
+  - **On macOS a command can tell that a file is there,** its size and dates, if it knows the name.
+    Git needs that, or it would take the private files for deleted.
+- **Some of git, in a repository with a private folder in it.** It can't read or change those
+  files, so what would do that fails: `git stash`, `git reset --hard`, a checkout or a merge that
+  changes them, and a commit of all changes when you changed one of them. On Linux git can't tell
+  that they are there, so it can't commit there at all. Do that in a terminal.
 - **Sub-agents and scheduled jobs.** They have what their thread or project has. A thread can't
   change or run a job whose project opens a folder that is closed to the thread.
 - **Koda's own settings:** `config.toml`, the global `AGENTS.md`, and your agents and skills. A
@@ -74,7 +79,7 @@ scheduled job or `koda exec`, it stays closed.
 Either way it is read-only, and a command you let out of the sandbox doesn't get it, as that
 can send it anywhere. In an opened folder, a folder that your list closes by itself stays
 closed. To take back what you opened for a thread, close the thread, or mark the folder
-**Never**. Sub-agents don't get it. If you switch the thread to another model, that one reads on.
+**Never** and leave it so. Sub-agents don't get it. If you switch the thread to another model, that one reads on.
 
 ## What it doesn't protect
 

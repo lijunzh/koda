@@ -235,9 +235,12 @@ async fn no_command_reaches_a_closed_folder() {
     }
     let vault = Vault::new();
     let full = vault.root.display();
+    let copies = tempfile::tempdir_in("/tmp").unwrap();
+    let copy = copies.path().join("copy");
+    let copy = copy.display();
     let commands = [
         "cat private/note.md; cat shared/link/note.md; grep -r SECRET private .".to_string(),
-        "cp -R private /tmp/koda-closed-copy; cat /tmp/koda-closed-copy/note.md".into(),
+        format!("cp -R private {copy}; cat {copy}/note.md"),
         format!("chmod 000 {full}; chmod 755 {full}; cat private/note.md"),
     ];
     for command in &commands {
@@ -249,7 +252,13 @@ async fn no_command_reaches_a_closed_folder() {
             );
         }
     }
-    let _ = std::fs::remove_dir_all("/tmp/koda-closed-copy");
+    // On Linux the copy is as closed as the folder: nobody could remove it.
+    #[cfg(target_os = "linux")]
+    std::process::Command::new("chmod")
+        .args(["-R", "u+rwx"])
+        .arg(copies.path())
+        .status()
+        .unwrap();
 }
 
 /// The list closes the folder and nothing that only knows of it, as Codex's denied
@@ -290,9 +299,9 @@ async fn what_only_knows_of_a_closed_folder_is_open() {
     }
 }
 
-/// Git, which can't look into a closed folder, doesn't take what is in it for
-/// deleted: the next commit would delete it. Where there is an open folder in it,
-/// it does on Linux, so nothing is committed there.
+/// However a commit is made, it keeps what is in a closed folder, which git can't
+/// read: on macOS as git sees that it is there, and on Linux as nothing is
+/// committed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_commit_keeps_what_is_in_a_closed_folder() {
     if !sandboxed() {
@@ -304,40 +313,69 @@ async fn a_commit_keeps_what_is_in_a_closed_folder() {
         ("private/note.md", false),
     ] {
         let vault = Vault::new();
+        // The same in a worktree, whose `.git` is a file.
+        let beside = vault.root.with_file_name("beside");
+        let named = beside.to_string_lossy().into_owned();
+        git(&vault.root, &["worktree", "add", "-q", &named]);
         for (key, value) in [("user.name", "t"), ("user.email", "t@t")] {
             git(&vault.root, &["config", key, value]);
         }
-        if !open_in_it {
-            vault.list.0.lock().unwrap().clear();
-            vault.set(closed, FolderAccess::Ask);
+        // Git reads a file that is as new as its index, to be sure of it.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        for root in [&vault.root, &beside] {
+            git(root, &["read-tree", "HEAD"]);
+            git(root, &["update-index", "--refresh"]);
         }
-        for commit in ["git commit -qam next", "git add -A; git commit -qm next"] {
-            // Committing leaves the sandbox: the repository's folder is read-only in it.
-            let command = format!("echo more >> shared/open.md; {commit}");
-            let said = vault.bash(&command, true).await;
+        {
+            let mut list = vault.list.0.lock().unwrap();
+            if !open_in_it {
+                list.clear();
+            }
+            for root in [&vault.root, &beside] {
+                let path = root.join(closed).to_string_lossy().into_owned();
+                list.insert(path, FolderAccess::Ask);
+            }
+        }
+        for root in [&vault.root, &beside] {
             let told = |args: &[&str]| {
                 let git = std::process::Command::new("git")
                     .args(args)
-                    .current_dir(&vault.root)
+                    .current_dir(root)
                     .output();
                 String::from_utf8(git.unwrap().stdout).unwrap()
             };
-            let files = told(&["ls-tree", "-r", "HEAD"]);
-            for file in ["private/note.md", "private/deep/note.md"] {
-                assert!(
-                    files.contains(file),
-                    "{closed}, {open_in_it}, {commit}: {said}"
+            for commit in [
+                "git commit -qam next",
+                "git add -A; git commit -qm next",
+                "git commit -qm next .",
+                "git commit -qm next -- shared private",
+                "git commit -qm next '*.md'",
+            ] {
+                // Committing leaves the sandbox, where the project's `.git` is read-only.
+                let before = told(&["rev-parse", "HEAD"]);
+                let command = format!(
+                    "cd {}; echo more >> shared/open.md; {commit}",
+                    root.display()
+                );
+                let said = vault.bash(&command, true).await;
+                let files = told(&["ls-tree", "-r", "--name-only", "HEAD"]);
+                for file in ["private/note.md", "private/deep/note.md"] {
+                    assert!(files.contains(file), "{closed}, {commit}: {said}");
+                }
+                assert_eq!(
+                    before != told(&["rev-parse", "HEAD"]),
+                    cfg!(target_os = "macos"),
+                    "{closed}, {commit}: {said}"
                 );
             }
-        }
-        let committed = std::process::Command::new("git")
-            .args(["log", "--format=%s"])
-            .current_dir(&vault.root)
-            .output();
-        let committed = String::from_utf8(committed.unwrap().stdout).unwrap();
-        println!("{closed} {open_in_it}: {committed}");
-        if closed == "private" && (!open_in_it || cfg!(target_os = "macos")) {
-            assert!(committed.contains("next"), "{open_in_it}: {committed}");
+            // One that the user changed can't be committed without being read.
+            std::fs::write(root.join("private/note.md"), "changed by the user").unwrap();
+            for commit in ["git commit -qam next", "git commit -qm next ."] {
+                let command = format!("cd {}; {commit}", root.display());
+                vault.bash(&command, true).await;
+                let kept = told(&["show", "HEAD:private/note.md"]);
+                assert_eq!(kept, SECRET, "{closed}, {commit}");
+            }
         }
     }
 }

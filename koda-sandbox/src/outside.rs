@@ -17,7 +17,7 @@
 //!
 //! A command *in* the sandbox, which nobody approved, isn't to get there that way.
 //! On macOS it reaches no socket. On Linux it can connect to any it can see, so
-//! those that would act for it are hidden ([`acting_sockets`]).
+//! those that would act for it are hidden.
 
 use std::path::{Path, PathBuf};
 

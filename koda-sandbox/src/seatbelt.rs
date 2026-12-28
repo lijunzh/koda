@@ -1074,14 +1074,15 @@ pub(crate) fn policy_overlay_rules(policy: &SandboxPolicy) -> Result<String> {
 /// - **It stays where it is.** The rules name paths, so a command that moves a
 ///   folder above a closed one has it under a name that no rule has, and so
 ///   has the next command. Nor can such a folder be cloned, which copies all
-///   that is in it and is judged by its own name alone, or shut (`chmod 000`):
-///   Koda looks for repositories in it, whose `.git` it closes.
+///   that is in it and is judged by its own name alone, or shut (`chmod 000`).
 /// - **So does what is open in it,** and what decides what is closed
 ///   ([`crate::FsPolicy::held`]): a link in the place of an open folder would
 ///   open what it leads to.
-/// - **That it is there may be read,** or `ls -l` of the folder it is in
-///   would fail, and programs that look at each folder on the way to an open
-///   one in it.
+/// - **That a file is there may be read,** with its size and dates, by who knows
+///   its name; not which files there are. Or git, in the repository it is in, takes
+///   it for deleted, and `git commit .` deletes it. `ls -l` of the folder above
+///   would fail as well, and programs that look at each folder on the way to an
+///   open one.
 pub(crate) fn closed_folder_rules(fs: &crate::FsPolicy) -> String {
     let borders = fs.borders();
     if borders.is_empty() && fs.held.is_empty() {
@@ -1115,7 +1116,7 @@ pub(crate) fn closed_folder_rules(fs: &crate::FsPolicy) -> String {
         rules.push_str(&format!(
             "(deny file-read* file-write* (require-all (subpath \"{p}\"){open}))\n\
              (deny network-outbound (remote unix-socket (subpath \"{p}\")))\n\
-             (allow file-read-metadata (literal \"{p}\"))\n"
+             (allow file-read-metadata (subpath \"{p}\"))\n"
         ));
     }
     for folder in above {

@@ -416,3 +416,52 @@ async fn a_command_outside_the_sandbox_has_nobody_act_for_it() {
         .args(["remove", "koda.test.closed"])
         .output();
 }
+
+/// What keeps git's folder read-only on Linux opens nothing that is closed: not in
+/// that folder, nor where a `.git` file says that it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn holding_gits_folder_opens_nothing() {
+    let Some(mut vault) = Vault::new() else {
+        return;
+    };
+    let root = vault.root.clone();
+    for file in [".git/config", ".git/logs/HEAD", "kept/keys.txt"] {
+        let file = root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, SECRET).unwrap();
+    }
+    let closed = [".git/config", ".git/logs", "kept/keys.txt"].map(|path| root.join(path).into());
+    vault.policy.fs.deny_read.extend(closed);
+    // As a command could write it, between here and a closed folder.
+    let area = root.join("area");
+    std::fs::create_dir_all(area.join("Privé/work")).unwrap();
+    let names = |folder: &str| format!("gitdir: {}\n", root.join(folder).display());
+    std::fs::write(area.join(".git"), names("kept")).unwrap();
+    let fs = &mut vault.policy.fs;
+    fs.deny_read.push(area.join("Privé").into());
+    fs.allow_read_within_deny
+        .push(area.join("Privé/work").into());
+    for path in [".git/config", ".git/logs/HEAD", "kept/keys.txt"] {
+        for said in [
+            vault.inside(&format!("echo ran; cat {path}")).await,
+            vault.outside(&format!("echo ran; cat {path}")).await,
+        ] {
+            assert!(
+                said.contains("ran") && !said.contains(SECRET),
+                "{path}: {said}"
+            );
+        }
+    }
+}
+
+/// That a closed file is there may be known on macOS, which git needs; not which
+/// files there are.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_file_can_be_seen_but_not_found() {
+    let Some(vault) = Vault::new() else { return };
+    let said = vault.inside("stat -f %z one.md Privé/note.md").await;
+    assert_eq!(said.lines().count(), 2, "{said}");
+    let said = vault.outside("ls Privé; find Privé -name '*.md'").await;
+    assert!(!said.contains("note.md"), "{said}");
+}

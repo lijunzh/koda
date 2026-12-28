@@ -279,6 +279,7 @@ fn apply_filesystem(
         cmd.args(&bind);
     }
     apply_koda_protection(cmd, project_root, policy);
+    hold_histories(cmd, &policy.fs);
     hide_koda_secrets(cmd, home);
     apply_socket_masks(cmd, home);
     if !policy.fs.deny_read.is_empty() {
@@ -333,6 +334,7 @@ pub fn build_outside(
     if in_koda_worktree(&home, project_root) {
         cmd.arg("--dev-bind").arg(project_root).arg(project_root);
     }
+    hold_histories(&mut cmd, &policy.fs);
     hide_koda_secrets(&mut cmd, &home);
     apply_socket_masks(&mut cmd, &home);
     close_folders(&mut cmd, &policy.fs)?;
@@ -347,10 +349,9 @@ pub fn build_outside(
 /// file. What is open in one is mounted into it again as it was, with every
 /// mount that was in it.
 ///
-/// Nobody may look into the empty folder, as in Codex: git would take what it
-/// doesn't find there for deleted, and `git commit -a` would delete it. One with an
-/// open folder in it has to let a command through to that, so there git's own
-/// folder is read-only instead ([`history_of`]).
+/// Nobody may look into the empty folder, as in Codex, or git's status would name
+/// what is in it as deleted. One with an open folder in it has to let a command
+/// through to that.
 ///
 /// The folders above, as far as a command may write them, are mount points of
 /// their own by now ([`apply_filesystem`]), so that a closed one can't be moved
@@ -405,7 +406,6 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
     }
     let mounts = mounts_of(cmd)?;
     let mut covered = Vec::new();
-    let mut read_only = Vec::new();
     for (path, closed) in &borders {
         let Ok(real) = path.canonicalize() else {
             continue;
@@ -436,18 +436,10 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
             let passed = borders.iter().any(|(path, closed)| !closed && opens(path));
             let mode = if passed { "111" } else { "000" };
             cmd.args(["--perms", mode]).arg("--tmpfs").arg(&real);
-            if passed {
-                read_only.extend(history_of(&real));
-            }
             covered.push(real);
         } else {
             cmd.args(["--ro-bind", "/dev/null"]).arg(&real);
         }
-    }
-    read_only.sort();
-    read_only.dedup();
-    for git in read_only.iter().filter(|git| !named.closes(git)) {
-        cmd.arg("--ro-bind").arg(git).arg(git);
     }
     // Once what is open in them has its place. Read-only, or what a command
     // puts there would be lost without a word.
@@ -457,21 +449,38 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
     Ok(())
 }
 
-/// Where the repositories that `folder` is in keep what the next commit has: their
-/// `.git`, or for a linked worktree the folder that its `.git` file names.
-fn history_of(folder: &Path) -> Vec<PathBuf> {
-    let above = folder.ancestors().skip(1);
-    let git = above.map(|top| (top, top.join(".git")));
-    git.filter_map(|(top, git)| match git.is_file() {
-        true => {
-            let text = std::fs::read_to_string(&git).ok()?;
-            top.join(text.strip_prefix("gitdir:")?.trim())
-                .canonicalize()
-                .ok()
-        }
-        false => git.canonicalize().ok(),
-    })
-    .collect()
+/// Keep a command from committing in a repository that has something closed in it.
+/// Git can't see it here, takes it for deleted, and would commit that. On macOS it
+/// may see that it is there ([`crate::seatbelt::closed_folder_rules`]).
+///
+/// Before anything is hidden: a bind shows a folder afresh, without what an earlier
+/// mount hid in it.
+fn hold_histories(cmd: &mut Command, fs: &crate::FsPolicy) {
+    let closed = fs.borders().into_iter().filter(|(_, closed)| *closed);
+    let real = closed.filter_map(|(path, _)| path.canonicalize().ok());
+    let git: std::collections::BTreeSet<PathBuf> =
+        real.flat_map(|path| histories_above(&path)).collect();
+    for git in git {
+        cmd.arg("--ro-bind-try").arg(&git).arg(&git);
+    }
+}
+
+/// Where the repositories that `path` is in keep what the next commit has: their
+/// `.git`, or for a linked worktree its folder in the other's. A command can write
+/// a `.git` file, so it counts only if the folder it names says the same, as git
+/// has it: a command can't write that into a folder it may not write.
+fn histories_above(path: &Path) -> Vec<PathBuf> {
+    let above = path.ancestors().skip(1).map(|top| top.join(".git"));
+    let real = above.filter_map(|git| {
+        let Ok(text) = std::fs::read_to_string(&git) else {
+            return git.canonicalize().ok();
+        };
+        let named = git.parent()?.join(text.strip_prefix("gitdir:")?.trim());
+        let back = std::fs::read_to_string(named.join("gitdir")).ok()?;
+        let back = named.join(back.trim()).canonicalize().ok()?;
+        (back == git.canonicalize().ok()?).then(|| named.canonicalize().ok())?
+    });
+    real.collect()
 }
 
 /// Whether the user may change what is in `folder`.
