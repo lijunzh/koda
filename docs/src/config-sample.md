@@ -233,6 +233,18 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # "~/notes/family" = "ask"
 # "~/notes/passwords.md" = "deny"
 
+# ── The Mac's calendar ─────────────────────────────────────────────────
+
+# What threads may read of the Mac's own apps. Reading only.
+# [mac_apps]
+# Ask before a thread first reads them.
+# ask = true
+
+# [mac_apps.calendar]
+# enabled = true
+# Only these are read. The account tells two of one name apart.
+# calendars = [{ name = "Family", account = "iCloud" }]
+
 # ── Memory from past threads ──────────────────────────────────────────
 # Experimental and unfinished: nothing uses the summaries yet.
 

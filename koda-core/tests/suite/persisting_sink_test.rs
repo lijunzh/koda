@@ -383,6 +383,7 @@ async fn sub_agent_approval_request_persists_as_auto_reject_marker() {
         command: None,
         message: None,
         folders: None,
+        mac_apps: None,
         preview: None,
         effect: ToolEffect::Destructive,
         allow_for_session: false,

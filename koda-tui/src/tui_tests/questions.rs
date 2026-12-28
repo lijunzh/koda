@@ -271,3 +271,56 @@ async fn a_closed_file_is_opened_by_the_person_alone() {
         assert!(answer.contains(told), "{key:?}: {answer}");
     }
 }
+
+/// Koda asks before a thread first reads the calendar. A yes is for the thread, and
+/// what was read shows as how much, not as the events.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn the_calendar_is_read_after_the_persons_yes() {
+    let reader = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../koda-server/tests/fake-mac-reader.sh"
+    );
+    koda_config::runtime_env::set("KODA_MAC_READER", reader);
+    let config = "[mac_apps.calendar]\nenabled = true\n\
+                  calendars = [{ name = \"Home\" }]\n";
+    let week = json!({
+        "from": "2027-01-04", "to": "2027-01-10", "reason": "To see what is planned.",
+    });
+    for (key, reads) in [(KeyCode::Enter, true), (KeyCode::Esc, false)] {
+        let replies = vec![
+            tool_calls(&[("call_1", "ReadCalendar", week.clone())]),
+            text("All done."),
+        ];
+        let server = koda_test_utils::openai::model(replies).await;
+        let tui = TestTui::start_with(server, tempfile::tempdir().unwrap(), config).await;
+        tui.run(async |driver: Driver| {
+            driver.submit("what is on this week?").await;
+            driver.wait_for_screen("Only you can answer this").await;
+            let screen = driver.screen();
+            for row in [
+                "  Let this thread read your calendar?",
+                "  To see what is planned.",
+                "    Calendar  Home",
+                "    Stays on this Mac: this thread runs on",
+                "  \u{276f} 1. Yes, in this thread",
+                "    2. Yes, and don\u{2019}t ask in any thread",
+                "    3. No",
+                "read only \u{00b7} Esc means no",
+            ] {
+                assert!(screen.contains(row), "no {row:?}:\n{screen}");
+            }
+            driver.press(key);
+            let sent = driver.model_call(2).await;
+            assert_eq!(sent.contains("Dentist"), reads, "{sent}");
+            driver.wait_for_screen("All done.").await;
+            let screen = driver.screen();
+            let told = screen.contains("2 events \u{00b7} Home, 2027-01-04 to 2027-01-10");
+            assert_eq!(told, reads, "{screen}");
+            assert!(!screen.contains("Dentist"), "{screen}");
+            driver
+        })
+        .await;
+    }
+}

@@ -486,6 +486,8 @@ export interface Counts {
   search: number;
   list: number;
   command: number;
+  /** Events read from the Mac's Calendar; null when it wasn't read. */
+  event?: number | null;
   /** Files edited or written. */
   edit?: number;
   /** Calls of any other tool. */
@@ -545,6 +547,7 @@ export function lookupLabel(counts: Counts, running: boolean, edits: readonly Fi
   const parts = (
     [
       [counts.read, 'read', 'reading', 'file', 'files'],
+      [counts.event ?? 0, 'read', 'reading', 'event', 'events'],
       [counts.search, 'searched', 'searching', 'pattern', 'patterns'],
       [counts.list, 'listed', 'listing', 'directory', 'directories'],
       [counts.command, 'ran', 'running', 'command', 'commands'],
@@ -558,6 +561,7 @@ export function lookupLabel(counts: Counts, running: boolean, edits: readonly Fi
         ? `${one.created ? 'created' : 'edited'} ${one.path.split('/').pop()}`
         : `${running ? doing : done} ${n} ${n === 1 ? single : many}`,
     );
+  if (counts.event === 0) parts.unshift(running ? 'reading your calendar' : 'read no events');
   const words = parts.join(', ');
   return (words.charAt(0).toUpperCase() + words.slice(1)) + (running ? '…' : '');
 }
@@ -796,7 +800,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
     // the calls between two things said become one row that says what was
     // done and opens to the calls. Verbose shows each call.
     let group: Extract<Row, { kind: 'lookups' }> | null = null;
-    let counts: Required<Counts> = { read: 0, search: 0, list: 0, command: 0, edit: 0, tool: 0 };
+    let counts: Required<Counts> = { read: 0, search: 0, list: 0, command: 0, event: null, edit: 0, tool: 0 };
     let groupRunning = false;
     const closeGroup = () => {
       if (group) {
@@ -828,7 +832,7 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         if (!group) {
           // Its own key: its first call can be opened apart from it.
           group = { kind: 'lookups', key: `lookups-${item.id}`, label: '', failed: 0, notRun: 0, calls: [], children: {}, edits: [] };
-          counts = { read: 0, search: 0, list: 0, command: 0, edit: 0, tool: 0 };
+          counts = { read: 0, search: 0, list: 0, command: 0, event: null, edit: 0, tool: 0 };
           groupRunning = false;
           rows.push(group);
         }
@@ -847,7 +851,9 @@ export function turnRows(turn: TurnView, view: View): Row[] {
         const kids = children(item.id);
         if (kids.length) g.children[item.id] = kids;
         const looked = lookups(item);
-        if (looked) for (const l of looked) counts[l]++;
+        const reading = item.tool === 'ReadCalendar' && (item.macAppReading || item.status === 'inProgress');
+        if (reading) counts.event = (counts.event ?? 0) + (item.macAppReading?.count ?? 0);
+        else if (looked) for (const l of looked) counts[l]++;
         else if (item.tool === 'Bash') counts.command++;
         else if (item.tool === 'Edit' || item.tool === 'Write') counts.edit++;
         else counts.tool++;
@@ -1061,5 +1067,6 @@ export function statusLine(turn: TurnView): string {
   if (live.tool === 'InvokeAgent' && typeof args.agent_name === 'string') return `Waiting on ${args.agent_name}`;
   if (live.tool === 'Bash') return commandName(live) ?? 'Running a command';
   if (live.tool === WRAP_UP) return 'Wrapping up';
+  if (live.tool === 'ReadCalendar') return 'Reading your calendar';
   return `Running ${live.tool}`;
 }

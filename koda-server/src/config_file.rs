@@ -572,6 +572,7 @@ pub(crate) fn write(
         } else if KEYS.contains(&key_path.as_str())
             || key_path.starts_with("tui.")
             || key_path.starts_with("sandbox.")
+            || key_path.starts_with("mac_apps.")
         {
             // The file's schema checks the type; a window must be positive.
             if key_path == "model_auto_compact_token_limit"
@@ -765,7 +766,7 @@ fn unknown_key(key_path: &str) -> ErrorObject {
         ConfigWriteErrorCode::ConfigSchemaUnknownKey,
         format!(
             "unknown config key {key_path:?}; Koda takes {}, {PROVIDERS_KEY}.<id>.<key>, \
-             {SERVERS_KEY}.<name>, tui.<key> and sandbox.<key>",
+             {SERVERS_KEY}.<name>, tui.<key>, sandbox.<key> and mac_apps.<key>",
             KEYS.join(", "),
         ),
     )

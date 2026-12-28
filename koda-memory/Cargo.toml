@@ -14,6 +14,7 @@ categories = ["development-tools"]
 
 [dependencies]
 koda-config = { workspace = true }
+koda-sandbox = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 # Extraction for the memory pipeline: secret patterns, and the model's

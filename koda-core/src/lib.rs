@@ -103,6 +103,7 @@ pub mod keystore;
 pub use koda_state::log_db;
 /// Loop detection — catches runaway repeated tool calls.
 pub mod loop_guard;
+pub mod mac_apps;
 /// Asking about a host off the egress proxy's allow-list, as Codex does.
 pub mod network_approval;
 /// Shell command classification and the scratch paths outside the project:

@@ -178,6 +178,10 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
+        env:
+          # Fails where the program that reads the Mac's apps can't be built,
+          # which other builds go without (koda-server/build.rs).
+          KODA_REQUIRE_MAC_READER: '1'
         run: |
           cargo build --release --target ${{ matrix.target }} -p koda-cli
 
