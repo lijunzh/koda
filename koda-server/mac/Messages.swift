@@ -67,7 +67,7 @@ func contacts() -> [String: Person] {
             continue
           }
           // A number two people share, as at home, is either's.
-          if other.id != person.id, !other.name.contains(person.name) {
+          if other.id != person.id, !other.name.components(separatedBy: " or ").contains(person.name) {
             people[key] = Person(id: "\(other.id) or \(person.id)", name: "\(other.name) or \(person.name)")
           }
         }

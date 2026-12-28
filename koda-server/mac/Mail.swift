@@ -50,6 +50,10 @@ let sentNames: Set<String> = [
   "messages envoyés", "éléments envoyés", "enviados", "elementos enviados", "inviati", "posta inviata", "已发送",
   "已发送邮件", "寄件備份", "送信済み", "送信済みメール", "보낸편지함",
 ]
+let inboxNames: Set<String> = [
+  "inbox", "posteingang", "boîte de réception", "bandeja de entrada", "posta in arrivo", "caixa de entrada",
+  "postvak in", "收件箱", "收件匣", "受信トレイ", "받은 편지함",
+]
 /// The most emails that are given, and the most characters of a line of one.
 let mostEmails = 1000
 let mostOfLine = 400
@@ -77,7 +81,7 @@ struct Mailbox {
     path.precomposedStringWithCanonicalMapping.lowercased().split(separator: "/").map(String.init)
   }
   var isLeftOut: Bool { names.contains(where: left.contains) }
-  var isInbox: Bool { path.lowercased() == "inbox" }
+  var isInbox: Bool { inboxNames.contains(path.precomposedStringWithCanonicalMapping.lowercased()) }
   var isSent: Bool { names.contains(where: sentNames.contains) }
 }
 
@@ -145,8 +149,12 @@ struct Mine {
   /// SQL for whether the user wrote the message `m`.
   var wrote: String { "(\(isIn(own.filter(\.isSent))) OR COALESCE(m.sender, 0) IN (\(list(addresses))))" }
 
-  /// SQL for whether the message `m` is in an inbox.
-  var isInInbox: String { isIn(own.filter(\.isInbox)) }
+  /// SQL for whether the message `m` is in an inbox, or may be: all mail of an account
+  /// whose inbox isn't found.
+  var isInInbox: String {
+    let known = Set(own.filter(\.isInbox).map(\.account))
+    return isIn(own.filter { $0.isInbox || !known.contains($0.account) })
+  }
 
   /// SQL for whether the message `m` came to the user, and isn't trash, junk or a draft.
   var came: String {

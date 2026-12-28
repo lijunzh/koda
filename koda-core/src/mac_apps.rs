@@ -1,8 +1,9 @@
-//! What the Mac's own apps keep, for a thread to read: today Calendar's events.
+//! What the Mac's own apps keep, for a thread to read: Calendar's events, and what
+//! came in Mail and Messages.
 //!
-//! **Who decides.** The user turns an app on and picks the calendars, in Koda's
-//! own config (`[mac_apps]`); macOS asks them once whether Koda may read it at
-//! all. A thread then asks before it first reads: one question for all the apps
+//! **Who decides.** The user turns an app on and picks the calendars and the mail
+//! accounts, in Koda's own config (`[mac_apps]`); macOS asks them once whether
+//! Koda may read it at all. A thread then asks before it first reads: one question for all the apps
 //! that are on, which only a person answers, in every mode, as with a closed
 //! folder ([`crate::closed_folders`]). They can turn that question off.
 //!

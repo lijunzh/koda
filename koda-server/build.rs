@@ -84,9 +84,14 @@ fn build(app: &Path, out: &Path) -> Result<(), String> {
             "Mail.swift",
             "Messages.swift",
         ]))?;
-    // Ad hoc, as the desktop app is: no Apple Developer ID.
+    // Ad hoc, as the desktop app is: no Apple Developer ID. With the hardened
+    // runtime, or anyone who starts it could load code of theirs into it
+    // (`DYLD_INSERT_LIBRARIES`) and use its permissions; that runtime wants the
+    // calendar named in the entitlements.
     run(Command::new("codesign")
-        .args(["--force", "--sign", "-"])
+        .args(["--force", "--sign", "-", "--options", "runtime"])
+        .arg("--entitlements")
+        .arg(source.join("Koda.entitlements"))
         .arg(app))
 }
 

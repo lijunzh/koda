@@ -75,7 +75,8 @@ a time.
 - **Left out** are the trash, junk, drafts and what you sent. Koda knows those mailboxes by their usual
   names in a few languages; one with another name counts as your mail.
 - **In the inbox or not:** Koda tells the model which emails aren't in the inbox, as a rule or you put
-  them elsewhere, and can look at the inbox alone.
+  them elsewhere, and can look at the inbox alone. It knows the inbox by its usual names, too; where an
+  account has none of them, all its mail counts as in the inbox.
 - **A search** looks at the sender, the subject and the beginning, not at the whole email.
 - **Attached files** are named and not read. Mail keeps only the beginning of some emails on the Mac;
   Koda can't read more of those.
@@ -84,8 +85,10 @@ a time.
 
 The conversations of the days it asks for, the latest first, with who wrote what and whether the last
 word is yours. It names people as your Contacts do, and puts together what someone writes from
-several numbers and addresses. A number that two of your contacts share is told as either's. It leaves out reactions, junk, what was taken back and what you wrote
-that wasn't sent. Attached files are counted and not read. Where there is much, the beginning of each
+several numbers and addresses. Contacts with the same first and last name count
+as one person, so a father and son of one name are told as one. A number that two of your contacts share
+is told as either's. It leaves out reactions, junk, what was taken back and what you wrote that wasn't
+sent. Attached files are counted and not read. Where there is much, the beginning of each
 conversation goes first.
 
 ## In the reply

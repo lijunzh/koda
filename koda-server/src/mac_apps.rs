@@ -506,6 +506,38 @@ mod tests {
         assert_eq!(said, "{\"error\":\"the reader doesn't run in a sandbox\"}");
     }
 
+    /// Nor may a command load code of its own into the reader, to run with the
+    /// reader's permissions.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_carried_reader_loads_no_code_of_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = write_out(&dir.path().join("reader"), FILES).unwrap();
+        let source = dir.path().join("other.c");
+        let code = "#include <unistd.h>\n__attribute__((constructor)) \
+                    static void in(void) { write(1, \"loaded\", 6); _exit(0); }\n";
+        std::fs::write(&source, code).unwrap();
+        let library = dir.path().join("other.dylib");
+        let run = |command: &mut std::process::Command| {
+            let output = command.stdin(Stdio::null()).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        run(std::process::Command::new("xcrun")
+            .args(["clang", "-dynamiclib", "-o"])
+            .args([&library, &source]));
+        let started =
+            || run(std::process::Command::new(&program).env("DYLD_INSERT_LIBRARIES", &library));
+        let said = started();
+        assert!(said.starts_with("{\"error\":"), "{said}");
+        // The same program signed the plain way would load it.
+        let app = dir.path().join("reader/Koda.app");
+        run(std::process::Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(app));
+        assert_eq!(started(), "loaded");
+    }
+
     /// What the carried reader answers with `home` for the user's home folder.
     #[cfg(target_os = "macos")]
     fn run_reader(program: &Path, home: &Path, question: Value) -> Value {
@@ -608,6 +640,23 @@ mod tests {
         assert_eq!(gmail(false), ["No id A", "+Question"]);
         assert_eq!(gmail(true), ["+Question"]);
         assert_eq!(week("UTC", json!({"accounts": ["OTHERS"]})).len(), 2);
+        // An Exchange server's inbox has a name in its own language; where Koda doesn't
+        // know it, nothing is said to be elsewhere.
+        for (inbox, waiting) in [
+            ("Posteingang", vec!["Trip form"]),
+            ("Innboks", vec!["No id A", "Trip form"]),
+        ] {
+            let work = format!(
+                "INSERT OR REPLACE INTO mailboxes VALUES (30, 'ews://WORK/{inbox}', NULL), \
+                 (31, 'ews://WORK/Archiv', NULL); \
+                 INSERT OR REPLACE INTO messages (ROWID, message_id, global_message_id, sender, \
+                 subject, date_received, mailbox) VALUES (50, 50, 3, 1, 1, 1799154000, 30), \
+                 (51, 51, 4, 1, 5, 1799163600, 31);"
+            );
+            sql(&mail.join("MailData/Envelope Index"), &work);
+            let inbox = json!({"accounts": ["WORK"], "inbox": true});
+            assert_eq!(week("UTC", inbox), waiting);
+        }
         assert!(week("UTC", json!({"accounts": []})).is_empty());
         // The days are the user's: January 10 ends six hours later in Chicago.
         let there = week("America/Chicago", json!({"accounts": ["MINE"]}));
@@ -678,9 +727,9 @@ mod tests {
                     said(&["Claire: Tu viens ? +0", "Claire:  +0"])
                 ),
                 (
-                    "Alex Roe or Kim Roe".into(),
+                    "Alex Roe or Kim Roe or Kim".into(),
                     false,
-                    said(&["Alex Roe or Kim Roe: Tea? +0"])
+                    said(&["Alex Roe or Kim Roe or Kim: Tea? +0"])
                 ),
             ]
         );
