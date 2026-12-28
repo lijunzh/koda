@@ -80,6 +80,7 @@ struct MacEmail {
     date: String,
     read: bool,
     answered: bool,
+    inbox: bool,
     summary: String,
     link: String,
 }
@@ -217,6 +218,7 @@ impl Reader {
         let question = json!({
             "do": "mail", "accounts": ids, "from": sought.from, "to": sought.to,
             "search": sought.search, "unanswered": sought.unanswered,
+            "inbox": sought.inbox,
         });
         let answer = self.ask(question, TO_READ).await?;
         let mail = answer.mail.ok_or("the reader gave no mail")?;
@@ -231,6 +233,7 @@ impl Reader {
             date: one.date,
             read: one.read,
             answered: one.answered,
+            inbox: one.inbox,
             beginning: one.summary,
             link: one.link,
         });
@@ -597,6 +600,13 @@ mod tests {
         assert_eq!(week("UTC", search), ["Trip form"]);
         // Its own answer is a label's there.
         assert_eq!(week("UTC", json!({"accounts": ["GMAIL"]})), ["+Question"]);
+        // The newer one of these two was put away, or never came there.
+        let away = "INSERT INTO messages (ROWID, message_id, global_message_id, sender, \
+             subject, date_received, mailbox) VALUES (40, 40, 3, 1, 5, 1799163600, 7);";
+        sql(&mail.join("MailData/Envelope Index"), away);
+        let gmail = |inbox: bool| week("UTC", json!({"accounts": ["GMAIL"], "inbox": inbox}));
+        assert_eq!(gmail(false), ["No id A", "+Question"]);
+        assert_eq!(gmail(true), ["+Question"]);
         assert_eq!(week("UTC", json!({"accounts": ["OTHERS"]})).len(), 2);
         assert!(week("UTC", json!({"accounts": []})).is_empty());
         // The days are the user's: January 10 ends six hours later in Chicago.

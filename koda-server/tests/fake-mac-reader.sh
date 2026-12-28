@@ -49,8 +49,8 @@ JSON
 *'"mail"'*'"unanswered":true'*)
   cat <<'JSON'
 {"access":"granted","total":1,"mail":[
-{"id":1,"account":"acc-mine","from":"The School","address":"office@school.example","subject":"Trip form","date":"2027-01-06T08:00:00-06:00","read":false,"answered":false,"summary":"Please send it","link":"message://%3Ctrip%40school.example%3E"},
-{"id":3,"account":"acc-other","from":"X","address":"x@example.com","subject":"NOT-PICKED","date":"2027-01-05T08:00:00-06:00","read":true,"answered":false,"summary":"","link":""}
+{"id":1,"account":"acc-mine","from":"The School","address":"office@school.example","subject":"Trip form","date":"2027-01-06T08:00:00-06:00","read":false,"answered":false,"inbox":true,"summary":"Please send it","link":"message://%3Ctrip%40school.example%3E"},
+{"id":3,"account":"acc-other","from":"X","address":"x@example.com","subject":"NOT-PICKED","date":"2027-01-05T08:00:00-06:00","read":true,"answered":false,"inbox":true,"summary":"","link":""}
 ]}
 JSON
   ;;

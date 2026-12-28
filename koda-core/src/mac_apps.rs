@@ -92,6 +92,8 @@ pub struct Email {
     pub read: bool,
     /// Whether the user answered it, or wrote later in the same conversation.
     pub answered: bool,
+    /// Whether it is in the inbox still, and not put away or kept out of it by a rule.
+    pub inbox: bool,
     /// How it begins, where Mail has noted that.
     pub beginning: String,
     /// What opens it in Mail; empty for none.
@@ -109,6 +111,8 @@ pub struct Sought {
     pub search: Option<String>,
     /// Only those that the user hasn't answered.
     pub unanswered: bool,
+    /// Only those that are in an inbox.
+    pub inbox: bool,
 }
 
 /// What a look through the mail found.

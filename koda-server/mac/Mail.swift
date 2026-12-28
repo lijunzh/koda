@@ -19,6 +19,8 @@ struct MailEntry: Encodable {
   let read: Bool
   /// Whether the user answered it, or wrote later in the same conversation.
   let answered: Bool
+  /// Whether it is in the inbox still, and not put away or kept out of it by a rule.
+  let inbox: Bool
   let summary: String
   let link: String
 }
@@ -75,6 +77,7 @@ struct Mailbox {
     path.precomposedStringWithCanonicalMapping.lowercased().split(separator: "/").map(String.init)
   }
   var isLeftOut: Bool { names.contains(where: left.contains) }
+  var isInbox: Bool { path.lowercased() == "inbox" }
   var isSent: Bool { names.contains(where: sentNames.contains) }
 }
 
@@ -142,6 +145,9 @@ struct Mine {
   /// SQL for whether the user wrote the message `m`.
   var wrote: String { "(\(isIn(own.filter(\.isSent))) OR COALESCE(m.sender, 0) IN (\(list(addresses))))" }
 
+  /// SQL for whether the message `m` is in an inbox.
+  var isInInbox: String { isIn(own.filter(\.isInbox)) }
+
   /// SQL for whether the message `m` came to the user, and isn't trash, junk or a draft.
   var came: String {
     "(m.deleted = 0 AND m.mailbox IN (\(list(own.map(\.row)))) AND NOT \(isIn(own.filter(\.isLeftOut))) AND NOT \(wrote))"
@@ -160,7 +166,8 @@ func mail(_ question: Question) throws -> [MailEntry] {
   let rows = try mine.index.rows(
     """
     SELECT m.ROWID, m.mailbox, a.comment, a.address, m.subject_prefix, s.subject, m.date_received, m.read,
-           (m.flags & 4) != 0, t.summary, g.message_id_header, m.message_id, m.global_message_id, m.conversation_id
+           (m.flags & 4) != 0, t.summary, g.message_id_header, m.message_id, m.global_message_id, m.conversation_id,
+           \(mine.isInInbox)
     FROM messages m
     LEFT JOIN subjects s ON s.ROWID = m.subject
     LEFT JOIN addresses a ON a.ROWID = m.sender
@@ -194,6 +201,8 @@ func mail(_ question: Question) throws -> [MailEntry] {
     let all = copies[copy(row)] ?? [row]
     let answered = all.contains { $0.int(8) != 0 } || wrote[row.int(13)].map { $0 > row.int(6) } ?? false
     if question.unanswered == true && answered { return nil }
+    let inbox = all.contains { $0.int(14) != 0 }
+    if question.inbox == true && !inbox { return nil }
     let (name, address, subject) = (row.text(2), row.text(3), row.text(4) + row.text(5))
     let said = "\(name) \(address) \(subject) \(row.text(9))".lowercased()
     if !words.allSatisfy({ said.contains($0) }) { return nil }
@@ -204,7 +213,7 @@ func mail(_ question: Question) throws -> [MailEntry] {
       from: String(name.prefix(mostOfLine)), address: String(address.prefix(mostOfLine)),
       subject: String(subject.prefix(mostOfLine)),
       date: time.string(from: Date(timeIntervalSince1970: TimeInterval(row.int(6)))),
-      read: all.contains { $0.int(7) != 0 }, answered: answered, summary: String(row.text(9).prefix(mostOfLine)),
+      read: all.contains { $0.int(7) != 0 }, answered: answered, inbox: inbox, summary: String(row.text(9).prefix(mostOfLine)),
       link: header.isEmpty || header.count > 300 ? "" : "message://%3C\(id ?? "")%3E")
   }
 }

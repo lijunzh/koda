@@ -33,6 +33,8 @@ struct Question: Decodable {
   /// For mail: only emails with all these words, and only those not answered.
   var search: String?
   var unanswered: Bool?
+  /// For mail: only what is in an inbox.
+  var inbox: Bool?
 }
 
 struct Answer: Encodable {

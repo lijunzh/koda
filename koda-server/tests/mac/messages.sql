@@ -3,7 +3,7 @@
 -- 789307200 seconds on.
 CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, style INTEGER, chat_identifier TEXT, display_name TEXT, is_filtered INTEGER);
 CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT UNIQUE, id TEXT NOT NULL);
-CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, is_spam INTEGER DEFAULT 0, date_retracted INTEGER, error INTEGER DEFAULT 0);
+CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, is_spam INTEGER DEFAULT 0, date_retracted INTEGER, error INTEGER DEFAULT 0, date_edited INTEGER);
 CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, PRIMARY KEY (chat_id, message_id));
 CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
@@ -35,5 +35,7 @@ INSERT INTO message (ROWID,text,attributedBody,handle_id,date,is_from_me,item_ty
 -- To be sent years from now.
 INSERT INTO message (ROWID,text,handle_id,date,is_from_me) VALUES (15,'LATER',0,3000000000000000000,1);
 INSERT INTO message (ROWID,text,handle_id,date) VALUES (16,'Tea?',6,789220200000000000),(17,'Who drives?',2,789393540000000000);
-INSERT INTO chat_message_join VALUES (6,16),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
+-- Taken back, as macOS 27 keeps it.
+INSERT INTO message (ROWID,handle_id,date,date_edited) VALUES (18,1,789307500000000000,789307600000000000);
+INSERT INTO chat_message_join VALUES (1,18),(6,16),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
 INSERT INTO message_attachment_join VALUES (5,1);

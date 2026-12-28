@@ -74,6 +74,8 @@ a time.
   also to someone else.
 - **Left out** are the trash, junk, drafts and what you sent. Koda knows those mailboxes by their usual
   names in a few languages; one with another name counts as your mail.
+- **In the inbox or not:** Koda tells the model which emails aren't in the inbox, as a rule or you put
+  them elsewhere, and can look at the inbox alone.
 - **A search** looks at the sender, the subject and the beginning, not at the whole email.
 - **Attached files** are named and not read. Mail keeps only the beginning of some emails on the Mac;
   Koda can't read more of those.

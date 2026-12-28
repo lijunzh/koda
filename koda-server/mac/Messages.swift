@@ -134,8 +134,10 @@ func messages(_ question: Question) throws -> [ConversationEntry] {
   let stamp = { (date: Date) in (Int(date.timeIntervalSince1970) - start2001) * 1_000_000_000 }
   // Without reactions, notes such as "Dana left", what was taken back, junk, and what
   // the user wrote that wasn't sent, or not yet.
+  // What was taken back is kept as edited, with nothing left in it.
   let real = """
     m.associated_message_type = 0 AND m.item_type = 0 AND m.is_spam = 0 AND COALESCE(m.date_retracted, 0) = 0
+    AND NOT (COALESCE(m.date_edited, 0) != 0 AND m.attributedBody IS NULL AND COALESCE(m.text, '') = '')
     AND NOT (m.is_from_me = 1 AND COALESCE(m.error, 0) != 0) AND m.date <= \(stamp(Date()) + 60_000_000_000)
     """
   let rows = try store.rows(

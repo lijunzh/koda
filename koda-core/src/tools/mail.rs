@@ -72,6 +72,12 @@ impl Tool for SearchMailTool {
                         "type": "boolean",
                         "description": "Only emails that the user hasn't answered"
                     },
+                    "inbox": {
+                        "type": "boolean",
+                        "description": "Only emails that are in the inbox still. Newsletters \
+                            and the like often go past it, so use it to see who is waiting for \
+                            the user. Not for finding an email that may have been put away"
+                    },
                     "reason": {
                         "type": "string",
                         "description": "One short sentence for the user on why, such as \"To see \
@@ -145,6 +151,8 @@ pub(crate) fn parse_search(args: &Value) -> Result<Search, String> {
         search: Option<String>,
         #[serde(default)]
         unanswered: bool,
+        #[serde(default)]
+        inbox: bool,
         reason: String,
     }
     let args: Args = serde_json::from_value(args.clone()).map_err(|e| format!("{SEARCH}: {e}"))?;
@@ -156,6 +164,7 @@ pub(crate) fn parse_search(args: &Value) -> Result<Search, String> {
             to,
             search: search.filter(|words| !words.is_empty()),
             unanswered: args.unanswered,
+            inbox: args.inbox,
         },
         reason: reason_of(&args.reason)?,
     })
@@ -198,6 +207,9 @@ fn found_in_words(ask: &Sought, read: &MailRead, shown: usize) -> String {
         ask.to,
         cut(&read.names.join(", "), MAX_WORDS)
     );
+    if ask.inbox {
+        text.push_str(", in the inbox");
+    }
     if ask.unanswered {
         text.push_str(", not answered");
     }
@@ -259,7 +271,11 @@ fn line(email: &Email) -> String {
         when(&email.date),
         sender(&email.from, &email.address)
     );
-    let marks = [(!email.read, "unread"), (email.answered, "answered")];
+    let marks = [
+        (!email.read, "unread"),
+        (email.answered, "answered"),
+        (!email.inbox, "not in the inbox"),
+    ];
     let marks: Vec<&str> = marks.iter().filter(|m| m.0).map(|m| m.1).collect();
     if !marks.is_empty() {
         line.push_str(&format!(" ({})", marks.join(", ")));
@@ -365,6 +381,7 @@ mod tests {
             address: "office@school.example".into(),
             subject: subject.into(),
             date: date.into(),
+            inbox: true,
             beginning: "Please send the\nform.".into(),
             link: "message://%3Ca%40b%3E".into(),
             ..Default::default()
@@ -404,6 +421,9 @@ mod tests {
         assert_eq!(shown, 2);
         assert!(text.contains("1 more, from 2027-01-06 back"), "{text}");
         assert!(text.len() < room);
+        let mut away = email(2, "Hi", "2027-01-06T08:00:00Z");
+        away.inbox = false;
+        assert!(line(&away).contains("Hi (unread, not in the inbox)"));
         // The reader gave only the newest of very many.
         let many = MailRead {
             total: 5000,
