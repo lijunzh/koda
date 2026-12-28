@@ -78,9 +78,14 @@ fn build(app: &Path, out: &Path) -> Result<(), String> {
         // By its name alone, so that no path gets into the program.
         .current_dir(&source)
         .arg("Reader.swift"))?;
-    // Ad hoc, as the desktop app is: no Apple Developer ID.
+    // Ad hoc, as the desktop app is: no Apple Developer ID. With the hardened
+    // runtime, or anyone who starts it could load code of theirs into it
+    // (`DYLD_INSERT_LIBRARIES`) and use its permissions; that runtime wants the
+    // calendar named in the entitlements.
     run(Command::new("codesign")
-        .args(["--force", "--sign", "-"])
+        .args(["--force", "--sign", "-", "--options", "runtime"])
+        .arg("--entitlements")
+        .arg(source.join("Koda.entitlements"))
         .arg(app))
 }
 

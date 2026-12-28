@@ -281,6 +281,38 @@ mod tests {
         assert_eq!(said, "{\"error\":\"the reader doesn't run in a sandbox\"}");
     }
 
+    /// Nor may a command load code of its own into the reader, to run with the
+    /// reader's permissions.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_carried_reader_loads_no_code_of_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = write_out(&dir.path().join("reader"), FILES).unwrap();
+        let source = dir.path().join("other.c");
+        let code = "#include <unistd.h>\n__attribute__((constructor)) \
+                    static void in(void) { write(1, \"loaded\", 6); _exit(0); }\n";
+        std::fs::write(&source, code).unwrap();
+        let library = dir.path().join("other.dylib");
+        let run = |command: &mut std::process::Command| {
+            let output = command.stdin(Stdio::null()).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        run(std::process::Command::new("xcrun")
+            .args(["clang", "-dynamiclib", "-o"])
+            .args([&library, &source]));
+        let started =
+            || run(std::process::Command::new(&program).env("DYLD_INSERT_LIBRARIES", &library));
+        let said = started();
+        assert!(said.starts_with("{\"error\":"), "{said}");
+        // The same program signed the plain way would load it.
+        let app = dir.path().join("reader/Koda.app");
+        run(std::process::Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(app));
+        assert_eq!(started(), "loaded");
+    }
+
     #[test]
     fn it_is_written_once_and_again_when_it_differs() {
         let dir = tempfile::tempdir().unwrap();
