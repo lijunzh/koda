@@ -23,7 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### For programs that speak to `koda serve`
 
-- A request to read the Mac's apps is about one: `macApps` has `app` and `names` in place of `apps`. It can be answered with `declineAlways`. In `macApps/read`, each app has its own `ask`, and `reader` says where the program is that reads them. `macAppReading` has `unread`.
+- A request to read the Mac's apps is about one: `macApps` has `app` and `names` in place of `apps`. It can be answered with `declineAlways`. In `macApps/read`, each app has its own `ask` (`mac_apps.<app>.ask` in the config), and `reader` says where the program is that reads them. `macAppReading` has `unread`.
 
 ## [0.10.6] - 2026-12-28
 

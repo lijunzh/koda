@@ -252,8 +252,8 @@ impl MacApps for HostMacApps {
     }
 
     async fn turn_off(&self, app: MacApp) -> Result<(), String> {
-        // Turned on again, it is asked about again.
-        let edits = [("enabled", false.into()), ("ask", serde_json::Value::Null)];
+        // Turned on again, it is asked about again, also where the others aren't.
+        let edits = [("enabled", false.into()), ("ask", true.into())];
         write(&*self.host()?, app, edits)
     }
 
@@ -412,7 +412,17 @@ impl Host {
         Ok(MacAppsResponse {
             supported: self.mac_reader.is_some(),
             reader: self.mac_reader.as_ref().and_then(Reader::app),
-            ask: calendar.ask || mail.ask || messages.ask,
+            ask: {
+                let all = [
+                    (calendar.enabled, calendar.ask),
+                    (mail.enabled, mail.ask),
+                    (messages.enabled, messages.ask),
+                ];
+                match all.iter().any(|(on, _)| *on) {
+                    true => all.iter().any(|(on, ask)| *on && *ask),
+                    false => settings.ask.unwrap_or(true),
+                }
+            },
             calendar,
             mail,
             messages,
@@ -619,7 +629,7 @@ mod tests {
         assert!(readable.scope(calendar).is_none() && readable.scope(MacApp::Messages).is_some());
         let config = std::fs::read_to_string(bench.root.join("config.toml")).unwrap();
         assert!(
-            !config.contains("ask") && config.contains("Home"),
+            config.contains("ask = true") && config.contains("Home"),
             "{config}"
         );
     }

@@ -192,7 +192,7 @@ export function macAppsQuestion(request: MacAppsRequest, model: string): { quest
     goes: leaves ? `Sent to ${leaves}` : `Stays ${here}`,
     answers: [
       { say: 'Allow in', mark: 'this thread', description: 'Other threads ask you first', decision: 'acceptForSession' },
-      { say: 'Allow in', mark: 'all threads', description: `Koda doesn’t ask about ${app} again`, decision: 'acceptAlways' },
+      { say: 'Allow in', mark: 'all threads', description: `Koda doesn’t ask about ${app} again${leaves ? '' : ', also on a remote model'}`, decision: 'acceptAlways' },
       { mark: 'Don’t allow', then: 'in any thread', description: `Turns ${app} off. Turn it back on in Settings > Mac apps`, decision: 'declineAlways' },
     ],
     details: [
@@ -203,7 +203,6 @@ export function macAppsQuestion(request: MacAppsRequest, model: string): { quest
           ? `this thread runs on ${model}, so what Koda reads goes to ${leaves}, like the rest of the thread. Other threads can read it here too.`
           : `this thread’s model, ${model}, runs ${here}. If you switch the thread to a remote model, or a thread on one reads this thread, what was read goes there too.`,
       },
-      ...(leaves ? [] : [{ about: 'All threads', text: 'includes threads on a remote model.' }]),
     ],
   };
 }

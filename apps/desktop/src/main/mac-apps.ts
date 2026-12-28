@@ -37,8 +37,8 @@ export async function setMacAppOn(deps: MacAppsDeps, sent: unknown): Promise<Mac
   const { app, on } = (sent ?? {}) as { app?: unknown; on?: unknown };
   if (!APPS.has(app) || typeof on !== 'boolean') throw new Error('refused: an app of the Mac’s, on or off');
   const table = `mac_apps.${app as MacApp}`;
-  // Turned on again, a thread asks about it again.
-  await next(() => write(deps, [`${table}.enabled`, on], ...(on ? [] : [[`${table}.ask`, null] as [string, null]])));
+  // Turned on again, a thread asks about it again, also where it doesn't about the others.
+  await next(() => write(deps, [`${table}.enabled`, on], ...(on ? [] : [[`${table}.ask`, true] as [string, boolean]])));
   // Not one after the other: the user may take minutes to answer, and can turn it off meanwhile.
   return on ? ((await deps.request('macApps/access/request', { app })) as MacAppsResponse) : read(deps);
 }

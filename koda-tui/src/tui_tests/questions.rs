@@ -305,9 +305,8 @@ async fn the_calendar_is_read_after_the_persons_yes() {
                 "    Home",
                 "    Stays on this Mac",
                 "  \u{276f} 1. Allow in this thread",
-                "    2. Allow in all threads",
-                "    3. Don\u{2019}t allow in any thread",
-                "       Turns Calendar off.",
+                "    2. Allow in all threads, also on a remote model",
+                "    3. Don\u{2019}t allow in any thread: turn Calendar off",
                 "read only \u{00b7} Esc not now",
             ] {
                 assert!(screen.contains(row), "no {row:?}:\n{screen}");

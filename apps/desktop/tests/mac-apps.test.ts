@@ -86,7 +86,7 @@ describe('Mac apps in Settings', () => {
     expect(state.written).toEqual([
       ['mac_apps.calendar.enabled', true],
       ['mac_apps.calendar.enabled', false],
-      ['mac_apps.calendar.ask', null],
+      ['mac_apps.calendar.ask', true],
     ]);
   });
 
@@ -188,11 +188,11 @@ describe('the question before a thread reads', () => {
     const messages = macAppsQuestion({ ...request, app: 'messages', names: [], place: 'thisComputer' }, 'Qwen');
     expect(messages.question).toBe('Let Koda read your messages?');
     expect([messages.leaves, messages.goes]).toEqual([null, 'Stays on this Mac']);
-    expect(messages.answers[1].description).toBe('Koda doesn’t ask about Messages again');
+    expect(messages.answers[1].description).toBe('Koda doesn’t ask about Messages again, also on a remote model');
+    expect(remote.answers[1].description).toBe('Koda doesn’t ask about Calendar again');
     expect(messages.answers[2].description).toBe('Turns Messages off. Turn it back on in Settings > Mac apps');
     expect(behind(messages)[0]).toBe('What it can read: all your conversations. Koda can’t send or change anything.');
     expect(behind(messages)[1]).toContain('Qwen, runs on this Mac. If you switch the thread to a remote model');
-    expect(behind(messages)[2]).toBe('All threads includes threads on a remote model.');
     expect(behind(macAppsQuestion({ ...request, app: 'mail', names: ['iCloud'] }, 'Opus'))[0]).toContain('the mail account iCloud.');
     // Not the provider's own servers.
     expect(macAppsQuestion({ ...request, host: 'proxy.example.com' }, 'Opus').goes).toBe('Sent to proxy.example.com');

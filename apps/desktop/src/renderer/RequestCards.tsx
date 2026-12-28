@@ -565,8 +565,9 @@ function MacAppsApproval({ request, send }: { request: MacAppsRequest; send: Sen
   const model = useModelName(request.modelProvider, request.model);
   const { question, leaves, goes, answers, details } = macAppsQuestion(request, model);
   const [marked, setMarked] = useState(0);
-  const pick = (at: number) => void send({ decision: answers[at].decision });
-  const notNow = () => void send({ decision: 'decline' });
+  // None is marked while Not now has the focus, so the keys mean that one then.
+  const pick = (at: number) => void send({ decision: answers[at]?.decision ?? 'decline' });
+  const notNow = () => pick(-1);
   useEscape(notNow);
   useCardKey(
     (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
@@ -614,7 +615,7 @@ function MacAppsApproval({ request, send }: { request: MacAppsRequest; send: Sen
             ))}
           </ul>
         </details>
-        <button onClick={notNow}>
+        <button onFocus={() => setMarked(-1)} onClick={notNow}>
           Not now <span className="meta">Esc</span>
         </button>
       </div>

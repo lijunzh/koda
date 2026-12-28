@@ -162,20 +162,19 @@ impl QuestionMenu {
                 facts.push((format!("  Sent to {to}"), Style::new().fg(Color::Yellow)));
             }
         }
+        // What each does that lasts is in its label: a short window has no more.
         let all = match stays {
-            Some(_) => format!("Koda doesn\u{2019}t ask about {app} again, also on a remote model"),
-            None => format!("Koda doesn\u{2019}t ask about {app} again"),
+            Some(_) => "Allow in all threads, also on a remote model",
+            None => "Allow in all threads",
         };
-        let off = format!(
-            "Turns {app} off. Turn it back on in the desktop app under Settings > Mac apps"
-        );
+        let off = format!("Don\u{2019}t allow in any thread: turn {app} off");
         let options = [
+            ("Allow in this thread", "Other threads ask you first".into()),
+            (all, format!("Koda doesn\u{2019}t ask about {app} again")),
             (
-                "Allow in this thread",
-                "Other threads ask you first".to_string(),
+                off.as_str(),
+                "Turn it back on in the desktop app under Settings > Mac apps".to_string(),
             ),
-            ("Allow in all threads", all),
-            ("Don\u{2019}t allow in any thread", off),
         ];
         let option = |(label, description): (&str, String)| UserInputOption {
             label: label.into(),
@@ -254,7 +253,9 @@ impl QuestionMenu {
     /// Take a key: the answer, if it gives one.
     pub fn key(&mut self, key: KeyEvent) -> Option<String> {
         let answer = self.picked(key)?;
-        let no = self.options.last().is_some_and(|no| no.label == answer);
+        // A no that lasts isn't given unseen, either.
+        let no = self.options.last().is_some_and(|no| no.label == answer)
+            && self.decisions.last() == Some(&ApprovalDecision::Decline);
         (no || !self.cut.get()).then_some(answer)
     }
 
@@ -793,5 +794,33 @@ mod tests {
             assert_eq!(menu.key(key(KeyCode::Char('2'))).is_some(), seen);
             assert!(menu.key(key(KeyCode::Char('3'))).is_some());
         }
+    }
+
+    /// Nor can an app of the Mac's be turned off without seeing which.
+    #[test]
+    fn an_app_is_turned_off_only_where_it_is_seen() {
+        let request = MacAppsRequest {
+            app: MacApp::Messages,
+            names: Vec::new(),
+            reason: "To see who waits.".into(),
+            model: "stub".into(),
+            model_provider: "lm-studio".into(),
+            place: ModelPlace::ThisComputer,
+            host: None,
+        };
+        let mut menu = QuestionMenu::mac_apps(RequestId::Integer(1), &request);
+        for (rows, seen) in [(6, false), (11, true), (60, true)] {
+            let lines = menu.rows(80, rows).lines;
+            let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+            let text = text.join("\n");
+            assert_eq!(text.contains("read your messages?"), seen, "{text}");
+            let three = KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE);
+            let answer = menu.key(three).map(|answer| menu.response(answer));
+            assert_eq!(
+                answer,
+                seen.then(|| decision(ApprovalDecision::DeclineAlways))
+            );
+        }
+        assert_eq!(menu.escape(), Some(decision(ApprovalDecision::Decline)));
     }
 }
