@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Koda can read the Mac's Messages.** Under **Settings > Mac apps**, with the same Full Disk Access as Mail and in the same question. Koda sees who wrote what and which conversations wait for your answer. It can't write or send a message.
 - **Koda can read the Mac's Mail.** Under **Settings > Mac apps** you turn it on and pick the accounts; macOS wants Full Disk Access for it. Koda finds emails by day, sender and subject, says which you haven't answered, and reads the ones it needs. One question in each thread covers the calendar and the mail. Koda can't write, send or change an email. See [The Mac's calendar, mail and messages](https://lijunzh.github.io/koda/mac-apps.html#what-it-finds-in-mail).
-- **Koda can read the Mac's calendar.** Turn it on in the desktop app under **Settings > Mac apps** and pick the calendars. A thread asks once before it first reads, and says which provider gets the text; only you can answer. A reply links each event to Calendar. Koda can't add or change events. See [The Mac's calendar](https://lijunzh.github.io/koda/mac-apps.html).
+- **Koda can read the Mac's calendar.** Turn it on in the desktop app under **Settings > Mac apps** and pick the calendars. A thread asks once before it first reads, and says which provider gets the text; only you can answer. A reply links each event to Calendar. Koda can't add or change events. See [The Mac's calendar, mail and messages](https://lijunzh.github.io/koda/mac-apps.html).
 
 ## [0.10.5] - 2026-12-28
 

@@ -642,6 +642,18 @@ mod tests {
         );
         let waiting = week("UTC", json!({"accounts": ["MINE"], "unanswered": true}));
         assert_eq!(waiting, ["No id B", "No id A", "Trip form"]);
+        // A reply that was begun, or thrown away, answers no one.
+        for (mailbox, deleted) in [(60, 0), (6, 0), (2, 1)] {
+            let reply = format!(
+                "INSERT OR IGNORE INTO mailboxes VALUES (60, 'imap://MINE/Drafts', NULL); \
+                 INSERT OR REPLACE INTO messages (ROWID, message_id, global_message_id, sender, \
+                 subject, date_received, mailbox, deleted, conversation_id) \
+                 VALUES (60, 60, 3, 2, 1, 1799157600, {mailbox}, {deleted}, 7);"
+            );
+            sql(&mail.join("MailData/Envelope Index"), &reply);
+            let still = week("UTC", json!({"accounts": ["MINE"], "unanswered": true}));
+            assert_eq!(still, waiting, "{mailbox}");
+        }
         let search = json!({"accounts": ["MINE"], "search": "wednesday SCHOOL"});
         assert_eq!(week("UTC", search), ["Trip form"]);
         // Its own answer is a label's there.

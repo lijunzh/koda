@@ -41,6 +41,19 @@ struct Person {
   let name: String
 }
 
+/// Whose a number or address is that both have, as two people do at home: either's. In
+/// whatever order the cards come, or two such numbers would be two conversations.
+func either(_ one: Person?, _ other: Person?) -> Person? {
+  guard let one, let other else { return one ?? other }
+  let (ids, names) = (one.id.components(separatedBy: " or "), one.name.components(separatedBy: " or "))
+  let more = zip(other.id.components(separatedBy: " or "), other.name.components(separatedBy: " or "))
+    .filter { !ids.contains($0) && !names.contains($1) }
+  if more.isEmpty { return one }
+  return Person(
+    id: (ids + more.map(\.0)).sorted().joined(separator: " or "),
+    name: (names + more.map(\.1)).sorted().joined(separator: " or "))
+}
+
 /// The people in Contacts, by each of their addresses and numbers (`keys`).
 func contacts() -> [String: Person] {
   let folder = "Library/Application Support/AddressBook"
@@ -62,18 +75,7 @@ func contacts() -> [String: Person] {
         let isFull = !row.text(1).isEmpty && !row.text(2).isEmpty
         let person = Person(id: isFull ? "name \(name.lowercased())" : "\(path) \(row.int(5))", name: name)
         for key in Set(keys(ofContact: row.text(0))) {
-          guard let other = people[key] else {
-            people[key] = person
-            continue
-          }
-          // A number two people share, as at home, is either's, in whatever order the cards
-          // come: two such numbers are one conversation.
-          let (names, ids) = (other.name.components(separatedBy: " or "), other.id.components(separatedBy: " or "))
-          if !ids.contains(person.id), !names.contains(person.name) {
-            people[key] = Person(
-              id: (ids + [person.id]).sorted().joined(separator: " or "),
-              name: (names + [person.name]).sorted().joined(separator: " or "))
-          }
+          people[key] = either(people[key], person)
         }
       }
     }
@@ -116,7 +118,8 @@ func person(at address: String, in people: [String: Person]) -> Person? {
   guard address.hasPrefix("+") else { return digits.isEmpty ? nil : people["as is " + digits] }
   let code = digits.hasPrefix("1") || digits.hasPrefix("7") ? 1 : twoDigits.contains(String(digits.prefix(2))) ? 2 : 3
   let own = String(digits.dropFirst(code))
-  return people["+" + digits] ?? (own.count < 6 ? nil : people["national " + own])
+  // One card can have it with its country and another without.
+  return either(people["+" + digits], own.count < 6 ? nil : people["national " + own])
 }
 
 /// A link that opens the conversation with `address`, and says nothing in it.

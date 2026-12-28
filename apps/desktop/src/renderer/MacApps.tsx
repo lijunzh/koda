@@ -116,7 +116,7 @@ export function MacApps() {
               <b className="private-goes">A remote model,</b> such as Claude or GPT: what Koda reads is sent to its provider, like the rest of the thread.
             </span>
             <span className="meta">
-              <b>A model on this Mac:</b> it stays here.
+              <b>A model on this Mac:</b> it stays here, unless a remote model later goes on with the thread or reads it.
             </span>
           </div>
         </>

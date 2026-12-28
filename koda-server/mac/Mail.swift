@@ -147,7 +147,7 @@ struct Mine {
   }
 
   /// SQL for whether the user wrote the message `m`.
-  var wrote: String { "(\(isIn(own.filter(\.isSent))) OR COALESCE(m.sender, 0) IN (\(list(addresses))))" }
+  private var wrote: String { "(\(isIn(own.filter(\.isSent))) OR COALESCE(m.sender, 0) IN (\(list(addresses))))" }
 
   /// SQL for whether the message `m` is in an inbox, or may be: all mail of an account
   /// whose inbox isn't found.
@@ -156,10 +156,16 @@ struct Mine {
     return isIn(own.filter { $0.isInbox || !known.contains($0.account) })
   }
 
-  /// SQL for whether the message `m` came to the user, and isn't trash, junk or a draft.
-  var came: String {
-    "(m.deleted = 0 AND m.mailbox IN (\(list(own.map(\.row)))) AND NOT \(isIn(own.filter(\.isLeftOut))) AND NOT \(wrote))"
+  /// SQL for whether the message `m` is in these accounts, and isn't trash, junk or a draft.
+  private var counts: String {
+    "m.deleted = 0 AND m.mailbox IN (\(list(own.map(\.row)))) AND NOT \(isIn(own.filter(\.isLeftOut)))"
   }
+
+  /// SQL for whether the message `m` came to the user.
+  var came: String { "(\(counts) AND NOT \(wrote))" }
+
+  /// SQL for whether the user sent the message `m`: a reply begun or thrown away answers no one.
+  var sent: String { "(\(counts) AND \(wrote))" }
 }
 
 /// The mail that came in the accounts named, from the start of one day to the end
@@ -190,7 +196,7 @@ func mail(_ question: Question) throws -> [MailEntry] {
   let replies = try mine.index.rows(
     """
     SELECT m.conversation_id, MAX(COALESCE(m.date_sent, m.date_received)) FROM messages m
-    WHERE m.conversation_id IN (\(list(Array(conversations)))) AND m.mailbox IN (\(list(mine.own.map(\.row)))) AND \(mine.wrote)
+    WHERE m.conversation_id IN (\(list(Array(conversations)))) AND \(mine.sent)
     GROUP BY m.conversation_id
     """)
   let wrote = Dictionary(uniqueKeysWithValues: replies.map { ($0.int(0), $0.int(1)) })
