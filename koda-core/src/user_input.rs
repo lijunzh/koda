@@ -338,13 +338,10 @@ impl InputReader<'_> {
         let mut found = Vec::new();
         for mention in mentions {
             let path = std::path::Path::new(mention);
-            for file in crate::memory::nested_instruction_files(root, path) {
+            for (file, content) in crate::memory::nested_instruction_files(root, path) {
                 if !open(&file) || !sent.insert(file.clone()) {
                     continue;
                 }
-                let Ok(content) = std::fs::read_to_string(&file) else {
-                    continue;
-                };
                 let shown = file.strip_prefix(&shown_root).unwrap_or(&file);
                 let folder = shown.parent().unwrap_or(shown);
                 found.push(crate::prompt::folder_instructions_context(

@@ -587,6 +587,27 @@ impl Closed {
         held(path) || resolved(path).map_or(true, |real| held(&real))
     }
 
+    /// Whether the history of the repository that `folder` is in is closed, as where
+    /// its `.git` is on the list. A `.git` that is a file or a link counts by where
+    /// it leads, a worktree's by the repository's as well.
+    pub fn closes_history_of(&self, folder: &Path) -> bool {
+        let dot_git = |top: &Path| Some(top.join(".git")).filter(|git| git.exists());
+        let Some(git) = folder.ancestors().find_map(dot_git) else {
+            return false;
+        };
+        if self.closes(&git) {
+            return true;
+        }
+        let leads_to = |file: &Path, prefix: &str| {
+            let text = std::fs::read_to_string(file).ok()?;
+            let named = text.strip_prefix(prefix)?.trim();
+            Some(file.parent()?.join(named))
+        };
+        let real = leads_to(&git, "gitdir:").unwrap_or(git);
+        let common = leads_to(&real.join("commondir"), "");
+        self.closes(&real) || common.is_some_and(|common| self.closes(&common))
+    }
+
     /// Read `path`, unless what it opens is closed.
     ///
     /// The file is opened first, and then the system says which one it is. A

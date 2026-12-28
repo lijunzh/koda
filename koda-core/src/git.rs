@@ -60,6 +60,17 @@ impl GitSnapshot {
         }
     }
 
+    /// [`Self::line`], unless the repository's history is closed to the thread of
+    /// `tools` ([`crate::closed_folders`]): what commits say and the names of changed
+    /// files are part of it. Koda's own git runs outside the sandbox.
+    pub async fn open_line(&self, project_root: &Path, tools: &crate::tools::ToolRegistry) -> &str {
+        match tools.closed_folders().await {
+            Ok(Some(closed)) if closed.closes_history_of(project_root) => "",
+            Ok(_) => self.line(project_root),
+            Err(_) => "",
+        }
+    }
+
     /// The text to append to the system prompt; empty outside a git repo.
     pub fn line(&self, project_root: &Path) -> &str {
         self.text.get_or_init(|| {

@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - **Koda can read the Mac's calendar.** Turn it on in the desktop app under **Settings > Mac apps** and pick the calendars. A thread asks once before it first reads, and says which provider gets the text; only you can answer. A reply links each event to Calendar. Koda can't add or change events. See [The Mac's calendar](https://lijunzh.github.io/koda/mac-apps.html).
+
+## [0.10.5] - 2026-12-28
+
+### Added
+
 - **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
 - **Highlights, comments and line breaks in notes.** For a note in an Obsidian vault, the desktop app marks `==words==`, leaves out `%%comments%%` and ends a line where the file does, unless the vault has **Strict line breaks** on. `<br>` breaks the line in any Markdown file.
 
@@ -16,14 +21,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **A private folder closes the folder, not everything that knows of it,** as in Codex. With one on the list:
   - git is open in its repository, whose history has old versions of what is in the folder. It can't change the private files, and on Linux it can only read: no commit or fetch;
-  - threads can search and read all your other threads again, also those that could read the folder;
+  - threads can search and read your other threads again, as far as their projects allow, also those that could read the folder;
   - a command that you let out of the sandbox can use Docker, `gpg` and other programs' sockets, and Docker can read the folder for it;
-  - Koda's log, the prompts you typed and other worktrees are open again.
+  - the prompts you typed and other worktrees are open again.
 
-  The folder itself is as closed as before, also to a command you approve, and so are Koda's saved keys and its settings. If you count on what is open now, list it too, such as the repository's `.git`. The manual says [what a private folder doesn't protect](https://lijunzh.github.io/koda/private-folders.html#what-it-doesnt-protect).
+  What is in the folder is as closed as before, also to a command you approve, and so are Koda's saved keys and its settings. On macOS a command that knows a private file's name can learn its size, dates and permissions, which git needs. If you count on what is open now, list it too, such as the repository's `.git`. The manual says [what a private folder doesn't protect](https://lijunzh.github.io/koda/private-folders.html#what-it-doesnt-protect).
 
 ### Fixed
 
+- **`Grep`, `Glob` and `List` leave out the files in Koda's own folder that `Read` refuses.** An agent has these tools if it names them and has no `Bash`, a thread with `shell_search = false`.
+- **A linked `AGENTS.md` is read where it leads to instructions,** such as a file that several projects share or `~/.claude/CLAUDE.md`. One that leads into a program's own data is left out.
 - **`koda-logs --since` no longer panics on a unit such as `µ`.** It reports the invalid duration and shows the accepted formats. Thanks to [33GRIM33](https://github.com/33GRIM33).
 - **Terminal message previews now show `…` only when shortened.** A short message in Chinese could end with `…` even when the preview showed every character. Thanks to [33GRIM33](https://github.com/33GRIM33).
 - **An edit keeps a file's Windows line endings,** also where it puts several lines in place of one. The new lines ended in `\n`, so the file had both kinds. Thanks to [dinhkarate](https://github.com/dinhkarate) and [33GRIM33](https://github.com/33GRIM33).
@@ -34,7 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **More ways of writing a destructive command are seen as destructive in Auto:** a script piped into a shell named by its path, or into one with `-s` and arguments after it, as in `curl … | /bin/bash -s -- --yes`; a variable set before the command inside `if`, `while` or `for`, as in `then FOO=1 rm -rf build`; `time` before a group in brackets; and a write to a device spelled `>|` or with its name in quotes. They ran without the second model's check.
 - **An empty `NO_PROXY` counts as not set,** so the hosts in `no_proxy` are still reached without the proxy. Thanks to [jay23606](https://github.com/jay23606).
 - **All tools of an MCP server that lists them in pages are there.** Koda read only the first page. Thanks to [dinhkarate](https://github.com/dinhkarate).
-- **A file with a space in its name, picked from the terminal's `@` list or completed with Tab, is attached.** Its path goes into the message in quotes, as in `@"my notes.md"`. Only the part before the space was looked for.
+- **A file with a space in its name, picked from the terminal's `@` list or completed with Tab, is attached.** Its path goes into the message in quotes, as in `@"my notes.md"`. Only the part before the space was looked for. Thanks to [arthurMPBBY](https://github.com/arthurMPBBY).
 
 ### For programs that speak to `koda serve`
 
