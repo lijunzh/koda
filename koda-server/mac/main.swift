@@ -47,6 +47,8 @@ struct Answer: Encodable {
   var total: Int?
   var texts: [MailText]?
   var conversations: [ConversationEntry]?
+  /// Whether Contacts, which has the names for `conversations`, couldn't be read.
+  var nameless: Bool?
   var error: String?
 }
 
@@ -115,7 +117,9 @@ func answer(_ question: Question) throws -> Answer {
     return Answer(access: try messagesAccess())
   case "messages":
     let access = try messagesAccess()
-    return Answer(access: access, conversations: access == "granted" ? try messages(question) : nil)
+    if access != "granted" { return Answer(access: access) }
+    let people = Contacts()
+    return Answer(access: access, conversations: try messages(question, people), nameless: people.unread)
   default:
     throw Failure(why: "the reader can't do \(question.do)")
   }

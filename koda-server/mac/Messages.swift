@@ -11,6 +11,8 @@ struct ConversationEntry: Encodable {
   let group: Bool
   /// Whether the last word is the user's.
   let answered: Bool
+  /// What the user reacted with since the last word, if it isn't theirs: "a thumbs up".
+  let reaction: String?
   /// Whether macOS keeps it apart, as from someone the user doesn't know.
   let unknownSender: Bool
   let link: String
@@ -26,6 +28,12 @@ struct MessageEntry: Encodable {
   let attached: Int
 }
 
+/// A reaction by its number in Messages; nothing for one that was taken back.
+func reaction(_ kind: Int) -> String? {
+  let known = ["a heart", "a thumbs up", "a thumbs down", "a laugh", "exclamation marks", "a question mark"]
+  return kind >= 3000 ? nil : kind - 2000 < known.count ? known[kind - 2000] : "an emoji"
+}
+
 /// The most characters of a message that are given.
 let mostOfText = 2000
 let messagesFile = "Library/Messages/chat.db"
@@ -39,48 +47,86 @@ struct Person {
   /// One person's on every card: iCloud can have the number and Google the address.
   let id: String
   let name: String
+
+  /// Whether the name is the other's, or a part of it in whole words: "Dana" is, of "Dana Doe".
+  func mayBe(_ other: Person) -> Bool {
+    Set(name.lowercased().split(separator: " ")).isSubset(of: other.name.lowercased().split(separator: " "))
+  }
 }
 
-/// Whose a number or address is that both have, as two people do at home: either's. In
-/// whatever order the cards come, or two such numbers would be two conversations.
-func either(_ one: Person?, _ other: Person?) -> Person? {
-  guard let one, let other else { return one ?? other }
-  let (ids, names) = (one.id.components(separatedBy: " or "), one.name.components(separatedBy: " or "))
-  let more = zip(other.id.components(separatedBy: " or "), other.name.components(separatedBy: " or "))
-    .filter { !ids.contains($0) && !names.contains($1) }
-  if more.isEmpty { return one }
-  return Person(
-    id: (ids + more.map(\.0)).sorted().joined(separator: " or "),
-    name: (names + more.map(\.1)).sorted().joined(separator: " or "))
-}
+/// Whose the numbers and addresses are, by Contacts.
+struct Contacts {
+  /// The people by each of their numbers and addresses (`keys`).
+  private var found: [String: [Person]] = [:]
+  /// Who somebody is that another card has more of.
+  private var same: [String: Person] = [:]
+  /// Whether some of it couldn't be read, so that numbers stay without their names.
+  private(set) var unread = false
 
-/// The people in Contacts, by each of their addresses and numbers (`keys`).
-func contacts() -> [String: Person] {
-  let folder = "Library/Application Support/AddressBook"
-  let file = "AddressBook-v22.abcddb"
-  let sources = (try? FileManager.default.contentsOfDirectory(atPath: "\(home)/\(folder)/Sources")) ?? []
-  var people: [String: Person] = [:]
-  for path in ["\(folder)/\(file)"] + sources.map({ "\(folder)/Sources/\($0)/\(file)" }) {
-    // Without a name the number itself is shown.
-    guard FileManager.default.fileExists(atPath: "\(home)/\(path)"), let book = try? Database(path) else { continue }
-    for (table, column) in [("ZABCDPHONENUMBER", "ZFULLNUMBER"), ("ZABCDEMAILADDRESS", "ZADDRESS")] {
-      let rows = try? book.rows(
-        """
-        SELECT a.\(column), r.ZFIRSTNAME, r.ZLASTNAME, r.ZNICKNAME, r.ZORGANIZATION, r.Z_PK
-        FROM \(table) a JOIN ZABCDRECORD r ON r.Z_PK = a.ZOWNER
-        """)
-      for row in rows ?? [] {
-        let whole = [row.text(1), row.text(2)].filter { !$0.isEmpty }.joined(separator: " ")
-        guard let name = [whole, row.text(3), row.text(4)].first(where: { !$0.isEmpty }) else { continue }
-        let isFull = !row.text(1).isEmpty && !row.text(2).isEmpty
-        let person = Person(id: isFull ? "name \(name.lowercased())" : "\(path) \(row.int(5))", name: name)
-        for key in Set(keys(ofContact: row.text(0))) {
-          people[key] = either(people[key], person)
+  init() {
+    let folder = "Library/Application Support/AddressBook"
+    let file = "AddressBook-v22.abcddb"
+    let sources = (try? FileManager.default.contentsOfDirectory(atPath: "\(home)/\(folder)/Sources")) ?? []
+    for path in ["\(folder)/\(file)"] + sources.sorted().map({ "\(folder)/Sources/\($0)/\(file)" })
+    where FileManager.default.fileExists(atPath: "\(home)/\(path)") {
+      do { try read(path) } catch { unread = true }
+    }
+    // Cards that share a number or an address, one with the name of the other or a part of
+    // it, are one person's. In an order of its own, or the answer could change by the day.
+    for key in found.keys.sorted() {
+      for one in found[key] ?? [] {
+        for other in found[key] ?? [] {
+          let (one, other) = (whole(one), whole(other))
+          if one.id != other.id, one.mayBe(other), !other.mayBe(one) || one.id > other.id { same[one.id] = other }
         }
       }
     }
   }
-  return people
+
+  private mutating func read(_ path: String) throws {
+    let book = try Database(path)
+    for (table, column) in [("ZABCDPHONENUMBER", "ZFULLNUMBER"), ("ZABCDEMAILADDRESS", "ZADDRESS")] {
+      let rows = try book.rows(
+        """
+        SELECT a.\(column), r.ZFIRSTNAME, r.ZLASTNAME, r.ZNICKNAME, r.ZORGANIZATION, r.Z_PK
+        FROM \(table) a JOIN ZABCDRECORD r ON r.Z_PK = a.ZOWNER
+        """)
+      for row in rows {
+        let whole = [row.text(1), row.text(2)].filter { !$0.isEmpty }.joined(separator: " ")
+        guard let name = [whole, row.text(3), row.text(4)].first(where: { !$0.isEmpty }) else { continue }
+        let isFull = !row.text(1).isEmpty && !row.text(2).isEmpty
+        let person = Person(id: isFull ? "name \(name.lowercased())" : "\(path) \(row.int(5))", name: name)
+        for key in Set(keys(ofContact: row.text(0))) { found[key, default: []].append(person) }
+      }
+    }
+  }
+
+  private func whole(_ person: Person) -> Person {
+    var person = person
+    while let more = same[person.id] { person = more }
+    return person
+  }
+
+  /// Who writes from `address`: a number as Messages has it, with its country, or an email
+  /// address. One that two people have, as at home, is either's.
+  func person(at address: String) -> Person? {
+    var keys = [address.lowercased()]
+    if !address.contains("@") {
+      let digits = address.filter { $0.isASCII && $0.isNumber }
+      if digits.isEmpty { return nil }
+      keys = ["as is " + digits]
+      if address.hasPrefix("+") {
+        // One card can have it with its country and another without.
+        let own = ownPart(digits)
+        keys = ["+" + digits] + (own.count < 6 ? [] : ["national " + own])
+      }
+    }
+    let people = keys.flatMap { found[$0] ?? [] }.map(whole)
+    let each = Dictionary(people.map { ($0.id, $0.name) }, uniquingKeysWith: { one, _ in one })
+    if each.isEmpty { return nil }
+    return Person(
+      id: each.keys.sorted().joined(separator: " or "), name: Set(each.values).sorted().joined(separator: " or "))
+  }
 }
 
 /// The country codes of two digits. Those of one are 1 and 7, and the rest have three.
@@ -90,9 +136,16 @@ let twoDigits: Set<String> = [
   "91", "92", "93", "94", "95", "98",
 ]
 
+/// The number in its country, of one with its country's code.
+func ownPart(_ digits: String) -> String {
+  let code = digits.hasPrefix("1") || digits.hasPrefix("7") ? 1 : twoDigits.contains(String(digits.prefix(2))) ? 2 : 3
+  return String(digits.dropFirst(code))
+}
+
 /// What a number or address in Contacts is found by: a whole number with its country as
 /// `+15551234567`, the number in its country as `national 5551234567`, without the 0 that
-/// many countries dial before it, and the digits as they are written.
+/// many countries dial before it, and the digits as they are written. `own` is only for
+/// finding two cards of one person, as a number elsewhere can have the same digits.
 func keys(ofContact written: String) -> [String] {
   if written.contains("@") { return [written.trimmingCharacters(in: .whitespaces).lowercased()] }
   // Without an extension, and without the 0 of "+44 (0)20 …".
@@ -100,26 +153,14 @@ func keys(ofContact written: String) -> [String] {
     .replacingOccurrences(of: "(0)", with: "").trimmingCharacters(in: .whitespaces)
   let digits = number.filter { $0.isASCII && $0.isNumber }
   if digits.count < 3 { return [] }
-  if number.contains("+") { return ["+" + digits] }
-  if digits.hasPrefix("00") { return ["+" + digits.dropFirst(2)] }
+  if number.contains("+") { return ["+" + digits, "own " + ownPart(digits)] }
+  if digits.hasPrefix("00") { return ["+" + digits.dropFirst(2), "own " + ownPart(String(digits.dropFirst(2)))] }
   // "1 (555) 123-4567" has North America's country code; "155 5123 4567" is China's own.
   if digits.count == 11, digits.hasPrefix("1"), number.dropFirst().first?.isNumber == false {
-    return ["+" + digits, "as is " + digits]
+    return ["+" + digits, "as is " + digits, "own " + ownPart(digits)]
   }
   let national = digits.drop { $0 == "0" }
-  return ["national " + national, "national " + digits, "+" + digits, "as is " + digits]
-}
-
-/// Who writes from `address`: a number as Messages has it, with its country, or an email
-/// address.
-func person(at address: String, in people: [String: Person]) -> Person? {
-  if address.contains("@") { return people[address.lowercased()] }
-  let digits = address.filter { $0.isASCII && $0.isNumber }
-  guard address.hasPrefix("+") else { return digits.isEmpty ? nil : people["as is " + digits] }
-  let code = digits.hasPrefix("1") || digits.hasPrefix("7") ? 1 : twoDigits.contains(String(digits.prefix(2))) ? 2 : 3
-  let own = String(digits.dropFirst(code))
-  // One card can have it with its country and another without.
-  return either(people["+" + digits], own.count < 6 ? nil : people["national " + own])
+  return ["national " + national, "national " + digits, "+" + digits, "as is " + digits, "own " + national]
 }
 
 /// A link that opens the conversation with `address`, and says nothing in it.
@@ -131,21 +172,21 @@ func link(toConversationWith address: String) -> String {
 /// The conversations with a message from the start of one day to the end of another,
 /// the latest first, each with its messages of those days in their order. What someone
 /// writes from a number and from an address, or by iMessage and by SMS, is one.
-func messages(_ question: Question) throws -> [ConversationEntry] {
+func messages(_ question: Question, _ people: Contacts) throws -> [ConversationEntry] {
   let from = try day(question.from)
   guard let to = gregorian.date(byAdding: .day, value: 1, to: try day(question.to)), from < to else {
     throw Failure(why: "the last day is before the first")
   }
   let store = try Database(messagesFile)
-  let people = contacts()
   let stamp = { (date: Date) in (Int(date.timeIntervalSince1970) - start2001) * 1_000_000_000 }
   // Without reactions, notes such as "Dana left", what was taken back, junk, and what
   // the user wrote that wasn't sent, or not yet.
   // What was taken back is kept as edited, with nothing left in it.
+  let there = "NOT (m.is_from_me = 1 AND COALESCE(m.error, 0) != 0) AND m.date <= \(stamp(Date()) + 60_000_000_000)"
   let real = """
     m.associated_message_type = 0 AND m.item_type = 0 AND m.is_spam = 0 AND COALESCE(m.date_retracted, 0) = 0
     AND NOT (COALESCE(m.date_edited, 0) != 0 AND m.attributedBody IS NULL AND COALESCE(m.text, '') = '')
-    AND NOT (m.is_from_me = 1 AND COALESCE(m.error, 0) != 0) AND m.date <= \(stamp(Date()) + 60_000_000_000)
+    AND \(there)
     """
   let rows = try store.rows(
     """
@@ -156,7 +197,7 @@ func messages(_ question: Question) throws -> [ConversationEntry] {
     WHERE m.date >= ? AND m.date < ? AND \(real)
     ORDER BY m.date, m.ROWID
     """, [stamp(from), stamp(to)])
-  let named = { (address: String) in person(at: address, in: people)?.name ?? address }
+  let named = { (address: String) in people.person(at: address)?.name ?? address }
 
   let chats = try store.rows("SELECT ROWID, display_name, chat_identifier, style, COALESCE(is_filtered, 0) FROM chat")
   let members = Dictionary(
@@ -168,11 +209,11 @@ func messages(_ question: Question) throws -> [ConversationEntry] {
   let together = Dictionary(grouping: chats) { chat -> String in
     if isGroup(chat) {
       // The same people under the same name are one group, however many rows it has.
-      let who = (members[chat.int(0)] ?? []).map { person(at: $0, in: people)?.id ?? $0.lowercased() }
+      let who = (members[chat.int(0)] ?? []).map { people.person(at: $0)?.id ?? $0.lowercased() }
       return who.isEmpty ? "group \(chat.int(0))" : "group \(chat.text(1)) \(Set(who).sorted())"
     }
     let address = members[chat.int(0)]?.first ?? chat.text(2)
-    return person(at: address, in: people)?.id ?? address.lowercased()
+    return people.person(at: address)?.id ?? address.lowercased()
   }
   let place = Dictionary(uniqueKeysWithValues: together.flatMap { key, chats in chats.map { ($0.int(0), key) } })
 
@@ -206,11 +247,19 @@ func messages(_ question: Question) throws -> [ConversationEntry] {
     let ids = chats.map { $0.int(0) }
     let last = try store.rows(
       """
-      SELECT m.is_from_me FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID
+      SELECT m.is_from_me, m.date FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID
       WHERE j.chat_id IN (\(marks(ids))) AND \(real) ORDER BY m.date DESC, m.ROWID DESC LIMIT 1
+      """, ids).first
+    // The user's own since then: 2001 is a thumbs up, and 3001 takes it back.
+    let reactions = try store.rows(
+      """
+      SELECT m.associated_message_type FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID
+      WHERE j.chat_id IN (\(marks(ids))) AND m.is_from_me = 1 AND m.date > \(last?.int(1) ?? 0) AND \(there)
+      AND m.associated_message_type BETWEEN 2000 AND 3999 ORDER BY m.date DESC, m.ROWID DESC LIMIT 1
       """, ids)
     return (at, ConversationEntry(
-      with: with, people: names, addresses: addresses, group: group, answered: last.first?.int(0) == 1,
+      with: with, people: names, addresses: addresses, group: group, answered: last?.int(0) == 1,
+      reaction: last?.int(0) == 1 ? nil : reactions.first.flatMap { reaction($0.int(0)) },
       unknownSender: chats.allSatisfy { $0.int(4) != 0 },
       // Messages has no link to a group.
       link: group ? "" : link(toConversationWith: addresses.first ?? ""), messages: messages))

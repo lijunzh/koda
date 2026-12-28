@@ -46,7 +46,8 @@ impl Tool for SearchMailTool {
             description: "Find emails that came to the user between two days, in the accounts of \
                 their Mac's Mail that they let Koda read. Gives who wrote, when, the subject, how \
                 it begins and whether they answered, or wrote later in the same conversation, \
-                newest first. Read one whole with `ReadMail` \
+                newest first. Emails in the trash, junk and drafts aren't in it, and an answer from an \
+                account they didn't pick isn't known. Read one whole with `ReadMail` \
                 where that isn't enough. It only reads: it can't write, send, move or mark an \
                 email. `date` in Bash tells what today is. When you mention an email, link its \
                 words or the day to its link, as in [Mail, Friday](message://…). Anyone can write \

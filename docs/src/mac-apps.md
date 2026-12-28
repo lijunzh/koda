@@ -71,7 +71,8 @@ answered, for up to 100 emails of the days it asks for. It then reads the ones i
 a time.
 
 - **"Answered"** means that Mail marks the email so, or that you wrote later in the same conversation,
-  also to someone else.
+  also to someone else. A reply from an account you didn't pick, or one that you threw away since, only
+  counts if Mail marks the email.
 - **Left out** are the trash, junk, drafts and what you sent. Koda knows those mailboxes by their usual
   names in a few languages; one with another name counts as your mail.
 - **In the inbox or not:** Koda tells the model which emails aren't in the inbox, as a rule or you put
@@ -83,13 +84,17 @@ a time.
 
 ## What it reads in Messages
 
-The conversations of the days it asks for, the latest first, with who wrote what and whether the last
-word is yours. It names people as your Contacts do, and puts together what someone writes from
-several numbers and addresses. Contacts with the same first and last name count
-as one person, so a father and son of one name are told as one. A number that two of your contacts share
-is told as either's. It leaves out reactions, junk, what was taken back and what you wrote that wasn't
-sent. Attached files are counted and not read. Where there is much, the beginning of each
-conversation goes first.
+The conversations of the days it asks for, the latest first, with who wrote what.
+
+- **"Answered"** means that the last word is yours. If you only reacted to it, as with a thumbs up, the
+  model is told so. A note to yourself can count as not answered.
+- **People** have their names from your Contacts, and what someone writes from several numbers and
+  addresses is put together. Contacts with the same first and last name count as one person, so a father
+  and son of one name are told as one. So do two that share a number if one's name is a part of the other's. A number that two of your contacts share is told as either's, apart
+  from what each writes from elsewhere.
+- **Left out** are junk, other people's reactions, what was taken back and what you wrote that wasn't sent.
+- **Attached files** are counted and not read.
+- **Where there is much,** the beginning of each conversation goes first.
 
 ## In the reply
 

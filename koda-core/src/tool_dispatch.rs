@@ -1510,9 +1510,9 @@ async fn read_wanted(
             Ok((told, reading))
         }
         Wanted::Conversations(ask) => {
-            let all = apps.messages(readable, &ask.from, &ask.to).await?;
-            let all = messages::matching(all, &ask);
-            let (told, count) = messages::told(&ask, &all, room);
+            let mut read = apps.messages(readable, &ask.from, &ask.to).await?;
+            read.conversations = messages::matching(read.conversations, &ask);
+            let (told, count) = messages::told(&ask, &read, room);
             let reading = MacAppReading {
                 count,
                 with: ask.with,

@@ -35,7 +35,13 @@ INSERT INTO message (ROWID,text,attributedBody,handle_id,date,is_from_me,item_ty
 -- To be sent years from now.
 INSERT INTO message (ROWID,text,handle_id,date,is_from_me) VALUES (15,'LATER',0,3000000000000000000,1);
 INSERT INTO message (ROWID,text,handle_id,date) VALUES (16,'Tea?',6,789220200000000000),(19,'And cake?',7,789220260000000000),(17,'Who drives?',2,789393540000000000);
+-- The user liked Dana's last message, and took a heart back; Dana's own doesn't count.
+INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_type) VALUES
+ (20,'Loved',0,789307390000000000,1,2000),(21,'Removed',0,789307391000000000,1,3000),(22,'Liked',0,789307392000000000,1,2001),
+ (23,'Loved',4,789307393000000000,0,2000),
+ -- Claire's was taken back.
+ (24,'Liked',0,789220930000000000,1,2001),(25,'Removed',0,789220931000000000,1,3001);
 -- Taken back, as macOS 27 keeps it.
 INSERT INTO message (ROWID,handle_id,date,date_edited) VALUES (18,1,789307500000000000,789307600000000000);
-INSERT INTO chat_message_join VALUES (1,18),(6,16),(8,19),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
+INSERT INTO chat_message_join VALUES (1,20),(1,21),(1,22),(4,23),(5,24),(5,25),(1,18),(6,16),(8,19),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
 INSERT INTO message_attachment_join VALUES (5,1);

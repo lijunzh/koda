@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use koda_core::mac_apps::{CalendarEvent, Conversation, Email, EmailText, Message, Sought};
+use koda_core::mac_apps::{
+    CalendarEvent, Conversation, Email, EmailText, Message, MessagesRead, Sought,
+};
 use koda_protocol::mac_apps::MacAppAccess;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -103,6 +105,7 @@ struct MacConversation {
     addresses: Vec<String>,
     group: bool,
     answered: bool,
+    reaction: Option<String>,
     unknown_sender: bool,
     link: String,
     messages: Vec<MacMessage>,
@@ -126,6 +129,7 @@ struct Answer {
     total: Option<usize>,
     texts: Option<Vec<MacEmailText>>,
     conversations: Option<Vec<MacConversation>>,
+    nameless: Option<bool>,
     error: Option<String>,
 }
 
@@ -266,7 +270,7 @@ impl Reader {
     }
 
     /// The conversations with a message from one day to another, that one included.
-    pub(crate) async fn messages(&self, from: &str, to: &str) -> Result<Vec<Conversation>, String> {
+    pub(crate) async fn messages(&self, from: &str, to: &str) -> Result<MessagesRead, String> {
         let question = json!({"do": "messages", "from": from, "to": to});
         let answer = self.ask(question, TO_READ).await?;
         let all = answer.conversations.ok_or("the reader gave no messages")?;
@@ -282,11 +286,15 @@ impl Reader {
             addresses: one.addresses,
             group: one.group,
             answered: one.answered,
+            reaction: one.reaction,
             unknown_sender: one.unknown_sender,
             link: one.link,
             messages: one.messages.into_iter().map(message).collect(),
         });
-        Ok(told.collect())
+        Ok(MessagesRead {
+            conversations: told.collect(),
+            nameless: answer.nameless == Some(true),
+        })
     }
 
     async fn ask(&self, question: Value, within: Duration) -> Result<Answer, String> {
@@ -666,6 +674,28 @@ mod tests {
         assert_eq!(gmail(false), ["No id A", "+Question"]);
         assert_eq!(gmail(true), ["+Question"]);
         assert_eq!(week("UTC", json!({"accounts": ["OTHERS"]})).len(), 2);
+        // Another server's "All Mail" really has all of it, also what is a draft or junk.
+        let all_mail = "INSERT INTO mailboxes VALUES (70, 'imap://ALL/INBOX', NULL), \
+             (71, 'imap://ALL/All%20Mail', NULL), (72, 'imap://ALL/Drafts', NULL), \
+             (73, 'imap://ALL/Spam', NULL), (74, 'imap://ALL/Sent', NULL); \
+             INSERT INTO addresses VALUES (70, 'me@all.example', 'Me'); \
+             INSERT INTO messages (ROWID, message_id, global_message_id, sender, subject, \
+             date_received, mailbox, conversation_id) VALUES \
+             (70, 70, 70, 1, 1, 1799150400, 70, 70), (71, 70, 70, 1, 1, 1799150400, 71, 70), \
+             (72, 71, 71, 70, 1, 1799154000, 72, 70), (73, 71, 71, 70, 1, 1799154000, 71, 70), \
+             (74, 72, 72, 1, 3, 1799154000, 73, 0), (75, 72, 72, 1, 3, 1799154000, 71, 0), \
+             (76, 73, 73, 1, 5, 1799154000, 71, 0);";
+        sql(&mail.join("MailData/Envelope Index"), all_mail);
+        let account =
+            "INSERT INTO ZACCOUNT (ZIDENTIFIER, ZUSERNAME) VALUES ('ALL', 'me@all.example');";
+        sql(&home.join("Library/Accounts/Accounts4.sqlite"), account);
+        let all_mail = || week("UTC", json!({"accounts": ["ALL"]}));
+        assert_eq!(all_mail(), ["No id A", "Trip form"]);
+        let sent = "INSERT INTO messages (ROWID, message_id, global_message_id, sender, subject, \
+             date_received, mailbox, conversation_id) VALUES (77, 71, 71, 70, 1, 1799154000, 74, 70);";
+        sql(&mail.join("MailData/Envelope Index"), sent);
+        assert_eq!(all_mail(), ["No id A", "+Trip form"]);
+
         // An Exchange server's inbox has a name in its own language; where Koda doesn't
         // know it, nothing is said to be elsewhere.
         for (inbox, waiting) in [
@@ -753,21 +783,30 @@ mod tests {
                     said(&["Claire: Tu viens ? +0", "Claire:  +0"])
                 ),
                 (
-                    "Alex Roe or Kim or Kim Roe".into(),
+                    "Al or Alex Roe or Kim Roe".into(),
                     false,
                     said(&[
-                        "Alex Roe or Kim or Kim Roe: Tea? +0",
-                        "Alex Roe or Kim or Kim Roe: And cake? +0"
+                        "Al or Alex Roe or Kim Roe: Tea? +0",
+                        "Al or Alex Roe or Kim Roe: And cake? +0"
                     ])
                 ),
             ]
         );
         assert_eq!(all[0].people, ["Dana Doe", "Sam"]);
+        // Of the user's own since the last word, the latest that they left there.
+        let reactions: Vec<_> = all.iter().map(|one| one.reaction.as_deref()).collect();
+        assert_eq!(reactions, [None, Some("a thumbs up"), None, None, None]);
+        assert_eq!(answer["nameless"], false);
         assert!(all[0].group && all[0].link.is_empty());
         assert_eq!(all[1].addresses, ["+15551234567", "dana@example.com"]);
         assert_eq!(all[1].link, "imessage://+15551234567");
         assert!(all[2].unknown_sender && !all[1].unknown_sender);
         assert_eq!(all[1].messages[0].date, "2026-01-05T12:00:00Z");
+        let broken = home.join("Library/Application Support/AddressBook/Sources/B");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("AddressBook-v22.abcddb"), "not a database").unwrap();
+        let week = json!({"do": "messages", "from": "2026-01-04", "to": "2026-01-10"});
+        assert_eq!(run_reader(&program, &home, week)["nameless"], true);
         let days = |from: &str, to: &str| {
             let days = json!({"do": "messages", "from": from, "to": to});
             run_reader(&program, &home, days)["conversations"].clone()

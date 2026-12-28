@@ -82,6 +82,8 @@ struct Mailbox {
   }
   var isLeftOut: Bool { names.contains(where: left.contains) }
   var isInbox: Bool { inboxNames.contains(path.precomposedStringWithCanonicalMapping.lowercased()) }
+  /// Gmail's and Proton's, for one.
+  var isAll: Bool { names.last == "all mail" }
   var isSent: Bool { names.contains(where: sentNames.contains) }
 }
 
@@ -158,7 +160,22 @@ struct Mine {
 
   /// SQL for whether the message `m` is in these accounts, and isn't trash, junk or a draft.
   private var counts: String {
-    "m.deleted = 0 AND m.mailbox IN (\(list(own.map(\.row)))) AND NOT \(isIn(own.filter(\.isLeftOut)))"
+    let there = "m.deleted = 0 AND m.mailbox IN (\(list(own.map(\.row)))) AND NOT \(isIn(own.filter(\.isLeftOut)))"
+    let copies = { (mailboxes: [Mailbox]) in
+      "SELECT c.global_message_id FROM messages c WHERE c.message_id != 0 AND c.mailbox IN (\(list(mailboxes.map(\.row))))"
+    }
+    // A mailbox for all of an account's mail can have its drafts and junk, too: what is
+    // there and in one of those, and nowhere else, is a draft or junk.
+    let hidden = own.filter(\.isAll).map { all -> String in
+      let others = own.filter { $0.account == all.account && $0.row != all.row }
+      let shown = others.filter { !$0.isLeftOut }
+      return """
+         AND NOT (m.mailbox = \(all.row) AND m.message_id != 0
+        AND m.global_message_id IN (\(copies(others.filter(\.isLeftOut))))
+        AND m.global_message_id NOT IN (\(copies(shown)) AND c.deleted = 0) AND NOT \(isIn(shown)))
+        """
+    }
+    return there + hidden.joined()
   }
 
   /// SQL for whether the message `m` came to the user.

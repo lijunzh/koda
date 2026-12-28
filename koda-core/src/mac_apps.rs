@@ -150,6 +150,16 @@ pub struct EmailText {
     pub cut: bool,
 }
 
+/// What was read in Messages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessagesRead {
+    /// The conversations, the latest first.
+    pub conversations: Vec<Conversation>,
+    /// Whether the Mac's Contacts couldn't be read: people are then told by their
+    /// numbers and addresses.
+    pub nameless: bool,
+}
+
 /// A conversation in Messages, with what was said on the days asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Conversation {
@@ -163,6 +173,9 @@ pub struct Conversation {
     pub group: bool,
     /// Whether the last word in it is the user's.
     pub answered: bool,
+    /// What the user reacted with since the last word, if that isn't theirs, such as
+    /// `a thumbs up`.
+    pub reaction: Option<String>,
     /// Whether macOS keeps it apart, as from someone the user doesn't know.
     pub unknown_sender: bool,
     /// What opens it in Messages; empty for none.
@@ -225,7 +238,7 @@ pub trait MacApps: Send + Sync {
         asked: &Readable,
         from: &str,
         to: &str,
-    ) -> Result<Vec<Conversation>, String>;
+    ) -> Result<MessagesRead, String>;
 
     /// Those of the emails `ids` that came to these accounts, and the names of the
     /// accounts.

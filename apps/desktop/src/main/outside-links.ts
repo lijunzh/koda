@@ -2,7 +2,7 @@
 // browser, an event in Calendar, an email in Mail and a conversation in Messages. Nothing else, as a link is the model's and
 // another scheme could have an app do something.
 
-/** Calendar's link to one event, as Koda's reader writes it (`koda-server/mac/main.swift`). */
+/** Calendar's link to one event, as Koda's reader writes it (`koda-server/mac/Calendar.swift`). */
 const EVENT = /^ical:\/\/ekevent\/(?:\d{8}T\d{6}Z?\/)?[\w%-]+\?method=show&options=more$/;
 
 /** Mail's link to one email, by its own id, written the same way. */

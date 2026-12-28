@@ -11,7 +11,7 @@ use std::sync::Weak;
 
 use koda_config::{CalendarNameToml, MacAppsToml, MailAccountToml};
 use koda_core::mac_apps::{
-    CalendarRead, Conversation, EmailText, MacApps, MailRead, Readable, Sought,
+    CalendarRead, EmailText, MacApps, MailRead, MessagesRead, Readable, Sought,
 };
 use koda_protocol::config::{ConfigBatchWriteParams, ConfigEdit, MergeStrategy};
 use koda_protocol::mac_apps::{
@@ -264,7 +264,7 @@ impl MacApps for HostMacApps {
         asked: &Readable,
         from: &str,
         to: &str,
-    ) -> Result<Vec<Conversation>, String> {
+    ) -> Result<MessagesRead, String> {
         let host = self.host()?;
         let reader = host.mac_reader.as_ref().ok_or(MESSAGES_NOT_LET)?;
         if reader.messages_access().await? != MacAppAccess::Granted {
