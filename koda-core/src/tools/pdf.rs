@@ -1,7 +1,7 @@
 //! What Read returns for a PDF, as Claude Code's Read does: a short PDF
-//! (at most [`MAX_WHOLE_PAGES`](crate::tools::pdf::MAX_WHOLE_PAGES) pages)
+//! (at most [`MAX_WHOLE_PAGES`] pages)
 //! whole, for a model that takes PDFs; a longer one in ranges given by
-//! `pages` (at most [`MAX_PAGES_PER_READ`](crate::tools::pdf::MAX_PAGES_PER_READ)
+//! `pages` (at most [`MAX_PAGES_PER_READ`]
 //! at a time), as page images. A model that takes images but not PDFs gets
 //! page images too, and a text-only model the pages' text, as qwen-code's
 //! Read falls back to.

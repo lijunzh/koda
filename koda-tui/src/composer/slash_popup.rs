@@ -6,7 +6,7 @@
 //! 1. **[`terminal_commands`]** — the commands of the table both clients
 //!    share (`koda_protocol::slash_commands`) that the TUI runs.
 //! 2. **`SlashCommand`** — the dropdown item type. Implements
-//!    [`DropdownItem`](crate::widgets::dropdown::DropdownItem) so the
+//!    [`DropdownItem`] so the
 //!    generic dropdown widget can render and filter it.
 //! 3. **`from_input`** — builds a [`DropdownState<SlashCommand>`] from the
 //!    current composer input. Returns `None` if no commands match.

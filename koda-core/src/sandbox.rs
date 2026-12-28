@@ -7,10 +7,10 @@
 //!
 //! ## Public API
 //!
-//! - [`build_with_loopback`](crate::sandbox::build_with_loopback) — main entry point, used by
+//! - [`build_with_loopback`] — main entry point, used by
 //!   `tools/shell.rs` and `koda-server`'s `command/exec`
-//! - [`is_available`](crate::sandbox::is_available) — used by `trust.rs`: with no sandbox, Auto asks before every command and edit, and Plan refuses commands
-//! - [`is_fully_denied`](crate::sandbox::is_fully_denied) — used by `tools/mod.rs` for in-process Read/Edit
+//! - [`is_available`] — used by `trust.rs`: with no sandbox, Auto asks before every command and edit, and Plan refuses commands
+//! - [`is_fully_denied`] — used by `tools/mod.rs` for in-process Read/Edit
 //!   parity with the kernel sandbox (#882, #898)
 //!
 //! ## Behavior

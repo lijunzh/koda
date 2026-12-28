@@ -19,6 +19,6 @@
 # equals this channel and moves with it: Koda is built and tested on this
 # one version, so there is no separate, lower floor.
 [toolchain]
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]
 profile = "minimal"

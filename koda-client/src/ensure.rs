@@ -13,7 +13,7 @@
 //!   `forUpdate`): at once when no thread in it is working (a turn, a
 //!   waiting request, or background agents or commands running), whatever
 //!   clients are connected; otherwise only once the caller says what to do
-//!   with that work ([`RunningTurns`](crate::ensure::RunningTurns)), which it asks its user, as Codex's TUI
+//!   with that work ([`RunningTurns`]), which it asks its user, as Codex's TUI
 //!   confirms a restart that "may interrupt active or queued work".
 //! - **A server that something else keeps running isn't competed with.**
 //!   Where launchd runs Koda's server ([`crate::launchd`]), launchd is asked

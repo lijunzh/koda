@@ -7,7 +7,7 @@
 //!
 //! A directory gives the List tool's listing; an image is sent as an image.
 //! What Read refuses comes back as
-//! [`Mentioned::Unread`](crate::tools::mention::Mentioned::Unread), and the model gets
+//! [`Mentioned::Unread`], and the model gets
 //! the path and why, as Claude Code sends only the path for a file its Read
 //! refuses.
 

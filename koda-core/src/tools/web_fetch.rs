@@ -12,13 +12,13 @@
 //!
 //! - Asks for Markdown first; HTML is converted to Markdown, keeping
 //!   headings, links and code.
-//! - A separate model call reads up to [`PAGE_CHARS`](crate::tools::web_fetch::PAGE_CHARS) characters of the page
-//!   and answers the prompt ([`PageReader`](crate::tools::web_fetch::PageReader)); a note says where to read on
+//! - A separate model call reads up to [`PAGE_CHARS`] characters of the page
+//!   and answers the prompt ([`PageReader`]); a note says where to read on
 //!   when the page is longer. A short Markdown page from a preapproved
 //!   documentation site comes back as it is.
-//! - Pages and redirects are kept for [`CACHE_TTL`](crate::tools::web_fetch::CACHE_TTL), HTTP
+//! - Pages and redirects are kept for [`CACHE_TTL`], HTTP
 //!   errors aren't; a download gives up after
-//!   [`DEADLINE`](crate::tools::web_fetch::DEADLINE) and stops at [`MAX_DOWNLOAD_BYTES`](crate::tools::web_fetch::MAX_DOWNLOAD_BYTES).
+//!   [`DEADLINE`] and stops at [`MAX_DOWNLOAD_BYTES`].
 //! - A redirect to another host (beyond adding or dropping `www.`) returns
 //!   the new URL, not the page. Redirects on the same host are followed,
 //!   each re-checked against the SSRF rules (#1280), connecting to the

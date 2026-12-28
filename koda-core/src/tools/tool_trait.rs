@@ -33,7 +33,7 @@
 //! legacy free functions called out above (`tools::classify_tool`,
 //! `tools::is_mutating_tool`, `undo::is_mutating_tool`,
 //! `undo::extract_file_path`) are deleted. Per-call classification
-//! flows through this trait via [`ToolCatalog::classify_call`].
+//! flows through this trait via [`ToolCatalog::classify_call`](crate::tools::ToolCatalog::classify_call).
 //!
 //! - [`Tool`] — the trait every built-in tool implements. Owns the
 //!   tool's name, schema, classification and execution.
@@ -42,7 +42,7 @@
 //!   path because their schema/behavior is server-defined at runtime.
 //!
 //! - [`ToolExecCtx`] — the per-invocation context bundle. Holds borrows
-//!   to the bits of [`ToolRegistry`] state a tool's `execute()` needs.
+//!   to the bits of [`ToolRegistry`](crate::tools::ToolRegistry) state a tool's `execute()` needs.
 //!   Starts intentionally small (only the fields the seam-test tools
 //!   need). Migration PRs added fields as required.
 //!
@@ -60,7 +60,7 @@
 //! 3. **Delete dead code.** PR-9 removed `classify_tool`,
 //!    `is_mutating_tool` (both copies), `extract_file_path`, and
 //!    the central dispatch `match` — trait dispatch through
-//!    [`ToolCatalog`] is now the only path.
+//!    [`ToolCatalog`](crate::tools::ToolCatalog) is now the only path.
 //!
 //! If something here is wrong, the broken test is in this module —
 //! not in 25 unrelated migration PRs.

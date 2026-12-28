@@ -5,7 +5,7 @@
 //!
 //! The tools hold no database handle. The host that opened the thread
 //! gives its registry a
-//! [`ThreadArchive`](crate::tools::thread_archive::ThreadArchive)
+//! [`ThreadArchive`]
 //! ([`crate::tools::ToolRegistry::set_thread_archive`]) with the calling
 //! thread fixed inside it, and that decides which threads the caller may
 //! see; this module asks, bounds what comes back and writes it as text.

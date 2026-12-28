@@ -1,11 +1,11 @@
 //! Images Koda sends the model from files: what Read returns for an image,
 //! and what an `@` mention of one sends. As Claude Code's Read, a large
 //! image is scaled down and recompressed to fit the model's limits, and a
-//! file over [`MAX_IMAGE_FILE_BYTES`](crate::tools::media::MAX_IMAGE_FILE_BYTES) is refused.
+//! file over [`MAX_IMAGE_FILE_BYTES`] is refused.
 //!
-//! The limits are Anthropic's: images are best at most [`MAX_EDGE`](crate::tools::media::MAX_EDGE) pixels
+//! The limits are Anthropic's: images are best at most [`MAX_EDGE`] pixels
 //! on the long edge (larger ones it scales down itself, so the extra pixels
-//! only cost upload), and at most 5 MB each, which [`MAX_IMAGE_BYTES`](crate::tools::media::MAX_IMAGE_BYTES) keeps
+//! only cost upload), and at most 5 MB each, which [`MAX_IMAGE_BYTES`] keeps
 //! under once base64-encoded.
 
 use std::io::Cursor;
