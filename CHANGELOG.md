@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-28
+
 ### Added
 
 - **Koda can read the Mac's Messages.** Under **Settings > Mac apps**, with the same Full Disk Access as Mail and in the same question. Koda sees who wrote what and which conversations wait for your answer. It can't write or send a message.
