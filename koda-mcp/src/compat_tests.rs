@@ -912,6 +912,44 @@ async fn a_tool_with_a_dot_in_its_name_is_called_by_it() {
     assert!(out.unwrap().text.contains("read"));
 }
 
+/// A server may list its tools in pages: the tools of every page are there.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tools_of_every_page_are_listed() {
+    let config = scripted(
+        r#"*'"method":"tools/list"'*'"cursor":"two"'*)
+      reply '"result":{"tools":[{"name":"write","inputSchema":{"type":"object"}}]}' ;;
+    *'"method":"tools/list"'*)
+      reply '"result":{"tools":[{"name":"read","inputSchema":{"type":"object"}}],"nextCursor":"two"}' ;;"#,
+    );
+    let mut client = McpClient::new("docs".into(), config);
+    client.connect().await.expect("it starts");
+    let names: Vec<&str> = client
+        .tools()
+        .iter()
+        .map(|tool| tool.original_name.as_str())
+        .collect();
+    assert_eq!(names, ["read", "write"]);
+}
+
+/// The time limit for starting covers every page, not only the first.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_of_tools_that_never_comes_has_a_time_limit() {
+    let mut config = scripted(
+        r#"*'"method":"tools/list"'*'"cursor":"two"'*) ;;
+    *'"method":"tools/list"'*) reply '"result":{"tools":[],"nextCursor":"two"}' ;;"#,
+    );
+    config.startup_timeout_sec = 1;
+    let mut client = McpClient::new("docs".into(), config);
+    let connected = tokio::time::timeout(Duration::from_secs(30), client.connect());
+    let why = connected
+        .await
+        .expect("a limit")
+        .expect_err("no second page");
+    assert!(format!("{why:#}").contains("timed out after 1s"), "{why:#}");
+}
+
 /// A server that crashes shows as failed, and a reload starts it again; one
 /// that runs is left as it is.
 #[cfg(unix)]
