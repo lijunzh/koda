@@ -898,13 +898,25 @@ fn waits_for_turn(text: &str) -> bool {
 /// appending "…" if it was shortened.
 pub(super) fn truncate_preview(s: &str, max_chars: usize) -> String {
     let flat: String = s.chars().map(|c| if c == '\n' { '↵' } else { c }).collect();
-    if flat.len() <= max_chars {
+    if flat.chars().count() <= max_chars {
         flat
     } else {
         let mut out: String = flat.chars().take(max_chars.saturating_sub(1)).collect();
         out.push('…');
         out
     }
+}
+
+#[test]
+fn preview_truncates_only_when_characters_are_omitted() {
+    for count in [30, 80] {
+        let message = "你".repeat(count);
+        assert_eq!(truncate_preview(&message, 80), message);
+    }
+    assert_eq!(
+        truncate_preview(&"你".repeat(81), 80),
+        "你".repeat(79) + "…"
+    );
 }
 
 #[cfg(test)]
