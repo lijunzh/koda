@@ -10,6 +10,8 @@
 	<string>Koda</string>
 	<key>CFBundleIconFile</key>
 	<string>Koda</string>
+	<key>CFBundleIconName</key>
+	<string>Koda</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.koda.reader</string>
 	<key>CFBundleInfoDictionaryVersion</key>

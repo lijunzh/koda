@@ -480,7 +480,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_koda_for_the_mac_carries_the_reader() {
-        assert_eq!(FILES.len(), 4, "see the build's warning");
+        assert_eq!(FILES.len(), 5, "see the build's warning");
     }
 
     /// It starts from where Koda writes it, as itself, and says how things stand
