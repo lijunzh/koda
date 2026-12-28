@@ -805,6 +805,15 @@ struct Invocation {
 
 impl Invocation {
     fn exec(&mut self, args: ExecArgs, root_images: Vec<PathBuf>) -> Result<headless::Run> {
+        let name = match &args.command {
+            Some(ExecCommand::Resume(_)) => "koda exec resume",
+            Some(ExecCommand::Fork(_)) => "koda exec fork",
+            None => "koda exec",
+        };
+        if let Some(error) = exec_prompt_refusal(name, self.tui_prompt.is_some()) {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
         match args {
             ExecArgs {
                 command: Some(ExecCommand::Resume(r)),
@@ -1632,6 +1641,15 @@ fn mcp_refusal(thread: &ThreadFlags, flags: &ConfigFlags, prompt: bool) -> Optio
             "koda mcp doesn't take {flag}; it manages the stored servers. \
              Only -C (--cd) and -c apply."
         )
+    })
+}
+
+/// Why `koda exec`, `exec resume` or `exec fork` refuses a prompt given
+/// before it: the headless run takes its prompt after `exec`, so the one
+/// before would be dropped.
+fn exec_prompt_refusal(command: &str, prompt: bool) -> Option<String> {
+    prompt.then(|| {
+        format!("{command} doesn't take a prompt given before it; give the prompt after exec.")
     })
 }
 

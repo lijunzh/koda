@@ -778,7 +778,7 @@ pub(crate) fn apply_edit(
         let count = content.matches(old_str).count();
 
         if replace_all {
-            content = content.replace(old_str, new_str);
+            content = replace_exact(&content, old_str, new_str);
             for line in old_str.lines() {
                 changes.push(format!("-{line}"));
             }
@@ -805,7 +805,7 @@ pub(crate) fn apply_edit(
                 path_str
             );
         } else {
-            content = content.replacen(old_str, new_str, 1);
+            content = replace_exact(&content, old_str, new_str);
             for line in old_str.lines() {
                 changes.push(format!("-{line}"));
             }
@@ -854,6 +854,29 @@ pub(crate) fn apply_edit(
     }
 
     Ok((content, changes))
+}
+
+/// Exact matches are either unique or all requested. Choose the ending per match.
+fn replace_exact(content: &str, old: &str, new: &str) -> String {
+    if old.contains('\n') || !new.contains('\n') || !content.contains("\r\n") {
+        return content.replace(old, new);
+    }
+
+    let crlf = new.replace("\r\n", "\n").replace('\n', "\r\n");
+    let mut output = String::with_capacity(content.len());
+    let mut use_crlf = false;
+    for line in content.split_inclusive('\n') {
+        // An unterminated last line inherits the previous line's ending.
+        if line.ends_with('\n') {
+            use_crlf = line.ends_with("\r\n");
+        }
+        if line.contains(old) {
+            output.push_str(&line.replace(old, if use_crlf { &crlf } else { new }));
+        } else {
+            output.push_str(line);
+        }
+    }
+    output
 }
 
 /// Put `new_str` in place of the lines at `range`, with their line endings.
@@ -2310,6 +2333,12 @@ mod tests {
     }
 
     #[test]
+    fn replace_all_follows_each_matched_line_ending() {
+        let (edited, _) = apply_edit("xx\r\nx\nx\r\nx", "x", "a\nb", true, "a.txt").unwrap();
+        assert_eq!(edited, "a\r\nba\r\nb\r\na\nb\na\r\nb\r\na\r\nb");
+    }
+
+    #[test]
     fn an_edit_leaves_other_line_endings_as_they_are() {
         for (content, old, new, expected) in [
             // Matched without trailing spaces, in a file with `\n`.
@@ -2321,8 +2350,10 @@ mod tests {
                 "ONE\nTWO",
                 "ONE\nTWO\nthree\r\n",
             ),
-            // An exact match goes in byte for byte.
-            ("one\r\ntwo\r\n", "one", "1\n2", "1\n2\r\ntwo\r\n"),
+            // Exact matches follow the edited line, including partial matches.
+            ("one\r\ntwo\r\n", "one", "1\n2", "1\r\n2\r\ntwo\r\n"),
+            ("one\r\n", "n", "1\r\n2", "o1\r\n2e\r\n"),
+            ("one\ntwo\n", "one", "1\n2", "1\n2\ntwo\n"),
         ] {
             let (edited, _) = apply_edit(content, old, new, false, "a.txt").unwrap();
             assert_eq!(edited, expected, "{content:?} {old:?}");

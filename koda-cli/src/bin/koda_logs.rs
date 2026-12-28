@@ -177,7 +177,8 @@ fn since(value: &str) -> anyhow::Result<i64> {
     if let Ok(unix) = value.parse::<i64>() {
         return Ok(unix);
     }
-    let (number, unit) = value.split_at(value.len().saturating_sub(1));
+    let unit_start = value.char_indices().next_back().map_or(0, |(i, _)| i);
+    let (number, unit) = value.split_at(unit_start);
     let number: i64 = number.parse().map_err(|_| {
         anyhow::anyhow!("--since {value}: expected 30m, 2h, 3d, 45s or a Unix time")
     })?;
@@ -214,6 +215,7 @@ mod tests {
         let two_hours = since("2h").unwrap();
         assert!((now - 7200 - two_hours).abs() <= 1);
         assert!(since("2w").is_err());
+        assert!(since("2µ").is_err());
         assert!(since("soon").is_err());
     }
 }

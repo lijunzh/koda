@@ -151,6 +151,35 @@ fn the_removed_server_command_says_so() {
     }
 }
 
+/// A prompt given before `exec` is refused with exit code 2, as `serve` and
+/// `mcp` refuse it, instead of being dropped without a word.
+#[test]
+fn test_cli_refuses_prompt_before_exec() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for args in [
+        &["exec", "other"][..],
+        &["exec", "resume", "00000000-0000-0000-0000-000000000000"],
+        &["exec", "fork", "00000000-0000-0000-0000-000000000000"],
+    ] {
+        let output = Command::new(koda_bin())
+            .args(["fix it"])
+            .args(args)
+            .args(["--base-url", "http://127.0.0.1:9", "--project-root"])
+            .arg(&project)
+            .env("HOME", tmp.path())
+            .output()
+            .expect("Failed to run koda");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("doesn't take a prompt"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 /// A bad context-window pin is an error at parse time, never a silent
 /// fall-back to the server's answer or the table.
 #[test]

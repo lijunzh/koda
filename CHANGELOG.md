@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`koda-logs --since` no longer panics on a unit such as `µ`.** It reports the invalid duration and shows the accepted formats.
 - **Terminal message previews now show `…` only when shortened.** A short message in Chinese could end with `…` even when the preview showed every character.
 - **An edit of several lines keeps a file's Windows line endings.** The new lines ended in `\n`, so the file had both kinds.
 - **A file that changes on disk no longer ends up selected as a whole.** With text selected in the desktop app's Files, it did, and the next key would have replaced all of it.
