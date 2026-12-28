@@ -25,8 +25,12 @@ enabled = true
 calendars = [{ name = "Family", account = "iCloud" }]
 ```
 
-The app also writes each calendar's `id`, which finds it after you rename it. Where two calendars have the same
-name, give the `account` too, or neither is read.
+The app also writes each calendar's `id`, and then only that calendar counts, whatever it is called
+later. Without an `id`, a calendar goes by its name. Where two have the same name, give the
+`account` too, or neither is read.
+
+If a calendar you picked isn't on the Mac any more, as when its account is signed out, the settings
+and the model are told so.
 
 ## What Koda asks
 
@@ -35,9 +39,9 @@ where the text goes. Only you can answer it, in Auto too.
 
 | Your answer | What it does |
 |---|---|
-| **Yes, in this thread** | The thread, and a copy you make of it, can read from now on |
-| **Yes, and don't ask in any thread** | Every thread can. **Before a thread reads it** in the settings turns the question back on |
-| **No** | Koda goes on without it |
+| **Yes, in this thread** | The thread, and a copy you make of it, can read from now on. If its model ran on your Mac and you switch to a remote one, Koda asks again before it reads more |
+| **Yes, and don't ask in any thread** | Every thread can, on any model. **Before a thread reads it** in the settings turns the question back on |
+| **No** | Koda goes on without it. It can ask again later |
 
 Where nobody is there to answer, as in a [scheduled job](./scheduled-jobs.md) or [`koda
 exec`](./headless.md), the calendar is read only if you chose **Don't ask**. Sub-agents can't
@@ -52,7 +56,7 @@ event in Calendar.
 ## Where the text goes
 
 - **With a model on this Mac,** what Koda reads stays here. If you switch the thread to a remote
-  model later, that one gets it with the rest of the thread.
+  model later, that one gets what was read with the rest of the thread.
 - **With a remote model,** it goes to the model's provider, like the rest of the thread.
 - **It stays in the thread** in Koda's [database](./privacy.md#what-stays-on-your-machine), and [other
   threads](./tools.md#other-threads) can read it there.

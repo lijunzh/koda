@@ -184,7 +184,7 @@ contextBridge.exposeInMainWorld('koda', {
   /** What threads may read of the Mac's own apps (config.toml's `[mac_apps]`). Turning Calendar on has macOS ask, the first time. Each resolves with how things stand now. */
   macApps: () => ipcRenderer.invoke('koda:macApps'),
   setCalendarOn: (on: boolean) => ipcRenderer.invoke('koda:setCalendarOn', on),
-  chooseCalendar: (change: { id: string; chosen: boolean }) => ipcRenderer.invoke('koda:chooseCalendar', change),
+  chooseCalendar: (change: { id: string; name: string; account: string; chosen: boolean }) => ipcRenderer.invoke('koda:chooseCalendar', change),
   setMacAppsAsk: (ask: boolean) => ipcRenderer.invoke('koda:setMacAppsAsk', ask),
   /** Show the page of System Settings that says which programs may read the calendar. */
   openCalendarPrivacy: () => ipcRenderer.invoke('koda:openCalendarPrivacy'),

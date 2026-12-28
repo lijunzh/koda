@@ -1340,17 +1340,18 @@ async fn read_calendar(
         failed(calendar::OFF).await?;
         return skip;
     };
-    let readable = match apps.readable().await {
+    let place = crate::mac_apps::place(ctx.config);
+    let readable = match apps.readable(place).await {
         Ok(readable) => readable,
         Err(why) => {
             failed(&why).await?;
             return skip;
         }
     };
-    let Some(scope) = readable.scope(MacApp::Calendar) else {
+    if readable.scope(MacApp::Calendar).is_none() {
         failed(calendar::OFF).await?;
         return skip;
-    };
+    }
     let attended = ctx.tools.asking_agent().is_none()
         && ctx.sink.can_ask()
         && !ctx.tools.reviews().unattended();
@@ -1401,9 +1402,8 @@ async fn read_calendar(
             }
         };
         if let Some(every_thread) = every_thread {
-            let allowed: Vec<MacApp> = readable.apps.iter().map(|scope| scope.app).collect();
             // The yes holds for this call all the same.
-            if let Err(why) = apps.allow(&allowed, every_thread).await {
+            if let Err(why) = apps.allow(&readable, place, every_thread).await {
                 ctx.sink.emit(EngineEvent::Warn {
                     message: format!("Your answer wasn't kept, so Koda will ask again: {why}"),
                 });
@@ -1411,7 +1411,7 @@ async fn read_calendar(
         }
     }
     let started = std::time::Instant::now();
-    let read = apps.events(&ask.from, &ask.to, attended);
+    let read = apps.events(&readable, &ask.from, &ask.to, attended);
     let Some(read) = finish_unless_cancelled(read, &ctx.cancel).await else {
         return Ok(ControlFlow::Break(Exit::Stopped));
     };
@@ -1419,24 +1419,28 @@ async fn read_calendar(
         exit_code: None,
         duration_ms: Some(started.elapsed().as_millis() as u64),
     };
-    let events = match read {
-        Ok(events) => calendar::matching(events, ask.search.as_deref()),
+    let read = match read {
+        Ok(mut read) => {
+            read.events = calendar::matching(read.events, ask.search.as_deref());
+            read
+        }
         Err(why) => {
             record_tool_result(tc, &why, false, None, &[], ran, ctx).await?;
             return skip;
         }
     };
-    let (told, count) = calendar::told(&ask, &scope.names, &events);
+    let (told, count) = calendar::told(&ask, &read, ctx.tools.caps.tool_result_chars);
     ctx.sink.emit(EngineEvent::MacAppRead {
         id: tc.id.clone(),
         reading: Box::new(MacAppReading {
             app: MacApp::Calendar,
-            names: scope.names.clone(),
+            names: read.names,
             count,
             from: ask.from,
             to: ask.to,
             model_provider: ctx.config.provider_type.to_string(),
-            place: crate::mac_apps::place(ctx.config),
+            place,
+            host: crate::mac_apps::other_host(ctx.config),
         }),
     });
     record_tool_result(tc, &told, true, None, &[], ran, ctx).await?;

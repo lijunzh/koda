@@ -111,11 +111,14 @@ func calendars(_ store: EKEventStore) -> [CalendarEntry] {
   }
 }
 
+/// The days are counted so, whatever calendar the Mac shows its user.
+let gregorian = Calendar(identifier: .gregorian)
+
 /// The first moment of a day written `2026-01-05`, here.
 func day(_ text: String?) throws -> Date {
   let parts = (text ?? "").split(separator: "-").compactMap { Int($0) }
   guard parts.count == 3,
-    let date = Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    let date = gregorian.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
   else { throw Failure(why: "not a day: \(text ?? "none")") }
   return date
 }
@@ -126,6 +129,7 @@ func link(to event: EKEvent) -> String {
   if event.hasRecurrenceRules || event.isDetached {
     let format = DateFormatter()
     format.locale = Locale(identifier: "en_US_POSIX")
+    format.calendar = gregorian
     if event.isAllDay {
       format.dateFormat = "yyyyMMdd'T'HHmmss"
     } else {
@@ -177,11 +181,21 @@ func events(_ store: EKEventStore, _ question: Question) throws -> [EventEntry] 
   // EventKit takes no calendars for all of them.
   if calendars.isEmpty { return [] }
   let from = try day(question.from)
-  guard let to = Calendar.current.date(byAdding: .day, value: 1, to: try day(question.to)), from < to else {
+  guard let to = gregorian.date(byAdding: .day, value: 1, to: try day(question.to)), from < to else {
     throw Failure(why: "the last day is before the first")
   }
   let found = store.events(matching: store.predicateForEvents(withStart: from, end: to, calendars: calendars))
   return found.sorted { $0.compareStartDate(with: $1) == .orderedAscending }.map(entry)
+}
+
+/// Not for a command in Koda's sandbox, which may start any program: started from
+/// there, the reader would still have its own permission.
+func refuseInSandbox() throws {
+  typealias Check = @convention(c) (pid_t, UnsafePointer<CChar>?, Int32) -> Int32
+  let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "sandbox_check")
+  guard let found, unsafeBitCast(found, to: Check.self)(getpid(), nil, 0) == 0 else {
+    throw Failure(why: "the reader doesn't run in a sandbox")
+  }
 }
 
 func answer(_ question: Question) throws -> Answer {
@@ -204,6 +218,7 @@ func answer(_ question: Question) throws -> Answer {
 
 var said: Answer
 do {
+  try refuseInSandbox()
   try becomeResponsible()
   let asked = FileHandle.standardInput.readDataToEndOfFile()
   said = try answer(try JSONDecoder().decode(Question.self, from: asked))

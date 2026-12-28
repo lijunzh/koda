@@ -745,9 +745,8 @@ pub struct CalendarToml {
     pub calendars: Vec<CalendarNameToml>,
 }
 
-/// A calendar as the user picked it. Its id finds it; its name and account do
-/// where it has none here, or where the Mac has given it a new one, as after
-/// an account was added again.
+/// A calendar as the user picked it. Its id finds it; without one, its name and
+/// account do.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CalendarNameToml {
     /// The Mac's own name for it.

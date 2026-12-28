@@ -14,10 +14,11 @@ export function calendarNote({ enabled, access, calendars, error }: CalendarStat
   if (!enabled) return { text: 'Off', blocked: false };
   if (error) return { text: `Koda couldn’t look: ${error}`, blocked: true };
   if (access === 'refused') return { text: 'macOS doesn’t let Koda read it', blocked: true };
-  if (access === 'notAsked') return { text: 'Waiting for your answer to macOS', blocked: true };
-  const chosen = calendars.filter((one) => one.chosen).length;
-  if (!chosen) return { text: 'Pick the calendars Koda may read', blocked: false };
-  return { text: `${chosen} of ${calendars.length} calendar${calendars.length === 1 ? '' : 's'}`, blocked: false };
+  if (access === 'notAsked') return { text: 'Needs your yes to macOS', blocked: true };
+  const there = calendars.filter((one) => !one.missing).length;
+  const chosen = calendars.filter((one) => one.chosen && !one.missing).length;
+  if (!calendars.some((one) => one.chosen)) return { text: 'Pick the calendars Koda may read', blocked: false };
+  return { text: `${chosen} of ${there} calendar${there === 1 ? '' : 's'}`, blocked: false };
 }
 
 export function MacApps() {
@@ -40,7 +41,7 @@ export function MacApps() {
                   <span className={note.blocked ? 'private-goes' : 'meta'}>{note.text}</span>
                 </span>
                 {calendar.enabled && calendar.access === 'refused' && <button onClick={() => run(() => window.koda.openCalendarPrivacy().then(() => window.koda.macApps()))}>Open…</button>}
-                {calendar.enabled && calendar.access === 'notAsked' && <button onClick={() => run(() => window.koda.setCalendarOn(true))}>Ask again</button>}
+                {calendar.enabled && calendar.access === 'notAsked' && <button onClick={() => run(() => window.koda.setCalendarOn(true))}>Ask…</button>}
                 <Switch
                   label="Calendar"
                   on={calendar.enabled}
@@ -52,12 +53,13 @@ export function MacApps() {
               </div>
               {calendar.enabled && calendar.calendars.length > 0 && (
                 <div className="mac-app-parts" role="group" aria-label="Calendars Koda may read">
-                  {calendar.calendars.map(({ id, name, account, chosen }) => (
-                    <label key={id}>
-                      <input type="checkbox" checked={chosen} onChange={() => run(() => window.koda.chooseCalendar({ id, chosen: !chosen }))} />
+                  {calendar.calendars.map(({ id, name, account, chosen, missing }) => (
+                    <label key={`${id} ${name} ${account}`}>
+                      <input type="checkbox" checked={chosen} onChange={() => run(() => window.koda.chooseCalendar({ id, name, account, chosen: !chosen }))} />
                       <span>
                         {name}
                         {account && <span className="meta"> {account}</span>}
+                        {missing && <span className="private-goes"> not on this Mac now</span>}
                       </span>
                     </label>
                   ))}

@@ -18,8 +18,9 @@ pub enum MacApp {
 
 /// What the user is asked before a thread first reads one of these apps: on
 /// `item/toolCall/requestApproval`. One question for all that are on.
-/// `acceptForSession` lets this thread read them from now on, and `acceptAlways`
-/// every thread. Only the user answers it.
+/// `acceptForSession` lets this thread read them from now on, until its model runs
+/// farther away than now ([`ModelPlace`]), and `acceptAlways` every thread, on any
+/// model. Only the user answers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MacAppsRequest {
@@ -33,6 +34,10 @@ pub struct MacAppsRequest {
     pub model_provider: String,
     /// Where that model runs, and so where the text goes.
     pub place: ModelPlace,
+    /// The host it goes to, where that isn't the provider's own: a proxy, or a
+    /// server of someone else's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// An app, and what of it threads can read.
@@ -52,7 +57,7 @@ pub struct MacAppScope {
 pub struct MacAppReading {
     /// The app.
     pub app: MacApp,
-    /// The calendars it looked in, by name.
+    /// The calendars it read, by name: not those that aren't on the Mac now.
     pub names: Vec<String>,
     /// How many events the model was given.
     pub count: usize,
@@ -64,10 +69,16 @@ pub struct MacAppReading {
     pub model_provider: String,
     /// Where that model runs, and so where the text goes.
     pub place: ModelPlace,
+    /// The host it goes to, where that isn't the provider's own: a proxy, or a
+    /// server of someone else's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
-/// Where a model runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Where a model runs, the farther ones later.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelPlace {
     /// On the computer Koda runs on.
@@ -136,7 +147,8 @@ pub struct CalendarState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarEntry {
-    /// The Mac's own name for it, which no other calendar has.
+    /// The Mac's own name for it, which no other calendar has; empty for one that
+    /// `missing` says isn't there and that the user wrote down without it.
     pub id: String,
     /// Its name, which another calendar can have too.
     pub name: String,
@@ -144,4 +156,7 @@ pub struct CalendarEntry {
     pub account: String,
     /// Whether the user lets threads read it.
     pub chosen: bool,
+    /// Picked, but not on the Mac now, as when its account is signed out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missing: bool,
 }

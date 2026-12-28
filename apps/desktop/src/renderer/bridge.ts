@@ -172,7 +172,7 @@ interface KodaBridge {
   setPrivateFolder(change: { path: string; access: FolderAccess | null }): Promise<PrivateFolder[]>;
   macApps(): Promise<MacAppsResponse>;
   setCalendarOn(on: boolean): Promise<MacAppsResponse>;
-  chooseCalendar(change: { id: string; chosen: boolean }): Promise<MacAppsResponse>;
+  chooseCalendar(change: { id: string; name: string; account: string; chosen: boolean }): Promise<MacAppsResponse>;
   setMacAppsAsk(ask: boolean): Promise<MacAppsResponse>;
   openCalendarPrivacy(): Promise<void>;
   projectFolders(projectId: string): Promise<ProjectFolders>;

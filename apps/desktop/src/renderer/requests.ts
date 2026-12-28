@@ -170,6 +170,10 @@ function together(names: readonly string[]): string {
 /** What the Mac's apps are called. */
 const APPS: Record<MacAppsRequest['apps'][number]['app'], string> = { calendar: 'Calendar' };
 
+/** Who gets the text, by its host where that isn't the provider's own; null if it stays with the user. */
+const wentTo = ({ place, host, modelProvider }: Pick<MacAppsRequest, 'place' | 'host' | 'modelProvider'>) =>
+  place === 'provider' ? (host ?? COMPANIES[modelProvider] ?? modelProvider) : null;
+
 /**
  * What a thread's first read of the Mac's own apps asks (`macApps`): the question,
  * what it could read, where that goes (`model`, as the model menu calls it), and
@@ -179,16 +183,16 @@ export function macAppsQuestion(
   request: MacAppsRequest,
   model: string,
 ): { question: string; apps: { app: MacAppsRequest['apps'][number]['app']; name: string; what: string }[]; leaves: string | null; goes: string; answers: MacAppsAnswer[] } {
-  const leaves = request.place === 'provider' ? (COMPANIES[request.modelProvider] ?? request.modelProvider) : null;
+  const leaves = wentTo(request);
   const here = request.place === 'network' ? 'Stays in your network' : 'Stays on this Mac';
   return {
     question: `Let this thread read your ${together(request.apps.map(({ app }) => APPS[app].toLowerCase()))}?`,
     apps: request.apps.map(({ app, names }) => ({ app, name: APPS[app], what: together(names) })),
     leaves,
-    goes: leaves ? `: this thread runs on ${model}` : `${here}: this thread runs on ${model}. If you switch to a remote model later, what was read goes along`,
+    goes: leaves ? `: this thread runs on ${model}` : `${here}: this thread runs on ${model}. If you switch to a remote model later, what was read goes along, and Koda asks before it reads more`,
     answers: [
       { label: 'Yes, in this thread', description: 'It won’t ask here again', decision: 'acceptForSession' },
-      { label: 'Yes, and don’t ask in any thread', description: 'You can change it in Settings', decision: 'acceptAlways' },
+      { label: 'Yes, and don’t ask in any thread', description: leaves ? 'You can change it in Settings' : 'Also on a remote model. You can change it in Settings', decision: 'acceptAlways' },
       { label: 'No', description: 'Koda goes on without it', decision: 'decline' },
     ],
   };
@@ -216,7 +220,7 @@ export function readingLine(reading: MacAppReading): { app: MacAppReading['app']
     name: APPS[reading.app],
     what: `${together(reading.names)}, ${days(reading.from, reading.to)}`,
     count: `${reading.count} event${reading.count === 1 ? '' : 's'}`,
-    wentTo: reading.place === 'provider' ? (COMPANIES[reading.modelProvider] ?? reading.modelProvider) : null,
+    wentTo: wentTo(reading),
   };
 }
 

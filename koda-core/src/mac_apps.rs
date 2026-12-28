@@ -21,8 +21,11 @@ use koda_protocol::mac_apps::{MacApp, MacAppScope, MacAppsRequest, ModelPlace};
 pub struct Readable {
     /// The apps that are on, each with what of it.
     pub apps: Vec<MacAppScope>,
-    /// Whether the user is still to be asked for this thread.
+    /// Whether the user is still to be asked for this thread and its model.
     pub ask: bool,
+    /// The settings these are from. The user can change them while a question
+    /// waits, and a yes is for what they were asked about.
+    pub settings: koda_config::MacAppsToml,
 }
 
 impl Readable {
@@ -61,25 +64,45 @@ pub struct CalendarEvent {
     pub canceled: bool,
 }
 
+/// What a read of the calendar found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CalendarRead {
+    /// The events, in their order.
+    pub events: Vec<CalendarEvent>,
+    /// The calendars they are from, by name: also those with none.
+    pub names: Vec<String>,
+    /// The calendars that the user picked and that aren't on the Mac now.
+    pub missing: Vec<String>,
+}
+
 /// The way of one thread to the Mac's apps: the host, asked as that thread.
 #[async_trait]
 pub trait MacApps: Send + Sync {
-    /// What the thread can read now, and whether it has to ask first.
-    async fn readable(&self) -> Result<Readable, String>;
+    /// What the thread can read now, and whether it has to ask first, on a model
+    /// that runs at `place`: a yes for one on this computer is none for one with
+    /// a provider.
+    async fn readable(&self, place: ModelPlace) -> Result<Readable, String>;
 
-    /// The user said yes for `apps`: to this thread or, with `every_thread`, to
-    /// all of them for good.
-    async fn allow(&self, apps: &[MacApp], every_thread: bool) -> Result<(), String>;
+    /// The user said yes to `asked` on a model that runs at `place`: for this
+    /// thread or, with `every_thread`, for all of them and for good.
+    async fn allow(
+        &self,
+        asked: &Readable,
+        place: ModelPlace,
+        every_thread: bool,
+    ) -> Result<(), String>;
 
-    /// The events from the day `from` to the day `to`, that one included, in
-    /// their order. `attended` says that somebody is there: macOS asks for its
+    /// The events from the day `from` to the day `to`, that one included, of the
+    /// calendars in `asked`; an error if the user has changed those since.
+    /// `attended` says that somebody is there: macOS asks for its
     /// permission again after some updates of Koda.
     async fn events(
         &self,
+        asked: &Readable,
         from: &str,
         to: &str,
         attended: bool,
-    ) -> Result<Vec<CalendarEvent>, String>;
+    ) -> Result<CalendarRead, String>;
 }
 
 /// The name of an app, in a sentence.
@@ -104,6 +127,25 @@ pub(crate) fn place(config: &crate::config::KodaConfig) -> ModelPlace {
     }
 }
 
+/// The host the text goes to, if it leaves the user's network for another than the
+/// provider's own.
+pub(crate) fn other_host(config: &crate::config::KodaConfig) -> Option<String> {
+    let host = |url: &str| {
+        Some(
+            reqwest::Url::parse(url.trim())
+                .ok()?
+                .host_str()?
+                .to_string(),
+        )
+    };
+    let to = host(&config.base_url)?;
+    let own = host(config.provider_type.default_base_url());
+    let away = place(config) == ModelPlace::Provider;
+    // Ollama's own servers, reached through this computer.
+    let passed_on = config.provider_type.runs_locally(Some(&config.base_url));
+    (away && !passed_on && Some(&to) != own.as_ref()).then_some(to)
+}
+
 /// The question, for a client that lays it out itself.
 pub(crate) fn request(
     readable: &Readable,
@@ -116,6 +158,7 @@ pub(crate) fn request(
         model: config.model.clone(),
         model_provider: config.provider_type.to_string(),
         place: place(config),
+        host: other_host(config),
     }
 }
 
@@ -131,7 +174,10 @@ pub(crate) fn in_words(request: &MacAppsRequest) -> String {
     let place = match request.place {
         ModelPlace::ThisComputer => "on this computer".to_string(),
         ModelPlace::Network => "in your network".to_string(),
-        ModelPlace::Provider => format!("on {}'s servers", request.model_provider),
+        ModelPlace::Provider => match &request.host {
+            Some(host) => format!("at {host}"),
+            None => format!("on {}'s servers", request.model_provider),
+        },
     };
     lines.push(format!("Goes to: {}, {place}", request.model));
     lines.join("\n")
@@ -200,6 +246,12 @@ mod tests {
             config.model = model.into();
             config.base_url = url.into();
             assert_eq!(place(&config), expected, "{model} at {url}");
+            let elsewhere = (url == "https://llm.example.com/v1").then_some("llm.example.com");
+            assert_eq!(
+                other_host(&config).as_deref(),
+                elsewhere,
+                "{model} at {url}"
+            );
         }
     }
 }

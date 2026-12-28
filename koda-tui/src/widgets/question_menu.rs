@@ -149,7 +149,10 @@ impl QuestionMenu {
         let (model, yellow) = (&request.model, Style::new().fg(Color::Yellow));
         facts.push(match request.place {
             ModelPlace::Provider => {
-                let company = company(&request.model_provider);
+                let company = match &request.host {
+                    Some(host) => host.as_str(),
+                    None => company(&request.model_provider),
+                };
                 let goes =
                     format!("  What it reads goes to {company}: this thread runs on {model}");
                 (goes, yellow)
@@ -161,14 +164,17 @@ impl QuestionMenu {
                 };
                 let stays = format!(
                     "  Stays {place}: this thread runs on {model}. If you switch to a remote \
-                     model later, what was read goes along"
+                     model later, what was read goes along, and Koda asks before it reads more"
                 );
                 (stays, Style::new())
             }
         });
         let options = [
             "Yes, in this thread",
-            "Yes, and don\u{2019}t ask in any thread",
+            match request.place {
+                ModelPlace::Provider => "Yes, and don\u{2019}t ask in any thread",
+                _ => "Yes, and don\u{2019}t ask in any thread, also on a remote model",
+            },
             "No",
         ];
         Self {

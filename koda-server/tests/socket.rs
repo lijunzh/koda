@@ -8522,3 +8522,147 @@ async fn settings_shows_the_macs_calendars() {
     assert_eq!(asked, shown);
     koda.stop().await;
 }
+
+/// Put a stand-in for the reader in `dir` whose Mac says `access`, and whose user
+/// gives macOS `answer`.
+fn with_access(dir: &Path, access: &str, answer: &str) {
+    with_calendar(dir);
+    let reader = dir.join("reader.sh");
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-mac-reader.sh");
+    std::fs::copy(fake, &reader).unwrap();
+    std::fs::write(dir.join("access"), access).unwrap();
+    std::fs::write(dir.join("answer"), answer).unwrap();
+    koda_config::runtime_env::set("KODA_MAC_READER", reader.to_str().unwrap());
+}
+
+/// macOS asks for its permission again after some updates: it does when a person is
+/// there, and never for a scheduled run. A no is said, and what the user turned on
+/// in Settings asks at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn macos_asks_only_where_somebody_is_there() {
+    let minute = Duration::from_secs(60);
+    for (answer, reads) in [("granted", true), ("refused", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        with_access(dir.path(), "notAsked", answer);
+        let file = dir.path().join("config/config.toml");
+        let on = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("[mac_apps]\nask = false\n{on}")).unwrap();
+        let access = || std::fs::read_to_string(dir.path().join("access")).unwrap();
+
+        let jobs = model(vec![week("c1"), text("Done.")]).await;
+        let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+        let config_of_jobs = config(&jobs);
+        let (koda, db) = serve_jobs(
+            dir.path(),
+            config_of_jobs.clone(),
+            &clock,
+            Options::default(),
+        )
+        .await;
+        let new = job(
+            dir.path(),
+            &config_of_jobs,
+            daily(),
+            "2026-12-26T09:00:00-06:00",
+        );
+        db.create_job(new, 0).await.unwrap();
+        let mut client = Client::ready(&koda).await;
+        clock.set("2026-12-26T09:00:05-06:00");
+        run_that_is(&mut client, "completed").await;
+        let sent = chat_requests(&jobs).await.last().unwrap()["messages"].to_string();
+        assert!(sent.contains("macOS doesn't let Koda read"), "{sent}");
+        assert_eq!(access(), "notAsked");
+        // Looking in Settings doesn't ask either.
+        let shown = client.request("macApps/read", json!({})).await.unwrap();
+        assert_eq!(shown["calendar"]["access"], "notAsked");
+        assert_eq!(access(), "notAsked");
+        koda.stop().await;
+
+        let model = model(vec![week("c1"), text("Done.")]).await;
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        typed(&mut client, &thread, "This week?").await;
+        let sent = chat_requests(&model).await.last().unwrap()["messages"].to_string();
+        assert_eq!(sent.contains("Dentist"), reads, "{sent}");
+        assert_eq!(sent.contains("macOS doesn't let Koda read"), !reads);
+        std::fs::write(dir.path().join("access"), "notAsked").unwrap();
+        let ask = json!({"app": "calendar"});
+        let asked = client.request("macApps/access/request", ask).await.unwrap();
+        assert_eq!(asked["calendar"]["access"], answer);
+        koda.stop().await;
+    }
+}
+
+/// A calendar that was picked and isn't there is named to the model and in Settings,
+/// and not among those read; with none of them left, nothing is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_calendar_that_is_gone_is_said() {
+    for home in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let travel = "{ id = \"cal-gone\", name = \"Work\", account = \"Exchange\" }";
+        let home = if home { "{ name = \"Home\" }, " } else { "" };
+        let on = format!(
+            "[mac_apps]\nask = false\n[mac_apps.calendar]\nenabled = true\n\
+             calendars = [{home}{travel}]\n"
+        );
+        std::fs::write(dir.path().join("config/config.toml"), on).unwrap();
+        let model = model(vec![week("c1"), text("Done.")]).await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let lines = json!(typed(&mut client, &thread, "This week?").await).to_string();
+        assert!(
+            !lines.contains("NOT-PICKED"),
+            "another has its name: {lines}"
+        );
+        if home.is_empty() {
+            assert!(lines.contains("None of the calendars"), "{lines}");
+        } else {
+            assert!(lines.contains("aren't on this Mac now: Work"), "{lines}");
+            assert!(lines.contains("\"names\":[\"Home\"]"), "{lines}");
+        }
+        let shown = client.request("macApps/read", json!({})).await.unwrap();
+        let gone = json!({
+            "id": "cal-gone", "name": "Work", "account": "Exchange", "chosen": true, "missing": true,
+        });
+        let calendars = shown["calendar"]["calendars"].as_array().unwrap();
+        assert!(calendars.contains(&gone), "{shown}");
+        koda.stop().await;
+    }
+}
+
+/// A yes is for what was asked: nothing is read if the user turned Calendar off or
+/// picked another calendar while the question waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_doesnt_cover_what_changed_meanwhile() {
+    let other = json!([{"id": "cal-other", "name": "Work", "account": "Exchange"}]);
+    for (key, value) in [
+        ("mac_apps.calendar.enabled", json!(false)),
+        ("mac_apps.calendar.calendars", other),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let model = model(vec![week("c1"), text("Done.")]).await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let input = json!([{"type": "text", "typed": true, "text": "This week?"}]);
+        let turn = json!({"threadId": thread, "input": input});
+        client.request("turn/start", turn).await.unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let id = lines.last().unwrap()["id"].clone();
+        let edit = json!({"keyPath": key, "value": value, "mergeStrategy": "replace"});
+        let write = json!({"edits": [edit]});
+        client.request("config/batchWrite", write).await.unwrap();
+        let yes = json!({"decision": "acceptForSession"});
+        client.answer(&id, yes).await;
+        let lines = json!(client.until_method("turn/completed").await).to_string();
+        assert!(lines.contains("so nothing was read"), "{key}: {lines}");
+        assert!(!lines.contains("Dentist") && !lines.contains("NOT-PICKED"));
+        koda.stop().await;
+    }
+}

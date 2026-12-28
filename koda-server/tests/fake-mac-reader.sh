@@ -1,7 +1,24 @@
 #!/bin/sh
 # Stands in for the reader of the Mac's apps (`mac/Reader.swift`): it answers
-# each question with the same made-up calendars and events.
+# each question with the same made-up calendars and events. A copy of it with a
+# file `access` beside it says that of macOS's permission, and `answer` what the
+# user says when macOS asks them.
 question=$(cat)
+here=$(dirname "$0")
+access=granted
+[ -f "$here/access" ] && access=$(cat "$here/access")
+case "$question" in
+*'"askForCalendars"'*)
+  if [ "$access" = notAsked ] && [ -f "$here/answer" ]; then
+    access=$(cat "$here/answer")
+    printf '%s' "$access" > "$here/access"
+  fi
+  ;;
+esac
+if [ "$access" != granted ]; then
+  printf '{"access":"%s"}' "$access"
+  exit
+fi
 case "$question" in
 *'"events"'*)
   cat <<'JSON'

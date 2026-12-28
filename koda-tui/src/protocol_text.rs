@@ -171,8 +171,11 @@ pub fn mac_app_read(read: &koda_client::protocol::mac_apps::MacAppReading) -> St
     let from = listed(&read.names);
     let mut said = format!("{} {events} \u{00b7} {from}, {days}", read.count);
     if read.place == ModelPlace::Provider {
-        let company = company(&read.model_provider);
-        said.push_str(&format!("\nThis text went to {company}"));
+        let to = match &read.host {
+            Some(host) => host.as_str(),
+            None => company(&read.model_provider),
+        };
+        said.push_str(&format!("\nThis text went to {to}"));
     }
     said
 }

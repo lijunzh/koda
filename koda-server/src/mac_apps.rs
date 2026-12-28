@@ -270,6 +270,15 @@ mod tests {
             .output()
             .unwrap();
         assert!(signed.status.success(), "{signed:?}");
+        // A command of a thread's gets nothing from it.
+        let sandboxed = std::process::Command::new("sandbox-exec")
+            .args(["-p", "(version 1)(allow default)"])
+            .arg(dir.path().join("reader/Koda.app").join(PROGRAM))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&sandboxed.stdout);
+        assert_eq!(said, "{\"error\":\"the reader doesn't run in a sandbox\"}");
     }
 
     #[test]

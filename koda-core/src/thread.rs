@@ -731,7 +731,10 @@ impl KodaThread {
             tool_defs.retain(|tool| tool.name != crate::tools::folder_request::NAME);
         }
         let on = match self.agent.tools.mac_apps() {
-            Some(apps) => apps.readable().await.unwrap_or_default(),
+            Some(apps) => apps
+                .readable(crate::mac_apps::place(config))
+                .await
+                .unwrap_or_default(),
             None => Default::default(),
         };
         if on

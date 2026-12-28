@@ -626,8 +626,12 @@
           "type": "boolean"
         },
         "id": {
-          "description": "The Mac's own name for it, which no other calendar has.",
+          "description": "The Mac's own name for it, which no other calendar has; empty for one that\n`missing` says isn't there and that the user wrote down without it.",
           "type": "string"
+        },
+        "missing": {
+          "description": "Picked, but not on the Mac now, as when its account is signed out.",
+          "type": "boolean"
         },
         "name": {
           "description": "Its name, which another calendar can have too.",
@@ -4045,12 +4049,19 @@
           "description": "The first day it looked at, such as `2026-01-05`.",
           "type": "string"
         },
+        "host": {
+          "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "modelProvider": {
           "description": "The provider of the model that read it, by its id.",
           "type": "string"
         },
         "names": {
-          "description": "The calendars it looked in, by name.",
+          "description": "The calendars it read, by name: not those that aren't on the Mac now.",
           "items": {
             "type": "string"
           },
@@ -4115,7 +4126,7 @@
       "type": "object"
     },
     "MacAppsRequest": {
-      "description": "What the user is asked before a thread first reads one of these apps: on\n`item/toolCall/requestApproval`. One question for all that are on.\n`acceptForSession` lets this thread read them from now on, and `acceptAlways`\nevery thread. Only the user answers it.",
+      "description": "What the user is asked before a thread first reads one of these apps: on\n`item/toolCall/requestApproval`. One question for all that are on.\n`acceptForSession` lets this thread read them from now on, until its model runs\nfarther away than now ([`ModelPlace`]), and `acceptAlways` every thread, on any\nmodel. Only the user answers it.",
       "properties": {
         "apps": {
           "description": "The apps that are on, each with what of it can be read.",
@@ -4123,6 +4134,13 @@
             "$ref": "#/$defs/MacAppScope"
           },
           "type": "array"
+        },
+        "host": {
+          "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "description": "The model that will read it, by its id.",
@@ -4859,7 +4877,7 @@
       "type": "object"
     },
     "ModelPlace": {
-      "description": "Where a model runs.",
+      "description": "Where a model runs, the farther ones later.",
       "oneOf": [
         {
           "const": "thisComputer",

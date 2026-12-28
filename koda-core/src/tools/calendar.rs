@@ -4,7 +4,7 @@
 //! Handled in `tool_dispatch`, which has the way to the user: the first call in
 //! a thread asks them.
 
-use crate::mac_apps::CalendarEvent;
+use crate::mac_apps::{CalendarEvent, CalendarRead};
 use crate::providers::ToolDefinition;
 use crate::tools::{Tool, ToolEffect, ToolExecCtx, ToolResult};
 use async_trait::async_trait;
@@ -70,8 +70,8 @@ impl Tool for ReadCalendarTool {
                     },
                     "search": {
                         "type": "string",
-                        "description": "Only events with these words in their title, place, \
-                            people or notes"
+                        "description": "Only events with all of these words somewhere in their \
+                            title, place, people or notes"
                     },
                     "reason": {
                         "type": "string",
@@ -176,55 +176,75 @@ fn cut(text: &str, most: usize) -> String {
     format!("{}\u{2026}", kept.trim_end())
 }
 
-/// The events that a search leaves.
+/// The events that a search leaves: with each of its words, in any case and order.
 pub(crate) fn matching(events: Vec<CalendarEvent>, search: Option<&str>) -> Vec<CalendarEvent> {
     let Some(search) = search.map(str::to_lowercase) else {
         return events;
     };
-    let has = |text: &str| one_line(text).to_lowercase().contains(&search);
     let matches = |event: &CalendarEvent| {
         let more = [&event.location, &event.notes, &event.organizer];
-        has(&event.title)
-            || more.into_iter().flatten().any(|text| has(text))
-            || event.attendees.iter().any(|name| has(name))
+        let mut said = vec![event.title.as_str()];
+        said.extend(more.into_iter().flatten().map(String::as_str));
+        said.extend(event.attendees.iter().map(String::as_str));
+        let said = said.join(" ").to_lowercase();
+        search.split_whitespace().all(|word| said.contains(word))
     };
     events.into_iter().filter(matches).collect()
 }
 
-/// What the model reads, and how many events are in it.
-pub(crate) fn told(ask: &Ask, names: &[String], events: &[CalendarEvent]) -> (String, usize) {
-    let shown = events.len().min(MAX_EVENTS);
-    let mut text = format!(
-        "{shown} {} from {} to {}, in {}",
-        if shown == 1 { "event" } else { "events" },
-        ask.from,
-        ask.to,
-        names
-            .iter()
-            .map(|name| one_line(name))
-            .collect::<Vec<_>>()
-            .join(", "),
-    );
-    if let Some(search) = &ask.search {
-        text.push_str(&format!(", with \"{search}\""));
-    }
-    text.push_str(". Times are local.\n");
-    let mut last = "";
-    for event in events.iter().take(MAX_EVENTS) {
+/// What the marks around it take of a result ([`crate::untrusted`]), and the lines
+/// that say what isn't shown.
+const AROUND: usize = 800;
+
+/// What the model reads, in at most `room` bytes, and how many events are in it. A
+/// longer result would be cut in the middle, with nothing to say which days are gone.
+pub(crate) fn told(ask: &Ask, read: &CalendarRead, room: usize) -> (String, usize) {
+    let joined = |names: &[String]| {
+        let names: Vec<String> = names.iter().map(|name| cut(name, MAX_WORDS)).collect();
+        cut(&names.join(", "), MAX_NOTES)
+    };
+    let mut days = String::new();
+    let (mut last, mut shown) = ("", 0);
+    for event in read.events.iter().take(MAX_EVENTS) {
         let date = event.start.get(..10).unwrap_or_default();
+        let mut next = String::new();
         if date != last {
             let weekday = day(date).map(|day| format!(", {}", day.weekday()));
-            text.push_str(&format!("\n{date}{}\n", weekday.unwrap_or_default()));
-            last = date;
+            next = format!("\n{date}{}\n", weekday.unwrap_or_default());
         }
-        text.push_str(&line(event));
+        next.push_str(&line(event));
+        if days.len() + next.len() + AROUND + 2 * MAX_NOTES > room {
+            break;
+        }
+        days.push_str(&next);
+        (last, shown) = (date, shown + 1);
     }
-    if events.len() > shown {
-        let more = events.len() - shown;
+    let count = |n: usize| format!("{n} {}", if n == 1 { "event" } else { "events" });
+    let (from, to) = (&ask.from, &ask.to);
+    let mut text = format!(
+        "{} from {from} to {to}, in {}",
+        count(read.events.len()),
+        joined(&read.names)
+    );
+    if let Some(search) = &ask.search {
+        text.push_str(&format!(", with \"{}\"", cut(search, MAX_WORDS)));
+    }
+    text.push_str(". Times are local.\n");
+    if !read.missing.is_empty() {
         text.push_str(&format!(
-            "\n{more} more aren't shown: ask for fewer days, or search.\n"
+            "Not read, as they aren't on this Mac now: {}. Tell the user where it matters.\n",
+            joined(&read.missing)
         ));
     }
+    let more = read.events.len() - shown;
+    if more > 0 {
+        let first = read.events[shown].start.get(..10).unwrap_or_default();
+        text.push_str(&format!(
+            "Only the first {shown} are here. {more} more, from {first} on, aren't: ask for those \
+             days, or search, before you say when the user is free.\n"
+        ));
+    }
+    text.push_str(&days);
     (crate::untrusted::wrap(NAME, &text), shown)
 }
 
@@ -347,7 +367,12 @@ mod tests {
             },
         ];
         let week = ask("2027-01-04", "2027-01-10").unwrap();
-        let (text, count) = told(&week, &["Home".into()], &events);
+        let read = CalendarRead {
+            events: events.into(),
+            names: vec!["Home".into()],
+            missing: Vec::new(),
+        };
+        let (text, count) = told(&week, &read, 10_000);
         assert_eq!(count, 3);
         assert!(text.starts_with(crate::untrusted::NOTE), "{text}");
         let body = "3 events from 2027-01-04 to 2027-01-10, in Home. Times are local.\n\n\
@@ -363,13 +388,40 @@ mod tests {
         assert!(text.contains(body), "{text}");
     }
 
+    /// Which days are missing has to be plain: "am I free on Friday?" depends on it.
     #[test]
-    fn many_events_are_cut_and_the_model_is_told() {
-        let one = event("A", "2027-01-05T08:00:00Z", "2027-01-05T09:00:00Z");
-        let events = vec![one; MAX_EVENTS + 3];
-        let (text, count) = told(&ask("2027-01-04", "2027-01-10").unwrap(), &[], &events);
-        assert_eq!(count, MAX_EVENTS);
-        assert!(text.contains("3 more aren't shown"), "{text}");
+    fn what_doesnt_fit_is_left_out_whole_and_said() {
+        let week = ask("2027-01-04", "2027-01-10").unwrap();
+        let on = |day: usize| CalendarEvent {
+            notes: Some("Dial in. ".repeat(60)),
+            ..event(
+                "Standup",
+                &format!("2027-01-{day:02}T08:00:00Z"),
+                &format!("2027-01-{day:02}T09:00:00Z"),
+            )
+        };
+        let read = CalendarRead {
+            events: (4..=10).flat_map(|day| vec![on(day); 5]).collect(),
+            names: vec!["Work".into()],
+            missing: vec!["Travel".into()],
+        };
+        let (text, shown) = told(&week, &read, 10_000);
+        assert!(text.len() <= 10_000 && shown > 5 && shown < 35, "{shown}");
+        assert_eq!(text.matches("Standup").count(), shown);
+        assert!(text.contains("35 events from"), "{text}");
+        let first = &read.events[shown].start[..10];
+        let gone = format!("{} more, from {first} on, aren't", 35 - shown);
+        assert!(text.contains(&gone), "{text}");
+        assert!(text.contains("aren't on this Mac now: Travel"), "{text}");
+        assert!(text.trim_end().ends_with(">>>"), "whole: {text}");
+        let (text, shown) = told(&week, &read, 100_000);
+        assert_eq!(shown, 35);
+        assert!(!text.contains("Only the first"), "{text}");
+        let many = CalendarRead {
+            events: vec![event("A", "2027-01-05T08:00:00Z", "2027-01-05T09:00:00Z"); 203],
+            ..Default::default()
+        };
+        assert_eq!(told(&week, &many, 1_000_000).1, MAX_EVENTS);
     }
 
     #[test]
@@ -388,6 +440,7 @@ mod tests {
             with(|e| e.attendees = vec!["Dr. Dentist".into()]),
         ];
         assert_eq!(matching(events.clone(), Some("dentist")).len(), 4);
+        assert_eq!(matching(events.clone(), Some("dentist see")).len(), 1);
         assert_eq!(matching(events, None).len(), 5);
     }
 }

@@ -13,13 +13,14 @@ import { fromThread, turnRows, type TurnView } from '../src/renderer/transcript'
 
 const LINK = 'ical://ekevent/20270107T230000Z/5A2B-C%3A1?method=show&options=more';
 
+const FAMILY = { id: '1', name: 'Family', account: 'iCloud' };
+const OTHER = { id: '2', name: 'Family', account: 'Google' };
+const GONE: CalendarEntry = { id: '', name: 'Travel', account: 'Work', chosen: true, missing: true };
+
 /** A server on a Mac with two calendars, whose user answers macOS with `answer`. */
 function server(answer: MacAppAccess = 'granted') {
   const state = { enabled: false, ask: true, access: 'notAsked' as MacAppAccess, picked: [] as string[], written: [] as unknown[] };
-  const names = [
-    { id: '1', name: 'Family', account: 'iCloud' },
-    { id: '2', name: 'Family', account: 'Google' },
-  ];
+  const names = [FAMILY, OTHER];
   const deps: MacAppsDeps = {
     request: async (method, params) => {
       await new Promise((resolve) => setTimeout(resolve, 1));
@@ -57,16 +58,31 @@ describe('Mac apps in Settings', () => {
   it('keeps the calendars picked, also when two are picked at once, and tells two of one name apart', async () => {
     const { deps, state } = server();
     await setCalendarOn(deps, true);
-    await Promise.all([chooseCalendar(deps, { id: '1', chosen: true }), chooseCalendar(deps, { id: '2', chosen: true })]);
+    await Promise.all([chooseCalendar(deps, { ...FAMILY, chosen: true }), chooseCalendar(deps, { ...OTHER, chosen: true })]);
     expect(state.picked).toEqual(['1', '2']);
-    const { calendar } = await chooseCalendar(deps, { id: '1', chosen: false });
+    const { calendar } = await chooseCalendar(deps, { ...FAMILY, chosen: false });
     expect(state.written.at(-1)).toEqual(['mac_apps.calendar.calendars', [{ id: '2', name: 'Family', account: 'Google' }]]);
     expect(calendarNote(calendar).text).toBe('1 of 2 calendars');
   });
 
+  it('keeps a pick that isn’t on the Mac now, and says so', async () => {
+    const { deps, state } = server();
+    await setCalendarOn(deps, true);
+    const request = async (method: string, params: unknown) => {
+      const answer = (await deps.request(method, params)) as { calendar?: { calendars: CalendarEntry[] } };
+      answer.calendar?.calendars.push(GONE);
+      return answer;
+    };
+    const { calendar } = await chooseCalendar({ request }, { ...FAMILY, chosen: true });
+    expect(state.written.at(-1)).toEqual(['mac_apps.calendar.calendars', [FAMILY, { name: 'Travel', account: 'Work' }]]);
+    expect(calendarNote(calendar).text).toBe('1 of 2 calendars');
+    await chooseCalendar({ request }, { ...GONE, chosen: false });
+    expect(state.written.at(-1)).toEqual(['mac_apps.calendar.calendars', [FAMILY]]);
+  });
+
   it('writes nothing for what isn’t a calendar of the Mac', async () => {
     const { deps, state } = server();
-    for (const sent of [{ id: '1', chosen: true }, { id: '9', chosen: true }, { id: '1' }, null]) await expect(chooseCalendar(deps, sent)).rejects.toThrow('refused');
+    for (const sent of [{ ...FAMILY, chosen: true }, { ...FAMILY, id: '9', chosen: true }, FAMILY, null]) await expect(chooseCalendar(deps, sent)).rejects.toThrow('refused');
     await expect(setCalendarOn(deps, 'yes')).rejects.toThrow('refused');
     await expect(setMacAppsAsk(deps, null)).rejects.toThrow('refused');
     expect(state.written).toEqual([]);
@@ -99,6 +115,10 @@ describe('the question before a thread reads', () => {
     const here = macAppsQuestion({ ...request, place: 'thisComputer' }, 'Qwen');
     expect(here.leaves).toBeNull();
     expect(here.goes).toContain('Stays on this Mac: this thread runs on Qwen. If you switch');
+    expect(here.answers[1].description).toContain('Also on a remote model');
+    expect(remote.answers[1].description).toBe('You can change it in Settings');
+    // Not the provider's own servers.
+    expect(macAppsQuestion({ ...request, host: 'proxy.example.com' }, 'Opus').leaves).toBe('proxy.example.com');
     expect(macAppsQuestion({ ...request, place: 'network' }, 'Qwen').goes).toContain('Stays in your network');
   });
 
