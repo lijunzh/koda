@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Koda can read the Mac's calendar.** Turn it on in the desktop app under **Settings > Mac apps** and pick the calendars. A thread asks once before it first reads, and says which provider gets the text; only you can answer. A reply links each event to Calendar. Koda can't add or change events. See [The Mac's calendar](https://lijunzh.github.io/koda/mac-apps.html).
 
+### Fixed
+
+- **`koda exec -o FILE` exits with 1 when it can't write the file,** and with `--json` the last line says `"success":false` with the reason. It exited with 0, so a script went on without the file. Thanks to [FUTURITY-TECHNOLOGY-DIGITAL](https://github.com/FUTURITY-TECHNOLOGY-DIGITAL).
+- **`WebFetch` asks the site again after an HTTP error,** such as a 503 or a 404. Koda kept the error for 15 minutes, in every thread, so trying again got the old answer. Thanks to [arthurMPBBY](https://github.com/arthurMPBBY).
+- **Koda starts when its config folder's path has a `%` or a `?`,** as in `/tmp/c%20d`. The path was read as part of a URL, so the database couldn't be opened. Thanks to [fournarin](https://github.com/fournarin).
+- **The terminal's `@` list goes on into a folder with a space in its name,** and Tab does too. It showed nothing after the folder was picked. Thanks to [jay23606](https://github.com/jay23606).
+
 ## [0.10.5] - 2026-12-28
 
 ### Added
