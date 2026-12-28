@@ -730,6 +730,19 @@ impl KodaThread {
         if !matches!(&closed, Ok(Some(closed)) if can_be_asked(closed)) {
             tool_defs.retain(|tool| tool.name != crate::tools::folder_request::NAME);
         }
+        let on = match self.agent.tools.mac_apps() {
+            Some(apps) => apps
+                .readable(crate::mac_apps::place(config))
+                .await
+                .unwrap_or_default(),
+            None => Default::default(),
+        };
+        if on
+            .scope(koda_protocol::mac_apps::MacApp::Calendar)
+            .is_none()
+        {
+            tool_defs.retain(|tool| tool.name != crate::tools::calendar::NAME);
+        }
         let open = |path: &std::path::Path| {
             closed
                 .as_ref()
@@ -785,7 +798,10 @@ impl KodaThread {
         config: &KodaConfig,
     ) -> Result<koda_protocol::context::ContextBreakdown> {
         let request = self.turn_request(config, false).await;
-        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let git_line = self
+            .git_snapshot
+            .open_line(&self.agent.project_root, &self.agent.tools)
+            .await;
         let system_prompt = format!("{}{git_line}", request.system_prompt);
         let history = self.db.load_context(&self.id).await?;
         let system = providers::ChatMessage::text("system", &system_prompt);
@@ -1009,7 +1025,10 @@ impl KodaThread {
         // automatic compactions do. A compaction turn records that context
         // too, as Codex's does.
         let request = self.turn_request(config, false).await;
-        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let git_line = self
+            .git_snapshot
+            .open_line(&self.agent.project_root, &self.agent.tools)
+            .await;
         let system =
             providers::ChatMessage::text("system", &format!("{}{git_line}", request.system_prompt));
         crate::turn_context::context_item(

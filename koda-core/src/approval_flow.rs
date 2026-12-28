@@ -278,6 +278,8 @@ pub(crate) enum About {
     Message(koda_protocol::message::ThreadMessageRequest),
     /// Closed files or a folder to open.
     Folders(koda_protocol::folders::FolderAccessRequest),
+    /// The Mac's own apps to read.
+    MacApps(koda_protocol::mac_apps::MacAppsRequest),
 }
 
 /// Emit an `ApprovalRequest` and wait for the user's decision.
@@ -300,11 +302,13 @@ pub(crate) async fn request_approval(
     grant_root: Option<std::path::PathBuf>,
 ) -> Option<ApprovalDecision> {
     let approval_id = uuid::Uuid::new_v4().to_string();
-    let (message, folders) = match about {
-        Some(About::Message(message)) => (Some(Box::new(message)), None),
-        Some(About::Folders(folders)) => (None, Some(Box::new(folders))),
-        None => (None, None),
-    };
+    let (mut message, mut folders, mut mac_apps) = (None, None, None);
+    match about {
+        Some(About::Message(about)) => message = Some(Box::new(about)),
+        Some(About::Folders(about)) => folders = Some(Box::new(about)),
+        Some(About::MacApps(about)) => mac_apps = Some(Box::new(about)),
+        None => {}
+    }
     sink.emit(EngineEvent::ApprovalRequest {
         id: approval_id.clone(),
         tool_call_id: tool_call_id.to_string(),
@@ -313,6 +317,7 @@ pub(crate) async fn request_approval(
         command: command.map(Box::new),
         message,
         folders,
+        mac_apps,
         preview,
         effect,
         allow_for_session,

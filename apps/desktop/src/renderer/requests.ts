@@ -7,6 +7,8 @@ import type {
   LoopCapParams,
   McpServerElicitationRequestParams,
   FolderAccessRequest,
+  MacAppReading,
+  MacAppsRequest,
   ThreadMessageRequest,
   ToolCallApprovalParams,
   ToolCallApprovalResponse,
@@ -160,9 +162,72 @@ export interface FolderAnswer {
   decision: 'accept' | 'acceptForSession' | 'decline';
 }
 
+/** `names` as a person lists them: `Family, Home and Work`. */
+function together(names: readonly string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** What the Mac's apps are called. */
+const APPS: Record<MacAppsRequest['apps'][number]['app'], string> = { calendar: 'Calendar' };
+
+/** Who gets the text, by its host where that isn't the provider's own; null if it stays with the user. */
+const wentTo = ({ place, host, modelProvider }: Pick<MacAppsRequest, 'place' | 'host' | 'modelProvider'>) =>
+  place === 'provider' ? (host ?? COMPANIES[modelProvider] ?? modelProvider) : null;
+
+/**
+ * What a thread's first read of the Mac's own apps asks (`macApps`): the question,
+ * what it could read, where that goes (`model`, as the model menu calls it), and
+ * the answers. `leaves` is the company it goes to, if any.
+ */
+export function macAppsQuestion(
+  request: MacAppsRequest,
+  model: string,
+): { question: string; apps: { app: MacAppsRequest['apps'][number]['app']; name: string; what: string }[]; leaves: string | null; goes: string; answers: MacAppsAnswer[] } {
+  const leaves = wentTo(request);
+  const here = request.place === 'network' ? 'Stays in your network' : 'Stays on this Mac';
+  return {
+    question: `Let this thread read your ${together(request.apps.map(({ app }) => APPS[app].toLowerCase()))}?`,
+    apps: request.apps.map(({ app, names }) => ({ app, name: APPS[app], what: together(names) })),
+    leaves,
+    goes: leaves ? `: this thread runs on ${model}` : `${here}: this thread runs on ${model}. What was read leaves it if you switch to a remote model later, or if a thread on one reads this thread`,
+    answers: [
+      { label: 'Yes, in this thread', description: 'It won’t ask here again', decision: 'acceptForSession' },
+      { label: 'Yes, and don’t ask in any thread', description: leaves ? 'You can change it in Settings' : 'Also on a remote model. You can change it in Settings', decision: 'acceptAlways' },
+      { label: 'No', description: 'Koda goes on without it', decision: 'decline' },
+    ],
+  };
+}
+
+export interface MacAppsAnswer {
+  label: string;
+  description: string;
+  decision: 'acceptForSession' | 'acceptAlways' | 'decline';
+}
+
+/** The days a read looked at: `Monday to Sunday` within a week, else their dates. */
+function days(from: string, to: string): string {
+  const [first, last] = [new Date(`${from}T12:00`), new Date(`${to}T12:00`)];
+  // Rounded: a day is an hour shorter or longer where the clocks change.
+  const near = Math.round((last.getTime() - first.getTime()) / (24 * 60 * 60 * 1000)) < 7;
+  const year = first.getFullYear() === last.getFullYear() ? undefined : 'numeric';
+  const day = (date: Date) => date.toLocaleDateString('en-US', near ? { weekday: 'long' } : { month: 'long', day: 'numeric', year });
+  return from === to ? day(first) : `${day(first)} to ${day(last)}`;
+}
+
+/** What a call read from one of the Mac's apps: from where, how much, and the company it went to, if any. */
+export function readingLine(reading: MacAppReading): { app: MacAppReading['app']; name: string; what: string; count: string; wentTo: string | null } {
+  return {
+    app: reading.app,
+    name: APPS[reading.app],
+    what: `${together(reading.names)}, ${days(reading.from, reading.to)}`,
+    count: `${reading.count} event${reading.count === 1 ? '' : 's'}`,
+    wentTo: wentTo(reading),
+  };
+}
+
 /** Whether only the user answers `request`, with nothing that covers the next one: a message to another thread, or something private. */
 export function answeredByUserOnly(request: Pending | undefined): boolean {
-  return request?.method === 'item/toolCall/requestApproval' && (request.params.threadMessage != null || request.params.folderAccess != null);
+  return request?.method === 'item/toolCall/requestApproval' && (request.params.threadMessage != null || request.params.folderAccess != null || request.params.macApps != null);
 }
 
 /** An answer to an approval: what it is, and what it does. Names stand in backticks. */

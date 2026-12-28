@@ -119,6 +119,11 @@
           "type": "string"
         },
         {
+          "const": "acceptAlways",
+          "description": "Yes, and never ask again in any thread; only for the request's `macApps`.\nSettings takes it back. Koda's own.",
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
           "description": "Save the host's rule for good, as Codex's\n`applyNetworkPolicyAmendment`: allowing it runs the command, refusing\nit declines. Only for a network request, with one of its\n`proposedNetworkPolicyAmendments`.",
           "properties": {
@@ -606,6 +611,71 @@
       "required": [
         "start",
         "end"
+      ],
+      "type": "object"
+    },
+    "CalendarEntry": {
+      "description": "A calendar on the Mac.",
+      "properties": {
+        "account": {
+          "description": "The account it is in, such as `iCloud`; empty for none.",
+          "type": "string"
+        },
+        "chosen": {
+          "description": "Whether the user lets threads read it.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The Mac's own name for it, which no other calendar has; empty for one that\n`missing` says isn't there and that the user wrote down without it.",
+          "type": "string"
+        },
+        "missing": {
+          "description": "Picked, but not on the Mac now, as when its account is signed out.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its name, which another calendar can have too.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "account",
+        "chosen"
+      ],
+      "type": "object"
+    },
+    "CalendarState": {
+      "description": "Calendar, as Settings shows it.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/MacAppAccess",
+          "description": "Whether macOS lets Koda read it."
+        },
+        "calendars": {
+          "description": "The Mac's calendars, once macOS lets Koda read them.",
+          "items": {
+            "$ref": "#/$defs/CalendarEntry"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Whether the user turned it on.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why they couldn't be read, if they couldn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "access",
+        "calendars"
       ],
       "type": "object"
     },
@@ -2607,6 +2677,17 @@
               ],
               "description": "What sort of tool it is, from ACP's list, so a client can pick\na card or an icon without knowing every tool's name. Absent in\nturns stored before Koda sent it."
             },
+            "macAppReading": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MacAppReading"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the call read from one of the Mac's own apps, on completion.\nAbsent when it read none."
+            },
             "output": {
               "description": "What the model reads: the tool's output, or why it didn't run.\nSet on completion.",
               "type": [
@@ -3921,6 +4002,195 @@
         }
       ]
     },
+    "MacApp": {
+      "description": "An app of the Mac's that Koda can read.",
+      "oneOf": [
+        {
+          "const": "calendar",
+          "description": "Calendar: the events of the calendars the user picked.",
+          "type": "string"
+        }
+      ]
+    },
+    "MacAppAccess": {
+      "description": "Whether macOS lets Koda read an app.",
+      "oneOf": [
+        {
+          "const": "granted",
+          "description": "It does.",
+          "type": "string"
+        },
+        {
+          "const": "notAsked",
+          "description": "It hasn't asked the user yet.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "The user said no, or the computer's administrator did. Only System\nSettings changes it.",
+          "type": "string"
+        }
+      ]
+    },
+    "MacAppReading": {
+      "description": "What a call read from one of these apps, on its item: for a client to say how\nmuch, and where it went.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/MacApp",
+          "description": "The app."
+        },
+        "count": {
+          "description": "How many events the model was given.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "description": "The first day it looked at, such as `2026-01-05`.",
+          "type": "string"
+        },
+        "host": {
+          "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProvider": {
+          "description": "The provider of the model that read it, by its id.",
+          "type": "string"
+        },
+        "names": {
+          "description": "The calendars it read, by name: not those that aren't on the Mac now.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "place": {
+          "$ref": "#/$defs/ModelPlace",
+          "description": "Where that model runs, and so where the text goes."
+        },
+        "to": {
+          "description": "The last day.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "names",
+        "count",
+        "from",
+        "to",
+        "modelProvider",
+        "place"
+      ],
+      "type": "object"
+    },
+    "MacAppScope": {
+      "description": "An app, and what of it threads can read.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/MacApp",
+          "description": "The app."
+        },
+        "names": {
+          "description": "The calendars the user picked, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "app",
+        "names"
+      ],
+      "type": "object"
+    },
+    "MacAppsAccessRequestParams": {
+      "description": "`macApps/access/request`: have macOS ask the user whether Koda may read an\napp. Answered once they have; at once if they were asked before.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/MacApp",
+          "description": "The app."
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "MacAppsReadParams": {
+      "description": "`macApps/read`: takes nothing.",
+      "type": "object"
+    },
+    "MacAppsRequest": {
+      "description": "What the user is asked before a thread first reads one of these apps: on\n`item/toolCall/requestApproval`. One question for all that are on.\n`acceptForSession` lets this thread read them from now on, until its model runs\nfarther away than now ([`ModelPlace`]), and `acceptAlways` every thread, on any\nmodel. Only the user answers it.",
+      "properties": {
+        "apps": {
+          "description": "The apps that are on, each with what of it can be read.",
+          "items": {
+            "$ref": "#/$defs/MacAppScope"
+          },
+          "type": "array"
+        },
+        "host": {
+          "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model that will read it, by its id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "That model's provider, by its id.",
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/ModelPlace",
+          "description": "Where that model runs, and so where the text goes."
+        },
+        "reason": {
+          "description": "Why, in the model's words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "apps",
+        "reason",
+        "model",
+        "modelProvider",
+        "place"
+      ],
+      "type": "object"
+    },
+    "MacAppsResponse": {
+      "description": "The Mac's apps as Settings shows them.",
+      "properties": {
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads them.",
+          "type": "boolean"
+        },
+        "calendar": {
+          "$ref": "#/$defs/CalendarState",
+          "description": "Calendar."
+        },
+        "supported": {
+          "description": "Whether this Koda can read them at all: it is a Mac.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported",
+        "ask",
+        "calendar"
+      ],
+      "type": "object"
+    },
     "McpAuthStatus": {
       "description": "How Koda authenticates to a server; Codex's values.",
       "oneOf": [
@@ -4605,6 +4875,26 @@
         "data"
       ],
       "type": "object"
+    },
+    "ModelPlace": {
+      "description": "Where a model runs, the farther ones later.",
+      "oneOf": [
+        {
+          "const": "thisComputer",
+          "description": "On the computer Koda runs on.",
+          "type": "string"
+        },
+        {
+          "const": "network",
+          "description": "On another one that the user named, in their own network.",
+          "type": "string"
+        },
+        {
+          "const": "provider",
+          "description": "With its provider.",
+          "type": "string"
+        }
+      ]
     },
     "ModelProviderApiKeyRemoveParams": {
       "additionalProperties": false,
@@ -8133,6 +8423,17 @@
           "description": "The tool call.",
           "type": "string"
         },
+        "macApps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MacAppsRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Mac's own apps a call would have opened to the thread. `detail` says\nthe same in lines. Only the user answers it."
+        },
         "networkApprovalContext": {
           "anyOf": [
             {
@@ -8800,6 +9101,17 @@
                 }
               ],
               "description": "What sort of tool it is, from ACP's list, so a client can pick\na card or an icon without knowing every tool's name. Absent in\nturns stored before Koda sent it."
+            },
+            "macAppReading": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MacAppReading"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the call read from one of the Mac's own apps, on completion.\nAbsent when it read none."
             },
             "output": {
               "description": "What the model reads: the tool's output, or why it didn't run.\nSet on completion.",
@@ -9833,6 +10145,22 @@
       },
       "result": {
         "$ref": "#/$defs/JobUpdateResponse"
+      }
+    },
+    "macApps/access/request": {
+      "params": {
+        "$ref": "#/$defs/MacAppsAccessRequestParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MacAppsResponse"
+      }
+    },
+    "macApps/read": {
+      "params": {
+        "$ref": "#/$defs/MacAppsReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MacAppsResponse"
       }
     },
     "mcpServer/oauth/login": {

@@ -32,6 +32,7 @@ fn approval(id: &str, effect: ToolEffect, detail: &str) -> EngineEvent {
         command: None,
         message: None,
         folders: None,
+        mac_apps: None,
         preview: None,
         effect,
         allow_for_session: false,

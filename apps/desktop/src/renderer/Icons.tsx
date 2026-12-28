@@ -34,6 +34,13 @@ export const SearchIcon = () => (
     <path d="M10.2 10.2 13.5 13.5" />
   </Icon>
 );
+/** A month's page: Calendar. */
+export const CalendarIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}>
+    <rect x="2" y="3" width="12" height="11" rx="2" />
+    <path d="M2 6.5h12M5.3 1.6v2.6M10.7 1.6v2.6" />
+  </Icon>
+);
 /** A clock: scheduled jobs. */
 export const ClockIcon = ({ size }: { size?: number }) => (
   <Icon size={size}>

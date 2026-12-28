@@ -41,6 +41,7 @@ mod host;
 pub mod in_process;
 mod jobs;
 mod live_turn;
+mod mac_apps;
 mod mcp;
 mod projects;
 #[cfg(unix)]

@@ -408,6 +408,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             started_at_ms: 1_700_000_000_000,
         });
