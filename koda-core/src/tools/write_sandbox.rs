@@ -414,7 +414,7 @@ impl FileSystem for CallFileSystem<'_> {
                 open.truncate(most);
                 return Ok(open);
             }
-            asked += (most - open.len()).max(100);
+            asked = asked.max(100) * 2;
         }
     }
 

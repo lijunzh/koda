@@ -387,7 +387,10 @@ async fn searches_in_a_made_up_home() {
         for path in [".", "..", "../.config", "../.config/koda", "links"] {
             for (tool, more) in [
                 ("Grep", json!({"output_mode": "content", "context": 1})),
-                ("Grep", json!({"output_mode": "content", "multiline": true})),
+                (
+                    "Grep",
+                    json!({"output_mode": "content", "multiline": true, "context": 1}),
+                ),
                 ("Grep", json!({"output_mode": "count", "multiline": true})),
                 ("Grep", json!({})),
                 ("Glob", json!({"pattern": "**/*"})),
@@ -402,6 +405,11 @@ async fn searches_in_a_made_up_home() {
                 let output = said.output;
                 assert!(
                     !output.contains("made-up-key") && !output.contains("server.json"),
+                    "closed {closed}, {tool} {args}: {output}"
+                );
+                // A list names a link; a search doesn't find what it leads to.
+                assert!(
+                    tool == "List" || !(output.contains("one.json") || output.contains("two.txt")),
                     "closed {closed}, {tool} {args}: {output}"
                 );
                 // What is beside them is found.
@@ -435,7 +443,10 @@ fn a_search_leaves_out_what_read_refuses() {
             std::fs::write(file, text).unwrap();
         }
         let koda = home.join(".config/koda");
-        for (to, link) in [("mcp_oauth/server.json", "one"), ("db/note.txt", "two")] {
+        for (to, link) in [
+            ("mcp_oauth/server.json", "one.json"),
+            ("db/note.txt", "two.txt"),
+        ] {
             std::os::unix::fs::symlink(koda.join(to), home.join("project/links").join(link))
                 .unwrap();
         }
@@ -462,37 +473,68 @@ fn a_search_leaves_out_what_read_refuses() {
     }
 }
 
-/// A list that leaves something out still says that it was cut short.
+/// Lists `most` files, those that `Read` refuses first.
+struct ManyFiles {
+    refused: PathBuf,
+    open: PathBuf,
+    asked: Arc<AtomicUsize>,
+}
+
+const REFUSED: usize = 5_000;
+
+#[async_trait]
+impl FileSystem for ManyFiles {
+    async fn read(&self, path: &Path, max: Option<usize>) -> FsResult<Vec<u8>> {
+        LocalFileSystem::new().read(path, max).await
+    }
+    async fn write(&self, _: &Path, _: &[u8]) -> FsResult<usize> {
+        unreachable!()
+    }
+    async fn edit(&self, _: &Path, _: &str, _: &str, _: bool) -> FsResult<usize> {
+        unreachable!()
+    }
+    async fn glob(&self, _: &str, _: &Path) -> FsResult<Vec<PathBuf>> {
+        unreachable!()
+    }
+    async fn grep(&self, _: &str, _: &Path, _: Option<&str>) -> FsResult<Vec<GrepMatch>> {
+        unreachable!()
+    }
+    async fn list(&self, _: &Path, _: bool, most: usize) -> FsResult<Vec<Entry>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let refused = (0..REFUSED).map(|n| self.refused.join(format!("{n}.db")));
+        let open = (0..REFUSED).map(|n| self.open.join(format!("{n}.md")));
+        let entry = |path| Entry {
+            path,
+            is_dir: false,
+        };
+        Ok(refused.chain(open).take(most).map(entry).collect())
+    }
+    async fn stat(&self, path: &Path) -> FsResult<Metadata> {
+        LocalFileSystem::new().stat(path).await
+    }
+}
+
+/// A list that leaves something out has as many as were asked for all the same, and
+/// says that it was cut short. It doesn't ask again for every few.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_has_as_many_as_were_asked_for() {
-    use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules, Opened};
-    struct List(PathBuf, Opened);
-    #[async_trait]
-    impl FolderAccessSource for List {
-        async fn rules(&self) -> anyhow::Result<FolderRules> {
-            let list = [(self.0.display().to_string(), FolderAccess::Ask)];
-            FolderRules::new(&list.into(), &Default::default())
-        }
-        fn opened(&self) -> &Opened {
-            &self.1
-        }
-    }
     let dir = outside();
     let root = dir.path().canonicalize().unwrap();
-    for (folder, files) in [("a", 300), ("b", 300)] {
-        std::fs::create_dir(root.join(folder)).unwrap();
-        for n in 0..files {
-            std::fs::write(root.join(folder).join(format!("{n}.md")), "x").unwrap();
-        }
-    }
-    let tools = ToolRegistry::with_trust(root.clone(), 100_000, TrustMode::Auto);
-    let shown = |output: &str| output.lines().filter(|line| line.contains(".md")).count();
-    let list = json!({"path": ".", "recursive": true}).to_string();
-    let all = tools.execute("List", &list, None, None).await.output;
-    let capped = all.contains("CAPPED");
-    tools.set_folder_access(Some(Arc::new(List(root.join("a"), Opened::default()))));
-    let open = tools.execute("List", &list, None, None).await.output;
-    assert!(!open.contains("a/1.md"), "{open}");
-    assert!(shown(&open) == 300 || open.contains("CAPPED"), "{open}");
-    assert!(capped || shown(&all) == 600, "{all}");
+    let home = std::env::var("HOME").unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::with_trust(root.clone(), 100_000, TrustMode::Auto);
+    tools.set_fs(Arc::new(ManyFiles {
+        refused: Path::new(&home).join(".config/koda/db"),
+        open: root,
+        asked: asked.clone(),
+    }));
+    let args = json!({"path": ".", "recursive": true}).to_string();
+    let output = tools.execute("List", &args, None, None).await.output;
+    assert!(output.contains("CAPPED"), "{output}");
+    assert!(
+        output.contains(".md") && !output.contains(".db"),
+        "{output}"
+    );
+    let asked = asked.load(Ordering::SeqCst);
+    assert!((2..12).contains(&asked), "asked {asked} times");
 }
