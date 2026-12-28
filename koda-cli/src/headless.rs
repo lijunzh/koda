@@ -779,9 +779,11 @@ async fn finish_run(
     let elapsed_ms = started.elapsed().as_millis() as u64;
 
     let response = view.stats.last_reply.clone().unwrap_or_default();
+    let mut write_failed = false;
     if let Some(path) = &run.last_message
         && let Err(e) = std::fs::write(path, &response)
     {
+        write_failed = true;
         eprintln!(
             "Error: couldn't write the last message to {}: {e}",
             path.display()
@@ -836,7 +838,9 @@ async fn finish_run(
 
     match result {
         // A failed turn has said why (above); just fail the exit code.
-        Ok(()) => Ok(i32::from(run_failure(&Ok(()), &view.stats).is_some())),
+        Ok(()) => Ok(i32::from(
+            write_failed || run_failure(&Ok(()), &view.stats).is_some(),
+        )),
         Err(e) => {
             eprintln!("Error: {e}");
             Ok(1)
