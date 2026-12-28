@@ -378,7 +378,7 @@ pub fn nested_instruction_files(project_root: &Path, path: &Path) -> Vec<PathBuf
         let found = INSTRUCTION_FILES
             .iter()
             .map(|name| current.join(name))
-            .find(|file| file.is_file());
+            .find(|file| is_instruction_file(file));
         if let Some(file) = found
             && std::fs::read_to_string(&file).is_ok_and(|text| !text.trim().is_empty())
         {
@@ -397,7 +397,28 @@ fn first_existing(folder: &Path, names: &[&str]) -> Option<PathBuf> {
     names
         .iter()
         .map(|name| folder.join(name))
-        .find(|path| path.is_file())
+        .find(|path| is_instruction_file(path))
+}
+
+/// Whether `path` is a file to take instructions from. It may be a link, as one
+/// that several projects share is, but not to where Koda or another program keeps
+/// its keys: nobody writes instructions there. A Markdown file there is one all the
+/// same, as `~/.claude/CLAUDE.md` is.
+fn is_instruction_file(path: &Path) -> bool {
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    let markdown = real.extension().is_some_and(|kind| kind == "md");
+    let keys = koda_sandbox::is_fully_denied(&real)
+        || (!markdown && koda_sandbox::is_credential_in(&real, Path::new("/")));
+    if keys {
+        tracing::warn!(
+            "{} isn't read: it leads to {}",
+            path.display(),
+            real.display()
+        );
+    }
+    real.is_file() && !keys
 }
 
 #[cfg(test)]
@@ -710,5 +731,78 @@ mod tests {
         std::fs::write(outside.path().join("AGENTS.md"), "x").unwrap();
         std::fs::write(outside.path().join("f.rs"), "").unwrap();
         assert!(nested_instruction_files(&root, &outside.path().join("f.rs")).is_empty());
+    }
+
+    /// Reads instructions in the made-up home of the test below.
+    #[test]
+    #[ignore = "run by a_link_to_where_keys_are_kept_isnt_followed"]
+    fn in_a_made_up_home() {
+        let Some(home) = std::env::var_os("MADE_UP_HOME").map(PathBuf::from) else {
+            return;
+        };
+        for (name, read) in [
+            ("koda-sign-in", false),
+            ("koda-keys", false),
+            ("ssh-key", false),
+            ("shared", true),
+            ("claude", true),
+        ] {
+            let root = home.join("projects").join(name);
+            let config = home.join("projects/empty");
+            let memory = load_in(&root, Some(&config)).unwrap().instructions;
+            let files = loaded_files_in(&root, Some(&config)).len();
+            let nested = nested_instruction_files(&root, Path::new("sub/a.txt")).len();
+            let global = load_in(&config, Some(&root)).unwrap().instructions;
+            let expected = if read { "made up" } else { "" };
+            assert_eq!(memory, expected, "{name}");
+            assert_eq!(global, expected, "{name}, the global one");
+            assert_eq!((files, nested), (usize::from(read), usize::from(read)));
+        }
+        println!("read");
+    }
+
+    /// A project's `AGENTS.md` may be a link, but not to saved keys, which would go
+    /// to the model with the first message.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_where_keys_are_kept_isnt_followed() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        for (project, file) in [
+            ("koda-sign-in", ".config/koda/mcp_oauth/server.json"),
+            ("koda-keys", ".config/koda/db/koda.db"),
+            ("ssh-key", ".ssh/id_ed25519"),
+            ("shared", "dotfiles/instructions"),
+            ("claude", ".claude/CLAUDE.md"),
+        ] {
+            write(&home.join(file), "made up");
+            let root = home.join("projects").join(project);
+            std::fs::create_dir_all(root.join(".git")).unwrap();
+            write(&root.join("sub/a.txt"), "x");
+            for folder in ["", "sub"] {
+                let up = if folder.is_empty() {
+                    "../.."
+                } else {
+                    "../../.."
+                };
+                std::os::unix::fs::symlink(
+                    Path::new(up).join(file),
+                    root.join(folder).join("AGENTS.md"),
+                )
+                .unwrap();
+            }
+        }
+        std::fs::create_dir_all(home.join("projects/empty/.git")).unwrap();
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::in_a_made_up_home", "--ignored"])
+            .arg("--nocapture")
+            .env("HOME", &home)
+            .env("MADE_UP_HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout).into_owned()
+            + &String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success() && said.contains("read"), "{said}");
     }
 }
