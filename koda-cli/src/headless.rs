@@ -782,10 +782,9 @@ async fn finish_run(
     if let Some(path) = &run.last_message
         && let Err(e) = std::fs::write(path, &response)
     {
-        eprintln!(
-            "Error: couldn't write the last message to {}: {e}",
-            path.display()
-        );
+        let why = format!("couldn't write the last message to {}: {e}", path.display());
+        eprintln!("Error: {why}");
+        view.stats.output_write_error = Some(why);
     }
 
     // On a terminal it has been read on stderr, as `codex exec` takes it.
@@ -859,6 +858,7 @@ struct RunStats {
     turn_end: Option<(TurnStatus, Option<String>)>,
     /// Why the last reply doesn't match `--output-schema`, if it doesn't.
     schema_mismatch: Option<String>,
+    output_write_error: Option<String>,
     /// The thread's latest token counts (`thread/tokenUsage/updated`),
     /// by agent: everything since it was created, a resumed thread's
     /// earlier turns and sub-agents included.
@@ -897,7 +897,10 @@ fn run_failure(result: &Result<()>, stats: &RunStats) -> Option<String> {
                 .clone()
                 .unwrap_or_else(|| "the turn failed".to_string()),
         ),
-        (Ok(()), _) => stats.schema_mismatch.clone(),
+        (Ok(()), _) => stats
+            .schema_mismatch
+            .clone()
+            .or_else(|| stats.output_write_error.clone()),
     }
 }
 
@@ -1604,6 +1607,7 @@ mod tests {
             sub_agent_tool_calls: BTreeMap::new(),
             turn_end: Some((TurnStatus::Completed, None)),
             schema_mismatch: None,
+            output_write_error: None,
             usage: TokenUsage {
                 by_agent: BTreeMap::from([
                     ("main".to_string(), main),
