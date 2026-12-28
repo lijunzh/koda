@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **An empty `NO_PROXY` counts as not set,** so the hosts in `no_proxy` are still reached without the proxy. Thanks to [jay23606](https://github.com/jay23606).
 - **All tools of an MCP server that lists them in pages are there.** Koda read only the first page. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **A file with a space in its name, picked from the terminal's `@` list or completed with Tab, is attached.** Its path goes into the message in quotes, as in `@"my notes.md"`. Only the part before the space was looked for.
+- **`WebFetch` asks the site again after an HTTP error,** such as a 503 or a 404. Koda kept the error for 15 minutes, in every thread, so trying again got the old answer.
 
 ## [0.10.4] - 2026-12-27
 

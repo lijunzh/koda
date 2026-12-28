@@ -16,7 +16,8 @@
 //!   and answers the prompt ([`PageReader`](crate::tools::web_fetch::PageReader)); a note says where to read on
 //!   when the page is longer. A short Markdown page from a preapproved
 //!   documentation site comes back as it is.
-//! - Pages are kept for [`CACHE_TTL`](crate::tools::web_fetch::CACHE_TTL); a download gives up after
+//! - Pages and redirects are kept for [`CACHE_TTL`](crate::tools::web_fetch::CACHE_TTL), HTTP
+//!   errors aren't; a download gives up after
 //!   [`DEADLINE`](crate::tools::web_fetch::DEADLINE) and stops at [`MAX_DOWNLOAD_BYTES`](crate::tools::web_fetch::MAX_DOWNLOAD_BYTES).
 //! - A redirect to another host (beyond adding or dropping `www.`) returns
 //!   the new URL, not the page. Redirects on the same host are followed,
@@ -444,7 +445,8 @@ enum Fetched {
 }
 
 /// Pages fetched in the last [`CACHE_TTL`], by URL, as Claude Code keeps
-/// them. Process-wide: every thread's fetches of a URL are the same page.
+/// them, and redirects to another host. Process-wide: every thread's fetches
+/// of a URL are the same page.
 fn cache()
 -> &'static std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Fetched)>> {
     static CACHE: std::sync::OnceLock<
@@ -554,18 +556,21 @@ fn readable(body: String, html: bool, status: u16) -> Result<(String, Option<Str
 /// Download `url`'s page, or what stands in for it.
 async fn fetch(url: &str) -> Result<Fetched> {
     let initial = validate_url_safety(url).await?;
+    fetch_checked(initial, |u| async move { validate_url_safety(&u).await }).await
+}
+
+/// [`fetch`] of a URL already checked; `validator` checks where it redirects.
+async fn fetch_checked<F, Fut>(initial: ValidatedTarget, validator: F) -> Result<Fetched>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<ValidatedTarget>>,
+{
     let requested = initial.url.to_string();
     if let Some(fetched) = cached(&requested) {
         return Ok(fetched);
     }
     let fetched = tokio::time::timeout(DEADLINE, async {
-        let hop = follow_redirects(
-            initial,
-            MAX_REDIRECTS,
-            |u| async move { validate_url_safety(&u).await },
-            true,
-        )
-        .await?;
+        let hop = follow_redirects(initial, MAX_REDIRECTS, validator, true).await?;
         let mut response = match hop {
             Hop::OtherHost { from, status, to } => {
                 return Ok(Fetched::Redirect {
@@ -641,7 +646,10 @@ async fn fetch(url: &str) -> Result<Fetched> {
             DEADLINE.as_secs() / 60
         )
     })??;
-    keep(&requested, &fetched);
+    // An error may be gone on the next try, so that one asks the site again.
+    if !matches!(fetched, Fetched::Status { .. }) {
+        keep(&requested, &fetched);
+    }
     Ok(fetched)
 }
 
@@ -1707,6 +1715,8 @@ mod tests {
         Redirect(String),
         /// Respond 200 OK with the given body.
         Ok(String),
+        /// Respond with the given error status.
+        Error(StatusCode),
     }
 
     #[derive(Clone)]
@@ -1729,6 +1739,7 @@ mod tests {
             )
                 .into_response(),
             Some(Step::Ok(body)) => (StatusCode::OK, body).into_response(),
+            Some(Step::Error(status)) => status.into_response(),
             None => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("unexpected request to {uri} — test script exhausted"),
@@ -1965,6 +1976,52 @@ mod tests {
             }
             Hop::Page(_) => panic!("followed a redirect to another host"),
         }
+    }
+
+    /// An HTTP error isn't kept, so trying again reaches the site (#2273).
+    /// The page that comes then is kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_http_error_is_not_kept() {
+        let (server_url, ct) = spawn_test_server(vec![
+            Step::Error(StatusCode::SERVICE_UNAVAILABLE),
+            Step::Error(StatusCode::TOO_MANY_REQUESTS),
+            Step::Error(StatusCode::NOT_FOUND),
+            Step::Ok("published".to_string()),
+        ])
+        .await;
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            let fetched = fetch_checked(ip_literal_target(&server_url), permissive_validator)
+                .await
+                .expect("the server answers");
+            got.push(match fetched {
+                Fetched::Status { code, .. } => code.to_string(),
+                Fetched::Page(page) => page.text,
+                Fetched::Redirect { to, .. } => to,
+            });
+        }
+        ct.cancel();
+        // A fifth request would have got a 500: the script has four steps.
+        assert_eq!(got, ["503", "429", "404", "published", "published"]);
+    }
+
+    /// A redirect to another host is kept, as a page is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_redirect_to_another_host_is_kept() {
+        let (server_url, ct) = spawn_test_server(vec![Step::Redirect(
+            "https://elsewhere.example/page".to_string(),
+        )])
+        .await;
+        for _ in 0..2 {
+            let fetched = fetch_checked(ip_literal_target(&server_url), permissive_validator)
+                .await
+                .expect("the server answers");
+            assert!(
+                matches!(&fetched, Fetched::Redirect { to, .. } if to == "https://elsewhere.example/page"),
+                "{fetched:?}"
+            );
+        }
+        ct.cancel();
     }
 
     // ========================================================================
