@@ -321,3 +321,32 @@ async fn a_picked_file_with_a_space_in_its_name_is_attached() {
     })
     .await;
 }
+
+/// A folder with a space in its name, picked from the `@` list, is listed
+/// into: typing on after its closing quote finds the files in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_folder_with_a_space_in_its_name_is_listed_into() {
+    let tui = TestTui::start(vec![text("All done.")]).await;
+    let project = tui.driver.project.path();
+    std::fs::create_dir(project.join("my dir")).unwrap();
+    std::fs::write(project.join("my dir/notes.md"), "PAPAYA-42\n").unwrap();
+    tui.run(async |driver: Driver| {
+        driver.type_keys("why @my di");
+        driver.wait_for_screen("my dir/").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("why @\"my dir/\"").await;
+        driver.type_keys("no");
+        driver.wait_for_screen("why @\"my dir/\"no").await;
+        driver.wait_for_screen("my dir/notes.md").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("why @\"my dir/notes.md\"").await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(1).await;
+        assert!(sent.contains("PAPAYA-42"), "{sent}");
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
