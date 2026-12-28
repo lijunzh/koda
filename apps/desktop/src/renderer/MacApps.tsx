@@ -55,7 +55,15 @@ export function MacApps() {
                 <div className="mac-app-parts" role="group" aria-label="Calendars Koda may read">
                   {calendar.calendars.map(({ id, name, account, chosen, missing }) => (
                     <label key={`${id} ${name} ${account}`}>
-                      <input type="checkbox" checked={chosen} onChange={() => run(() => window.koda.chooseCalendar({ id, name, account, chosen: !chosen }))} />
+                      <input
+                        type="checkbox"
+                        checked={chosen}
+                        onChange={() => {
+                          // Shown at once, as a tick is.
+                          const calendars = calendar.calendars.map((one) => (one.id === id && one.name === name && one.account === account ? { ...one, chosen: !chosen } : one));
+                          run(() => window.koda.chooseCalendar({ id, name, account, chosen: !chosen }), { ...apps, calendar: { ...calendar, calendars } });
+                        }}
+                      />
                       <span>
                         {name}
                         {account && <span className="meta"> {account}</span>}

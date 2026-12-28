@@ -16,8 +16,12 @@ export function useAnswer<T>(load: () => Promise<T>, key: string): [T | null, st
     const at = ++asked.current;
     action().then(
       // A later action's answer is newer.
-      (answer) => at === asked.current && setAnswer(answer),
-      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
+      (now) => at === asked.current && setAnswer(now),
+      (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e));
+        // What was shown meanwhile didn't come about.
+        if (meanwhile !== undefined && at === asked.current) setAnswer(answer);
+      },
     );
   };
   // Again only for another `key`.
