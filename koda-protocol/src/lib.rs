@@ -42,6 +42,7 @@ pub mod goal;
 pub mod initialize;
 pub mod item;
 pub mod job;
+pub mod mac_apps;
 pub mod mcp;
 pub mod message;
 pub mod model;

@@ -6,6 +6,7 @@
 // (notifications, keeping the computer awake, versions) and the keyboard
 // shortcuts.
 import { Choice } from './Choice';
+import { MacApps } from './MacApps';
 import { PrivateFolders } from './PrivateFolders';
 import { ApiKeys } from './ApiKeys';
 import { Logo } from './Logo';
@@ -28,7 +29,7 @@ interface Props {
   initialSection?: Section;
 }
 
-export type Section = 'appearance' | 'conversation' | 'notes' | 'network' | 'private' | 'keys' | 'browser' | 'app' | 'shortcuts';
+export type Section = 'appearance' | 'conversation' | 'notes' | 'network' | 'private' | 'macApps' | 'keys' | 'browser' | 'app' | 'shortcuts';
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
@@ -36,6 +37,7 @@ const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'notes', label: 'Notes' },
   { id: 'network', label: 'Permissions' },
   { id: 'private', label: 'Private folders' },
+  { id: 'macApps', label: 'Mac apps' },
   { id: 'keys', label: 'API keys' },
   { id: 'browser', label: 'Browser' },
   { id: 'app', label: 'Desktop app' },
@@ -322,6 +324,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
             </section>
           )}
           {section === 'private' && <PrivateFolders />}
+          {section === 'macApps' && <MacApps />}
           {section === 'keys' && <ApiKeys />}
           {section === 'browser' && (
             <section>

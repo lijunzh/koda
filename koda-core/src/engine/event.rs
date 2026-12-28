@@ -341,6 +341,10 @@ pub enum EngineEvent {
         /// that asks for one.
         #[serde(default)]
         folders: Option<Box<koda_protocol::folders::FolderAccessRequest>>,
+        /// The Mac's own apps it would open to the thread, for a call that reads
+        /// one.
+        #[serde(default)]
+        mac_apps: Option<Box<koda_protocol::mac_apps::MacAppsRequest>>,
         /// Structured diff preview (rendered by the client).
         preview: Option<crate::preview::DiffPreview>,
         /// The classified effect that triggered confirmation.
@@ -412,6 +416,15 @@ pub enum EngineEvent {
         id: String,
         /// Where it went.
         sent: Box<koda_protocol::message::SentThreadMessage>,
+    },
+
+    /// What call `id` read from one of the Mac's own apps. Comes before the
+    /// call's result.
+    MacAppRead {
+        /// Matches the `id` from `ToolCallStart`.
+        id: String,
+        /// How much, from where, and which provider's model read it.
+        reading: Box<koda_protocol::mac_apps::MacAppReading>,
     },
 
     /// The commands the second model held back that the user can still allow,
@@ -1033,6 +1046,9 @@ pub enum ApprovalDecision {
     /// request names ([`crate::saved_commands`]). Where it names none, it
     /// counts as [`ApprovalDecision::ApproveForSession`].
     ApproveForRepository,
+    /// Approve, and never ask again in any thread: only for a question about
+    /// the Mac's own apps ([`crate::mac_apps`]). A no to any other.
+    ApproveAlways,
     /// Send the request's message to another thread as the user changed it. A
     /// no to any other request.
     ApproveMessage {
@@ -1139,6 +1155,7 @@ mod tests {
             command: None,
             message: None,
             folders: None,
+            mac_apps: None,
             preview: None,
             effect: crate::tools::ToolEffect::Destructive,
             allow_for_session: false,

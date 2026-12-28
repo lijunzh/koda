@@ -2,7 +2,7 @@
 // types generated from Koda's protocol schema.
 import type { FolderAccess } from '../protocol/types.gen';
 import type { PrivateFolder, ProjectFolders } from '../main/private-folders';
-import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
+import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, MacAppsResponse, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { NoteNames, Picture, OpenedFile } from '../main/files';
 import type { PullRequestAnswer } from '../main/pull-requests';
@@ -170,6 +170,11 @@ interface KodaBridge {
   privateFolders(): Promise<PrivateFolder[]>;
   addPrivateFolder(): Promise<PrivateFolder[]>;
   setPrivateFolder(change: { path: string; access: FolderAccess | null }): Promise<PrivateFolder[]>;
+  macApps(): Promise<MacAppsResponse>;
+  setCalendarOn(on: boolean): Promise<MacAppsResponse>;
+  chooseCalendar(change: { id: string; name: string; account: string; chosen: boolean }): Promise<MacAppsResponse>;
+  setMacAppsAsk(ask: boolean): Promise<MacAppsResponse>;
+  openCalendarPrivacy(): Promise<void>;
   projectFolders(projectId: string): Promise<ProjectFolders>;
   addProjectFolder(projectId: string): Promise<ProjectFolders>;
   setProjectFolder(change: { projectId: string; path: string; access: FolderAccess }): Promise<ProjectFolders>;

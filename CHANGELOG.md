@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Koda can read the Mac's calendar.** Turn it on in the desktop app under **Settings > Mac apps** and pick the calendars. A thread asks once before it first reads, and says which provider gets the text; only you can answer. A reply links each event to Calendar. Koda can't add or change events. See [The Mac's calendar](https://lijunzh.github.io/koda/mac-apps.html).
+
 ## [0.10.5] - 2026-12-28
 
 ### Added

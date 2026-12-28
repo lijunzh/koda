@@ -1029,6 +1029,9 @@ fn withheld_tools() -> Vec<String> {
     // The user opens a closed folder to the thread they talk to; a sub-agent
     // has what that has.
     names.push(crate::tools::folder_request::NAME);
+    // So does what the Mac's own apps keep: the user is told which model reads
+    // it, and a sub-agent's can be another.
+    names.push(crate::tools::calendar::NAME);
     // The user's jobs are kept where they talk to Koda.
     names.push(crate::tools::jobs::NAME);
     // So is what goes to their other threads.

@@ -36,6 +36,8 @@
 "webSearch/apiKey/read" = "Koda's web search key"
 "webSearch/apiKey/set" = "Koda's web search key"
 "webSearch/apiKey/remove" = "Koda's web search key"
+"macApps/read" = "Koda reads what the Mac's own Calendar keeps; Codex reaches calendars through accounts on the network"
+"macApps/access/request" = "The same: has macOS ask the user for it"
 "mcpServer/oauth/logout" = "Koda forgets an MCP server's sign-in; Codex has only login"
 # Koda's own features.
 "agent/list" = "Koda's sub-agent definitions (built-in, user, project)"

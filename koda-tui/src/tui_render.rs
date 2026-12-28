@@ -1039,6 +1039,7 @@ impl TuiRenderer {
                 output,
                 detail,
                 changes,
+                mac_app_reading,
                 ..
             } => {
                 let mut call = self.calls.remove(id);
@@ -1100,7 +1101,9 @@ impl TuiRenderer {
                 if *status == ToolCallStatus::Cancelled {
                     return;
                 }
-                let output = output.as_deref().unwrap_or("");
+                // How much was read and where it went, not all of it.
+                let read = mac_app_reading.as_deref().map(protocol_text::mac_app_read);
+                let output = read.as_deref().or(output.as_deref()).unwrap_or("");
                 self.result(tool, call, output, failed, changes_shown, buffer);
             }
             _ => {}
@@ -1918,6 +1921,7 @@ mod tests {
             receiver_thread_ids: Vec::new(),
             job_change: None,
             sent_message: None,
+            mac_app_reading: None,
         }
     }
 
@@ -1950,6 +1954,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         }
@@ -2347,6 +2352,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             };
             renderer.render(&completed(done), &mut buffer);
             let added: Vec<String> = text(&buffer).split_off(before);
@@ -2427,6 +2433,7 @@ mod tests {
             receiver_thread_ids: Vec::new(),
             job_change: None,
             sent_message: None,
+            mac_app_reading: None,
         };
         renderer.render(&started(blocked.clone()), &mut buffer);
         renderer.render(&completed(blocked), &mut buffer);
@@ -2568,6 +2575,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         }
@@ -2934,6 +2942,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         };
@@ -3021,6 +3030,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         };
@@ -3058,6 +3068,7 @@ mod tests {
                     receiver_thread_ids: Vec::new(),
                     job_change: None,
                     sent_message: None,
+                    mac_app_reading: None,
                 },
                 other => other,
             };
@@ -3478,6 +3489,7 @@ mod tests {
             receiver_thread_ids: Vec::new(),
             job_change: None,
             sent_message: None,
+            mac_app_reading: None,
         };
         let mut failed = turn(vec![stored(refused, None)], TurnStatus::Failed, None);
         failed.error = Some(koda_client::protocol::turn::TurnError {
