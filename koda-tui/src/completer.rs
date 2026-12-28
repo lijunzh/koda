@@ -144,6 +144,7 @@ impl InputCompleter {
     // ── @file path completion ────────────────────────────────
 
     async fn complete_file(&mut self, prefix: &str, partial: &str) -> Option<String> {
+        let partial = unquoted(partial);
         // Check if the partial is already one of our matches (user is cycling)
         let is_cycling = !self.matches.is_empty() && self.matches.iter().any(|m| m == partial);
 
@@ -168,11 +169,32 @@ impl InputCompleter {
         self.idx = (self.idx + 1) % self.matches.len();
 
         // Rebuild full input: prefix + @completed_path
-        Some(format!("{prefix}@{path}"))
+        Some(format!("{prefix}{}", mention(path)))
     }
 }
 
 // ── Helpers ─────────────────────────────────────────────────
+
+/// The `@` mention of `path`: in quotes when it has a space, which would end
+/// it otherwise.
+pub(crate) fn mention(path: &str) -> String {
+    if !path.contains([' ', '\t', '\n', '\r']) {
+        return format!("@{path}");
+    }
+    let quote = if path.contains('"') { '\'' } else { '"' };
+    format!("@{quote}{path}{quote}")
+}
+
+/// What a mention being typed names so far: without its quotes, the closing
+/// one of which may be missing.
+fn unquoted(partial: &str) -> &str {
+    for quote in ['"', '\''] {
+        if let Some(inner) = partial.strip_prefix(quote) {
+            return inner.strip_suffix(quote).unwrap_or(inner);
+        }
+    }
+    partial
+}
 
 /// Find the byte position of the last `@` that starts a file reference.
 ///
@@ -425,6 +447,28 @@ mod tests {
         let c_result = c.complete(&b).await.unwrap();
         assert_eq!(c_result, a, "should cycle back to first");
         assert_eq!(c_result, a, "should cycle back to first");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_at_file_with_a_space_is_quoted() {
+        let tmp = tempdir().unwrap();
+        fs::write(tmp.path().join("my notes.md"), "").unwrap();
+        fs::write(tmp.path().join("my plans.md"), "").unwrap();
+
+        let (mut c, _host) = with_files(tmp.path()).await;
+        let a = c.complete("why @my").await.unwrap();
+        let b = c.complete(&a).await.unwrap();
+        assert_eq!(c.complete(&b).await, Some(a.clone()), "back to the first");
+        let mut both = [a.clone(), b];
+        both.sort();
+        assert_eq!(both, ["why @\"my notes.md\"", "why @\"my plans.md\""]);
+        // The input box resets after each Tab, so the next one searches for
+        // what's there: the quotes are no part of the name.
+        c.reset();
+        assert_eq!(c.complete(&a).await, Some(a));
+        c.reset();
+        let open = c.complete("why @\"my n").await;
+        assert_eq!(open, Some("why @\"my notes.md\"".to_string()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

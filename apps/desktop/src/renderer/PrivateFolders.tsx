@@ -100,7 +100,7 @@ export function PrivateFolders() {
           <dt>Never:</dt> <dd>closed to every project, and nobody asks.</dd>
         </div>
       </dl>
-      <p className="meta">MCP servers aren’t held to this. They run with your full access.</p>
+      <p className="meta">This keeps out Koda’s own file tools and commands, not everything. Git history, other threads, copies, MCP servers, and a command you approve, such as one for Docker, can still show what is in a private folder.</p>
     </section>
   );
 }

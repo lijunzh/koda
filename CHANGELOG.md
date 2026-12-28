@@ -11,14 +11,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
 - **Highlights, comments and line breaks in notes.** For a note in an Obsidian vault, the desktop app marks `==words==`, leaves out `%%comments%%` and ends a line where the file does, unless the vault has **Strict line breaks** on. `<br>` breaks the line in any Markdown file.
 
+### Changed
+
+- **A private folder closes the folder, not everything that knows of it,** as in Codex. With one on the list:
+  - git is open in its repository, whose history has old versions of what is in the folder. It can't change the private files, and on Linux it can only read: no commit or fetch;
+  - threads can search and read all your other threads again, also those that could read the folder;
+  - a command that you let out of the sandbox can use Docker, `gpg` and other programs' sockets, and Docker can read the folder for it;
+  - Koda's log, the prompts you typed and other worktrees are open again.
+
+  The folder itself is as closed as before, also to a command you approve, and so are Koda's saved keys and its settings. If you count on what is open now, list it too, such as the repository's `.git`. The manual says [what a private folder doesn't protect](https://lijunzh.github.io/koda/private-folders.html#what-it-doesnt-protect).
+
 ### Fixed
 
 - **`koda exec -o` exits with code 1 when the output file cannot be written,** and reports `"success": false` with the write error in `exec/summary`. Thanks to [FUTURITY-TECHNOLOGY-DIGITAL](https://github.com/FUTURITY-TECHNOLOGY-DIGITAL).
+- **`koda-logs --since` no longer panics on a unit such as `µ`.** It reports the invalid duration and shows the accepted formats. Thanks to [33GRIM33](https://github.com/33GRIM33).
+- **Terminal message previews now show `…` only when shortened.** A short message in Chinese could end with `…` even when the preview showed every character. Thanks to [33GRIM33](https://github.com/33GRIM33).
+- **An edit keeps a file's Windows line endings,** also where it puts several lines in place of one. The new lines ended in `\n`, so the file had both kinds. Thanks to [dinhkarate](https://github.com/dinhkarate) and [33GRIM33](https://github.com/33GRIM33).
+- **`koda exec` refuses a prompt given before it,** as in `koda "fix it" exec "other"`, and so do `exec resume` and `exec fork`. The first prompt was dropped without a word. Thanks to [jay23606](https://github.com/jay23606).
 - **A file that changes on disk no longer ends up selected as a whole.** With text selected in the desktop app's Files, it did, and the next key would have replaced all of it.
 - **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
 - **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.
 - **More ways of writing a destructive command are seen as destructive in Auto:** a script piped into a shell named by its path, or into one with `-s` and arguments after it, as in `curl … | /bin/bash -s -- --yes`; a variable set before the command inside `if`, `while` or `for`, as in `then FOO=1 rm -rf build`; `time` before a group in brackets; and a write to a device spelled `>|` or with its name in quotes. They ran without the second model's check.
 - **An empty `NO_PROXY` counts as not set,** so the hosts in `no_proxy` are still reached without the proxy. Thanks to [jay23606](https://github.com/jay23606).
+- **All tools of an MCP server that lists them in pages are there.** Koda read only the first page. Thanks to [dinhkarate](https://github.com/dinhkarate).
+- **A file with a space in its name, picked from the terminal's `@` list or completed with Tab, is attached.** Its path goes into the message in quotes, as in `@"my notes.md"`. Only the part before the space was looked for.
+
+### For programs that speak to `koda serve`
+
+- `ThreadMessageRequest` in `item/toolCall/requestApproval` no longer has `fromOpenFolders`.
 
 ## [0.10.4] - 2026-12-27
 

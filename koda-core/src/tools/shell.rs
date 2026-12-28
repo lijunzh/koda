@@ -406,8 +406,7 @@ fn annotate_sandbox_denials(
 }
 
 /// Tell the model that it may have met a closed folder, or it would ask to
-/// leave the sandbox, which opens none. On Linux a closed `.git` is an empty
-/// folder, so git only says that there is no repository.
+/// leave the sandbox, which opens none.
 fn hint_at_closed_folders(
     exit_code: i32,
     policy: &koda_sandbox::SandboxPolicy,
@@ -419,9 +418,7 @@ fn hint_at_closed_folders(
     let output = [&captured.stdout.lines[..], &captured.stderr.lines[..]]
         .concat()
         .join("\n");
-    if !koda_sandbox::monitor::refused_lines(&output).is_empty()
-        || output.contains("not a git repository")
-    {
+    if !koda_sandbox::monitor::refused_lines(&output).is_empty() {
         captured.stderr.push(crate::closed_folders::COMMAND_HINT);
     }
 }

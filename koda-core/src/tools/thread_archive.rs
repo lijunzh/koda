@@ -146,9 +146,6 @@ pub struct ThreadHits {
     /// Whether there are projects whose threads weren't searched, as they are
     /// closed to the caller.
     pub projects_closed: bool,
-    /// Whether folders are closed to the caller: threads that could read them
-    /// weren't searched.
-    pub folders_closed: bool,
     /// How `hits` match the query; with none, the loosest way the search
     /// tried.
     pub tier: MatchTier,
@@ -425,9 +422,6 @@ fn nothing_found(search: &ThreadSearch, found: &ThreadHits) -> String {
             " Threads in other projects aren't searched, unless the user opens a project to the \
              others in its settings.",
         );
-    }
-    if found.folders_closed {
-        text.push_str(" Nor are threads that could read folders which are closed to this one.");
     }
     text
 }

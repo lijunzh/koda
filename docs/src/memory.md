@@ -40,6 +40,5 @@ and tells the model where to read it.
 - **It costs model calls, and sends the text of earlier threads** to the provider of the
   current one. What looks like a key or a password is taken out first, by its shape.
 - **Some threads are left out:** those of a [project](./projects.md#what-other-threads-can-read)
-  that you didn't open to the others, and those that could read a [private
-  folder](./private-folders.md).
+  that you didn't open to the others.
 - **It may change or go away** in any release.

@@ -35,11 +35,6 @@ pub struct ThreadMessageRequest {
     /// Whether the receiving thread's model may read the sending thread
     /// (`Project.openToOthers`).
     pub can_read_sender: bool,
-    /// Whether the sending thread could read folders that are closed to the
-    /// receiving one, so that something from them may be in the text. Koda then
-    /// always asks.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub from_open_folders: bool,
     /// The model that will read it, by its id.
     pub model: String,
     /// That model's provider, by its id.

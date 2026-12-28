@@ -60,7 +60,8 @@ describe.skipIf(!koda)('a scheduled job', () => {
     const text = await card.textContent();
     expect(text).toContain('Check my pull requests');
     expect(text).toContain('Weekdays at 9:00 AM');
-    expect(text).toMatch(/Next run: \w+, 9:00 AM/);
+    // Before 9:00 on a weekday it runs today, and the time stands alone.
+    expect(text).toMatch(/Next run: (\w+, )?9:00 AM/);
     expect(text).toContain('New thread each run · project · Auto');
     // Under the answer, and nobody was asked.
     const transcript = (await page.getByTestId('transcript').textContent()) ?? '';

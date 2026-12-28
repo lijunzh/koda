@@ -16,6 +16,10 @@ koda-logs --thread <id> --threadless   # with startup and the TUI's
 koda-logs --search "model call" --follow # and new ones as they come
 ```
 
+`--since` accepts a Unix timestamp in seconds or a duration such as `45s`,
+`30m`, `2h` or `3d`. For minutes, use `m`. An unsupported unit such as `µ`
+returns an error.
+
 It prints the newest 200 matching lines; `--backfill N` changes that. `--thread`
 needs the whole ID: `/status` shows it, and `koda exec --json` prints it. Koda
 keeps a thread's newest 1,000 lines (10 MiB at most), for ten days, and 64 MiB in
