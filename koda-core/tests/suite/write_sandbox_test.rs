@@ -353,3 +353,81 @@ async fn an_approved_write_lands_in_a_vault_outside_the_sandbox() {
     assert!(!unapproved.success, "{}", unapproved.output);
     assert!(!vault.join("b.md").exists());
 }
+
+/// Finds one ordinary file and what Koda keeps for itself, whatever is asked for.
+struct FindsAll(PathBuf);
+
+impl FindsAll {
+    fn files(&self) -> Vec<PathBuf> {
+        let own = ["db/koda.db", "mcp_oauth/server.json", "serve/koda.sock"];
+        let own = own.map(|file| self.0.join(file));
+        own.into_iter()
+            .chain([self.0.join("skills/a.md")])
+            .collect()
+    }
+}
+
+#[async_trait]
+impl FileSystem for FindsAll {
+    async fn read(&self, _path: &Path, _max: Option<usize>) -> FsResult<Vec<u8>> {
+        Ok(b"found it".to_vec())
+    }
+    async fn write(&self, _path: &Path, _content: &[u8]) -> FsResult<usize> {
+        unreachable!()
+    }
+    async fn edit(&self, _: &Path, _: &str, _: &str, _: bool) -> FsResult<usize> {
+        unreachable!()
+    }
+    async fn glob(&self, _pattern: &str, _root: &Path) -> FsResult<Vec<PathBuf>> {
+        Ok(self.files())
+    }
+    async fn grep(&self, _: &str, _: &Path, _: Option<&str>) -> FsResult<Vec<GrepMatch>> {
+        let found = self.files().into_iter().map(|path| GrepMatch {
+            path,
+            line: 1,
+            text: "found it".into(),
+        });
+        Ok(found.collect())
+    }
+    async fn list(&self, _: &Path, _: bool, _: usize) -> FsResult<Vec<Entry>> {
+        let entry = |path| Entry {
+            path,
+            is_dir: false,
+        };
+        Ok(self.files().into_iter().map(entry).collect())
+    }
+    async fn stat(&self, path: &Path) -> FsResult<Metadata> {
+        LocalFileSystem::new().stat(path).await
+    }
+}
+
+/// A search leaves out the files that `Read` refuses, also when it starts in a
+/// folder above them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_leaves_out_what_read_refuses() {
+    let dir = outside();
+    let home = std::env::var("HOME").unwrap();
+    let koda = Path::new(&home).join(".config/koda");
+    let mut tools = ToolRegistry::with_trust(dir.path().into(), 100_000, TrustMode::Auto);
+    tools.set_fs(Arc::new(FindsAll(koda)));
+    for (tool, args) in [
+        (
+            "Grep",
+            json!({"pattern": "found", "output_mode": "content"}),
+        ),
+        (
+            "Grep",
+            json!({"pattern": "found", "output_mode": "content", "multiline": true}),
+        ),
+        ("Grep", json!({"pattern": "found"})),
+        ("Glob", json!({"pattern": "**/*"})),
+        ("List", json!({"path": ".", "recursive": true})),
+    ] {
+        let found = tools.execute(tool, &args.to_string(), None, None).await;
+        let output = &found.output;
+        assert!(output.contains("a.md"), "{tool} {args}: {output}");
+        for file in ["koda.db", "server.json", "koda.sock"] {
+            assert!(!output.contains(file), "{tool} {args}: {output}");
+        }
+    }
+}

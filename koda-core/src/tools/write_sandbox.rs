@@ -191,11 +191,13 @@ impl CallFileSystem<'_> {
         self.closed.is_some() && crate::sandbox::is_available()
     }
 
-    /// Whether a search may give `path` back. Without a sandbox this is all
-    /// that keeps it out of what is closed; no command runs then that could
-    /// put a link in the way meanwhile.
+    /// Whether a search may give `path` back: not what is closed, nor what `Read`
+    /// refuses whatever is closed ([`crate::sandbox::is_fully_denied`]).
+    /// Without a sandbox this is all that keeps it out of what is closed; no
+    /// command runs then that could put a link in the way meanwhile.
     fn is_open(&self, path: &Path) -> bool {
         self.closed.is_none_or(|closed| !closed.closes(path))
+            && !crate::sandbox::is_fully_denied(path)
     }
 
     /// An approved write outside the call's sandbox: once under the policy
@@ -301,7 +303,16 @@ impl FileSystem for CallFileSystem<'_> {
             return self.ask(grep).await;
         }
         let mut found = self.base.grep(pattern, root, include).await?;
-        found.retain(|found| self.is_open(&found.path));
+        // Once for each file: its matches come one after the other.
+        let mut last: Option<(PathBuf, bool)> = None;
+        found.retain(|found| match &last {
+            Some((path, open)) if *path == found.path => *open,
+            _ => {
+                let open = self.is_open(&found.path);
+                last = Some((found.path.clone(), open));
+                open
+            }
+        });
         Ok(found)
     }
 

@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`Grep`, `Glob` and `List` find the files that `Read` opens, and no others.** In Koda's own folder they also found some that `Read` refuses. An agent has these tools if it names them and has no `Bash`.
 - **`koda-logs --since` no longer panics on a unit such as `µ`.** It reports the invalid duration and shows the accepted formats. Thanks to [33GRIM33](https://github.com/33GRIM33).
 - **Terminal message previews now show `…` only when shortened.** A short message in Chinese could end with `…` even when the preview showed every character. Thanks to [33GRIM33](https://github.com/33GRIM33).
 - **An edit keeps a file's Windows line endings,** also where it puts several lines in place of one. The new lines ended in `\n`, so the file had both kinds. Thanks to [dinhkarate](https://github.com/dinhkarate) and [33GRIM33](https://github.com/33GRIM33).
