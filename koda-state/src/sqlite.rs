@@ -10,7 +10,6 @@
 use anyhow::{Context, Result};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
 /// One of Koda's SQLite files.
 #[derive(Debug, Clone, Copy)]
@@ -85,8 +84,10 @@ impl DbSpec {
     /// the write lock and failed when another process held it past the busy
     /// timeout. Opening is retried while SQLite is busy, as Codex retries it.
     pub async fn open(self, path: &Path) -> Result<SqlitePool> {
-        let url = format!("sqlite:{}?mode=rwc", path.display());
-        let options = SqliteConnectOptions::from_str(&url)?
+        // `filename` takes the path as it is. In a `sqlite:` URL a `%` or a `?`
+        // in it has a meaning of its own.
+        let options = SqliteConnectOptions::new()
+            .filename(path)
             // NORMAL, as Codex opens its state database: with WAL, a commit
             // no longer waits for an fsync, only a checkpoint does, so the
             // write lock is held for the write and not the disk. FULL (sqlx's
@@ -117,10 +118,10 @@ impl DbSpec {
                 .connect_with(options.clone())
         })
         .await
-        .with_context(|| format!("Failed to open the {}: {url}", self.label))?;
+        .with_context(|| format!("Failed to open the {}: {}", self.label, path.display()))?;
         crate::busy_retry::retry_sqlx(|| initialize_file(&pool))
             .await
-            .with_context(|| format!("Failed to set up the {}: {url}", self.label))?;
+            .with_context(|| format!("Failed to set up the {}: {}", self.label, path.display()))?;
         Ok(pool)
     }
 }
@@ -296,6 +297,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(vacuum, 2, "a new file is incremental");
+    }
+
+    /// The file is where `path` says, whatever characters the folder has: a
+    /// `sqlite:` URL reads `%20` as a space and drops what follows a `?`.
+    #[tokio::test]
+    async fn a_folder_name_is_taken_as_it_is() {
+        // Windows allows no `?` in a file name.
+        let names: &[&str] = match cfg!(windows) {
+            true => &["c%20d", "50%", "a#b"],
+            false => &["c%20d", "50%", "a#b", "a?b", "a?mode=memory", "50% a?b#c"],
+        };
+        for name in names {
+            let dir = tempfile::tempdir().unwrap();
+            let config_dir = dir.path().join(name);
+            let pool = THREADS_DB
+                .open_in(&config_dir)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            sqlx::query("CREATE TABLE t (v INTEGER)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+            assert!(THREADS_DB.path(&config_dir).is_file(), "{name}");
+            let beside: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(beside, [*name], "nothing is left beside the folder");
+        }
     }
 
     /// Opening the database writes nothing, so it doesn't wait for a writer
