@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`koda exec -o` exits with code 1 when the output file cannot be written,** and reports `"success": false` with the write error in `exec/summary`. Thanks to [FUTURITY-TECHNOLOGY-DIGITAL](https://github.com/FUTURITY-TECHNOLOGY-DIGITAL).
 - **A file that changes on disk no longer ends up selected as a whole.** With text selected in the desktop app's Files, it did, and the next key would have replaced all of it.
 - **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
 - **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.

@@ -385,6 +385,11 @@ fn exec_exits_nonzero_when_output_file_cannot_be_written() {
         "stderr: {stderr}"
     );
     assert!(stdout.contains("\"exec/summary\""), "stdout: {stdout}");
+    assert!(stdout.contains("\"success\":false"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("couldn't write the last message to"),
+        "stdout: {stdout}"
+    );
 }
 
 /// `koda -p` and `--output-format` (`stream-json` included) were removed in
