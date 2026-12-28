@@ -191,13 +191,32 @@ impl CallFileSystem<'_> {
         self.closed.is_some() && crate::sandbox::is_available()
     }
 
-    /// Whether a search may give `path` back: not what is closed, nor what `Read`
-    /// refuses whatever is closed ([`crate::sandbox::is_fully_denied`]).
-    /// Without a sandbox this is all that keeps it out of what is closed; no
-    /// command runs then that could put a link in the way meanwhile.
+    /// Whether `path` is open: not closed, nor what `Read` refuses whatever is closed
+    /// ([`crate::sandbox::is_fully_denied`]).
     fn is_open(&self, path: &Path) -> bool {
         self.closed.is_none_or(|closed| !closed.closes(path))
             && !crate::sandbox::is_fully_denied(path)
+    }
+
+    /// Of what a search `found`, what it may give back by `path`. A search in the
+    /// sandbox (`sandboxed`) has left out what is closed. Else this is all that
+    /// does; without a sandbox no command runs that could put a link in the way
+    /// meanwhile.
+    async fn open_ones<T: Send + 'static>(
+        &self,
+        mut found: Vec<T>,
+        path: fn(&T) -> &Path,
+        sandboxed: bool,
+    ) -> FsResult<Vec<T>> {
+        let closed = self.closed.filter(|_| !sandboxed).cloned();
+        let left = tokio::task::spawn_blocking(move || {
+            let mut open = OpenPaths::new(closed);
+            found.retain(|one| open.holds(path(one)));
+            found
+        });
+        left.await.map_err(|e| FsError::Transport {
+            message: format!("search spawn_blocking join error: {e}"),
+        })
     }
 
     /// An approved write outside the call's sandbox: once under the policy
@@ -229,9 +248,65 @@ impl CallFileSystem<'_> {
     }
 }
 
+/// Which of many paths are open ([`CallFileSystem::is_open`]), as a search finds
+/// them: many in one folder, and several matches in one file. Looking up where a
+/// path leads takes longer than finding it, so each folder is asked about once.
+struct OpenPaths {
+    closed: Option<Closed>,
+    /// Whether `Read` refuses what is in a folder.
+    refused: std::collections::HashMap<PathBuf, bool>,
+    last: Option<(PathBuf, bool)>,
+}
+
+impl OpenPaths {
+    fn new(closed: Option<Closed>) -> Self {
+        Self {
+            closed,
+            refused: std::collections::HashMap::new(),
+            last: None,
+        }
+    }
+
+    fn holds(&mut self, path: &Path) -> bool {
+        if let Some((last, open)) = &self.last
+            && last == path
+        {
+            return *open;
+        }
+        let open = !self.refuses(path)
+            && self
+                .closed
+                .as_ref()
+                .is_none_or(|closed| !closed.closes(path));
+        self.last = Some((path.to_path_buf(), open));
+        open
+    }
+
+    fn refuses(&mut self, path: &Path) -> bool {
+        use crate::sandbox::is_fully_denied;
+        let folder = path.parent().unwrap_or(path);
+        let refused = match self.refused.get(folder) {
+            Some(refused) => *refused,
+            None => {
+                let refused = is_fully_denied(folder);
+                self.refused.insert(folder.to_path_buf(), refused);
+                refused
+            }
+        };
+        // An ordinary file is where its folder is; a link or a folder needs a look.
+        let is_file = || path.symlink_metadata().is_ok_and(|found| found.is_file());
+        refused || (!is_file() && is_fully_denied(path))
+    }
+}
+
 #[async_trait::async_trait]
 impl FileSystem for CallFileSystem<'_> {
     async fn read(&self, path: &Path, max_bytes: Option<usize>) -> FsResult<Vec<u8>> {
+        if crate::sandbox::is_fully_denied(path) {
+            return Err(FsError::PolicyDenied {
+                message: format!("{} is one of Koda's own files", path.display()),
+            });
+        }
         let Some(closed) = self.closed else {
             return self.base.read(path, max_bytes).await;
         };
@@ -280,14 +355,16 @@ impl FileSystem for CallFileSystem<'_> {
     }
 
     async fn glob(&self, pattern: &str, root: &Path) -> FsResult<Vec<PathBuf>> {
-        if self.searches_sandboxed() {
-            let glob =
-                |worker: SandboxedFileSystem| async move { worker.glob(pattern, root).await };
-            return self.ask(glob).await;
-        }
-        let mut found = self.base.glob(pattern, root).await?;
-        found.retain(|path| self.is_open(path));
-        Ok(found)
+        let sandboxed = self.searches_sandboxed();
+        let found = match sandboxed {
+            true => {
+                let glob =
+                    |worker: SandboxedFileSystem| async move { worker.glob(pattern, root).await };
+                self.ask(glob).await?
+            }
+            false => self.base.glob(pattern, root).await?,
+        };
+        self.open_ones(found, |path| path, sandboxed).await
     }
 
     async fn grep(
@@ -296,42 +373,49 @@ impl FileSystem for CallFileSystem<'_> {
         root: &Path,
         include: Option<&str>,
     ) -> FsResult<Vec<GrepMatch>> {
-        if self.searches_sandboxed() {
-            let grep = |worker: SandboxedFileSystem| async move {
-                worker.grep(pattern, root, include).await
-            };
-            return self.ask(grep).await;
-        }
-        let mut found = self.base.grep(pattern, root, include).await?;
-        // Once for each file: its matches come one after the other.
-        let mut last: Option<(PathBuf, bool)> = None;
-        found.retain(|found| match &last {
-            Some((path, open)) if *path == found.path => *open,
-            _ => {
-                let open = self.is_open(&found.path);
-                last = Some((found.path.clone(), open));
-                open
+        let sandboxed = self.searches_sandboxed();
+        let found = match sandboxed {
+            true => {
+                let grep = |worker: SandboxedFileSystem| async move {
+                    worker.grep(pattern, root, include).await
+                };
+                self.ask(grep).await?
             }
-        });
-        Ok(found)
+            false => self.base.grep(pattern, root, include).await?,
+        };
+        self.open_ones(found, |found| &found.path, sandboxed).await
     }
 
+    /// That a closed folder is there may be seen, as in the sandbox, and a link by its
+    /// name: what is left out is what is in one.
     async fn list(&self, path: &Path, recursive: bool, most: usize) -> FsResult<Vec<Entry>> {
-        if self.searches_sandboxed() {
-            let list = |worker: SandboxedFileSystem| async move {
-                worker.list(path, recursive, most).await
+        let sandboxed = self.searches_sandboxed();
+        let mut asked = most;
+        loop {
+            let found = match sandboxed {
+                true => {
+                    let list = |worker: SandboxedFileSystem| async move {
+                        worker.list(path, recursive, asked).await
+                    };
+                    self.ask(list).await?
+                }
+                false => self.base.list(path, recursive, asked).await?,
             };
-            return self.ask(list).await;
+            let whole = found.len() < asked;
+            let mut open = self
+                .open_ones(
+                    found,
+                    |entry| entry.path.parent().unwrap_or(&entry.path),
+                    sandboxed,
+                )
+                .await?;
+            // As many as were asked for, or a list that was cut short looks whole.
+            if whole || open.len() >= most {
+                open.truncate(most);
+                return Ok(open);
+            }
+            asked += (most - open.len()).max(100);
         }
-        let mut found = self.base.list(path, recursive, most).await?;
-        // That a closed folder is there may be seen, as in the sandbox.
-        found.retain(|entry| {
-            entry
-                .path
-                .parent()
-                .is_none_or(|folder| self.is_open(folder))
-        });
-        Ok(found)
     }
 
     async fn stat(&self, path: &Path) -> FsResult<Metadata> {
