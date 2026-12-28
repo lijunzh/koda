@@ -305,6 +305,9 @@ pub struct ConfigToml {
     /// home folder), closed to every thread whose project doesn't open them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folder_access: BTreeMap<String, FolderAccess>,
+    /// `[mac_apps]`: which of the Mac's own apps threads may read.
+    #[serde(default, skip_serializing_if = "MacAppsToml::is_empty")]
+    pub mac_apps: MacAppsToml,
     /// A folder for a log file, `koda.log`, as Codex's `log_dir`: set, Koda
     /// also writes its log there, at `RUST_LOG`'s level. `~/` is the home
     /// folder; a relative path is under Koda's config folder. Unset, the
@@ -716,6 +719,56 @@ pub enum FolderAccess {
     Ask,
     /// Closed for good: no project opens it, and nobody is asked.
     Deny,
+}
+
+/// `[mac_apps]`: which of the Mac's own apps threads may read, never write.
+/// Nothing when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacAppsToml {
+    /// Whether a thread asks before it first reads them: one question for all
+    /// of them together. On when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+    /// `[mac_apps.calendar]`: Calendar.
+    #[serde(default, skip_serializing_if = "CalendarToml::is_empty")]
+    pub calendar: CalendarToml,
+}
+
+/// `[mac_apps.calendar]`: Calendar, and which of its calendars.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarToml {
+    /// Whether threads may read it. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// The calendars they may read; the others stay out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calendars: Vec<CalendarNameToml>,
+}
+
+/// A calendar as the user picked it. Its id finds it; without one, its name and
+/// account do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarNameToml {
+    /// The Mac's own name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// The account it is in, such as `iCloud`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+}
+
+impl MacAppsToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+impl CalendarToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// One `-c key=value` from the command line: a dotted key and its value,

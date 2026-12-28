@@ -4,7 +4,7 @@
 // a streaming reply re-parses only its last chunk on each update (from the
 // Electron spike).
 import { createContext, memo, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
 import remarkGfm from 'remark-gfm';
 import { filePathIn, spacedPathIn, targetIn } from './filePath';
@@ -126,7 +126,8 @@ const components: Components = {
     const text = textOf(children);
     return className || text.includes('\n') ? code : <FileLink text={text}>{code}</FileLink>;
   },
-  // Links open in the browser (the main process allows only http and https),
+  // Links open in the browser, or an event in Calendar (the main process allows
+  // nothing else),
   // and say where they go.
   a({ href, children }) {
     let host = '';
@@ -175,9 +176,12 @@ export function DiffText({ text }: { text: string }) {
   );
 }
 
+/** A link's address as it may be followed: a web page's, or an event's in Calendar. The main process checks it again (`outside-links.ts`). */
+export const linkAddress = (url: string) => (url.startsWith('ical://ekevent/') ? url : defaultUrlTransform(url));
+
 const Chunk = memo(function Chunk({ text }: { text: string }) {
   return (
-    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
+    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={linkAddress}>
       {text}
     </ReactMarkdown>
   );

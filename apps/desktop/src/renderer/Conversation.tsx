@@ -7,7 +7,9 @@
 import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
 import { Thumbnail } from './Attachments';
-import { ClockIcon, FileIcon, ImageIcon } from './Icons';
+import type { MacAppReading } from '../protocol/types.gen';
+import { CalendarIcon, ClockIcon, FileIcon, ImageIcon } from './Icons';
+import { readingLine } from './requests';
 import { useOpenJob } from './jobs';
 import { JobCard } from './JobCard';
 import { Received, Sent } from './ThreadMessage';
@@ -340,15 +342,19 @@ const RowView = memo(function RowView({ threadId, row, open, toggle, full }: Row
           {/* Opened, as in the TUI: each call, with its output folded as a row of its own. */}
           {opened && (
             <div className="calls" data-testid="lookup-calls">
-              {row.calls.map((call) => (
-                <ToolRow
-                  key={call.id}
-                  row={{ kind: 'tool', key: call.id, call, children: row.children[call.id] ?? [] }}
-                  opened={full || open.has(call.id)}
-                  toggle={toggle}
-                  full={full}
-                />
-              ))}
+              {row.calls.map((call) =>
+                call.macAppReading ? (
+                  <ReadingRow key={call.id} reading={call.macAppReading} />
+                ) : (
+                  <ToolRow
+                    key={call.id}
+                    row={{ kind: 'tool', key: call.id, call, children: row.children[call.id] ?? [] }}
+                    opened={full || open.has(call.id)}
+                    toggle={toggle}
+                    full={full}
+                  />
+                ),
+              )}
             </div>
           )}
         </div>
@@ -369,6 +375,23 @@ const RowView = memo(function RowView({ threadId, row, open, toggle, full }: Row
       );
   }
 });
+
+/** What a call read from one of the Mac's apps: how much, not all of it, which the Verbose view has. */
+function ReadingRow({ reading }: { reading: MacAppReading }) {
+  const { name, what, count, wentTo } = readingLine(reading);
+  return (
+    <div className="mac-reading" data-testid="mac-reading">
+      <div>
+        <CalendarIcon size={16} />
+        <span className="mac-reading-what">
+          <span>{name}</span> · {what}
+        </span>
+        <span>{count}</span>
+      </div>
+      {wentTo && <span className="private-goes">This text went to {wentTo}</span>}
+    </div>
+  );
+}
 
 function ToolRow({
   row,

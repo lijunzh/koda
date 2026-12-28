@@ -43,6 +43,7 @@ use crate::thread::{
 
 pub(crate) mod folder_access;
 mod job_keeper;
+mod mac_apps;
 mod memories;
 mod thread_archive;
 mod thread_post;
@@ -306,6 +307,9 @@ struct Host {
     /// Whether the config last read had a `[folder_access]` list
     /// ([`folder_access`]).
     has_folder_list: std::sync::atomic::AtomicBool,
+    /// What reads the Mac's own apps ([`mac_apps`]); `None` where there is nothing
+    /// to.
+    mac_reader: Option<crate::mac_apps::Reader>,
     /// Sent once, right after `initialize` is answered.
     config_warnings: std::sync::Mutex<Vec<koda_protocol::config::ConfigWarningNotification>>,
     /// Open threads, by id.
@@ -523,6 +527,8 @@ impl Host {
     fn new(args: HostArgs, ended: mpsc::UnboundedSender<(String, Option<String>)>) -> Arc<Self> {
         let job_changes = args.jobs.as_ref().map(|jobs| Arc::clone(&jobs.changes));
         let job_changes = job_changes.unwrap_or_default();
+        let folder = args.config_file.path().parent();
+        let mac_reader = folder.and_then(crate::mac_apps::Reader::find);
         Arc::new_cyclic(|me| Host {
             me: me.clone(),
             context: ThreadContext {
@@ -542,6 +548,7 @@ impl Host {
             handles: HandleMap::default(),
             client: OnceLock::new(),
             has_folder_list: std::sync::atomic::AtomicBool::new(false),
+            mac_reader,
             config_warnings: std::sync::Mutex::new(args.config_warnings),
             threads: Mutex::new(HashMap::new()),
             tasks: Mutex::new(JoinSet::new()),
@@ -740,6 +747,15 @@ impl Host {
                     reply.send(removed.and_then(|()| {
                         to_json(koda_protocol::config::ModelProviderApiKeyResponse {})
                     }));
+                return;
+            }
+            ClientRequest::MacAppsRead { .. } => {
+                let _ = reply.send(self.mac_apps(None).await.and_then(to_json));
+                return;
+            }
+            ClientRequest::MacAppsAccessRequest { params, .. } => {
+                let asked = self.mac_apps(Some(params.app)).await;
+                let _ = reply.send(asked.and_then(to_json));
                 return;
             }
             ClientRequest::WebSearchApiKeyRead { .. } => {
@@ -1198,6 +1214,27 @@ impl Host {
         };
         if let Err(mpsc::error::SendError(command)) = thread.send(command) {
             command.refuse(internal(format!("thread {thread_id} has stopped")));
+        }
+    }
+
+    /// Give the tools of thread `id`, just opened, their way to what the host
+    /// has: the Mac's own apps, the other threads and the scheduled jobs.
+    fn connect_tools(&self, opened: &thread::OpenThread, id: &str) {
+        let tools = &opened.handles.agent.tools;
+        let me = || self.me.clone();
+        tools.set_mac_apps(Arc::new(mac_apps::HostMacApps::new(me(), id.into())));
+        // Its model reaches the other threads through the host, as this
+        // thread may see them.
+        let archive = thread_archive::HostArchive::new(me(), id.into());
+        tools.set_thread_archive(Arc::new(archive));
+        // And the scheduled jobs, where they run, and the way to write to
+        // other threads.
+        if self.context.jobs.is_some() {
+            let sink = opened.task.sink();
+            let keeper = job_keeper::HostJobs::new(me(), id.into(), &sink);
+            tools.set_job_keeper(Arc::new(keeper));
+            let post = thread_post::HostPost::new(me(), id.into(), &sink);
+            tools.set_thread_post(Arc::new(post));
         }
     }
 
@@ -3030,33 +3067,11 @@ impl Host {
                 made.root.display()
             );
         }
-        // Before anything runs in it. A new thread has read nothing yet; one that
-        // can't be told of counts as having read everything.
+        // Before anything runs in it.
         opened.handles.agent.tools.set_folder_access(Some(Arc::new(
             folder_access::HostFolders::new(self.me.clone(), id.clone()),
         )));
-        if !resuming && let Err(e) = self.keep_first_rules(&id).await {
-            tracing::warn!("which folders are closed to thread {id} wasn't kept: {e:#}");
-        }
-        // Its model reaches the other threads through the host, as this
-        // thread may see them.
-        opened
-            .handles
-            .agent
-            .tools
-            .set_thread_archive(Arc::new(thread_archive::HostArchive::new(
-                self.me.clone(),
-                id.clone(),
-            )));
-        // And the scheduled jobs, where they run, and the way to write to
-        // other threads.
-        if self.context.jobs.is_some() {
-            let sink = opened.task.sink();
-            let keeper = job_keeper::HostJobs::new(self.me.clone(), id.clone(), &sink);
-            opened.handles.agent.tools.set_job_keeper(Arc::new(keeper));
-            let post = thread_post::HostPost::new(self.me.clone(), id.clone(), &sink);
-            opened.handles.agent.tools.set_thread_post(Arc::new(post));
-        }
+        self.connect_tools(&opened, &id);
         // A resumed thread comes back with its turns, as Codex's
         // `thread/resume` does.
         if resuming {

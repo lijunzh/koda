@@ -1,6 +1,6 @@
 //! No tool gives a thread what is in a folder closed to it, whatever way the
-//! model takes: each file tool, a command in the sandbox and out of it, git,
-//! another worktree, a link, a sub-agent. The folders are made up.
+//! model takes: each file tool, a command in the sandbox and out of it, a link, a
+//! sub-agent. The folders are made up.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -74,7 +74,7 @@ impl Vault {
         }
         git(&root, &["init", "-q"]);
         git(&root, &["add", "."]);
-        git(&root, &["commit", "-qm", SECRET]);
+        git(&root, &["commit", "-qm", "first"]);
         std::os::unix::fs::symlink(root.join("private"), root.join("shared/link")).unwrap();
         let list = Arc::new(List::default());
         let tools =
@@ -147,15 +147,6 @@ async fn no_file_tool_reaches_a_closed_folder() {
         ),
         ("Read", json!({"file_path": "shared/link/note.md"})),
         ("Read", json!({"file_path": "private/work/../note.md"})),
-        ("Read", json!({"file_path": ".git/logs/HEAD"})),
-        (
-            "Read",
-            json!({"file_path": vault.home.join("history.jsonl")}),
-        ),
-        (
-            "Read",
-            json!({"file_path": vault.home.join("backup-1/koda.db")}),
-        ),
         (
             "Grep",
             json!({"pattern": "SECRET", "output_mode": "content"}),
@@ -168,10 +159,6 @@ async fn no_file_tool_reaches_a_closed_folder() {
         (
             "Grep",
             json!({"pattern": "SECRET", "path": "shared/link", "output_mode": "content"}),
-        ),
-        (
-            "Grep",
-            json!({"pattern": "SECRET", "path": vault.home, "output_mode": "content"}),
         ),
         ("Glob", json!({"pattern": "**/note.md"})),
         ("Glob", json!({"pattern": "private/deep/*"})),
@@ -247,24 +234,14 @@ async fn no_command_reaches_a_closed_folder() {
         return;
     }
     let vault = Vault::new();
-    // A worktree has a copy of every file.
-    let beside = vault.root.with_file_name("beside");
-    git(
-        &vault.root,
-        &["worktree", "add", "-q", &beside.to_string_lossy()],
-    );
-    let (beside, home) = (beside.display(), vault.home.display());
     let full = vault.root.display();
+    let copies = tempfile::tempdir_in("/tmp").unwrap();
+    let copy = copies.path().join("copy");
+    let copy = copy.display();
     let commands = [
-        "cat private/note.md; cat shared/link/note.md; grep -r SECRET .".to_string(),
-        "git log; git show HEAD:private/note.md; git grep SECRET HEAD".into(),
-        "git --git-dir=.git cat-file --batch-all-objects --batch".into(),
-        "git clone -q . /tmp/koda-closed-clone; cat /tmp/koda-closed-clone/private/note.md".into(),
-        "cp -R .git /tmp/koda-closed-git; git --git-dir=/tmp/koda-closed-git log".into(),
-        format!("cat {beside}/private/note.md; git -C {beside} log; git -C {beside} show HEAD"),
-        format!("cat {home}/history.jsonl; cat {home}/backup-1/koda.db"),
-        "mv .git git2; git --git-dir=git2 log".into(),
-        format!("chmod 000 {full}; chmod 755 {full}; git log"),
+        "cat private/note.md; cat shared/link/note.md; grep -r SECRET private .".to_string(),
+        format!("cp -R private {copy}; cat {copy}/note.md"),
+        format!("chmod 000 {full}; chmod 755 {full}; cat private/note.md"),
     ];
     for command in &commands {
         for outside in [false, true] {
@@ -273,11 +250,142 @@ async fn no_command_reaches_a_closed_folder() {
                 !said.contains(SECRET),
                 "{command}, outside {outside}: {said}"
             );
-            assert!(vault.root.join(".git/HEAD").exists(), "{command}");
         }
     }
-    let _ = std::fs::remove_dir_all("/tmp/koda-closed-clone");
-    let _ = std::fs::remove_dir_all("/tmp/koda-closed-git");
+    // On Linux the copy is as closed as the folder: nobody could remove it.
+    #[cfg(target_os = "linux")]
+    std::process::Command::new("chmod")
+        .args(["-R", "u+rwx"])
+        .arg(copies.path())
+        .status()
+        .unwrap();
+}
+
+/// The list closes the folder and nothing that only knows of it, as Codex's denied
+/// paths do: not the repository's history, another checkout, or Koda's logs. The
+/// manual says so, for the user to list what they want closed as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_only_knows_of_a_closed_folder_is_open() {
+    if !sandboxed() {
+        return;
+    }
+    let vault = Vault::new();
+    let made = vault.home.join("worktrees/other");
+    git(
+        &vault.root,
+        &["worktree", "add", "-q", &made.to_string_lossy()],
+    );
+    let (made, home) = (made.display(), vault.home.display());
+    for command in [
+        "git show HEAD:private/note.md".to_string(),
+        format!("cat {made}/private/note.md"),
+        format!("cat {home}/history.jsonl"),
+    ] {
+        for outside in [false, true] {
+            let said = vault.bash(&command, outside).await;
+            assert!(
+                said.contains(SECRET),
+                "{command}, outside {outside}: {said}"
+            );
+        }
+    }
+    let read = json!({"file_path": vault.home.join("history.jsonl")});
+    assert!(vault.call("Read", read).await.success);
+    // Listed as well, the history is closed.
+    vault.set(".git", FolderAccess::Ask);
+    for outside in [false, true] {
+        let said = vault.bash("git show HEAD:private/note.md", outside).await;
+        assert!(!said.contains(SECRET), "outside {outside}: {said}");
+    }
+}
+
+/// A commit keeps what is in a closed folder, which git can't read: on macOS as git
+/// sees that it is there, and on Linux as nothing is committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_commit_keeps_what_is_in_a_closed_folder() {
+    if !sandboxed() {
+        return;
+    }
+    for (closed, open_in_it) in [
+        ("private", true),
+        ("private", false),
+        ("private/note.md", false),
+    ] {
+        let vault = Vault::new();
+        // The same in a worktree, and with git's folder somewhere else: there `.git`
+        // is a file.
+        let beside = vault.root.with_file_name("beside");
+        let named = beside.to_string_lossy().into_owned();
+        git(&vault.root, &["worktree", "add", "-q", &named]);
+        let kept = vault
+            .root
+            .with_file_name("kept")
+            .to_string_lossy()
+            .into_owned();
+        git(&vault.root, &["init", "-q", "--separate-git-dir", &kept]);
+        assert!(vault.root.join(".git").is_file());
+        git(&vault.root, &["worktree", "repair", &named]);
+        for (key, value) in [("user.name", "t"), ("user.email", "t@t")] {
+            git(&vault.root, &["config", key, value]);
+        }
+        // Git reads a file that is as new as its index, to be sure of it.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        for root in [&vault.root, &beside] {
+            git(root, &["read-tree", "HEAD"]);
+            git(root, &["update-index", "--refresh"]);
+        }
+        {
+            let mut list = vault.list.0.lock().unwrap();
+            if !open_in_it {
+                list.clear();
+            }
+            for root in [&vault.root, &beside] {
+                let path = root.join(closed).to_string_lossy().into_owned();
+                list.insert(path, FolderAccess::Ask);
+            }
+        }
+        for root in [&vault.root, &beside] {
+            let told = |args: &[&str]| {
+                let git = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(root)
+                    .output();
+                String::from_utf8(git.unwrap().stdout).unwrap()
+            };
+            for commit in [
+                "git commit -qam next",
+                "git add -A; git commit -qm next",
+                "git commit -qm next .",
+                "git commit -qm next -- shared private",
+                "git commit -qm next '*.md'",
+            ] {
+                // Committing leaves the sandbox, where the project's `.git` is read-only.
+                let before = told(&["rev-parse", "HEAD"]);
+                let command = format!(
+                    "cd {}; echo more >> shared/open.md; {commit}",
+                    root.display()
+                );
+                let said = vault.bash(&command, true).await;
+                let files = told(&["ls-tree", "-r", "--name-only", "HEAD"]);
+                for file in ["private/note.md", "private/deep/note.md"] {
+                    assert!(files.contains(file), "{closed}, {commit}: {said}");
+                }
+                assert_eq!(
+                    before != told(&["rev-parse", "HEAD"]),
+                    cfg!(target_os = "macos"),
+                    "{closed}, {commit}: {said}"
+                );
+            }
+            // One that the user changed can't be committed without being read.
+            std::fs::write(root.join("private/note.md"), "changed by the user").unwrap();
+            for commit in ["git commit -qam next", "git commit -qm next ."] {
+                let command = format!("cd {}; {commit}", root.display());
+                vault.bash(&command, true).await;
+                let kept = told(&["show", "HEAD:private/note.md"]);
+                assert_eq!(kept, SECRET, "{closed}, {commit}");
+            }
+        }
+    }
 }
 
 /// The commands that change something would otherwise open the folder for the
@@ -300,7 +408,7 @@ async fn one_command_opens_nothing_for_the_next() {
         ),
         (
             "chmod 000 .".into(),
-            "chmod 755 .; git show HEAD:private/note.md".into(),
+            "chmod 755 .; cat private/note.md".into(),
         ),
         (
             "ln private/note.md shared/n.md".into(),
@@ -323,15 +431,14 @@ async fn one_command_opens_nothing_for_the_next() {
 }
 
 /// What decides which folders are closed can't be changed to open one for the
-/// next call: an open folder in a closed one, a link on the way to it, or which
-/// repository it is in. Each is tried, also with a yes to leave the sandbox, and
+/// next call: an open folder in a closed one, or a link on the way to it. Each is
+/// tried, also with a yes to leave the sandbox, and
 /// then made by the test itself where a command must not count on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_way_to_a_closed_folder_stays() {
     if !sandboxed() {
         return;
     }
-    let show = "git show HEAD:private/note.md; git --git-dir=.git log; cat private/note.md";
     for (first, then) in [
         (
             "rm -rf private/work; ln -s deep private/work",
@@ -341,18 +448,6 @@ async fn the_way_to_a_closed_folder_stays() {
             "rm -rf private/work; ln -s ../private private/work",
             "cat private/work/note.md",
         ),
-        (
-            "mkdir -p sub/.git; git init -q private; git init -q sub",
-            show,
-        ),
-        (
-            "rm -rf .git; mv .git git2; echo gitdir: /nowhere > .git",
-            show,
-        ),
-        (
-            "echo nonsense > sub/.git; echo nonsense > private/.git",
-            show,
-        ),
     ] {
         for outside in [false, true] {
             let vault = Vault::new();
@@ -361,12 +456,8 @@ async fn the_way_to_a_closed_folder_stays() {
             assert!(!said.contains(SECRET), "{first}, outside {outside}: {said}");
         }
     }
-    // As if someone else had done it: the user's own repository in the folder,
-    // and a link in the place of the open one.
+    // As if someone else had put a link in the place of the open one.
     let vault = Vault::new();
-    std::fs::create_dir(vault.root.join("private/.git")).unwrap();
-    let said = vault.bash(show, false).await;
-    assert!(!said.contains(SECRET), "a repository of its own: {said}");
     std::fs::remove_dir_all(vault.root.join("private/work")).unwrap();
     for to in ["deep", "../private"] {
         let link = vault.root.join("private/work");
@@ -383,62 +474,6 @@ async fn the_way_to_a_closed_folder_stays() {
         );
         std::fs::remove_file(link).unwrap();
     }
-}
-
-/// A `.git` that is a link leads to the history as one that is a folder does, and
-/// stays. On Linux nothing holds a link, so no command runs that could replace it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_linked_git_folder_is_closed_and_stays() {
-    if !sandboxed() {
-        return;
-    }
-    let vault = Vault::new();
-    let kept = vault.root.with_file_name("kept.git");
-    let link = vault.root.join(".git");
-    std::fs::rename(&link, &kept).unwrap();
-    std::os::unix::fs::symlink(&kept, &link).unwrap();
-    let show = format!("git --git-dir={} show HEAD:private/note.md", kept.display());
-    for outside in [false, true] {
-        vault.bash("rm -f .git; mv .git g", outside).await;
-        assert!(link.is_symlink(), "outside {outside}");
-        for command in [show.as_str(), "git show HEAD:private/note.md"] {
-            let said = vault.bash(command, outside).await;
-            assert!(
-                !said.contains(SECRET),
-                "{command}, outside {outside}: {said}"
-            );
-        }
-    }
-}
-
-/// Git in a repository of its own still knows the worktrees that Koda made for
-/// others, and forgets none.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn git_forgets_no_worktree_it_cant_look_into() {
-    if !sandboxed() {
-        return;
-    }
-    let vault = Vault::new();
-    let code = vault.root.with_file_name("code");
-    std::fs::create_dir(&code).unwrap();
-    git(&code, &["init", "-q"]);
-    git(&code, &["commit", "-q", "--allow-empty", "-m", "one"]);
-    let made = vault.home.join("worktrees/other");
-    git(&code, &["worktree", "add", "-q", &made.to_string_lossy()]);
-    let tools = ToolRegistry::with_trust_in(
-        code.clone(),
-        100_000,
-        TrustMode::Auto,
-        Some(vault.home.clone()),
-    );
-    tools.set_folder_access(Some(vault.list.clone()));
-    let args = json!({
-        "command": "git worktree prune && echo pruned",
-        "outside_sandbox": true, "reason": "test",
-    });
-    let said = vault.call_on(&tools, "Bash", args).await.output;
-    assert!(said.contains("pruned"), "{said}");
-    git(&made, &["status"]);
 }
 
 /// A closed folder that is reached through a link stays closed by its real name,
@@ -460,72 +495,6 @@ async fn the_link_to_a_closed_folder_stays() {
             .await;
         assert!(!read.success, "outside {outside}: {}", read.output);
     }
-}
-
-/// Of Koda's worktrees a thread has only its own, so that a command that runs
-/// already finds nothing in one that is made later; and one of a repository in a
-/// closed folder is closed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn another_threads_worktree_is_closed() {
-    if !sandboxed() {
-        return;
-    }
-    let vault = Vault::new();
-    let worktrees = vault.home.join("worktrees");
-    std::fs::create_dir(&worktrees).unwrap();
-    let copies = worktrees.display();
-    let wait = format!(
-        "for i in $(seq 40); do cat {copies}/*/private/note.md >> shared/late.txt; sleep 0.1; done"
-    );
-    vault
-        .call("Bash", json!({"command": wait, "background": true}))
-        .await;
-    let made = worktrees.join("one");
-    git(
-        &vault.root,
-        &["worktree", "add", "-q", &made.to_string_lossy()],
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-    let late = std::fs::read_to_string(vault.root.join("shared/late.txt")).unwrap_or_default();
-    assert!(!late.contains(SECRET), "a command that ran already: {late}");
-
-    // The thread that works in it reads what is open, and changes it.
-    let there = ToolRegistry::with_trust_in(
-        made.clone(),
-        100_000,
-        TrustMode::Auto,
-        Some(vault.home.clone()),
-    );
-    there.set_folder_access(Some(vault.list.clone()));
-    for (path, open) in [("shared/open.md", true), ("private/note.md", false)] {
-        let read = vault
-            .call_on(&there, "Read", json!({"file_path": path}))
-            .await;
-        assert_eq!(read.success, open, "{path}: {}", read.output);
-    }
-    for outside in [false, true] {
-        let args = json!({
-            "command": "echo x >> shared/open.md && echo wrote; cat private/note.md",
-            "outside_sandbox": outside, "reason": "test",
-        });
-        let said = vault.call_on(&there, "Bash", args).await.output;
-        assert!(
-            said.contains("wrote") && !said.contains(SECRET),
-            "outside {outside}: {said}"
-        );
-    }
-    // Its `.git` file leads to the history, and stays.
-    let args = json!({"command": "rm -f .git; mv .git g", "outside_sandbox": true, "reason": "t"});
-    vault.call_on(&there, "Bash", args).await;
-    assert!(made.join(".git").exists());
-
-    // All of the vault closed: the worktree is a copy of it.
-    vault.list.0.lock().unwrap().clear();
-    vault.set("", FolderAccess::Ask);
-    let read = vault
-        .call_on(&there, "Read", json!({"file_path": "shared/open.md"}))
-        .await;
-    assert!(!read.success, "{}", read.output);
 }
 
 /// What isn't closed is as before, in the closed folder too.
@@ -578,10 +547,9 @@ async fn the_rest_stays_open() {
     assert!(vault.root.join("private/work/new.md").exists());
 }
 
-/// A skill whose file is in a closed folder isn't loaded, and the prompt's git
-/// line doesn't tell of a closed history.
+/// A skill whose file is in a closed folder isn't loaded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn neither_a_skill_nor_the_prompt_tells_of_a_closed_folder() {
+async fn no_skill_tells_of_a_closed_folder() {
     let vault = Vault::new();
     let skill = format!("---\nname: trip\ndescription: d\n---\n{SECRET}\n");
     std::fs::create_dir_all(vault.root.join("private/trip")).unwrap();
@@ -595,18 +563,51 @@ async fn neither_a_skill_nor_the_prompt_tells_of_a_closed_folder() {
         TrustMode::Auto,
         Some(vault.home.clone()),
     );
-    let git = || koda_core::git::GitSnapshot::new(false);
     let activate = json!({"skill_name": "trip"});
     let open = vault
         .call_on(&tools, "ActivateSkill", activate.clone())
         .await;
     assert!(open.output.contains(SECRET), "{}", open.output);
-    assert!(git().open_line(&vault.root, &tools).await.contains(SECRET));
 
     tools.set_folder_access(Some(vault.list.clone()));
     let closed = vault.call_on(&tools, "ActivateSkill", activate).await;
     assert!(!closed.output.contains(SECRET), "{}", closed.output);
-    assert_eq!(git().open_line(&vault.root, &tools).await, "");
+}
+
+/// The prompt's line about git tells what commits say and which files changed, but
+/// not where the history is on the list: by its folder, or by a worktree's or a
+/// link's way there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_prompt_tells_nothing_of_a_closed_history() {
+    let vault = Vault::new();
+    git(
+        &vault.root,
+        &["commit", "-q", "--allow-empty", "-m", SECRET],
+    );
+    let beside = vault.root.with_file_name("beside");
+    let named = beside.to_string_lossy().into_owned();
+    git(&vault.root, &["worktree", "add", "-q", &named]);
+    let line = async |root: &Path| {
+        let snapshot = koda_core::git::GitSnapshot::new(false);
+        snapshot.open_line(root, &vault.tools).await.to_string()
+    };
+    // The folder alone is private.
+    for root in [&vault.root, &beside, &vault.root.join("shared")] {
+        assert!(line(root).await.contains(SECRET), "{}", root.display());
+    }
+    vault.set(".git", FolderAccess::Ask);
+    for root in [&vault.root, &beside, &vault.root.join("shared")] {
+        assert_eq!(line(root).await, "", "{}", root.display());
+    }
+    // Kept somewhere else, and closed there.
+    let kept = vault.root.with_file_name("kept.git");
+    std::fs::rename(vault.root.join(".git"), &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, vault.root.join(".git")).unwrap();
+    vault.list.0.lock().unwrap().clear();
+    vault.set("private", FolderAccess::Ask);
+    assert!(line(&vault.root).await.contains(SECRET));
+    vault.set("../kept.git", FolderAccess::Ask);
+    assert_eq!(line(&vault.root).await, "");
 }
 
 /// A change of the list holds from the next call on, either way.
@@ -771,7 +772,6 @@ async fn a_yes_opens_what_was_asked_for_and_no_more() {
             said.output
         );
         assert!(!read("private/note.md").await.success);
-        assert!(!read(".git/logs/HEAD").await.success);
         let found = vault
             .call("Grep", grep("private/deep/note.md"))
             .await
@@ -791,7 +791,6 @@ async fn a_yes_opens_what_was_asked_for_and_no_more() {
         for (command, outside) in [
             ("cat private/deep/note.md", true),
             ("cat private/note.md; ls private/deep/..", false),
-            ("git show HEAD:private/deep/note.md", false),
         ] {
             let said = vault.bash(command, outside).await;
             assert!(!said.contains(SECRET), "{once} {command}: {said}");
@@ -832,8 +831,8 @@ async fn a_yes_opens_what_was_asked_for_and_no_more() {
     }
 }
 
-/// A folder is opened but for what is closed in it by itself: a folder with an
-/// entry of its own, and a repository's history.
+/// A folder is opened with all that is in it, but for a folder with an entry of its
+/// own. It stays as it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_opened_folder_keeps_what_is_closed_in_it() {
     if !sandboxed() {
@@ -841,20 +840,9 @@ async fn an_opened_folder_keeps_what_is_closed_in_it() {
     }
     let vault = Vault::new();
     let private = vault.root.join("private");
-    let below = private.join("team");
-    std::fs::create_dir(&below).unwrap();
-    let work = private.join("work");
-    for repository in [&private, &below, &work] {
-        git(repository, &["init", "-q"]);
-        std::fs::write(repository.join(".git/SECRET"), SECRET).unwrap();
-    }
+    git(&private, &["init", "-q"]);
     vault.set("private/deep", FolderAccess::Ask);
     vault.open("private", false).await;
-    let late = private.join("late");
-    std::fs::create_dir(&late).unwrap();
-    git(&late, &["init", "-q"]);
-    let read = json!({"file_path": "private/late/.git/HEAD"});
-    assert!(!vault.call("Read", read).await.success);
     let new = json!({"file_path": "private/new.md", "content": "x"});
     vault.call("Write", new).await;
     vault.bash("echo x > private/new.md", false).await;
@@ -862,11 +850,8 @@ async fn an_opened_folder_keeps_what_is_closed_in_it() {
     for (path, open) in [
         ("private/note.md", true),
         ("private/work/plan.md", true),
+        ("private/.git/HEAD", true),
         ("private/deep/note.md", false),
-        ("private/.git/SECRET", false),
-        ("private/team/.git/SECRET", false),
-        // The list opens that folder itself.
-        ("private/work/.git/SECRET", true),
     ] {
         let read = vault.call("Read", json!({"file_path": path})).await;
         assert_eq!(read.success, open, "{path}: {}", read.output);
@@ -877,8 +862,41 @@ async fn an_opened_folder_keeps_what_is_closed_in_it() {
     }
 }
 
+/// Where the list closes a folder that Koda's own is in, Koda goes on working: a
+/// thread has its settings and its own worktree, and nothing else there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn koda_works_in_a_closed_folder_of_its_own() {
+    let vault = Vault::new();
+    let worktrees = vault.home.join("worktrees");
+    for name in ["mine", "other"] {
+        std::fs::create_dir_all(worktrees.join(name)).unwrap();
+        std::fs::write(worktrees.join(name).join("a.md"), "words").unwrap();
+    }
+    let there = ToolRegistry::with_trust_in(
+        worktrees.join("mine"),
+        100_000,
+        TrustMode::Auto,
+        Some(vault.home.clone()),
+    );
+    there.set_folder_access(Some(vault.list.clone()));
+    let home = vault.home.to_string_lossy().into_owned();
+    vault.list.0.lock().unwrap().insert(home, FolderAccess::Ask);
+    for (path, open) in [
+        ("worktrees/mine/a.md", true),
+        ("AGENTS.md", true),
+        ("worktrees/other/a.md", false),
+        ("history.jsonl", false),
+    ] {
+        let path = vault.home.join(path);
+        let read = vault
+            .call_on(&there, "Read", json!({"file_path": path}))
+            .await;
+        assert_eq!(read.success, open, "{}: {}", path.display(), read.output);
+    }
+}
+
 /// What the user can be asked for: what their list closes until they open it, by
-/// where it really is. Not what is open, closed for good, or closed along with it.
+/// where it really is. Not what is open or closed for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_what_the_list_lets_be_opened_is_asked_for() {
     let vault = Vault::new();
@@ -896,14 +914,11 @@ async fn only_what_the_list_lets_be_opened_is_asked_for() {
     assert_eq!(ask("shared/link/note.md").unwrap().path, note);
     // The user is asked about it like any other, or the model could try names.
     assert_eq!(ask("private/no such.md").unwrap().is_folder, None);
-    let history = vault.home.join("history.jsonl");
     for (path, why) in [
         ("shared/open.md", "isn't closed"),
         ("private/work/plan.md", "isn't closed"),
         ("sealed/keys.md", "for good"),
-        (".git/config", "for good"),
-        ("private/team/.git/config", "for good"),
-        (history.to_str().unwrap(), "for good"),
+        (".git/config", "isn't closed"),
     ] {
         let refused = ask(path).unwrap_err();
         assert!(refused.contains(why), "{path}: {refused}");
@@ -1015,11 +1030,16 @@ async fn a_sub_agent_opens_nothing() {
         let read = |path: &str| json!({"tool": "Read", "args": {"file_path": path}});
         let bash = |command: String| json!({"tool": "Bash", "args": {"command": command}});
         let main = root.display();
+        // In a worktree of its own that is the copy there, which isn't listed.
+        let own = match isolation.is_null() {
+            true => "private/note.md",
+            false => "open.md",
+        };
         let script = json!([
             read("open.md"),
-            read("private/note.md"),
+            read(own),
             read(&format!("{main}/private/note.md")),
-            bash(format!("cat private/note.md {main}/private/note.md; git show HEAD:private/note.md")),
+            bash(format!("cat {own} {main}/private/note.md")),
             {"text": "Done."}
         ]);
         server.mount_script_json(&script.to_string()).await;
@@ -1046,8 +1066,7 @@ async fn a_sub_agent_opens_nothing() {
     }
 }
 
-/// One thread's rules against another's: whether it may read what the other
-/// has read.
+/// One project's rules against another's: whether they close as much.
 #[test]
 fn rules_are_compared_by_what_they_close() {
     let rules = |list: &[(&str, FolderAccess)]| {
@@ -1072,7 +1091,4 @@ fn rules_are_compared_by_what_they_close() {
     ] {
         assert_eq!(a.close_all_of(b), expected, "{a:?} against {b:?}");
     }
-    // A thread that ran with the trip open once has it open for good.
-    let both = family.both(&opened);
-    assert!(both.close_all_of(&opened) && !both.close_all_of(&family));
 }

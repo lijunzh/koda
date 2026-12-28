@@ -10,15 +10,14 @@
 //! Koda's settings, keys and server stay closed too: a command that could
 //! change the settings would open the folder for the next one.
 //!
-//! What it can't have is another program acting for it, since that runs under
-//! no rules of ours: no Docker, no `launchctl` or `systemd-run`, no Apple
-//! events. A command that needs those is the user's to run in a terminal. On
-//! Linux a command in the sandbox is kept from them as well, then: it can
-//! connect to any socket it can see.
+//! What this doesn't close, as in Codex: another program that acts for it, such as
+//! Docker, which it reaches by its socket; a server or a computer it reaches over
+//! the network, this one by `ssh` included; and what it leaves for later, such as
+//! a line in a shell's startup file, which then runs as the user.
 //!
-//! What this doesn't close: a server or a computer it reaches over the network,
-//! this one by `ssh` included, and what it leaves for later, such as a line in a
-//! shell's startup file, which then runs as the user.
+//! A command *in* the sandbox, which nobody approved, isn't to get there that way.
+//! On macOS it reaches no socket. On Linux it can connect to any it can see, so
+//! those that would act for it are hidden.
 
 use std::path::{Path, PathBuf};
 
@@ -47,16 +46,6 @@ pub fn build_command(
         let _ = (command, project_root, policy);
         anyhow::bail!("There is no sandbox on this system.")
     }
-}
-
-/// `ssh-agent`'s socket, for git over SSH with keys the agent holds. Not
-/// `gpg-agent`'s, which can stand in for it: its settings name a program that it
-/// runs.
-pub(crate) fn ssh_agent() -> Option<PathBuf> {
-    let socket = PathBuf::from(std::env::var_os("SSH_AUTH_SOCK")?);
-    let socket = socket.is_absolute().then_some(socket)?;
-    let socket = socket.canonicalize().unwrap_or(socket);
-    (!socket.to_string_lossy().contains("gpg-agent")).then_some(socket)
 }
 
 /// Where programs listen that would run something, or open a file, for a

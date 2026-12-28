@@ -2,14 +2,14 @@
 // question, the loop cap, or an MCP server's request. The choices are the
 // TUI's (y, s, n, f, esc), as buttons.
 import { createContext, type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from 'react';
-import type { CommandReading, FileUpdateChange, FolderAccessRequest, HeldBackCommand, ThreadMessageRequest } from '../protocol/types.gen';
+import type { CommandReading, FileUpdateChange, FolderAccessRequest, HeldBackCommand, MacAppsRequest, ThreadMessageRequest } from '../protocol/types.gen';
 import { homeShort } from './BackgroundTasks';
-import { FileIcon, FolderIcon } from './Icons';
+import { CalendarIcon, FileIcon, FolderIcon } from './Icons';
 import { call } from './bridge';
 import { useModelName } from './jobs';
 import { DiffText } from './Markdown';
 import { FileLinks } from './ThreadMessage';
-import { approvalQuestion, elicitationEscape, folderQuestion, formContent, formFields, messageQuestion, type Pending, recommendation } from './requests';
+import { approvalQuestion, elicitationEscape, folderQuestion, formContent, formFields, macAppsQuestion, messageQuestion, type Pending, recommendation } from './requests';
 import { pauseActiveGoal } from './stop';
 import { useSandbox } from './sandboxed';
 
@@ -44,6 +44,7 @@ function RequestCard({
     switch (request.method) {
       case 'item/toolCall/requestApproval':
         if (request.params.folderAccess) return <FolderApproval request={request.params.folderAccess} send={send} />;
+        if (request.params.macApps) return <MacAppsApproval request={request.params.macApps} send={send} />;
         if (request.params.threadMessage) return <MessageApproval message={request.params.threadMessage} send={send} />;
         return <Approval params={request.params} send={send} viewAgent={viewAgent} />;
       case 'item/tool/requestUserInput':
@@ -464,9 +465,6 @@ function MessageApproval({ message, send }: { message: ThreadMessageRequest; sen
         <dt>Stays here</dt>
         <dd>{stays}</dd>
       </dl>
-      {message.fromOpenFolders && (
-        <p className="approval-private">This thread could read private folders that are closed to that one. Check that nothing from them is in it.</p>
-      )}
       {changing ? (
         <div className="actions passed-actions">
           <button className="primary" disabled={!text.trim()} onClick={sendChanged}>
@@ -550,6 +548,72 @@ function FolderApproval({ request, send }: { request: FolderAccessRequest; send:
         ))}
       </div>
       <div className="meta approval-esc">Only you can answer this, in Auto too · read only · Esc keeps {request.paths.length > 1 ? 'them' : 'it'} closed</div>
+    </div>
+  );
+}
+
+/**
+ * Whether this thread may read what the Mac's own apps keep: one question for
+ * all that are on. Only the user answers, in every mode.
+ */
+function MacAppsApproval({ request, send }: { request: MacAppsRequest; send: Send }) {
+  const model = useModelName(request.modelProvider, request.model);
+  const { question, apps, leaves, goes, answers } = macAppsQuestion(request, model);
+  const [marked, setMarked] = useState(0);
+  const pick = (at: number) => void send({ decision: answers[at].decision });
+  useEscape(() => void send({ decision: 'decline' }));
+  useCardKey(
+    (e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.repeat,
+    () => pick(marked),
+  );
+  useAnswerLetters(answers.length, pick);
+  return (
+    <div className="approval" data-testid="mac-apps-approval">
+      <div className="approval-head">
+        <strong>{question}</strong>
+        <span className="meta">“{request.reason}”</span>
+      </div>
+      <ul className="private-paths">
+        {apps.map(({ app, name, what }) => (
+          <li key={app}>
+            <CalendarIcon size={16} />
+            <span>
+              {name}: {what}
+            </span>
+          </li>
+        ))}
+        <li className={leaves ? 'private-goes' : 'meta'}>
+          <span aria-hidden>{leaves ? '!' : '✓'}</span>
+          <span>
+            {leaves && (
+              <>
+                What it reads goes to <strong>{leaves}</strong>
+              </>
+            )}
+            {goes}
+          </span>
+        </li>
+      </ul>
+      <div className="passed-answers" role="group" aria-label={question}>
+        {answers.map(({ label, description }, i) => (
+          <button
+            key={label}
+            className="choice"
+            aria-current={marked === i ? 'true' : undefined}
+            onFocus={() => setMarked(i)}
+            onClick={(e) => e.detail <= 1 && pick(i)}
+          >
+            <span className="choice-letter" aria-hidden>
+              {letter(i)}
+            </span>
+            <span className="choice-text">
+              {label}
+              <span className="meta"> {description}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="meta approval-esc">Only you can answer this, in Auto too · read only · Esc means no</div>
     </div>
   );
 }

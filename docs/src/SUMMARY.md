@@ -21,6 +21,7 @@
 - [Trust modes](./approval.md)
 - [Sandbox](./sandbox.md)
 - [Private folders](./private-folders.md)
+- [The Mac's calendar](./mac-apps.md)
 
 # The desktop app
 

@@ -1,35 +1,17 @@
 // The folders closed to threads: in Settings to every thread, and on a
 // project's page what its own may read of them. A change holds from a thread's
 // next step on.
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { FolderAccess } from '../protocol/types.gen';
 import type { PrivateFolder, ProjectFolder, ProjectFolders as Folders } from '../main/private-folders';
 import { homeShort } from './BackgroundTasks';
 import { Choice } from './Choice';
 import { CloseIcon, FileIcon, FolderIcon } from './Icons';
+import { useAnswer } from './useAnswer';
 
 const ASK = { value: 'ask', label: 'Ask me' } as const;
 const NEVER = { value: 'deny', label: 'Never' } as const;
 const OPEN = { value: 'open', label: 'Open' } as const;
-
-/** `load`'s answer, and what runs an action that answers with it anew. */
-function useAnswer<T>(load: () => Promise<T>, key: string): [T | null, string | null, (action: () => Promise<T>) => void] {
-  const [answer, setAnswer] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const asked = useRef(0);
-  const run = (action: () => Promise<T>) => {
-    setError(null);
-    const at = ++asked.current;
-    action().then(
-      // A later action's answer is newer.
-      (answer) => at === asked.current && setAnswer(answer),
-      (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-    );
-  };
-  // Again only for another `key`.
-  useEffect(() => run(load), [key]);
-  return [answer, error, run];
-}
 
 function Row({ path, file, note, children }: { path: string; file: boolean; note?: string; children: ReactNode }) {
   return (
@@ -100,7 +82,7 @@ export function PrivateFolders() {
           <dt>Never:</dt> <dd>closed to every project, and nobody asks.</dd>
         </div>
       </dl>
-      <p className="meta">MCP servers aren’t held to this. They run with your full access.</p>
+      <p className="meta">This keeps out Koda’s own file tools and commands, not everything. Git history, other threads, copies, MCP servers, and a command you approve, such as one for Docker, can still show what is in a private folder.</p>
     </section>
   );
 }

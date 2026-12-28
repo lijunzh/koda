@@ -192,9 +192,9 @@ impl Database {
         Ok(())
     }
 
-    /// Version 16: which folders are open and closed to a project's threads, and
-    /// which were closed to a thread in all its turns. Nothing is known of the
-    /// threads from before it.
+    /// Version 16: which folders are open and closed to a project's threads.
+    /// `sessions.folder_rules` is read by 0.10.3 and 0.10.4 alone. It stays, or
+    /// they couldn't open the database.
     pub(crate) async fn folder_access(conn: &mut SqliteConnection) -> Result<()> {
         for (table, column, add) in [
             (

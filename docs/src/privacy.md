@@ -5,7 +5,8 @@ Koda has **no telemetry**. It collects no usage data, crash reports or analytics
 ## What leaves your machine
 
 - **To the provider you chose:** the conversation, with the files, command output and web
-  pages in it. With a local model, that stays on your machine.
+  pages in it, and the events it read if you let it read [the Mac's calendar](./mac-apps.md). With a
+  local model, that stays on your machine.
 - **To sites and MCP servers,** when the model calls `WebFetch`, `WebSearch` or an MCP tool, or
   a command reaches the network.
 - **To crates.io,** to see whether a newer Koda is out, and with an Anthropic key to
@@ -16,8 +17,8 @@ Two things you may not expect:
 - **The model can read your other threads** (`SearchThreads`, `ReadThread`). So a thread on
   a hosted provider can send there what was said in one on a local model. Threads in a
   [project](./projects.md#what-other-threads-can-read) are closed to those outside it, unless
-  you open it. To keep a folder from the model, make it a [private
-  folder](./private-folders.md).
+  you open it. To close a folder to the model, make it a [private
+  folder](./private-folders.md), and see there what that doesn't cover.
 - **`[memories] generate_memories`,** off by default, sends the text of earlier threads to the
   provider of the current one ([Memory from past
   threads](./memory.md#memory-from-past-threads)).

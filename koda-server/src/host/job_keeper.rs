@@ -222,7 +222,7 @@ impl JobKeeper for HostJobs {
         let host = self.host()?;
         let db = &host.context.db;
         let job = crate::jobs::read(db, id).await.map_err(told)?.job;
-        host.may_change(&self.thread_id, &job, ask.action).await?;
+        host.may_change(&self.thread_id, &job).await?;
         let params = update_of(ask, id)?;
         crate::jobs::check_update(db, params.clone())
             .await
@@ -341,7 +341,7 @@ impl Host {
         let id = needed(ask.job.clone(), "job", "every action on a job")?;
         let before = crate::jobs::read(&self.context.db, &id).await;
         let before = before.map_err(told)?.job;
-        self.may_change(&thread_id, &before, ask.action).await?;
+        self.may_change(&thread_id, &before).await?;
         let mut params = update_of(&ask, &id)?;
         match ask.action {
             JobAction::Run => {
@@ -391,15 +391,8 @@ impl Host {
             // What it was told is part of the thread it was made in.
             said.push_str(&match self.thread_of_job(&job).await? {
                 // Its project went with it, which may have been a closed one.
-                None if job.created_by_thread_id.is_some()
-                    && (reach.closes_any() || reach.folders_closed()) =>
-                {
+                None if job.created_by_thread_id.is_some() && reach.closes_any() => {
                     "\n  Instructions: not shown, as the thread it was made in is gone".into()
-                }
-                Some(made_in) if reach.knows_more(&made_in) => {
-                    "\n  Instructions: closed, as the thread it was made in could read folders \
-                     that are closed to this one"
-                        .into()
                 }
                 made_in => {
                     let project = made_in.and_then(|thread| thread.project_id);
@@ -415,39 +408,22 @@ impl Host {
         Ok(said)
     }
 
-    /// Refuse thread `thread_id` what it asks of `job` when the job's runs may read
-    /// more than the thread, and would do for it what it can't; or when they may
-    /// read less and it would tell them something: that can quote what is closed
-    /// to them.
-    pub(super) async fn may_change(
-        &self,
-        thread_id: &str,
-        job: &Job,
-        action: JobAction,
-    ) -> Result<(), String> {
+    /// Refuse thread `thread_id` what it asks of `job` when folders that are closed
+    /// to the thread are open to the job's runs, which would read them for it.
+    pub(super) async fn may_change(&self, thread_id: &str, job: &Job) -> Result<(), String> {
         let unread = |e: anyhow::Error| format!("couldn't read the job's thread: {e:#}");
-        let own = self
-            .context
-            .db
-            .get_thread(thread_id)
-            .await
-            .map_err(unread)?;
         let reach = self.reach_of(thread_id).await.map_err(unread)?;
         let works_in = match &job.thread_id {
             Some(id) => self.context.db.get_thread(id).await.map_err(unread)?,
             None => None,
         };
         let made_in = self.thread_of_job(job).await?;
-        let others = [made_in, works_in].into_iter().flatten();
-        for other in others.filter(|other| other.id != thread_id) {
-            let theirs = self.reach_from(other.project_id.clone()).await;
-            let theirs = theirs.map_err(unread)?;
-            let tells = action == JobAction::Change
-                && own.as_ref().is_none_or(|own| theirs.knows_more(own));
-            if tells || reach.knows_more(&other) {
+        for other in [made_in, works_in].into_iter().flatten() {
+            let theirs = self.reach_from(other.project_id).await.map_err(unread)?;
+            if !reach.has_as_much_closed(&theirs) {
                 return Err(format!(
-                    "{:?} belongs to a thread that has other folders closed than this one, so only \
-                     the user can do that",
+                    "{:?} belongs to a project that opens folders which are closed to this thread, \
+                     so only the user can do that",
                     job.name
                 ));
             }

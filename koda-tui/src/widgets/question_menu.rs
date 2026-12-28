@@ -16,6 +16,7 @@ use koda_client::protocol::folders::{FolderAccessRequest, PrivatePathKind};
 use koda_client::protocol::item::{
     ApprovalDecision, ToolCallApprovalResponse, UserInputOption, UserInputResponse,
 };
+use koda_client::protocol::mac_apps::{MacApp, MacAppsRequest, ModelPlace};
 use koda_client::protocol::rpc::RequestId;
 use ratatui::{
     layout::Rect,
@@ -42,9 +43,11 @@ pub(crate) struct QuestionMenu {
     pub id: RequestId,
     question: String,
     options: Vec<UserInputOption>,
-    /// What is asked about, under the question: only a closed file or folder has
-    /// any, and that question has no row to type in.
+    /// What is asked about, under the question: only something private has any,
+    /// and that question has no row to type in.
     facts: Vec<(String, Style)>,
+    /// What each choice of such a question answers.
+    decisions: Vec<ApprovalDecision>,
     /// The marked row; `options.len()` is the one to type in.
     selected: usize,
     /// What is typed in that row. The input box isn't used, so a message
@@ -78,6 +81,7 @@ impl QuestionMenu {
             question,
             options,
             facts: Vec::new(),
+            decisions: Vec::new(),
             selected: 0,
             text: TextArea::new(),
             cut: Cell::new(false),
@@ -120,10 +124,70 @@ impl QuestionMenu {
         ];
         Self {
             facts,
+            decisions: vec![
+                ApprovalDecision::Accept,
+                ApprovalDecision::AcceptForSession,
+                ApprovalDecision::Decline,
+            ],
             ..Self::new(
                 id,
                 format!("Let this thread read {what}?"),
                 options.iter().map(|label| label.as_str().into()).collect(),
+            )
+        }
+    }
+
+    /// Whether the thread may read what the Mac's own apps keep.
+    pub fn mac_apps(id: RequestId, request: &MacAppsRequest) -> Self {
+        let mut facts = vec![(request.reason.clone(), DIM), (String::new(), DIM)];
+        facts.extend(request.apps.iter().map(|scope| {
+            let app = match scope.app {
+                MacApp::Calendar => "Calendar",
+            };
+            (format!("  {app}  {}", listed(&scope.names)), Style::new())
+        }));
+        let (model, yellow) = (&request.model, Style::new().fg(Color::Yellow));
+        facts.push(match request.place {
+            ModelPlace::Provider => {
+                let company = match &request.host {
+                    Some(host) => host.as_str(),
+                    None => company(&request.model_provider),
+                };
+                let goes =
+                    format!("  What it reads goes to {company}: this thread runs on {model}");
+                (goes, yellow)
+            }
+            here => {
+                let place = match here {
+                    ModelPlace::Network => "in your network",
+                    _ => "on this Mac",
+                };
+                let stays = format!(
+                    "  Stays {place}: this thread runs on {model}. What was read leaves it if \
+                     you switch to a remote model later, or if a thread on one reads this thread"
+                );
+                (stays, Style::new())
+            }
+        });
+        let options = [
+            "Yes, in this thread",
+            match request.place {
+                ModelPlace::Provider => "Yes, and don\u{2019}t ask in any thread",
+                _ => "Yes, and don\u{2019}t ask in any thread, also on a remote model",
+            },
+            "No",
+        ];
+        Self {
+            facts,
+            decisions: vec![
+                ApprovalDecision::AcceptForSession,
+                ApprovalDecision::AcceptAlways,
+                ApprovalDecision::Decline,
+            ],
+            ..Self::new(
+                id,
+                "Let this thread read your calendar?".into(),
+                options.into_iter().map(Into::into).collect(),
             )
         }
     }
@@ -148,11 +212,8 @@ impl QuestionMenu {
             .options
             .iter()
             .position(|option| option.label == answer);
-        decision(match picked {
-            Some(0) => ApprovalDecision::Accept,
-            Some(1) => ApprovalDecision::AcceptForSession,
-            _ => ApprovalDecision::Decline,
-        })
+        let picked = picked.and_then(|at| self.decisions.get(at));
+        decision(picked.cloned().unwrap_or(ApprovalDecision::Decline))
     }
 
     /// How many rows can be marked.
@@ -319,7 +380,7 @@ impl QuestionMenu {
         let mut lines = match self.choices_only() {
             // Not without what it is about.
             true => vec![Line::styled(
-                "  Make the window taller to see what to open",
+                "  Make the window taller to see what this is about",
                 BOLD,
             )],
             false => self.question_rows(width, for_question),
@@ -427,10 +488,13 @@ impl QuestionMenu {
         let hint = match self.choices_only() {
             true => {
                 let no = self.options.last().map_or("", |no| no.label.as_str());
-                let them = if no.contains("them") { "them" } else { "it" };
+                let esc = match no {
+                    "No" => "means no",
+                    no if no.contains("them") => "keeps them closed",
+                    _ => "keeps it closed",
+                };
                 format!(
-                    "Only you can answer this, in Auto too \u{00b7} read only \u{00b7} Esc keeps \
-                     {them} closed"
+                    "Only you can answer this, in Auto too \u{00b7} read only \u{00b7} Esc {esc}"
                 )
             }
             false => format!("{keys} to choose \u{00b7} enter to answer \u{00b7} esc to stop"),
@@ -444,8 +508,17 @@ fn decision(decision: ApprovalDecision) -> serde_json::Value {
     serde_json::to_value(ToolCallApprovalResponse { decision }).unwrap_or_default()
 }
 
+/// `Family, Home and Work`.
+pub(crate) fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
 /// Who runs a provider's models, for a person.
-fn company(provider: &str) -> &str {
+pub(crate) fn company(provider: &str) -> &str {
     match provider {
         "anthropic" => "Anthropic",
         "openai" => "OpenAI",

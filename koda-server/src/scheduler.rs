@@ -1010,7 +1010,6 @@ impl Starting {
     async fn start(&self, job: &Job, run: &JobRun) -> Result<Option<String>, String> {
         let project_id = self.project_of(job).await?;
         let mut opening = tokio::spawn(open(
-            self.db.clone(),
             Arc::clone(&self.router),
             job.clone(),
             project_id,
@@ -1130,14 +1129,13 @@ impl Starting {
 /// Open the thread that a run of `job` works in, and have the scheduler hear it
 /// from the start, which keeps it open.
 async fn open(
-    db: Database,
     router: Arc<Router>,
     job: Job,
     project_id: Option<String>,
     run_id: String,
 ) -> Result<String, String> {
     let Some(thread_id) = &job.job.thread_id else {
-        return new_thread(&db, &router, &job, project_id, &run_id).await;
+        return new_thread(&router, &job, project_id, &run_id).await;
     };
     if !router.is_open(thread_id) {
         let params = ThreadResumeParams {
@@ -1161,7 +1159,6 @@ async fn open(
 /// A new thread for `job`, with what the job was made with, and in Auto whatever
 /// mode threads start in: with nobody there, a plan would be all there is.
 async fn new_thread(
-    db: &Database,
     router: &Arc<Router>,
     job: &Job,
     project_id: Option<String>,
@@ -1187,11 +1184,6 @@ async fn new_thread(
         .await
         .map_err(told)?;
     let thread_id = started.thread.id;
-    if let Some(maker) = &made.created_by {
-        crate::host::folder_access::told_by(db, &thread_id, maker)
-            .await
-            .map_err(|e| format!("couldn't note what the run may quote: {e:#}"))?;
-    }
     router.listen(&thread_id, run_id);
     router.opened(&thread_id);
     let named = ThreadNameSetParams {

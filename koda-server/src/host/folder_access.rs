@@ -7,19 +7,14 @@
 //! The list comes from the host's own config, never from what a client sent for
 //! one thread.
 //!
-//! **What a thread could read is kept with it.** Its conversation can quote any
-//! folder that was open to it once, so the store has the folders that were closed
-//! in all of its turns, and another thread's model reads it only if that takes in
-//! all that is closed to the other. A thread from before such a list was kept
-//! counts as one that could read everything.
+//! What a thread has read stays readable to the others, as in Codex.
 
 use std::collections::BTreeMap;
 use std::sync::Weak;
 
 use koda_core::closed_folders::{FolderAccess, FolderAccessSource, FolderRules, Opened};
-use koda_state::db::Database;
 use koda_state::db::projects::Project;
-use koda_state::thread_store::{ThreadInfo, ThreadStore as _};
+use koda_state::thread_store::ThreadStore as _;
 
 use super::Host;
 
@@ -49,45 +44,12 @@ impl FolderAccessSource for HostFolders {
         let stored = db.get_thread(&self.thread_id).await?;
         let stored = stored.ok_or_else(|| anyhow::anyhow!("this thread isn't stored"))?;
         let rules = host.folder_rules_in(stored.project_id.as_deref()).await?;
-        let rules = rules.opening(&self.opened);
-        // Before the call, whose result may be the first thing it reads there.
-        let can_read = rules.as_read();
-        if let Some(before) = ran_under(&stored)
-            && !can_read.close_all_of(&before)
-        {
-            host.keep_rules(&self.thread_id, &before.both(&can_read))
-                .await?;
-        }
-        Ok(rules)
+        Ok(rules.opening(&self.opened))
     }
 
     fn opened(&self) -> &Opened {
         &self.opened
     }
-}
-
-/// The folders that were closed to `stored` in all its turns, if that is known.
-fn ran_under(stored: &ThreadInfo) -> Option<FolderRules> {
-    let kept = stored.folder_rules.as_deref()?;
-    serde_json::from_str(kept)
-        .inspect_err(|e| tracing::warn!("the folder rules of thread {}: {e}", stored.id))
-        .ok()
-}
-
-/// Whether what `stored` holds may be read by a thread that `rules` hold.
-pub(super) fn may_be_read(stored: &ThreadInfo, rules: &FolderRules) -> bool {
-    !rules.closes_any() || ran_under(stored).is_some_and(|ran| ran.close_all_of(rules))
-}
-
-/// Note that thread `id` is told what thread `maker` wrote, as a job's run or in a
-/// message: from then on it can quote what that could read.
-pub(crate) async fn told_by(db: &Database, id: &str, maker: &str) -> anyhow::Result<()> {
-    let maker = db.get_thread(maker).await?;
-    let run = db.get_thread(id).await?;
-    let known = maker.as_ref().and_then(ran_under);
-    let rules = known.zip(run.as_ref().and_then(ran_under));
-    let rules = rules.map(|(maker, run)| serde_json::to_string(&maker.both(&run)));
-    db.set_folder_rules(id, rules.transpose()?.as_deref()).await
 }
 
 /// A project's list, as the store has it.
@@ -106,28 +68,6 @@ pub(crate) fn listed(project: &Project) -> anyhow::Result<BTreeMap<String, Folde
 }
 
 impl Host {
-    /// Whether what `stored` holds may be read by every thread, whatever its
-    /// project: its own is open to the others, and it could read nothing that is
-    /// closed to one of them.
-    pub(super) async fn readable_by_all(&self, stored: &ThreadInfo) -> anyhow::Result<bool> {
-        let projects = self.context.db.list_projects().await?;
-        let own = |project: &&Project| Some(&project.id) == stored.project_id.as_ref();
-        if projects
-            .iter()
-            .find(own)
-            .is_some_and(|own| !own.project.open_to_others)
-        {
-            return Ok(false);
-        }
-        let projects = projects.iter().map(|project| Some(project.id.as_str()));
-        for project in projects.chain([None]) {
-            if !may_be_read(stored, &self.folder_rules_in(project).await?) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     /// The user's list. A config file that can't be read closes everything, unless
     /// it plainly has no list, now or before: a mistake elsewhere in it is no
     /// reason to stop a thread that has nothing closed.
@@ -164,26 +104,11 @@ impl Host {
         let project = project.as_ref().map(listed).transpose()?;
         FolderRules::new(&everywhere, &project.unwrap_or_default())
     }
-
-    /// Note which folders are closed to thread `id`, which has just been made
-    /// and has read nothing yet.
-    pub(super) async fn keep_first_rules(&self, id: &str) -> anyhow::Result<()> {
-        let stored = self.context.db.get_thread(id).await?;
-        let project = stored.and_then(|stored| stored.project_id);
-        let rules = self.folder_rules_in(project.as_deref()).await?;
-        self.keep_rules(id, &rules).await
-    }
-
-    async fn keep_rules(&self, id: &str, rules: &FolderRules) -> anyhow::Result<()> {
-        let rules = serde_json::to_string(rules)?;
-        self.context.db.set_folder_rules(id, Some(&rules)).await
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::thread_archive::tests::{Bench, cli, says};
-    use koda_core::tools::jobs::JobAction;
     use koda_state::thread_store::{ThreadOrigin, ThreadStore as _};
     use serde_json::{Value, json};
 
@@ -349,64 +274,33 @@ mod tests {
         );
     }
 
-    /// A thread that could read a folder isn't read by one that can't, wherever
-    /// it is now; nor is one of which that isn't known. A copy is as its source.
+    /// What a thread has read is no secret from the others, as in Codex: also one
+    /// from a project that opens the folder, and one from before there was a list.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_thread_that_could_read_more_is_closed_to_the_others() {
+    async fn a_thread_that_could_read_more_is_open_to_the_others() {
         let folders = Folders::new().await;
-        let (bench, db) = (&folders.bench, &folders.bench.db);
+        let bench = &folders.bench;
         let said = [("t1", vec![says("m1", "The okapi is ill.")])];
-        // One of the user's, with the caller's words in it, as `start_thread`
-        // makes it, in each project and in none.
-        let mut threads = Vec::new();
-        for project in [None, Some(&folders.work), Some(&folders.family)] {
+        let change = json!({"projectId": folders.family, "openToOthers": true});
+        bench.request("project/update", change).await.unwrap();
+        for project in [None, Some(&folders.family)] {
             let origin = ThreadOrigin {
                 project_id: project.cloned(),
                 ..cli()
             };
             let id = bench.thread(origin, &said).await;
-            bench.host.keep_first_rules(&id).await.unwrap();
-            // Only the folders decide here, not the projects.
-            db.set_thread_project(&id, None).await.unwrap();
-            threads.push(id);
-        }
-        let old = bench.thread(cli(), &said).await;
-        let copy = db
-            .fork_thread(&threads[2], "Copy", &bench.root, &cli())
-            .await
-            .unwrap();
-        threads.extend([old, copy]);
-        for (project, seen) in [
-            (None, [true, true, false, false, false]),
-            (Some(&folders.work), [true, true, false, false, false]),
-            (Some(&folders.family), [true, true, true, false, true]),
-        ] {
-            folders.move_to(project.map(String::as_str)).await;
             let found = bench.found(json!({"query": "okapi"})).await;
-            for (id, seen) in threads.iter().zip(seen) {
-                let read = bench.call("ReadThread", json!({"thread_id": id})).await;
-                let output = &read.output;
-                assert_eq!(read.success, seen, "{project:?}: {output}");
-                assert_eq!(read.success, output.contains("okapi"), "{output}");
-                // A copy says nothing that its source, found too, doesn't.
-                let found = found.contains(id);
-                assert_eq!(found, seen && *id != threads[4], "{project:?}, {id}");
-            }
-        }
-        // With nothing closed every thread is read, as before there was a list.
-        folders.list(&[]);
-        folders.move_to(None).await;
-        for id in &threads {
+            assert!(found.contains(&id), "{project:?}: {found:?}");
             let read = bench.call("ReadThread", json!({"thread_id": id})).await;
-            assert!(read.success, "{}", read.output);
+            assert!(read.output.contains("okapi"), "{}", read.output);
         }
     }
 
-    /// The jobs of a thread that could read more keep their instructions to
-    /// themselves, and aren't changed or run from one that can't; and no memory
-    /// is made of a thread that some project's mustn't read.
+    /// A job of a project that opens a folder isn't changed or run from a thread
+    /// that has it closed: its runs would read the folder for that. And no memory
+    /// is made of a thread whose project is closed to the others.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn what_a_thread_left_behind_is_closed_with_it() {
+    async fn a_job_reads_no_closed_folder_for_another_thread() {
         let folders = Folders::new().await;
         let (host, db) = (&folders.bench.host, &folders.bench.db);
         let origin = ThreadOrigin {
@@ -417,11 +311,9 @@ mod tests {
             .create_thread_from("default", &folders.bench.root, &origin)
             .await
             .unwrap();
-        host.keep_first_rules(&maker).await.unwrap();
-        db.set_thread_project(&maker, None).await.unwrap();
         let new = koda_state::db::jobs::NewJob {
             name: "Weekly".into(),
-            prompt: format!("Look for {SECRET}."),
+            prompt: "Look for it.".into(),
             description: None,
             until: None,
             request: None,
@@ -438,84 +330,18 @@ mod tests {
         let job = db.create_job(new, 0).await.unwrap().id;
         let job = crate::jobs::read(db, &job).await.unwrap().job;
         let caller = &folders.bench.caller;
-        for (project, open) in [(None, false), (Some(&folders.family), true)] {
+        for (project, may) in [(None, false), (Some(&folders.family), true)] {
             folders.move_to(project.map(String::as_str)).await;
-            let listed = host.jobs_in_words(caller).await.unwrap();
-            assert!(listed.contains("Weekly"), "{listed}");
-            assert_eq!(listed.contains(SECRET), open, "{listed}");
-            let run = JobAction::Run;
-            assert_eq!(host.may_change(caller, &job, run).await.is_ok(), open);
+            let changed = host.may_change(caller, &job).await;
+            assert_eq!(changed.is_ok(), may, "{project:?}: {changed:?}");
         }
-        let stored = db.get_thread(&maker).await.unwrap().unwrap();
-        assert!(!host.readable_by_all(&stored).await.unwrap());
-        folders.list(&[]);
-        assert!(host.readable_by_all(&stored).await.unwrap());
-        // The other way round: one that could read more tells such a job nothing,
-        // but may stop it.
-        folders.list(&[("family", "ask")]);
-        host.keep_first_rules(&maker).await.unwrap();
-        host.keep_rules(caller, &Default::default()).await.unwrap();
-        folders.move_to(Some(&folders.family)).await;
-        for (action, allowed) in [(JobAction::Change, false), (JobAction::Pause, true)] {
-            let may = host.may_change(caller, &job, action).await;
-            assert_eq!(may.is_ok(), allowed, "{action:?}: {may:?}");
-        }
-        folders.list(&[]);
-        host.keep_rules(&maker, &Default::default()).await.unwrap();
-        // Closed by one project only.
-        let family = folders.bench.root.join("family").display().to_string();
-        let change = json!({"projectId": folders.work, "folderAccess": {(family): "ask"}});
-        let changed = folders.bench.request("project/update", change).await;
-        changed.unwrap();
-        assert!(!host.readable_by_all(&stored).await.unwrap());
-        // With no folder closed, a project that is closed to the others is.
-        let change = json!({"projectId": folders.work, "folderAccess": {}});
-        folders
-            .bench
-            .request("project/update", change)
-            .await
-            .unwrap();
-        db.set_thread_project(&maker, Some(&folders.work))
-            .await
-            .unwrap();
         for open in [false, true] {
-            let change = json!({"projectId": folders.work, "openToOthers": open});
-            folders
-                .bench
-                .request("project/update", change)
-                .await
-                .unwrap();
+            let change = json!({"projectId": folders.family, "openToOthers": open});
+            let changed = folders.bench.request("project/update", change).await;
+            changed.unwrap();
             let stored = db.get_thread(&maker).await.unwrap().unwrap();
-            assert_eq!(host.readable_by_all(&stored).await.unwrap(), open);
+            assert_eq!(host.open_to_others(&stored).await.unwrap(), open);
         }
-    }
-
-    /// Once open, always known: a thread that was in the project for one call
-    /// is closed to the others when it is out of it again.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn one_call_with_a_folder_open_is_remembered() {
-        let folders = Folders::new().await;
-        let db = &folders.bench.db;
-        let mine = async || db.get_thread(&folders.bench.caller).await.unwrap().unwrap();
-        let rules = folders.bench.host.folder_rules_in(None).await.unwrap();
-        folders.reads("family").await;
-        let before = mine().await;
-        // The caller was made before there was a list, and ran with nothing
-        // closed.
-        assert!(!super::may_be_read(&before, &rules));
-        folders
-            .bench
-            .host
-            .keep_first_rules(&before.id)
-            .await
-            .unwrap();
-        folders.reads("family").await;
-        assert!(super::may_be_read(&mine().await, &rules));
-        folders.move_to(Some(&folders.family)).await;
-        folders.reads("family").await;
-        folders.move_to(None).await;
-        folders.reads("family").await;
-        assert!(!super::may_be_read(&mine().await, &rules));
     }
 
     /// No turn starts in a folder that is closed to the thread.

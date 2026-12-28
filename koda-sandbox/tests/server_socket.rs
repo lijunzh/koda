@@ -173,17 +173,24 @@ async fn case() {
         "proxied" => Some(BuiltInProxy::new(Filter::default()).spawn().await.unwrap()),
         _ => None,
     };
-    let request = SandboxTransformRequest {
-        command: &script,
-        project_root: &project,
-        policy: &policy,
-        proxy_port: proxy.as_ref().map(|proxy| proxy.port),
-        loopback: &Loopback::default(),
+    let mut command = match std::env::var_os("CASE_OUTSIDE") {
+        // Something is closed to it, or there would be no sandbox at all.
+        Some(closed) => {
+            policy.fs.deny_read = vec![PathBuf::from(closed).into()];
+            koda_sandbox::outside::build_command(&script, &project, &policy).unwrap()
+        }
+        None => {
+            let request = SandboxTransformRequest {
+                command: &script,
+                project_root: &project,
+                policy: &policy,
+                proxy_port: proxy.as_ref().map(|proxy| proxy.port),
+                loopback: &Loopback::default(),
+            };
+            let runtime = koda_sandbox::current_runtime();
+            runtime.transform(request).unwrap().command
+        }
     };
-    let mut command = koda_sandbox::current_runtime()
-        .transform(request)
-        .unwrap()
-        .command;
     let output = command.output().await.unwrap();
     println!(
         "{}{}case ran",
@@ -228,6 +235,30 @@ fn a_sandboxed_command_cannot_reach_the_server() {
     assert!(!text.contains("koda.sock\n"), "{text}");
     assert!(!planted.exists(), "{text}");
     assert!(UnixStream::connect(&socket).is_ok(), "{text}");
+}
+
+/// Nor can one that the user let out of the sandbox, which reaches every other
+/// socket.
+#[test]
+fn an_approved_command_cannot_reach_the_server_either() {
+    if !available() {
+        koda_sandbox::skip_test("no working sandbox here");
+        return;
+    }
+    let mut case = Case::new();
+    let closed = case.home.join("private");
+    std::fs::create_dir(&closed).unwrap();
+    case.env.push(("CASE_OUTSIDE", closed));
+    let socket = case.serve();
+    case.assert_closed(&format!("CLIENT '{}'", socket.display()));
+    let dir = tempfile::Builder::new()
+        .prefix("ks")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let other = dir.path().join("other.sock");
+    greet(&other);
+    let text = case.run(&format!("CLIENT '{}'", other.display()));
+    assert!(text.contains("client: connected"), "{text}");
 }
 
 /// A thread started in the home folder makes Koda's own folder part of
