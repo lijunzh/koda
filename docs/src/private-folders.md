@@ -1,7 +1,12 @@
 # Private folders
 
 By default the model can read any file you can. A private folder is closed to it: no thread
-reads or changes what is in one, unless its [project](./projects.md) opens it.
+opens or changes the files in one, unless its [project](./projects.md) opens it, or you say yes.
+
+**It keeps the folder closed, not what is in it a secret.** The same words can stand elsewhere:
+in git's history, in an earlier thread, in a copy. And a command that you approve can have
+another program, such as Docker, read the folder for it. [What it doesn't
+protect](#what-it-doesnt-protect) has the list.
 
 In the desktop app, **Settings > Private folders** has the list: add a folder, choose **Ask me**
 or **Never**, or take it off again. It is in `config.toml`, where you can write it too:
@@ -38,30 +43,18 @@ It is on the project's page in the desktop app, under **Settings**. Programs tha
 - **Commands,** in the [sandbox](./sandbox.md) and out of it. One you let out of the sandbox runs
   in another, which lets it write everywhere else and reach every host, but closes private
   folders and Koda's settings. With no sandbox on your machine, no command runs.
-  - **It can't have another program act for it,** since that would read the folder for it: no
-    Docker, `launchctl`, `systemd-run`, Apple events or `sudo`. On macOS it also can't run
-    `ps`, `top` or `pgrep`, use the clipboard, start a sandbox of its own, as Homebrew and
-    Swift do for a build, or connect to a Unix socket other than `ssh-agent`'s. So it can't
-    sign with `gpg`, or test with a database that listens on one. While an `ssh-agent` runs it
-    can't write to `/usr/local/lib` either, from where the agent would load a program, so
-    `npm install -g` may fail there. Run what needs those in a terminal.
-  - **On Linux this holds in the sandbox too,** and closes your folder in `/run/user`, where
-    programs keep their sockets. If your `TMPDIR` or project is in there, the rest is closed.
-- **Sub-agents and scheduled jobs.** They have what their thread or project has.
+  - **On macOS some programs don't work there,** also after your yes: `sudo`, `ps`, `top` and
+    `pgrep`, the clipboard, Apple events, and what starts a sandbox of its own, as Homebrew
+    and Swift do for a build. Run those in a terminal.
+  - **On Linux a command in the sandbox reaches no program that would act for it,** such as
+    Docker or your service manager, and your folder in `/run/user` is closed to it. If your
+    `TMPDIR` or project is in there, the rest is closed.
+  - **On Linux git can't commit** in a repository where a private folder has an open one in it:
+    it would take the private files for deleted.
+- **Sub-agents and scheduled jobs.** They have what their thread or project has. A thread can't
+  change or run a job whose project opens a folder that is closed to the thread.
 - **Koda's own settings:** `config.toml`, the global `AGENTS.md`, and your agents and skills. A
   thread that has a folder closed can't change them, also not with your yes.
-- **Git in that repository.** Its history holds every version of every file, so all of its
-  `.git` is closed, also to `git status` and `git commit`. The same folder in the repository's
-  other worktrees is closed too.
-- **Every worktree Koda made for another thread or sub-agent,** of any repository, since it can
-  be a copy of a private folder.
-- **Most of Koda's own folder,** `~/.config/koda`: its logs, the prompts you typed and backups of
-  its database can quote what is private.
-- **Threads that could read more.** A thread that had a folder open can quote it, so threads that
-  have it closed can't search or read that one, even after it has moved to another project. Of
-  its scheduled jobs they see the name and time, not the instructions, and can't change or run
-  them.
-  Threads from before you made the list count as such. A message from one asks you first.
 
 A thread doesn't start work in a folder that is closed to it.
 
@@ -80,37 +73,38 @@ scheduled job or `koda exec`, it stays closed.
 
 Either way it is read-only, and a command you let out of the sandbox doesn't get it, as that
 can send it anywhere. In an opened folder, a folder that your list closes by itself stays
-closed, and so does the `.git` of every repository that is in it then. To take back what you
-opened for a thread, close the thread, or mark the folder **Never** and leave it so. Sub-agents don't get it.
-If you switch the thread to another model, that one reads on. From then on the thread counts as
-one that could read it, so threads that can't don't read that thread. What it writes elsewhere,
-such as a summary in an open folder, any thread can read.
+closed. To take back what you opened for a thread, close the thread, or mark the folder
+**Never**. Sub-agents don't get it. If you switch the thread to another model, that one reads on.
 
-## What isn't
+## What it doesn't protect
 
-- **[MCP servers](./mcp.md)** run as ordinary programs with your full access. One that reads
+- **Git's history.** It holds every version of every file, also of those in a private folder that
+  is in the repository. A command such as `git show` or `git log -p` reads it, and Koda doesn't
+  ask. To close the history too, put the repository's `.git` on the list; git then doesn't work
+  there at all.
+- **Threads.** What one has read, others can [search and read](./projects.md#what-other-threads-can-read)
+  there, and it can tell them in a message. So with threads from before you made the list. To
+  keep one from the others, give it a project that isn't open to them, or delete it.
+- **Copies:** another checkout of the repository, also one Koda makes for a thread or a sub-agent
+  that works in a [worktree](./threads.md#a-thread-in-its-own-worktree); a clone, a backup, a second name for the file (a
+  hard link). List those folders as well.
+- **Koda's log and the prompts you typed,** which can quote a file. They are in `~/.config/koda`. Its
+  saved keys, sign-ins and threads there are always closed to commands and file tools.
+- **Commands that you approve.** One that you let out of the sandbox can ask a program that isn't
+  held to the list, as Docker, which can open any folder, or your service manager on Linux. In
+  Auto the [second model](./approval.md) can give that yes in your place. It can also reach a server
+  on this computer, use `ssh`, and write a file that your shell runs later.
+- **[MCP servers](./mcp.md).** They run as ordinary programs with your full access. One that reads
   files reads private ones too.
-- **Copies elsewhere:** a clone of the repository, a backup, another program's logs, or a second
-  name for the file (a hard link). List those folders as well. So with a repository that keeps
-  its data apart, with no `.git` in the folder, as some do for dotfiles.
-- **A worktree you made elsewhere** of a repository that lies inside a private folder. List it,
-  too.
 - **What was read before.** It stays in that thread, and with its provider.
 - **A background command that runs already.** It keeps to the list as it was when it started. So it
-  reads a folder you close later, and a copy you make in a new worktree meanwhile. On Linux it
+  reads a folder you close later. On Linux it
   can also read a closed file, or the whole folder, that you or an editor replace while it runs.
-- **Servers and other computers.** A command outside the sandbox can reach a server on this one,
-  such as Jupyter or a Docker that listens on a port, and use `ssh`, also to log in here if you
-  allow that. On Linux a command, also in the sandbox, can connect to a program's socket, but for
-  those in `/run/user` and those of Docker and the like.
-- **What a command leaves for later.** One that you let out of the sandbox can write a file that
-  your shell or another program runs afterwards.
 - **You.** The desktop app shows you every file, and lines you comment on or paste go to the
   model.
 
 **On Linux, some links stop every command,** since nothing keeps a command from replacing one: a
-link that leads to a private folder, or a `.git` that is a link, in a folder you can write. The
-message names it. Put what it leads to in its place, or list the folder by its real path.
+link that leads to a private folder, in a folder you can write. The message names it. Put what it leads to in its place, or list the folder by its real path.
 
 If a path in the list is gone, Koda says so when it starts. If the list can't be read, as after a
 mistake in `config.toml`, no thread starts work until it can, and in one that works already only

@@ -267,11 +267,11 @@ fn shell_under(profile: String, command: &str, cwd: &Path) -> Command {
 /// closes ([`crate::outside`]): it may write everywhere else, reach every
 /// host and signal every process.
 ///
-/// It asks no other program to act for it, which would run outside these
-/// rules and read a closed folder for it: the Mach services are the list
-/// every command has, so no Apple events, `launchctl` or `open`, and the Unix
-/// sockets those of the user's keys and of names. Docker's isn't among them.
-/// Codex's approved commands keep its list of services as well.
+/// It reaches other programs' sockets, Docker's among them, which can read a
+/// closed folder for it: so it is in Codex, whose rules allow them to an approved
+/// command where its network is on. Not Koda's own, nor one in a closed folder.
+/// The Mach services are the list every command has, as Codex's are, so no Apple
+/// events, `launchctl submit` or clipboard.
 pub fn build_outside(
     command: &str,
     project_root: &Path,
@@ -280,7 +280,12 @@ pub fn build_outside(
     let home = std::env::var("HOME").unwrap_or_else(|_| "/Users".into());
     validate_seatbelt_path(&home)?;
     let mut profile = build_profile_string_with_network("/private/tmp", &network_open_rules());
-    profile.push_str("(allow file-write*)\n(allow signal)\n");
+    profile.push_str(
+        "(allow file-write*)\n\
+         (allow signal)\n\
+         (allow network-outbound (remote unix-socket))\n\
+         (allow network-bind (local unix-socket))\n",
+    );
     // Terminals of its own, which a test suite needs.
     profile.push_str(
         "(allow pseudo-tty)\n\
@@ -289,22 +294,6 @@ pub fn build_outside(
          (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\")))\n",
     );
     profile.push_str(&trustd_mach_lookup_rules());
-    // By its path, so nothing else takes its place: another program's socket,
-    // moved there, would be reached. That's also why none in the project is open.
-    // The agent loads a key provider only from these folders.
-    if let Some(socket) = crate::outside::ssh_agent() {
-        let at = quoted(&socket.to_string_lossy());
-        profile.push_str(&format!(
-            "(allow network-outbound (remote unix-socket (path-literal \"{at}\")))\n\
-             (deny file-write* (literal \"{at}\") (regex #\"^/usr/local/lib\"))\n"
-        ));
-        for folder in socket.ancestors().skip(1) {
-            let folder = quoted(&folder.to_string_lossy());
-            profile.push_str(&format!(
-                "(deny file-write-unlink (literal \"{folder}\"))\n"
-            ));
-        }
-    }
     profile.push_str(&koda_settings_rules(&home));
     let configs = crate::protected_folders::linked_configs(&home);
     for path in configs.iter().flat_map(|linked| &linked.closed) {

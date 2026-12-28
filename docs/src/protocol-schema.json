@@ -6909,10 +6909,6 @@
           },
           "type": "array"
         },
-        "fromOpenFolders": {
-          "description": "Whether the sending thread could read folders that are closed to the\nreceiving one, so that something from them may be in the text. Koda then\nalways asks.",
-          "type": "boolean"
-        },
         "fromProjectName": {
           "description": "The sending thread's project, by name, which goes along too.",
           "type": [

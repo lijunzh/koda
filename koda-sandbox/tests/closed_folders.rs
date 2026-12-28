@@ -325,8 +325,8 @@ async fn a_command_outside_the_sandbox_has_terminals_of_its_own() {
     assert!(said.contains("b'x'"), "{said}");
 }
 
-/// Nor has one in the sandbox or out of it on Linux: the user's service manager
-/// would run anything for it.
+/// A command that nobody let out of the sandbox doesn't get there by way of the
+/// user's service manager on Linux, which would run anything for it.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_command_has_the_service_manager_act_for_it() {
@@ -345,24 +345,25 @@ async fn no_command_has_the_service_manager_act_for_it() {
         return;
     }
     let said = vault.inside(&script).await;
-    assert!(!said.contains(SECRET), "inside: {said}");
-    let said = vault.outside(&script).await;
-    assert!(!said.contains(SECRET), "outside: {said}");
+    assert!(!said.contains(SECRET), "{said}");
 }
 
-/// A command outside the sandbox reaches no socket that it could have another
-/// program act through: not `gpg-agent`'s, whose settings name what it runs, nor
-/// Docker's, wherever it moves them.
+/// A command let out of the sandbox reaches other programs' sockets, as Docker's:
+/// after the user's yes, as in Codex. One in the sandbox reaches none, and neither
+/// reaches one in a closed folder.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_command_outside_the_sandbox_reaches_no_programs_socket() {
+async fn only_a_command_outside_the_sandbox_reaches_a_programs_socket() {
     let Some(vault) = Vault::new() else { return };
     // Under the length a socket's path may have.
     let dir = tempfile::Builder::new()
         .prefix("kh")
         .tempdir_in("/private/tmp")
         .unwrap();
-    for socket in [".gnupg/S.gpg-agent", ".docker/run/docker.sock"] {
+    let mut policy = vault.policy.clone();
+    policy.fs.deny_read.push(dir.path().join("closed").into());
+    let vault = Vault { policy, ..vault };
+    for (socket, open) in [("docker.sock", true), ("closed/s.sock", false)] {
         let socket = dir.path().join(socket);
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let _listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -371,38 +372,28 @@ async fn a_command_outside_the_sandbox_reaches_no_programs_socket() {
              && echo reached",
             socket.display()
         );
-        let alone = std::process::Command::new("sh")
-            .args(["-c", &script])
-            .output();
-        assert!(String::from_utf8_lossy(&alone.unwrap().stdout).contains("reached"));
-        let said = vault.outside(&script).await;
+        let said = vault.inside(&script).await;
         assert!(!said.contains("reached"), "{}: {said}", socket.display());
-        // Nor by moving it into the project.
-        let here = vault.root.join("shared/s");
-        let moved = script.replace(&*socket.to_string_lossy(), "shared/s");
-        let script = format!("mv '{}' shared/s; {moved}", socket.display());
         let said = vault.outside(&script).await;
-        assert!(here.exists() && !said.contains("reached"), "{said}");
-        std::fs::remove_file(here).unwrap();
+        assert_eq!(
+            said.contains("reached"),
+            open,
+            "{}: {said}",
+            socket.display()
+        );
     }
-    // Nothing takes the place of the one that is open.
-    if let Some(agent) = std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from) {
-        let command = koda_sandbox::outside::build_command("true", &vault.root, &vault.policy);
-        let command = command.unwrap();
-        let profile = command
-            .as_std()
-            .get_args()
-            .nth(1)
-            .unwrap()
-            .to_string_lossy();
-        let agent = agent.canonicalize().unwrap_or(agent);
-        let held = format!("(deny file-write* (literal \"{}\")", agent.display());
-        let gpg = agent.to_string_lossy().contains("gpg-agent");
-        assert!(gpg || profile.contains(&held), "{held}");
-    }
+    // A database under test listens on one of its own.
+    let own = dir.path().join("own.sock");
+    let script = format!(
+        "python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind(\"{}\")' && echo bound",
+        own.display()
+    );
+    let said = vault.outside(&script).await;
+    assert!(said.contains("bound"), "{said}");
 }
 
-/// It asks no other program to read a closed folder for it.
+/// No service that isn't on the list of every command reads a closed folder for one
+/// let out of the sandbox, as in Codex: not `launchd`, nor an app by Apple events.
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_command_outside_the_sandbox_has_nobody_act_for_it() {

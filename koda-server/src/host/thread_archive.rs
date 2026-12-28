@@ -20,7 +20,6 @@ use koda_core::tools::thread_archive::{
 use koda_protocol::thread::{ThreadSearchMatch, ThreadSourceKind};
 use koda_state::thread_store::{ThreadInfo, ThreadListQuery, ThreadStore, source};
 
-use super::folder_access::may_be_read;
 use super::{
     ErrorObject, Host, Listing, MAX_SEARCH_TERM, SEARCH_SCAN_PAGE, ThreadSortKey, history_error,
     internal,
@@ -60,15 +59,9 @@ impl Reach {
         self.closed.keys().any(|id| self.own.as_ref() != Some(id))
     }
 
-    /// Whether folders are closed to it.
-    pub(super) fn folders_closed(&self) -> bool {
-        self.folders.closes_any()
-    }
-
-    /// Whether `stored` could read something that is closed to the thread asking,
-    /// and may hold it.
-    pub(super) fn knows_more(&self, stored: &ThreadInfo) -> bool {
-        !may_be_read(stored, &self.folders)
+    /// Whether every folder closed to it is closed to `other` too.
+    pub(super) fn has_as_much_closed(&self, other: &Self) -> bool {
+        other.folders.close_all_of(&self.folders)
     }
 
     /// `project`'s name, if it is another one and closed.
@@ -107,7 +100,6 @@ impl Viewer<'_> {
     pub(super) fn covers(&self, stored: &ThreadInfo) -> bool {
         a_persons(self.caller, stored)
             && self.reach.closed_by(stored).is_none()
-            && !self.reach.knows_more(stored)
             && (self.include_archived || stored.archived_unix.is_none())
     }
 }
@@ -270,7 +262,6 @@ impl Host {
             more,
             tier,
             projects_closed: viewer.reach.closes_any(),
-            folders_closed: viewer.reach.folders_closed(),
             words: match tier {
                 MatchTier::Exact | MatchTier::Separators => Vec::new(),
                 MatchTier::Words | MatchTier::Scattered => query.words().to_vec(),
@@ -388,12 +379,6 @@ impl Host {
                  Only the user can open it, in that project's settings."
             );
         }
-        anyhow::ensure!(
-            !reach.knows_more(&stored),
-            "Thread {id} could read folders that are closed to this one, and may quote them, so it \
-             can't be read from here. Only the user can open them, by `[folder_access]` in \
-             Koda's config.toml."
-        );
         let turns = self.thread_turns(id).await.map_err(told)?;
         let start = match &read.turn_id {
             Some(turn_id) => turns

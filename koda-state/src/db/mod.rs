@@ -732,7 +732,6 @@ pub(crate) struct ThreadInfoRow {
     pub project_id: Option<String>,
     pub summary: Option<String>,
     pub summary_needs_user: bool,
-    pub folder_rules: Option<String>,
     pub sequence: i64,
 }
 
@@ -762,7 +761,6 @@ impl From<ThreadInfoRow> for ThreadInfo {
                 text,
                 needs_user: r.summary_needs_user,
             }),
-            folder_rules: r.folder_rules,
             sequence: r.sequence,
         }
     }

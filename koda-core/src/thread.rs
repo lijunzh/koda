@@ -785,10 +785,7 @@ impl KodaThread {
         config: &KodaConfig,
     ) -> Result<koda_protocol::context::ContextBreakdown> {
         let request = self.turn_request(config, false).await;
-        let git_line = self
-            .git_snapshot
-            .open_line(&self.agent.project_root, &self.agent.tools)
-            .await;
+        let git_line = self.git_snapshot.line(&self.agent.project_root);
         let system_prompt = format!("{}{git_line}", request.system_prompt);
         let history = self.db.load_context(&self.id).await?;
         let system = providers::ChatMessage::text("system", &system_prompt);
@@ -1012,10 +1009,7 @@ impl KodaThread {
         // automatic compactions do. A compaction turn records that context
         // too, as Codex's does.
         let request = self.turn_request(config, false).await;
-        let git_line = self
-            .git_snapshot
-            .open_line(&self.agent.project_root, &self.agent.tools)
-            .await;
+        let git_line = self.git_snapshot.line(&self.agent.project_root);
         let system =
             providers::ChatMessage::text("system", &format!("{}{git_line}", request.system_prompt));
         crate::turn_context::context_item(

@@ -464,9 +464,6 @@ function MessageApproval({ message, send }: { message: ThreadMessageRequest; sen
         <dt>Stays here</dt>
         <dd>{stays}</dd>
       </dl>
-      {message.fromOpenFolders && (
-        <p className="approval-private">This thread could read private folders that are closed to that one. Check that nothing from them is in it.</p>
-      )}
       {changing ? (
         <div className="actions passed-actions">
           <button className="primary" disabled={!text.trim()} onClick={sendChanged}>

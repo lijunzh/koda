@@ -2245,7 +2245,6 @@ async fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
         project_root,
         git_snapshot,
         tool_defs,
-        tools,
         base_system_prompt,
         ..
     } = *env;
@@ -2261,7 +2260,7 @@ async fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     // Compaction (`compact.rs`) preserves outstanding tasks and
     // file paths verbatim, which is the durable defense against
     // context-window forgetting.
-    let git_line = git_snapshot.open_line(project_root, tools).await;
+    let git_line = git_snapshot.line(project_root);
     let system_prompt_full = format!("{base_system_prompt}{git_line}");
     let system_message = ChatMessage::text("system", &system_prompt_full);
 

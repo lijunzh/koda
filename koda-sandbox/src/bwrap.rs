@@ -282,26 +282,20 @@ fn apply_filesystem(
     hide_koda_secrets(cmd, home);
     apply_socket_masks(cmd, home);
     if !policy.fs.deny_read.is_empty() {
-        mask_acting_sockets(cmd, project_root, None);
+        mask_acting_sockets(cmd, project_root);
     }
     close_folders(cmd, &policy.fs)
 }
 
 /// Keep a command from the programs that would act for it
-/// ([`crate::outside::acting_sockets`]), but for the one at `but`.
-fn mask_acting_sockets(cmd: &mut Command, project_root: &Path, but: Option<PathBuf>) {
+/// ([`crate::outside::acting_sockets`]).
+fn mask_acting_sockets(cmd: &mut Command, project_root: &Path) {
     for path in crate::outside::acting_sockets(project_root) {
         if !path.is_dir() {
             cmd.args(["--ro-bind", "/dev/null"]).arg(&path);
             continue;
         }
         cmd.arg("--tmpfs").arg(&path);
-        if let Some(but) = but
-            .iter()
-            .find(|but| but.starts_with(&path) && but.exists())
-        {
-            cmd.arg("--ro-bind").arg(but).arg(but);
-        }
         cmd.arg("--remount-ro").arg(&path);
     }
 }
@@ -341,7 +335,6 @@ pub fn build_outside(
     }
     hide_koda_secrets(&mut cmd, &home);
     apply_socket_masks(&mut cmd, &home);
-    mask_acting_sockets(&mut cmd, project_root, crate::outside::ssh_agent());
     close_folders(&mut cmd, &policy.fs)?;
     cmd.args(["--", "sh", "-c", command])
         .current_dir(project_root);
@@ -353,6 +346,11 @@ pub fn build_outside(
 /// mount: an empty, read-only folder over each closed one, `/dev/null` over a
 /// file. What is open in one is mounted into it again as it was, with every
 /// mount that was in it.
+///
+/// Nobody may look into the empty folder, as in Codex: git would take what it
+/// doesn't find there for deleted, and `git commit -a` would delete it. One with an
+/// open folder in it has to let a command through to that, so there git's own
+/// folder is read-only instead ([`history_of`]).
 ///
 /// The folders above, as far as a command may write them, are mount points of
 /// their own by now ([`apply_filesystem`]), so that a closed one can't be moved
@@ -407,6 +405,7 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
     }
     let mounts = mounts_of(cmd)?;
     let mut covered = Vec::new();
+    let mut read_only = Vec::new();
     for (path, closed) in &borders {
         let Ok(real) = path.canonicalize() else {
             continue;
@@ -433,11 +432,22 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
                 cmd.args(&mount.args);
             }
         } else if real.is_dir() {
-            cmd.arg("--tmpfs").arg(&real);
+            let opens = |path: &Path| path.canonicalize().is_ok_and(|p| p.starts_with(&real));
+            let passed = borders.iter().any(|(path, closed)| !closed && opens(path));
+            let mode = if passed { "111" } else { "000" };
+            cmd.args(["--perms", mode]).arg("--tmpfs").arg(&real);
+            if passed {
+                read_only.extend(history_of(&real));
+            }
             covered.push(real);
         } else {
             cmd.args(["--ro-bind", "/dev/null"]).arg(&real);
         }
+    }
+    read_only.sort();
+    read_only.dedup();
+    for git in read_only.iter().filter(|git| !named.closes(git)) {
+        cmd.arg("--ro-bind").arg(git).arg(git);
     }
     // Once what is open in them has its place. Read-only, or what a command
     // puts there would be lost without a word.
@@ -445,6 +455,23 @@ fn close_folders(cmd: &mut Command, fs: &crate::FsPolicy) -> Result<()> {
         cmd.arg("--remount-ro").arg(folder);
     }
     Ok(())
+}
+
+/// Where the repositories that `folder` is in keep what the next commit has: their
+/// `.git`, or for a linked worktree the folder that its `.git` file names.
+fn history_of(folder: &Path) -> Vec<PathBuf> {
+    let above = folder.ancestors().skip(1);
+    let git = above.map(|top| (top, top.join(".git")));
+    git.filter_map(|(top, git)| match git.is_file() {
+        true => {
+            let text = std::fs::read_to_string(&git).ok()?;
+            top.join(text.strip_prefix("gitdir:")?.trim())
+                .canonicalize()
+                .ok()
+        }
+        false => git.canonicalize().ok(),
+    })
+    .collect()
 }
 
 /// Whether the user may change what is in `folder`.
