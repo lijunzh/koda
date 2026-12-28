@@ -86,12 +86,13 @@ a time.
 
 The conversations of the days it asks for, the latest first, with who wrote what.
 
-- **"Answered"** means that the last word is yours. If you only reacted to it, as with a thumbs up, the
+- **"Answered"** means that the last word is yours. If you only reacted since, as with a thumbs up, the
   model is told so. A note to yourself can count as not answered.
 - **People** have their names from your Contacts, and what someone writes from several numbers and
   addresses is put together. Contacts with the same first and last name count as one person, so a father
-  and son of one name are told as one. So do two that share a number if one's name is a part of the other's. A number that two of your contacts share is told as either's, apart
-  from what each writes from elsewhere.
+  and son of one name are told as one. So do two that share a number if one's name is a part of the
+  other's, but not a card for two, such as "Dana & Sam". A number that two of your contacts share is told
+  as either's, apart from what each writes from elsewhere.
 - **Left out** are junk, other people's reactions, what was taken back and what you wrote that wasn't sent.
 - **Attached files** are counted and not read.
 - **Where there is much,** the beginning of each conversation goes first.

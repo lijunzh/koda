@@ -673,6 +673,13 @@ mod tests {
         let gmail = |inbox: bool| week("UTC", json!({"accounts": ["GMAIL"], "inbox": inbox}));
         assert_eq!(gmail(false), ["No id A", "+Question"]);
         assert_eq!(gmail(true), ["+Question"]);
+        // In the inbox by its label, whatever the spam still has of it.
+        let spam = "INSERT INTO mailboxes VALUES (80, 'imap://GMAIL/%5BGmail%5D/Spam', 7); \
+             INSERT INTO messages (ROWID, message_id, global_message_id, sender, subject, \
+             date_received, mailbox) VALUES (80, 80, 80, 1, 6, 1799163601, 7), \
+             (81, 80, 80, 1, 6, 1799163601, 80); INSERT INTO labels VALUES (80, 8);";
+        sql(&mail.join("MailData/Envelope Index"), spam);
+        assert_eq!(gmail(true), ["No id B", "+Question"]);
         assert_eq!(week("UTC", json!({"accounts": ["OTHERS"]})).len(), 2);
         // Another server's "All Mail" really has all of it, also what is a draft or junk.
         let all_mail = "INSERT INTO mailboxes VALUES (70, 'imap://ALL/INBOX', NULL), \
@@ -684,17 +691,28 @@ mod tests {
              (70, 70, 70, 1, 1, 1799150400, 70, 70), (71, 70, 70, 1, 1, 1799150400, 71, 70), \
              (72, 71, 71, 70, 1, 1799154000, 72, 70), (73, 71, 71, 70, 1, 1799154000, 71, 70), \
              (74, 72, 72, 1, 3, 1799154000, 73, 0), (75, 72, 72, 1, 3, 1799154000, 71, 0), \
-             (76, 73, 73, 1, 5, 1799154000, 71, 0);";
+             (76, 73, 73, 1, 5, 1799154000, 71, 0), \
+             (78, 74, 74, 1, 6, 1799154000, 71, 0); \
+             INSERT INTO messages (ROWID, message_id, global_message_id, sender, subject, \
+             date_received, mailbox, deleted) VALUES (79, 74, 74, 1, 6, 1799154000, 73, 1);";
         sql(&mail.join("MailData/Envelope Index"), all_mail);
         let account =
             "INSERT INTO ZACCOUNT (ZIDENTIFIER, ZUSERNAME) VALUES ('ALL', 'me@all.example');";
         sql(&home.join("Library/Accounts/Accounts4.sqlite"), account);
         let all_mail = || week("UTC", json!({"accounts": ["ALL"]}));
-        assert_eq!(all_mail(), ["No id A", "Trip form"]);
+        // The last one was junk, and isn't any more.
+        assert_eq!(all_mail(), ["No id A", "No id B", "Trip form"]);
+        // Thrown away, and "All Mail" still has it.
+        let index_file = mail.join("MailData/Envelope Index");
+        sql(
+            &index_file,
+            "UPDATE messages SET deleted = 1 WHERE ROWID = 72;",
+        );
+        assert_eq!(all_mail(), ["No id A", "No id B", "Trip form"]);
         let sent = "INSERT INTO messages (ROWID, message_id, global_message_id, sender, subject, \
              date_received, mailbox, conversation_id) VALUES (77, 71, 71, 70, 1, 1799154000, 74, 70);";
         sql(&mail.join("MailData/Envelope Index"), sent);
-        assert_eq!(all_mail(), ["No id A", "+Trip form"]);
+        assert_eq!(all_mail(), ["No id A", "No id B", "+Trip form"]);
 
         // An Exchange server's inbox has a name in its own language; where Koda doesn't
         // know it, nothing is said to be elsewhere.
@@ -802,6 +820,21 @@ mod tests {
         assert_eq!(all[1].link, "imessage://+15551234567");
         assert!(all[2].unknown_sender && !all[1].unknown_sender);
         assert_eq!(all[1].messages[0].date, "2026-01-05T12:00:00Z");
+        let later = json!({"do": "messages", "from": "2026-01-18", "to": "2026-01-24"});
+        let later = run_reader(&program, &home, later)["conversations"].clone();
+        let later: Vec<MacConversation> = serde_json::from_value(later).unwrap();
+        let later: Vec<_> = later
+            .iter()
+            .map(|one| (one.with.as_str(), one.answered, one.reaction.as_deref()))
+            .collect();
+        assert_eq!(
+            later,
+            [
+                ("Lee E Poe", true, None),
+                ("Pat & Robin", true, None),
+                ("Pat or Pat & Robin", false, None),
+            ]
+        );
         let broken = home.join("Library/Application Support/AddressBook/Sources/B");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("AddressBook-v22.abcddb"), "not a database").unwrap();
