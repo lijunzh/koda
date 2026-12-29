@@ -1602,7 +1602,7 @@
       "type": "object"
     },
     "DictationCompletedNotification": {
-      "description": "A dictation is over. Sent to the connection that dictated.",
+      "description": "A dictation is over. Sent to the connection that dictated, and perhaps before the\nanswer to its `dictation/start`.",
       "properties": {
         "dictationId": {
           "description": "The dictation.",

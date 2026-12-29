@@ -4,12 +4,15 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
+
+use tokio::io::AsyncReadExt as _;
 
 /// How long git has. Someone is about to speak.
 const WAIT: Duration = Duration::from_secs(1);
 /// The most that is read of a list of files.
-const MOST_BYTES: usize = 4 * 1024 * 1024;
+const MOST_BYTES: u64 = 4 * 1024 * 1024;
 /// The most parts and files of a project.
 const MOST_PARTS: usize = 300;
 const MOST_FILES: usize = 20_000;
@@ -50,13 +53,29 @@ pub(super) async fn names(folder: &Path) -> Names {
 async fn git(folder: &Path, args: &[&str]) -> Option<String> {
     let asked = async {
         let operation = koda_git::Operation::Metadata;
-        let mut command = koda_git::tokio_command(folder, operation).await?;
-        command.args(args).output().await
+        let mut git = koda_git::tokio_command(folder, operation)
+            .await?
+            .args(args)
+            // Someone is about to speak: nothing is fetched for this.
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut told = Vec::new();
+        if let Some(out) = git.stdout.take() {
+            out.take(MOST_BYTES).read_to_end(&mut told).await?;
+        }
+        // Of more than that, the last name may be half of one; git isn't waited for.
+        if told.len() as u64 == MOST_BYTES {
+            let end = told.iter().rposition(|byte| *byte == 0).unwrap_or(0);
+            told.truncate(end);
+            return std::io::Result::Ok(Some(told));
+        }
+        Ok(git.wait().await?.success().then_some(told))
     };
-    let output = tokio::time::timeout(WAIT, asked).await.ok()?.ok()?;
-    let told = output.stdout.get(..MOST_BYTES).unwrap_or(&output.stdout);
-    let told = String::from_utf8_lossy(told).into_owned();
-    output.status.success().then_some(told)
+    let told = tokio::time::timeout(WAIT, asked).await.ok()?.ok()??;
+    Some(String::from_utf8_lossy(&told).into_owned())
 }
 
 fn named(folder: &Path, about: &str, branch: &str, files: &str) -> Names {

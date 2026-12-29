@@ -8844,6 +8844,36 @@ async fn a_client_dictates_and_only_it_hears_the_words() {
     koda.stop().await;
 }
 
+/// A client that asks for a dictation and leaves without waiting for the answer has
+/// none, and the next client can begin one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_leaves_as_its_dictation_begins_holds_up_nobody() {
+    let _alone = DICTATION.lock().await;
+    let files = json!([{"name": "model", "url": "", "size": 1, "sha256": ""}]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", files.to_string());
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("model"), "m").unwrap();
+    let koda = Server::start_in_with(dir.path(), config(&model), Options::default()).await;
+    for _ in 0..10 {
+        let mut one = Client::ready(&koda).await;
+        one.send_request("dictation/start", json!({})).await;
+        drop(one);
+        let mut other = Client::ready(&koda).await;
+        let deadline = Instant::now() + WAIT;
+        while let Err(why) = other.request("dictation/start", json!({})).await {
+            assert!(Instant::now() < deadline, "{why}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    koda.stop().await;
+}
+
 /// A server that nobody uses stays until the model for dictation has come, and then
 /// ends as it would have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
