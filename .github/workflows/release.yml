@@ -160,8 +160,9 @@ jobs:
             os: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
+          # Likewise: it has the Xcode that koda-server/build.rs names.
           - target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,6 +183,9 @@ jobs:
           # Fails where the program that reads the Mac's apps can't be built,
           # which other builds go without (koda-server/build.rs).
           KODA_REQUIRE_MAC_READER: '1'
+          # And where it comes out unlike the last release's, for no reason given:
+          # macOS would take it for a new program, and every user would have to allow it.
+          KODA_RELEASE_MAC_READER: '1'
         run: |
           cargo build --release --target ${{ matrix.target }} -p koda-cli
 

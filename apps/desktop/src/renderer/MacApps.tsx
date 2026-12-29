@@ -108,7 +108,7 @@ export function MacApps() {
           <div className="setting">
             <span>
               Before a thread reads them
-              <span className="setting-description">Ask me: one question in each thread, for each app. To be asked about one again, turn it off and on.</span>
+              <span className="setting-description">Ask me: one question in each thread, for each app. Turn one off and on to be asked about it again in threads that don’t have your yes.</span>
             </span>
             <Choice label="Before a thread reads them" value={apps.ask ? 'ask' : 'dont'} choices={[ASK, DONT]} onPick={(to) => run(() => window.koda.setMacAppsAsk(to === 'ask'))} />
           </div>

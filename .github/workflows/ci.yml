@@ -216,7 +216,12 @@ jobs:
       # unstarted after 15 minutes (0.7.2, 2026-11-16). The PR already tested
       # the merged code on macOS; the nightly run checks main there and
       # saves the macOS cache that PRs restore.
-        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-26"]') }}
+    env:
+      # On macOS, the program that reads the Mac's apps comes out as in a release,
+      # with the Xcode that macos-26 has for it (koda-server/build.rs).
+      KODA_REQUIRE_MAC_READER: '1'
+      KODA_RELEASE_MAC_READER: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -335,7 +340,7 @@ jobs:
       # silently exclude any of these and we'd only learn from a CVE.
       #
       # Cross-platform: every test below runs on both ubuntu-latest
-      # and macos-latest. Linux-only or macos-only tests stay out of
+      # and macos-26. Linux-only or macos-only tests stay out of
       # this list (the bwrap step above handles Linux-only).
       - name: Assert security-boundary tests ran (#1265 item 8b)
         if: steps.scope.outputs.run == 'true'
