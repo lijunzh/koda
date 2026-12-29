@@ -1,6 +1,10 @@
 //! Speech recognition on this computer, for a client's prompt box: whether it is
-//! there, and the download of its model. Koda's own: Codex's dictation sends the
-//! sound to OpenAI.
+//! there, the download of its model, and a dictation, whose sound goes in and whose
+//! words come out while it is spoken. Koda's own: Codex's dictation sends the sound to
+//! OpenAI.
+//!
+//! Nothing that is said goes to a file or a log, or into a thread: the client has the
+//! text, and the user sends it or doesn't.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -80,4 +84,104 @@ pub enum DictationModelError {
 pub struct DictationModelUpdatedNotification {
     /// The model now.
     pub model: DictationModel,
+}
+
+/// `dictation/start`: a dictation begins. Its sound may follow once this is answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationStartParams {
+    /// The folder that is spoken about, whose project, branch and files may be named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// The answer to `dictation/start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationStartResponse {
+    /// The dictation's id, on this connection.
+    pub dictation_id: String,
+}
+
+/// `dictation/appendAudio`: what was heard next.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationAppendAudioParams {
+    /// The dictation.
+    pub dictation_id: String,
+    /// 16-bit samples, little-endian, 16,000 a second, one channel, in base64: two
+    /// seconds at most. What comes after eleven minutes is left out.
+    pub audio: String,
+}
+
+// The sound is the user's voice, and stays out of a log of the request.
+impl std::fmt::Debug for DictationAppendAudioParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DictationAppendAudioParams")
+            .field("dictation_id", &self.dictation_id)
+            .field("audio", &format_args!("{} characters", self.audio.len()))
+            .finish()
+    }
+}
+
+/// `dictation/finish`: everything was said. `dictation/completed` follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationFinishParams {
+    /// The dictation.
+    pub dictation_id: String,
+}
+
+/// `dictation/cancel`: nothing more is wanted of it, and nothing more is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationCancelParams {
+    /// The dictation.
+    pub dictation_id: String,
+}
+
+/// The answer to `dictation/appendAudio`, `dictation/finish` and `dictation/cancel`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationEmptyResponse {}
+
+/// The words so far, all of them each time. Sent to the connection that dictates.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationUpdatedNotification {
+    /// The dictation.
+    pub dictation_id: String,
+    /// The first words, which rarely change any more.
+    pub settled: String,
+    /// Those after them, which may.
+    pub guess: String,
+}
+
+/// A dictation is over. Sent to the connection that dictated.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationCompletedNotification {
+    /// The dictation.
+    pub dictation_id: String,
+    /// All that was said, empty if nothing was. Absent when it couldn't be turned into
+    /// text: the words told so far are all there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+// What was said stays out of a log.
+impl std::fmt::Debug for DictationUpdatedNotification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DictationUpdatedNotification")
+            .field("dictation_id", &self.dictation_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for DictationCompletedNotification {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DictationCompletedNotification")
+            .field("dictation_id", &self.dictation_id)
+            .finish_non_exhaustive()
+    }
 }

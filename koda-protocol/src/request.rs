@@ -292,6 +292,26 @@ client_requests! {
         params: crate::dictation::DictationModelCancelParams,
         response: crate::dictation::DictationResponse,
     },
+    /// Begin a dictation: speech, turned into text on this computer.
+    DictationStart => "dictation/start" {
+        params: crate::dictation::DictationStartParams,
+        response: crate::dictation::DictationStartResponse,
+    },
+    /// What was heard next in it.
+    DictationAppendAudio => "dictation/appendAudio" {
+        params: crate::dictation::DictationAppendAudioParams,
+        response: crate::dictation::DictationEmptyResponse,
+    },
+    /// Everything was said: `dictation/completed` follows, with all of the text.
+    DictationFinish => "dictation/finish" {
+        params: crate::dictation::DictationFinishParams,
+        response: crate::dictation::DictationEmptyResponse,
+    },
+    /// Forget a dictation.
+    DictationCancel => "dictation/cancel" {
+        params: crate::dictation::DictationCancelParams,
+        response: crate::dictation::DictationEmptyResponse,
+    },
     /// The models a provider offers.
     ModelList => "model/list" {
         params: crate::model::ModelListParams,

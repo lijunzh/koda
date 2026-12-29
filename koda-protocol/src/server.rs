@@ -211,6 +211,10 @@ server_notifications! {
     /// The download of the model for speech recognition: how far it is, or how it
     /// ended.
     DictationModelUpdated => "dictation/model/updated" (crate::dictation::DictationModelUpdatedNotification),
+    /// The words of a dictation so far.
+    DictationUpdated => "dictation/updated" (crate::dictation::DictationUpdatedNotification),
+    /// A dictation is over, with all of its text.
+    DictationCompleted => "dictation/completed" (crate::dictation::DictationCompletedNotification),
     /// `koda exec`'s last line: the run as a whole.
     ExecSummary => "exec/summary" (ExecSummary),
 }

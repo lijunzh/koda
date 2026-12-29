@@ -42,6 +42,12 @@
 "dictation/model/download" = "The same: the model isn't part of Koda"
 "dictation/model/cancel" = "The same"
 "dictation/model/updated" = "The same: how far the download is"
+"dictation/start" = "The same. Codex's thread/realtime/* are spoken conversations with a model, in a thread"
+"dictation/appendAudio" = "The same"
+"dictation/finish" = "The same"
+"dictation/cancel" = "The same"
+"dictation/updated" = "The same"
+"dictation/completed" = "The same"
 "mcpServer/oauth/logout" = "Koda forgets an MCP server's sign-in; Codex has only login"
 # Koda's own features.
 "agent/list" = "Koda's sub-agent definitions (built-in, user, project)"

@@ -46,6 +46,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use koda_core::config::KodaConfig;
+use koda_protocol::dictation::{
+    DictationAppendAudioParams, DictationCancelParams, DictationEmptyResponse,
+    DictationFinishParams,
+};
 use koda_protocol::rpc::{self, ErrorObject, ErrorResponse, Message, RequestId, codes};
 use koda_protocol::thread::{ThreadUnsubscribeParams, ThreadUnsubscribeStatus};
 use koda_protocol::{Method, methods};
@@ -1965,13 +1969,15 @@ type ExecWork =
 /// `command/exec` and its follow-ups, run on its processes (`execs`), and
 /// `fs/watch` and `fs/unwatch`, on its watches (`watches`), what they send
 /// going out through `outbox`; or one about speech recognition (`recognition`), the
-/// server's; as the work that answers it, or `None` for any other method.
+/// server's, whose dictations are `connection`'s; as the work that answers it, or `None`
+/// for any other method.
 fn connection_request(
     method: &str,
     params: Option<Value>,
     execs: &Arc<crate::command_exec::CommandExecs>,
     watches: &Arc<crate::fs_watch::FsWatches>,
     recognition: &Arc<crate::dictation::Recognition>,
+    connection: u64,
     outbox: &Arc<Outbox>,
 ) -> Option<ExecWork> {
     fn parse<T: serde::de::DeserializeOwned>(
@@ -2037,6 +2043,44 @@ fn connection_request(
             }
             Err(e) => Box::pin(async move { Err(e) }),
         },
+        m if m == methods::DictationStart::NAME => {
+            let recognition = Arc::clone(recognition);
+            let outbox = Arc::clone(outbox);
+            let send: crate::dictation::Send = Arc::new(move |notice| {
+                if let Ok(line) = crate::events::Outgoing::Notification(notice).to_json() {
+                    outbox.push(line);
+                }
+            });
+            let params = parse(&method, params);
+            Box::pin(async move { answer(recognition.start(connection, params?, send).await) })
+        }
+        // Passed on here, in the order they were sent.
+        m if m == methods::DictationAppendAudio::NAME => {
+            let heard = parse(&method, params).and_then(|params: DictationAppendAudioParams| {
+                let speech = recognition.speech()?;
+                speech.hear(connection, &params.dictation_id, &params.audio)
+            });
+            let heard = answer(heard.map(|()| DictationEmptyResponse {}));
+            Box::pin(async move { heard })
+        }
+        m if m == methods::DictationFinish::NAME => {
+            let finished = parse(&method, params).and_then(|params: DictationFinishParams| {
+                recognition
+                    .speech()?
+                    .finish(connection, &params.dictation_id)
+            });
+            let finished = answer(finished.map(|()| DictationEmptyResponse {}));
+            Box::pin(async move { finished })
+        }
+        m if m == methods::DictationCancel::NAME => {
+            let cancelled = parse(&method, params).and_then(|params: DictationCancelParams| {
+                recognition
+                    .speech()?
+                    .cancel(connection, &params.dictation_id)
+            });
+            let cancelled = answer(cancelled.map(|()| DictationEmptyResponse {}));
+            Box::pin(async move { cancelled })
+        }
         m if m == methods::DictationRead::NAME => {
             let recognition = Arc::clone(recognition);
             Box::pin(async move { answer(Ok(recognition.read())) })
@@ -2207,6 +2251,7 @@ impl Connection {
             &self.execs,
             &self.watches,
             &self.router.recognition,
+            self.id,
             &self.outbox,
         ) {
             self.spawn_work(work, request_id);
@@ -2415,6 +2460,7 @@ impl Connection {
     async fn finish(&mut self, writer: tokio::task::JoinHandle<()>) -> bool {
         self.execs.stop_all();
         self.watches.stop_all();
+        self.router.recognition.leave(self.id);
         self.router.disconnect(self.id);
         if self.outbox.overflowed() {
             // Its socket may be full and never read again: don't wait on it.

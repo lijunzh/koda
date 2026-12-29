@@ -1,0 +1,161 @@
+//! What may be named when someone speaks about a folder: its project, the branch, the
+//! project's parts and its files. They go to the program that turns speech into text,
+//! on this computer, so that it writes them as they are spelled.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long git has. Someone is about to speak.
+const WAIT: Duration = Duration::from_secs(1);
+/// The most that is read of a list of files.
+const MOST_BYTES: usize = 4 * 1024 * 1024;
+/// The most parts and files of a project.
+const MOST_PARTS: usize = 300;
+const MOST_FILES: usize = 20_000;
+/// The files that say what a folder of a project is a part of its own.
+const PART_OF: [&str; 4] = ["Cargo.toml", "package.json", "pyproject.toml", "go.mod"];
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Names {
+    /// The project's name, its branch's and its parts', in this order.
+    pub own: Vec<String>,
+    /// Its files', without their folders.
+    pub files: Vec<String>,
+}
+
+/// The names of the project that `folder` is in. What git doesn't tell in time is
+/// left out.
+pub(super) async fn names(folder: &Path) -> Names {
+    let about = git(
+        folder,
+        &["rev-parse", "--show-toplevel", "--git-common-dir"],
+    );
+    let branch = git(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let files = git(folder, &["ls-files", "-z", "--full-name", ":/"]);
+    let (about, branch, files) = tokio::join!(about, branch, files);
+    named(
+        folder,
+        &about.unwrap_or_default(),
+        &branch.unwrap_or_default(),
+        &files.unwrap_or_default(),
+    )
+}
+
+async fn git(folder: &Path, args: &[&str]) -> Option<String> {
+    let mut command = koda_git::tokio_command(folder)?;
+    command.args(args).kill_on_drop(true);
+    let output = tokio::time::timeout(WAIT, command.output());
+    let output = output.await.ok()?.ok()?;
+    let told = output.stdout.get(..MOST_BYTES).unwrap_or(&output.stdout);
+    let told = String::from_utf8_lossy(told).into_owned();
+    output.status.success().then_some(told)
+}
+
+fn named(folder: &Path, about: &str, branch: &str, files: &str) -> Names {
+    let mut lines = about.lines();
+    let top = lines.next().map_or(folder.to_path_buf(), PathBuf::from);
+    // A worktree has a name of its own; its project's is the main checkout's.
+    let main = lines
+        .next()
+        .map(|git| folder.join(git))
+        .filter(|git| git.file_name().is_some_and(|name| name == ".git"))
+        .and_then(|git| git.parent().map(Path::to_path_buf));
+    let last = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
+
+    let paths: Vec<&Path> = files.split('\0').map(Path::new).collect();
+    let mut parts: Vec<&Path> = paths
+        .iter()
+        .filter(|path| PART_OF.iter().any(|name| path.ends_with(name)))
+        .filter_map(|path| path.parent().filter(|folder| folder.file_name().is_some()))
+        .collect();
+    // Those nearer to the top first.
+    parts.sort_by_key(|part| (part.components().count(), *part));
+
+    let mut seen = BTreeSet::new();
+    let own = last(&main.unwrap_or(top))
+        .into_iter()
+        .chain(branch.lines().next().map(str::to_owned))
+        .chain(parts.into_iter().filter_map(last).take(MOST_PARTS))
+        .filter(|name| !name.is_empty() && seen.insert(name.clone()))
+        .collect();
+    let files: BTreeSet<String> = paths.into_iter().filter_map(last).collect();
+    Names {
+        own,
+        files: files.into_iter().take(MOST_FILES).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_is_named_first_then_its_branch_and_its_parts() {
+        let files = [
+            "README.md",
+            "Cargo.toml",
+            "apps/desktop/package.json",
+            "week-core/Cargo.toml",
+            "week-core/src/main.rs",
+            "week-tui/Cargo.toml",
+            "week-tui/src/main.rs",
+        ];
+        let told = |about: &str, branch: &str| {
+            named(
+                Path::new("/code/week/src"),
+                about,
+                branch,
+                &files.join("\0"),
+            )
+        };
+        let names = told("/code/week\n../.git\n", "feat/month-view\n");
+        let own = [
+            "week",
+            "feat/month-view",
+            "week-core",
+            "week-tui",
+            "desktop",
+        ];
+        assert_eq!(names.own, own);
+        let bare = ["Cargo.toml", "README.md", "main.rs", "package.json"];
+        assert_eq!(names.files, bare, "each once");
+
+        // In a worktree, the project is still called as its main checkout is.
+        let names = told("/worktrees/quick-fox\n/code/week/.git\n", "");
+        assert_eq!(names.own[..2], ["week", "week-core"]);
+        // Without git, the folder is all there is.
+        let names = named(Path::new("/code/notes"), "", "", "");
+        assert_eq!(
+            names,
+            Names {
+                own: vec!["notes".into()],
+                files: Vec::new()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn git_is_asked_from_any_folder_of_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().join("weather");
+        let part = top.join("sky-map");
+        std::fs::create_dir_all(&part).unwrap();
+        std::fs::write(part.join("package.json"), "{}").unwrap();
+        std::fs::write(top.join("clouds.ts"), "").unwrap();
+        std::fs::write(top.join("not-added.ts"), "").unwrap();
+        for args in [
+            &["init", "-q", "-b", "rain"][..],
+            &["add", "clouds.ts", "sky-map"],
+        ] {
+            let git = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&top)
+                .status();
+            assert!(git.unwrap().success());
+        }
+        let names = names(&part).await;
+        assert_eq!(names.own, ["weather", "rain", "sky-map"]);
+        assert_eq!(names.files, ["clouds.ts", "package.json"]);
+    }
+}

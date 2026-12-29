@@ -107,6 +107,12 @@ impl Model {
         }
     }
 
+    /// Where the files are, or will be: Whisper's, then the speech detector's.
+    pub(super) fn places(&self) -> Vec<PathBuf> {
+        let files = self.inner.files.iter().rev();
+        files.map(|file| self.inner.whole(file)).collect()
+    }
+
     pub(super) fn now(&self) -> DictationModel {
         let now = self.inner.lock();
         self.inner.shown(&now)

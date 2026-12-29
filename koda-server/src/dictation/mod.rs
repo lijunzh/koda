@@ -1,24 +1,32 @@
 //! Speech recognition on this computer, one for the whole server: the model
-//! ([`model`]) that the program for it needs.
+//! ([`model`]) that the program for it needs, and the dictations that it turns into
+//! text ([`speech`]), with the names that may be said in them ([`project`]).
 
 mod model;
+mod project;
+mod speech;
 
 use std::path::{Path, PathBuf};
 
 use koda_protocol::ServerNotification;
 use koda_protocol::dictation::{
-    DictationModel, DictationModelUpdatedNotification, DictationResponse,
+    DictationModel, DictationModelState, DictationModelUpdatedNotification, DictationResponse,
+    DictationStartParams, DictationStartResponse,
 };
+use koda_protocol::rpc::{ErrorObject, codes};
+
+pub(crate) use speech::Send;
 
 /// The program that turns speech into text, beside `koda`.
 const PROGRAM: &str = "koda-dictation";
 
 /// Sends every client a notification.
-pub(crate) type Tell = Box<dyn Fn(ServerNotification) + Send + Sync>;
+pub(crate) type Tell = Box<dyn Fn(ServerNotification) + std::marker::Send + Sync>;
 
 pub(crate) struct Recognition {
-    program: Option<PathBuf>,
     model: model::Model,
+    /// The dictations; `None` where this Koda came without the program.
+    speech: Option<speech::Speech>,
 }
 
 impl Recognition {
@@ -29,10 +37,12 @@ impl Recognition {
                 DictationModelUpdatedNotification { model },
             ));
         };
-        Self {
-            program: program(),
-            model: model::Model::new(koda_home.join("dictation"), model::files(), Box::new(tell)),
-        }
+        let model = model::Model::new(koda_home.join("dictation"), model::files(), Box::new(tell));
+        let speech = program().map(|path| {
+            let args = model.places();
+            speech::Speech::new(speech::Program { path, args })
+        });
+        Self { model, speech }
     }
 
     pub(crate) fn read(&self) -> DictationResponse {
@@ -47,9 +57,47 @@ impl Recognition {
         self.with(self.model.cancel().await)
     }
 
+    /// Begin a dictation of `connection`; `send` tells it the words.
+    pub(crate) async fn start(
+        &self,
+        connection: u64,
+        params: DictationStartParams,
+        send: Send,
+    ) -> Result<DictationStartResponse, ErrorObject> {
+        let refused = |why: &str| ErrorObject::new(codes::INVALID_REQUEST, why);
+        let speech = self.speech()?;
+        if self.model.now().state != DictationModelState::Ready {
+            return Err(refused("the model for dictation isn't here"));
+        }
+        let id = speech.begin(connection, send)?;
+        let names = match &params.cwd {
+            Some(folder) => project::names(Path::new(folder)).await,
+            None => project::Names::default(),
+        };
+        if !speech.named(id, &names) {
+            return Err(refused("the dictation couldn't begin"));
+        }
+        Ok(DictationStartResponse {
+            dictation_id: id.to_string(),
+        })
+    }
+
+    pub(crate) fn speech(&self) -> Result<&speech::Speech, ErrorObject> {
+        let why = "this Koda can't turn speech into text";
+        let speech = self.speech.as_ref();
+        speech.ok_or_else(|| ErrorObject::new(codes::INVALID_REQUEST, why))
+    }
+
+    /// `connection` is gone.
+    pub(crate) fn leave(&self, connection: u64) {
+        if let Some(speech) = &self.speech {
+            speech.leave(connection);
+        }
+    }
+
     fn with(&self, model: DictationModel) -> DictationResponse {
         DictationResponse {
-            supported: self.program.is_some(),
+            supported: self.speech.is_some(),
             model,
         }
     }
