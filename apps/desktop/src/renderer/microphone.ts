@@ -56,9 +56,14 @@ export const chosenOf = (named: ChosenMicrophone[], chosen: ChosenMicrophone): C
   named.find((one) => one.id === chosen.id) ?? named.find((one) => one.name === chosen.name);
 
 export async function openMicrophone(heard: MicrophoneHeard, chosen: ChosenMicrophone | null = null): Promise<Microphone> {
-  const { system, named } = await microphones();
-  const there = chosen && chosenOf(named, chosen);
   const open = (id?: string) => navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, ...(id && { deviceId: { exact: id } }) } });
+  let { system, named } = await microphones();
+  if (!named.length) {
+    // They have no names before one was open.
+    stop(await open());
+    ({ system, named } = await microphones());
+  }
+  const there = chosen && chosenOf(named, chosen);
   let used = there;
   const stream = await open(there?.id).catch((e: unknown) => {
     // Unplugged this moment.
@@ -66,7 +71,6 @@ export async function openMicrophone(heard: MicrophoneHeard, chosen: ChosenMicro
     used = undefined;
     return open();
   });
-  // Without a name until the user has allowed it, which they have now.
   const name = used?.name ?? system ?? plainName(stream.getAudioTracks()[0]?.label ?? '');
   try {
     return { ...(await listen(stream, heard)), name, ...(chosen && !used && { missing: chosen.name }) };
@@ -79,6 +83,8 @@ export async function openMicrophone(heard: MicrophoneHeard, chosen: ChosenMicro
 const stop = (stream: MediaStream) => stream.getTracks().forEach((track) => track.stop());
 
 async function listen(stream: MediaStream, heard: MicrophoneHeard): Promise<Pick<Microphone, 'close'>> {
+  // Also while the rest is made ready.
+  for (const track of stream.getTracks()) track.addEventListener('ended', () => heard.lost());
   // Nothing is played, so it needs no speaker, nor waits for one.
   // (`sinkId` isn't in TypeScript's types of the page yet.)
   const context = new AudioContext({ sampleRate: 16_000, sinkId: { type: 'none' } } as AudioContextOptions);
@@ -93,7 +99,6 @@ async function listen(stream: MediaStream, heard: MicrophoneHeard): Promise<Pick
     if (data.last) last();
   };
   context.createMediaStreamSource(stream).connect(node);
-  for (const track of stream.getTracks()) track.addEventListener('ended', () => heard.lost());
   return {
     close: async () => {
       // An audio thread that has stopped answering doesn't hold the words back.

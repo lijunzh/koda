@@ -110,6 +110,8 @@ describe.skipIf(!koda)('dictation', () => {
   it('has no microphone, no key and no permission while the app has no recognizer', async () => {
     const { page } = await start([], null);
     const { box, microphone, row } = parts(page);
+    const status = () => page.evaluate(async () => (await (window as unknown as { koda: { status(): Promise<{ state: string }> } }).koda.status()).state);
+    await expect.poll(status, long).toBe('connected');
     await box.fill('typed');
     await page.keyboard.press('Meta+d');
     expect(await microphone.count()).toBe(0);
@@ -901,6 +903,8 @@ describe.skipIf(!koda)('dictation', () => {
     expect(await row.count()).toBe(0);
     await pressed('Not now');
     expect(await card.count()).toBe(0);
+    // The keys are the box's again.
+    await expect.poll(() => box.evaluate((el) => el === document.activeElement), long).toBe(true);
     expect(asked).toEqual([]);
     await page.keyboard.press('Meta+d');
     await pressed('Download');
@@ -948,7 +952,7 @@ describe.skipIf(!koda)('dictation', () => {
     await page.keyboard.press('Escape');
     await row.waitFor({ state: 'detached', ...long });
 
-    // Unplugged.
+    // Not there any more.
     await page.evaluate(() => {
       const { mediaDevices } = navigator;
       const real = mediaDevices.enumerateDevices.bind(mediaDevices);
@@ -956,5 +960,15 @@ describe.skipIf(!koda)('dictation', () => {
     });
     await microphone.click();
     await expect.poll(() => using.textContent(), long).toMatch(/^Fake Audio Input 2 not found\. Using Fake.+\.$/);
+  });
+
+  it('stops listening when the window goes out of sight', async () => {
+    const { app, page } = await start([], [{ partials: [['So', 'far']], final: 'So far.' }]);
+    const { box, microphone, words, row } = parts(page);
+    await microphone.click();
+    await words.getByText('far').waitFor(long);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('minimize'));
+    await row.waitFor({ state: 'detached', ...long });
+    expect(await box.inputValue()).toBe('So far.');
   });
 });

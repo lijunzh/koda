@@ -41,6 +41,8 @@ export class Dictation {
   /** What the server said of a dictation before it said its id: the last words come after those before. */
   private early: Array<{ method: string; params: Record<string, unknown> }> = [];
   private state: DictationResponse | null = null;
+  /** The model as the last notice had it, since the server was last asked. */
+  private noticed: DictationResponse['model'] | null = null;
 
   constructor(private readonly deps: DictationDeps) {}
 
@@ -55,8 +57,8 @@ export class Dictation {
   }
 
   /** The app is connected to a server: ask it. */
-  async connected(): Promise<void> {
-    this.said((await this.deps.request('dictation/read', {})) as DictationResponse);
+  connected(): Promise<void> {
+    return this.ask('dictation/read');
   }
 
   /** The connection is gone, and with it every dictation. */
@@ -67,7 +69,10 @@ export class Dictation {
   /** A message of the server's. */
   hear(message: { method?: string; params?: Record<string, unknown> }): void {
     const { method, params = {} } = message;
-    if (method === 'dictation/model/updated' && this.state) this.said({ ...this.state, model: params.model as DictationResponse['model'] });
+    if (method === 'dictation/model/updated') {
+      this.noticed = params.model as DictationResponse['model'];
+      if (this.state) this.said({ ...this.state, model: this.noticed });
+    }
     if (method !== 'dictation/updated' && method !== 'dictation/completed') return;
     const id = [...this.open].find(([, one]) => one.server === params.dictationId)?.[0];
     if (id === undefined) {
@@ -80,15 +85,16 @@ export class Dictation {
     this.deps.send({ id, type: 'final', text: params.text });
   }
 
-  /** Download the model. `dictation/model/updated` says how that goes, and may have said that it ended before this is answered. */
+  /** Download the model; `dictation/model/updated` says how that goes. */
   async download(): Promise<void> {
     if (!this.offered) throw new Error('refused: this Koda has no dictation');
-    await this.deps.request('dictation/model/download', {});
+    await this.ask('dictation/model/download');
   }
 
   /** Stop the download; what came goes. */
   async cancelDownload(): Promise<void> {
-    await this.deps.request('dictation/model/cancel', {});
+    if (!this.offered) throw new Error('refused: this Koda has no dictation');
+    await this.ask('dictation/model/cancel');
   }
 
   /**
@@ -104,7 +110,8 @@ export class Dictation {
     const about = typeof folder === 'string' ? { cwd: folder } : {};
     const begun = this.deps.request('dictation/start', about).then((answer) => {
       one.server = (answer as DictationStartResponse).dictationId;
-      const early = this.early.splice(0);
+      const early = this.early.filter(({ params }) => params.dictationId === one.server);
+      this.early = this.early.filter((message) => !early.includes(message));
       // Cancelled, or lost, before the server had answered.
       if (this.open.get(id as number) !== one) void this.request('dictation/cancel', one);
       else early.forEach((message) => this.hear(message));
@@ -113,11 +120,14 @@ export class Dictation {
     try {
       await begun;
     } catch (e) {
-      this.early = [];
-      this.open.delete(id as number);
+      if (this.open.get(id as number) === one) this.open.delete(id as number);
+      // The model may be gone: the next click asks for it.
+      void this.connected().catch(() => {});
       throw e;
+    } finally {
+      if (![...this.open.values()].some((other) => other.server === null)) this.early = [];
     }
-    if ((await access) === 'blocked') this.cancel(id);
+    if ((await access) === 'blocked' && this.open.get(id as number) === one) this.cancel(id);
     return access;
   }
 
@@ -164,12 +174,24 @@ export class Dictation {
     if (this.open.delete(id)) this.deps.send({ id, type: 'error' });
   }
 
+  /** Ask the server for its state. A notice that came meanwhile is newer than the answer. */
+  private async ask(method: string): Promise<void> {
+    this.noticed = null;
+    const answer = (await this.deps.request(method, {})) as DictationResponse;
+    this.said(this.noticed ? { ...answer, model: this.noticed } : answer);
+  }
+
   /**
-   * Ask the server something about `one`. That it refuses needs no answer: it
-   * has ended the dictation and said so, or the connection is gone (`lost`).
+   * Ask the server something about `one`. If it refuses, there is no such
+   * dictation any more: it said how that ended before, or it never will.
    */
   private async request(method: string, one: Open, more: object = {}): Promise<void> {
     if (one.server === null) return;
-    await this.deps.request(method, { dictationId: one.server, ...more }).catch(() => {});
+    try {
+      await this.deps.request(method, { dictationId: one.server, ...more });
+    } catch {
+      const id = [...this.open].find(([, other]) => other === one)?.[0];
+      if (id !== undefined) this.fail(id);
+    }
   }
 }

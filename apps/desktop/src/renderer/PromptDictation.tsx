@@ -5,7 +5,7 @@
 // stops the turn. What is said is kept in `dictation.ts`.
 import { type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { type Dictated, dictation, type DictationBox, type DictationProblem, LEVELS, gap, type Listening, placeIn, speechDownload, useDictationOffered } from './dictation';
-import { SpeechDownloadCard, TITLES } from './SpeechDownloadCard';
+import { announced, SpeechDownloadCard } from './SpeechDownloadCard';
 import { useDownloadCard } from './speechDownload';
 import type { HeardWith } from './microphone';
 import { MicrophoneIcon, ReturnIcon } from './Icons';
@@ -19,7 +19,14 @@ interface OnScreen {
 }
 const onScreen = new Set<OnScreen>();
 /** One came or went: once all have that do at once, the download's card may need another. */
-const changedOnScreen = () => queueMicrotask(() => speechDownload().onScreen([...onScreen].map((box) => box.key)));
+const changedOnScreen = () =>
+  queueMicrotask(() => {
+    const seen = [...onScreen].filter(shows);
+    const first = boxAt(document.activeElement);
+    speechDownload().onScreen([...(first ? [first] : []), ...seen].map((box) => box.key));
+  });
+/** Its text field hides while it listens; what holds it, only with the whole box. */
+const shows = (box: OnScreen) => box.element()?.parentElement?.checkVisibility() ?? false;
 
 /**
  * The box ⌘D pressed at `target` is for: the one of the part of the window it
@@ -28,8 +35,6 @@ const changedOnScreen = () => queueMicrotask(() => speechDownload().onScreen([..
 function boxAt(target: EventTarget | null): OnScreen | undefined {
   const scopeOf = (at: EventTarget | null) => (at && 'closest' in at ? (at as Element).closest('[data-request-scope]') : null);
   const inScope = (scope: Element | null) => (scope ? [...onScreen].find((box) => scopeOf(box.element()) === scope && shows(box)) : undefined);
-  // Its text field hides while it listens; what holds it, only with the whole box.
-  const shows = (box: OnScreen) => box.element()?.parentElement?.checkVisibility() ?? false;
   return inScope(scopeOf(target)) ?? inScope(document.querySelector('.pane.focused') ?? document.querySelector('.pane'));
 }
 
@@ -183,7 +188,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     if (!activeElement || activeElement === body) el.focus();
     if (ended) el.setSelectionRange(ended.cursor, ended.cursor);
   }, [on]);
-  const said = card ? TITLES[card.is] : on ? 'Listening' : ended === undefined || problem ? '' : (ended?.words ?? 'Dictation cancelled');
+  const said = card ? announced(card) : on ? 'Listening' : ended === undefined || problem ? '' : (ended?.words ?? 'Dictation cancelled');
 
   return {
     listening,
@@ -192,7 +197,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
         <MicrophoneIcon />
       </button>
     ),
-    card: card && <SpeechDownloadCard card={card} store={speechDownload()} />,
+    card: card && <SpeechDownloadCard card={card} store={speechDownload()} onPressed={() => field.current?.focus()} />,
     problem: problem && (
       <p className="problem" role="alert">
         {PROBLEMS[problem]}

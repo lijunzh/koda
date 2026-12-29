@@ -356,7 +356,8 @@ export class DictationStore {
     if (!session) return;
     if (event.type === 'final') {
       // Ended by what was typed, it was no mistake.
-      if (!event.text.trim() && !session.typed && !session.erased && !this.problems.has(session.key)) this.problems.set(session.key, 'nothingHeard');
+      const sent = session.claimed && session.box.read(session.key).trim();
+      if (!event.text.trim() && !session.typed && !session.erased && !sent && !this.problems.has(session.key)) this.problems.set(session.key, 'nothingHeard');
       return this.put(session, event.text);
     }
     if (event.type === 'error') {
@@ -443,6 +444,7 @@ export function dictation(): DictationStore {
       now: Date.now,
     });
     koda.onDictation((event) => made.hear(event));
+    koda.onOutOfSight(() => void (made.active !== null && made.finish(made.active)));
     onDropped((key) => made.cancel(key));
     store = made;
   }
@@ -452,6 +454,7 @@ export function dictation(): DictationStore {
 /** Prompt box `from` is `to` now: what is being said goes on in it. */
 export function renameDictation(from: string, to: string): void {
   store?.rename(from, to);
+  download?.rename(from, to);
 }
 
 let download: SpeechDownload | undefined;

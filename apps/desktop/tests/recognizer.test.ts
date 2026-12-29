@@ -57,31 +57,79 @@ describe('dictation in the main process', () => {
 
   it('downloads the model, and tells the page how that goes', async () => {
     const model = (state: DictationResponse['model']['state'], downloadedBytes: number) => ({ state, downloadedBytes, totalBytes: 7 });
+    const all = (now: DictationResponse['model']) => ({ supported: true, model: now });
     const updated = (now: DictationResponse['model']) => dictation.hear({ method: 'dictation/model/updated', params: { model: now } });
-    const { dictation, asked, told } = await atServer({
-      'dictation/read': () => ({ supported: true, model: model('missing', 0) }),
-      'dictation/model/download': () => {
-        updated(model('downloading', 0));
-        // It ended before the answer, which is older than that.
-        updated({ ...model('missing', 0), error: 'diskSpace' });
-        return { supported: true, model: model('downloading', 0) };
-      },
-    });
+    let answer: () => unknown = () => all(model('missing', 0));
+    const { dictation, asked } = await atServer({ 'dictation/read': () => answer(), 'dictation/model/download': () => answer(), 'dictation/model/cancel': () => answer() });
+    // It ended before the answer, which is older than that.
+    answer = () => {
+      updated(model('downloading', 0));
+      updated({ ...model('missing', 0), error: 'diskSpace' });
+      return all(model('downloading', 0));
+    };
     await dictation.download();
     expect(dictation.now?.model).toMatchObject({ state: 'missing', error: 'diskSpace' });
-    updated(model('downloading', 3));
+    // So it is for a client that comes back.
+    answer = () => {
+      updated(model('ready', 7));
+      return all(model('downloading', 3));
+    };
+    await dictation.connected();
+    expect(dictation.now?.model.state).toBe('ready');
+    // It was there already: only the answer says so.
+    answer = () => all(model('ready', 7));
+    updated(model('missing', 0));
+    await dictation.download();
+    expect(dictation.now?.model.state).toBe('ready');
+    answer = () => all(model('missing', 0));
     await dictation.cancelDownload();
-    expect(asked.map(([method]) => method)).toEqual(['model/download', 'model/cancel']);
-    expect(told.map(({ model: { state, downloadedBytes } }) => [state, downloadedBytes])).toEqual([
-      ['missing', 0],
-      ['downloading', 0],
-      ['missing', 0],
-      ['downloading', 3],
-    ]);
+    expect(dictation.now?.model.state).toBe('missing');
+    expect(asked.map(([method]) => method)).toEqual(['model/download', 'read', 'model/download', 'model/cancel']);
 
     const without = await atServer({ 'dictation/read': () => ({ supported: false, model: model('missing', 0) }) });
     await expect(without.dictation.download()).rejects.toThrow(/no dictation/);
+    await expect(without.dictation.cancelDownload()).rejects.toThrow(/no dictation/);
     expect(without.asked).toEqual([]);
+  });
+
+  it('ends a dictation that the server knows nothing of any more', async () => {
+    for (const method of ['dictation/finish', 'dictation/appendAudio']) {
+      const { dictation, said } = await atServer({ [method]: () => Promise.reject(new Error('no such dictation')) });
+      await dictation.start(1, null);
+      if (method === 'dictation/finish') dictation.finish(1);
+      else dictation.audio(1, sound());
+      await vi.waitFor(() => expect(said).toEqual([{ id: 1, type: 'error' }]));
+    }
+  });
+
+  it('keeps apart two that begin at once', async () => {
+    const answers: Array<(id: string) => void> = [];
+    const { dictation, said, asked } = await atServer({ 'dictation/start': () => new Promise((resolve) => answers.push((dictationId) => resolve({ dictationId }))) });
+    const first = dictation.start(1, null);
+    dictation.cancel(1);
+    const second = dictation.start(2, null);
+    // The second one's end comes before either number.
+    dictation.hear({ method: 'dictation/completed', params: { dictationId: 'd2' } });
+    answers[0]('d1');
+    await first;
+    expect(asked.at(-1)).toEqual(['cancel', { dictationId: 'd1' }]);
+    answers[1]('d2');
+    await second;
+    expect(said).toEqual([{ id: 2, type: 'error' }]);
+  });
+
+  it('leaves a new page’s dictation alone when an old page’s ends with the same number', async () => {
+    const answers: Array<{ resolve(answer: unknown): void; reject(why: Error): void }> = [];
+    const { dictation, asked } = await atServer({ 'dictation/start': () => new Promise((resolve, reject) => answers.push({ resolve, reject })) });
+    const old = dictation.start(1, null);
+    dictation.stop();
+    const now = dictation.start(1, null);
+    answers[0].reject(new Error('refused'));
+    await expect(old).rejects.toThrow('refused');
+    answers[1].resolve({ dictationId: 'd2' });
+    await now;
+    dictation.audio(1, sound());
+    expect(asked.at(-1)?.[0]).toBe('appendAudio');
   });
 
   it('hears what the server says of a dictation before its number', async () => {
@@ -128,7 +176,7 @@ describe('dictation in the main process', () => {
     // It isn't open, so nothing more is asked about it.
     refused.dictation.audio(1, sound());
     refused.dictation.cancel(1);
-    expect(refused.asked.map(([method]) => method)).toEqual(['start']);
+    expect(refused.asked.map(([method]) => method)).toEqual(['start', 'read']);
   });
 
   it('does not listen where the system blocks the microphone', async () => {

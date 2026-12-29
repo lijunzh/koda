@@ -329,6 +329,18 @@ describe('dictating', () => {
     expect(store.problem('a')).toBe('failed');
   });
 
+  it('says nothing of silence when the box had something to send', async () => {
+    const { store, microphones, box } = setUp({ a: 'mine' });
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    await tick();
+    const send = vi.fn();
+    store.finishWith('a', send);
+    store.hear({ id: 1, type: 'final', text: '' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(store.problem('a')).toBeNull();
+  });
+
   it('says why the microphone gave no sound, until the next try', async () => {
     const named = (name: string) => Object.assign(new Error(name), { name });
     const cases: Array<[Partial<DictationDeps>, string]> = [
@@ -398,7 +410,7 @@ describe('a dictation nobody ends', () => {
 it('turns the microphone off when its sound cannot be read', async () => {
   const stopped = vi.fn();
   const closed = vi.fn(async () => {});
-  vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [{ stop: stopped }], getAudioTracks: () => [] }) } });
+  vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: async () => [{ kind: 'audioinput', deviceId: 'w', label: 'Webcam' }], getUserMedia: async () => ({ getTracks: () => [{ stop: stopped, addEventListener: () => {} }], getAudioTracks: () => [] }) } });
   vi.stubGlobal('AudioContext', class {
     audioWorklet = { addModule: () => Promise.reject(new Error('no worklet')) };
     close = closed;
@@ -416,12 +428,14 @@ it('turns the microphone off when its sound cannot be read', async () => {
 function devices(...list: Array<[deviceId: string, label: string, groupId?: string]>) {
   const asked: Array<string | undefined> = [];
   let gone: string | undefined;
+  let named: typeof list | undefined;
   vi.stubGlobal('navigator', {
     mediaDevices: {
       enumerateDevices: async () => [...list.map(([deviceId, label, groupId = deviceId]) => ({ kind: 'audioinput', deviceId, label, groupId })), { kind: 'audiooutput', deviceId: 'x', label: 'Speakers', groupId: 'x' }],
       getUserMedia: async ({ audio }: { audio: { deviceId?: { exact: string } } }) => {
         const id = audio.deviceId?.exact;
         asked.push(id);
+        list = named ?? list;
         if (id && id === gone) throw Object.assign(new Error(), { name: 'OverconstrainedError' });
         const track = { stop: () => {}, addEventListener: () => {}, label: 'Default' };
         return { getTracks: () => [track], getAudioTracks: () => [track] };
@@ -441,7 +455,7 @@ function devices(...list: Array<[deviceId: string, label: string, groupId?: stri
       port = {};
     },
   );
-  return { asked, unplug: (id: string) => void (gone = id) };
+  return { asked, unplug: (id: string) => void (gone = id), name: (...then: typeof list) => void (named = then) };
 }
 
 describe('which microphone', () => {
@@ -481,6 +495,13 @@ describe('which microphone', () => {
     unplug('h');
     expect(await openMicrophone(heard, headset)).toMatchObject({ name: 'Webcam', missing: 'Headset' });
     expect(asked.slice(3)).toEqual(['h', undefined]);
+  });
+
+  it('has its name also when the page may only know it once one was open', async () => {
+    const { asked, name } = devices(['default', ''], ['h', '']);
+    name(['default', 'Default - Webcam', 'g'], ['h', 'Headset'], ['w', 'Webcam', 'g']);
+    expect(await openMicrophone(heard, headset)).toEqual({ name: 'Headset', close: expect.any(Function) });
+    expect(asked).toEqual([undefined, 'h']);
   });
 
   it('is shown while it listens', async () => {

@@ -25,6 +25,10 @@ export class SpeechDownload {
   private box: string | null = null;
   private readonly watchers = new Set<() => void>();
   private shown: DownloadCard | null = null;
+  /** Cancel was pressed: the card goes once the server says that the download ended. */
+  private cancelling = false;
+  /** The server wasn't there to hear it, and may still be downloading. */
+  private owed = false;
 
   constructor(private readonly deps: DownloadDeps) {}
 
@@ -35,6 +39,7 @@ export class SpeechDownload {
 
   /** Dictation was asked for in box `key`: whether it can begin. If not, the card says what is missing. */
   wanted(key: string): boolean {
+    this.cancelling = this.owed = false;
     const ready = this.deps.model()?.state === 'ready';
     this.put(ready ? null : key);
     return ready;
@@ -45,14 +50,21 @@ export class SpeechDownload {
     return this.box === key ? this.shown : null;
   }
 
-  /** The boxes on screen are these now. */
+  /** Box `from` is `to` now. */
+  rename(from: string, to: string): void {
+    if (this.box === from) this.put(to);
+  }
+
+  /** The boxes on screen are these now, the one the user is at first. */
   onScreen(keys: string[]): void {
     if (this.box !== null && keys.length && !keys.includes(this.box)) this.put(keys[0]);
   }
 
   /** The server said something new of the model. */
   changed(): void {
-    this.put(this.box);
+    const going = this.deps.model()?.state === 'downloading';
+    if (this.owed && going) this.cancel();
+    this.put(this.cancelling && !going ? null : this.box);
   }
 
   /** Download, or Try again. */
@@ -63,8 +75,16 @@ export class SpeechDownload {
 
   /** Cancel: the next click asks again. */
   cancel = (): void => {
-    this.put(null);
-    void this.deps.cancel().catch(() => {});
+    this.cancelling = true;
+    this.owed = false;
+    void this.deps
+      .cancel()
+      .catch(() => {
+        if (!this.cancelling) return;
+        this.owed = true;
+        this.put(null);
+      })
+      .finally(() => void (this.cancelling = false));
   };
 
   /** Not now, or Dismiss. */

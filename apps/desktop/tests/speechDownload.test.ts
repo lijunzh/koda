@@ -49,9 +49,12 @@ describe('the first use of dictation', () => {
     is({ state: 'downloading' });
     store.cancel();
     expect(cancel).toHaveBeenCalledOnce();
-    // What the server says of it opens nothing.
-    is({ state: 'missing', downloadedBytes: 5 });
+    is({ state: 'missing' });
     expect(store.card('a')).toBeNull();
+    // What the server says of another's opens nothing.
+    is({ state: 'downloading' });
+    expect(store.card('a')).toBeNull();
+    is({ state: 'missing' });
     store.wanted('a');
     expect(store.card('a')).toMatchObject({ is: 'asking' });
   });
@@ -68,6 +71,48 @@ describe('the first use of dictation', () => {
     expect(store.card('b')).not.toBeNull();
   });
 
+  it('cancels again once a server is back that didn’t hear it', async () => {
+    const { store, is, cancel } = setUp();
+    cancel.mockRejectedValueOnce(new Error('not connected'));
+    store.wanted('a');
+    is({ state: 'downloading' });
+    store.cancel();
+    await vi.waitFor(() => expect(store.card('a')).toBeNull());
+    expect(cancel).toHaveBeenCalledTimes(1);
+    is({ state: 'downloading' });
+    expect(cancel).toHaveBeenCalledTimes(2);
+    is({ state: 'missing' });
+    is({ state: 'downloading' });
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows for a click that comes right after Cancel, and for another’s download that goes on', async () => {
+    const { store, is } = setUp();
+    store.wanted('a');
+    is({ state: 'downloading' });
+    store.cancel();
+    store.wanted('b');
+    is({ state: 'missing' });
+    expect(store.card('b')).toMatchObject({ is: 'asking' });
+    is({ state: 'downloading' });
+    store.cancel();
+    is({ state: 'downloading' });
+    await new Promise((resolve) => setImmediate(resolve));
+    is({ state: 'ready' });
+    expect(store.card('b')).toEqual({ is: 'ready' });
+  });
+
+  it('goes along with a box that gets another name', () => {
+    const { store, is } = setUp();
+    store.wanted('opening');
+    is({ state: 'downloading' });
+    store.rename('opening', 'side');
+    store.onScreen(['main', 'side']);
+    expect(store.card('side')).toMatchObject({ is: 'downloading' });
+    is({ state: 'ready' });
+    expect(store.card('side')).toEqual({ is: 'ready' });
+  });
+
   it('is the same object until something changes', () => {
     const { store } = setUp();
     store.wanted('a');
@@ -77,7 +122,7 @@ describe('the first use of dictation', () => {
 
 it('says each in its words', () => {
   const { store } = setUp();
-  const says = (card: DownloadCard) => renderToStaticMarkup(createElement(SpeechDownloadCard, { card, store })).replace(/<[^>]*>+/g, '|').split('|').filter(Boolean);
+  const says = (card: DownloadCard) => renderToStaticMarkup(createElement(SpeechDownloadCard, { card, store, onPressed: () => {} })).replace(/<[^>]*>+/g, '|').split('|').filter(Boolean);
   const total = totalBytes;
   for (const [card, words] of [
     [

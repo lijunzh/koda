@@ -266,9 +266,9 @@ async function main() {
   if (TEST) (globalThis as { kodaTestConnection?: Connection }).kodaTestConnection = conn;
   conn.on('status', (status) => win?.webContents.send('koda:status', status));
   conn.on('status', (status) => {
-    if (status.state !== 'connected') return dictation.lost();
-    dictation.connected().catch((e: unknown) => console.error('dictation:', e));
+    if (status.state === 'connected') dictation.connected().catch((e: unknown) => console.error('dictation:', e));
   });
+  conn.on('closed', () => dictation.lost());
   conn.on('messages', (batch: Array<{ method?: string; params?: Record<string, unknown> }>) => batch.forEach((message) => dictation.hear(message)));
   // Koda installed past this app (`brew upgrade koda`): the `koda` on the
   // login shell's PATH, never the app's own or KODA_BIN.
@@ -900,6 +900,9 @@ async function main() {
     });
     child.webContents.on('will-navigate', (event) => event.preventDefault());
   });
+  // Nobody can see that it listens. (`hide` also comes when another window covers this one.)
+  const outOfSight = () => win?.webContents.send('koda:outOfSight');
+  win.on('minimize', outOfSight);
   // Full screen has no window buttons: the page gives their room back.
   win.on('enter-full-screen', () => win?.webContents.send('koda:fullScreen', true));
   win.on('leave-full-screen', () => win?.webContents.send('koda:fullScreen', false));
@@ -913,6 +916,7 @@ async function main() {
     // was. Cmd+Q quits.
     if (quitting || process.platform !== 'darwin') return;
     event.preventDefault();
+    outOfSight();
     // Panes in windows of their own go back into it.
     for (const other of BrowserWindow.getAllWindows()) if (other !== win) other.close();
     // Hidden in full screen, a window leaves its black space behind.
