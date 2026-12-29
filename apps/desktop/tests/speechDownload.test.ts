@@ -49,9 +49,12 @@ describe('the first use of dictation', () => {
     is({ state: 'downloading' });
     store.cancel();
     expect(cancel).toHaveBeenCalledOnce();
-    // What the server says of it opens nothing.
-    is({ state: 'missing', downloadedBytes: 5 });
+    is({ state: 'missing' });
     expect(store.card('a')).toBeNull();
+    // What the server says of another's opens nothing.
+    is({ state: 'downloading' });
+    expect(store.card('a')).toBeNull();
+    is({ state: 'missing' });
     store.wanted('a');
     expect(store.card('a')).toMatchObject({ is: 'asking' });
   });
@@ -68,6 +71,21 @@ describe('the first use of dictation', () => {
     expect(store.card('b')).not.toBeNull();
   });
 
+  it('stays when Cancel reaches no server, and goes along with a box that gets another name', async () => {
+    const { store, is, cancel } = setUp();
+    cancel.mockRejectedValueOnce(new Error('not connected'));
+    store.wanted('opening');
+    is({ state: 'downloading' });
+    store.cancel();
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    store.rename('opening', 'side');
+    store.onScreen(['main', 'side']);
+    expect(store.card('side')).toMatchObject({ is: 'downloading' });
+    is({ state: 'ready' });
+    expect(store.card('side')).toEqual({ is: 'ready' });
+  });
+
   it('is the same object until something changes', () => {
     const { store } = setUp();
     store.wanted('a');
@@ -77,7 +95,7 @@ describe('the first use of dictation', () => {
 
 it('says each in its words', () => {
   const { store } = setUp();
-  const says = (card: DownloadCard) => renderToStaticMarkup(createElement(SpeechDownloadCard, { card, store })).replace(/<[^>]*>+/g, '|').split('|').filter(Boolean);
+  const says = (card: DownloadCard) => renderToStaticMarkup(createElement(SpeechDownloadCard, { card, store, onPressed: () => {} })).replace(/<[^>]*>+/g, '|').split('|').filter(Boolean);
   const total = totalBytes;
   for (const [card, words] of [
     [

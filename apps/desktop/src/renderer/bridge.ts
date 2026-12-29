@@ -83,6 +83,8 @@ interface KodaBridge {
   dictationAudio(id: number, pcm: ArrayBuffer): void;
   dictationFinish(id: number): Promise<void>;
   dictationCancel(id: number): Promise<void>;
+  /** The window was closed or minimized, and the app goes on without it. */
+  onOutOfSight(listener: () => void): () => void;
   onDictation(listener: (event: DictationEvent) => void): () => void;
   /** Open the system's settings where the microphone is allowed. */
   microphoneSettings(): Promise<void>;

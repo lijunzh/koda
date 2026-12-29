@@ -268,6 +268,8 @@ async function main() {
   conn.on('status', (status) => win?.webContents.send('koda:status', status));
   if (process.env.KODA_DICTATION) {
     conn.on('status', (status) => {
+      // One that makes way for a newer Koda still answers, for a while.
+      if (status.state === 'updated') return;
       if (status.state !== 'connected') return dictation.lost();
       dictation.connected().catch((e: unknown) => console.error('dictation:', e));
     });
@@ -903,6 +905,10 @@ async function main() {
     });
     child.webContents.on('will-navigate', (event) => event.preventDefault());
   });
+  // Nobody can see that it listens.
+  const outOfSight = () => win?.webContents.send('koda:outOfSight');
+  win.on('hide', outOfSight);
+  win.on('minimize', outOfSight);
   // Full screen has no window buttons: the page gives their room back.
   win.on('enter-full-screen', () => win?.webContents.send('koda:fullScreen', true));
   win.on('leave-full-screen', () => win?.webContents.send('koda:fullScreen', false));

@@ -10,15 +10,18 @@ const STOPPED: Record<DictationModelError, (total: number) => string> = {
   storage: () => 'Koda couldn’t save the file.',
 };
 
-/** The card's title, also for a screen reader. */
-export const TITLES: Record<DownloadCard['is'], string> = {
+const TITLES: Record<DownloadCard['is'], string> = {
   asking: 'Download speech recognition?',
   downloading: 'Downloading speech recognition',
   ready: 'Dictation is ready',
   stopped: 'The download stopped',
 };
 
-export function SpeechDownloadCard({ card, store }: { card: DownloadCard; store: SpeechDownload }) {
+/** For a screen reader. */
+export const announced = (card: DownloadCard): string => (card.is === 'stopped' ? `${TITLES.stopped}. ${STOPPED[card.error](card.total)}` : TITLES[card.is]);
+
+/** `onPressed`: one of its buttons was, which may be gone with that. */
+export function SpeechDownloadCard({ card, store, onPressed }: { card: DownloadCard; store: SpeechDownload; onPressed(): void }) {
   const later = <button onClick={store.close}>Not now</button>;
   const go = (label: string) => (
     <button className="primary" onClick={store.download}>
@@ -61,7 +64,9 @@ export function SpeechDownloadCard({ card, store }: { card: DownloadCard; store:
           </div>
         )}
       </div>
-      <div className="speech-download-buttons">{buttons}</div>
+      <div className="speech-download-buttons" onClick={onPressed}>
+        {buttons}
+      </div>
     </div>
   );
 }
