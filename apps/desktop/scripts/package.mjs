@@ -29,7 +29,8 @@ if (!existsSync(koda)) {
   console.error(`No koda at ${koda}: build it (cargo build --release -p koda-cli) or set KODA_BIN.`);
   process.exit(1);
 }
-const dictation = join(app, '../../target/aarch64-apple-darwin/release/koda-dictation');
+const target = process.env.CARGO_TARGET_DIR ?? '../../target';
+const dictation = resolve(app, target, 'aarch64-apple-darwin/release/koda-dictation');
 if (!existsSync(dictation)) {
   console.error(`No koda-dictation at ${dictation}: build it (scripts/build_dictation.sh).`);
   process.exit(1);

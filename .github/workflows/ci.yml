@@ -297,6 +297,10 @@ jobs:
           # (`koda_sandbox::skip_test`): a skipped test passes and checks
           # nothing, which the guards below can't tell from a real pass.
           KODA_REQUIRE_SANDBOX: "1"
+      # As a release builds it, which would otherwise fail there first.
+      - name: Build koda-dictation for every Apple Silicon Mac
+        if: steps.scope.outputs.run == 'true' && runner.os == 'macOS'
+        run: scripts/build_dictation.sh
       - name: Doc tests
         if: steps.scope.outputs.run == 'true'
         # nextest doesn't run doc tests.
