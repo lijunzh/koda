@@ -174,15 +174,9 @@ pub async fn handle_slash_command(
                     let id = sub.strip_prefix("resume ").unwrap().trim().to_string();
                     handle_resume_thread(buffer, thread, client, &id, renderer).await;
                 }
-                // Bare ID shorthand: /resume <hex-id>
-                Some(id)
-                    if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') =>
-                {
-                    handle_resume_thread(buffer, thread, client, id, renderer).await;
-                }
-                // A name or a mistyped id: no thread can match it by id.
+                // Bare ID shorthand, or a thread's name: /resume <id|name>
                 Some(text) if !text.is_empty() => {
-                    tui_output::err_msg(buffer, format!("No thread found matching '{text}'."));
+                    handle_resume_thread(buffer, thread, client, text, renderer).await;
                 }
                 _ => {} // bare `/resume`: the thread list is opened by the TUI context
             }
@@ -381,62 +375,86 @@ fn thread_to_delete<'a>(id: &str, known: &[&'a str], current: &str) -> Result<&'
     }
 }
 
+/// The thread `text` names, or why it can't be resumed: by ID prefix, or,
+/// when no ID starts with it, by exact name.
+fn thread_to_resume<'a>(
+    text: &str,
+    threads: &'a [koda_client::protocol::thread::Thread],
+) -> Result<&'a koda_client::protocol::thread::Thread, String> {
+    let by_id: Vec<_> = threads.iter().filter(|s| s.id.starts_with(text)).collect();
+    if !by_id.is_empty() {
+        return match by_id[..] {
+            [only] => Ok(only),
+            _ => Err(format!(
+                "Ambiguous: '{text}' matches {} threads. Be more specific.",
+                by_id.len()
+            )),
+        };
+    }
+    let by_name: Vec<_> = threads
+        .iter()
+        .filter(|s| s.name.as_deref() == Some(text))
+        .collect();
+    match by_name[..] {
+        [] => Err(format!("No thread found matching '{text}'.")),
+        [only] => Ok(only),
+        _ => Err(format!(
+            "Ambiguous: {} threads are named '{text}'. Resume one by its ID instead.",
+            by_name.len()
+        )),
+    }
+}
+
 async fn handle_resume_thread(
     buffer: &mut ScrollBuffer,
     thread: &mut TuiThread,
     client: &koda_client::InProcessClient,
-    id: &str,
+    text: &str,
     renderer: &mut TuiRenderer,
 ) {
     use tui_output::GREEN;
-    if thread.id.starts_with(id) {
+    // An ID already in view needs no list; the current thread is never looked up.
+    let id_like = text.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    if id_like && thread.id.starts_with(text) {
         tui_output::dim_msg(buffer, "Already in this thread.".into());
-    } else {
-        match crate::thread_id::all_threads(client)
-            .await
-            .map_err(|e| e.to_string())
-        {
-            Ok(threads) => {
-                let matches: Vec<_> = threads.iter().filter(|s| s.id.starts_with(id)).collect();
-                match matches.len() {
-                    0 => tui_output::err_msg(buffer, format!("No thread found matching '{id}'.")),
-                    1 => {
-                        let target = &matches[0];
-                        // The TUI opens it on the host once the command is done.
-                        thread.id = target.id.clone();
-                        let short_id = target.id.chars().take(8).collect::<String>();
-                        let title_part = target
-                            .name
-                            .as_deref()
-                            .map(|t| format!(" — {}", t.chars().take(40).collect::<String>()))
-                            .unwrap_or_default();
-                        let detail = format!(
-                            "{title_part}  {}",
-                            crate::util::unix_minutes(target.updated_at)
-                        );
-                        tui_output::emit_line(
-                            buffer,
-                            Line::from(vec![
-                                Span::styled("  \u{2713} ", GREEN),
-                                Span::raw("Resumed thread "),
-                                Span::styled(short_id, CYAN),
-                                Span::styled(detail, DIM),
-                            ]),
-                        );
-                        // Its earlier turns, as they were drawn live.
-                        crate::tui_context::show_earlier_turns(
-                            client, &target.id, renderer, buffer,
-                        )
-                        .await;
-                    }
-                    n => tui_output::err_msg(
-                        buffer,
-                        format!("Ambiguous: '{id}' matches {n} threads. Be more specific."),
-                    ),
-                }
+        return;
+    }
+    match crate::thread_id::all_threads(client)
+        .await
+        .map_err(|e| e.to_string())
+    {
+        Ok(threads) => match thread_to_resume(text, &threads) {
+            Err(why) => tui_output::err_msg(buffer, why),
+            Ok(target) if target.id == thread.id => {
+                tui_output::dim_msg(buffer, "Already in this thread.".into());
             }
-            Err(e) => tui_output::err_msg(buffer, format!("Error: {e}")),
-        }
+            Ok(target) => {
+                // The TUI opens it on the host once the command is done.
+                thread.id = target.id.clone();
+                let short_id = target.id.chars().take(8).collect::<String>();
+                let title_part = target
+                    .name
+                    .as_deref()
+                    .map(|t| format!(" — {}", t.chars().take(40).collect::<String>()))
+                    .unwrap_or_default();
+                let detail = format!(
+                    "{title_part}  {}",
+                    crate::util::unix_minutes(target.updated_at)
+                );
+                tui_output::emit_line(
+                    buffer,
+                    Line::from(vec![
+                        Span::styled("  \u{2713} ", GREEN),
+                        Span::raw("Resumed thread "),
+                        Span::styled(short_id, CYAN),
+                        Span::styled(detail, DIM),
+                    ]),
+                );
+                // Its earlier turns, as they were drawn live.
+                crate::tui_context::show_earlier_turns(client, &target.id, renderer, buffer).await;
+            }
+        },
+        Err(e) => tui_output::err_msg(buffer, format!("Error: {e}")),
     }
 }
 
