@@ -312,7 +312,7 @@ impl Names {
         None
     }
 
-    /// The project's own name that `phrase` says letter by letter, at least three of them:
+    /// The name that `phrase` says letter by letter, at least three of them:
     /// "a", "I" and "plan B" are words.
     fn by_letter(&self, phrase: &str) -> Option<&str> {
         let letters: Vec<&str> = phrase.split([' ', '.', '-']).collect();
@@ -323,8 +323,7 @@ impl Names {
         let [at] = self.by_letters.get(&key)?[..] else {
             return None;
         };
-        let name = &self.list[at];
-        (!name.general).then_some(name.written.as_str())
+        Some(self.list[at].written.as_str())
     }
 
     /// The names with this ending that have the letters and numbers of `said`.
