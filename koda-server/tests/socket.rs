@@ -8706,10 +8706,15 @@ async fn messages_are_read_once_they_are_on() {
     koda.stop().await;
 }
 
+/// Held by the tests that say where dictation's program and model are, which is for the
+/// whole process.
+static DICTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The model for speech recognition comes once a client asks for it, and every client
 /// hears that it is there. (How a download goes wrong and goes on: `dictation/model.rs`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
+    let _alone = DICTATION.lock().await;
     // It sends the file once: a second request would wait without end.
     let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/model.bin", files.local_addr().unwrap());
@@ -8758,10 +8763,122 @@ async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
     koda.stop().await;
 }
 
+/// A dictation from its first sound to its text, on the connection that has it, with the
+/// names of the project it is about. (What goes wrong: `dictation/speech.rs`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_dictates_and_only_it_hears_the_words() {
+    let _alone = DICTATION.lock().await;
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    let files = json!([
+        {"name": "detector", "url": "", "size": 1, "sha256": ""},
+        {"name": "model", "url": "", "size": 1, "sha256": ""},
+    ]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", files.to_string());
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&model), Duration::from_secs(60)).await;
+    let (mut one, mut other) = (Client::ready(&koda).await, Client::ready(&koda).await);
+    let refused = one.request("dictation/start", json!({})).await.unwrap_err();
+    assert_eq!(refused["message"], "the model for dictation isn't here");
+
+    // Beside the config file. Both are the size they should be.
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    std::fs::create_dir_all(&place).unwrap();
+    for name in ["detector", "model"] {
+        std::fs::write(place.join(name), "x").unwrap();
+    }
+    let about = json!({"cwd": dir.path().join("project")});
+    let begun = one.request("dictation/start", about).await.unwrap();
+    let id = begun["dictationId"].clone();
+    let sound = json!({"dictationId": id, "audio": "AAAA"});
+    let taken = one.request("dictation/appendAudio", sound.clone()).await;
+    assert_eq!(taken, Ok(json!({})));
+    let refused = other
+        .request("dictation/appendAudio", sound)
+        .await
+        .unwrap_err();
+    assert_eq!(refused["message"], "there is no such dictation");
+    let which = json!({"dictationId": id});
+    one.request("dictation/finish", which.clone())
+        .await
+        .unwrap();
+    let told = one
+        .until(|line| line["method"] == "dictation/completed")
+        .await;
+    let words = json!({"dictationId": id, "settled": "so far", "guess": "1"});
+    assert!(
+        told.iter()
+            .any(|line| line["method"] == "dictation/updated" && line["params"] == words),
+        "{told:?}"
+    );
+    let text = json!({"dictationId": id, "text": "1 sounds"});
+    assert_eq!(told.last().unwrap()["params"], text);
+
+    // The other heard nothing of it, and may begin once this client is gone.
+    let began = one.request("dictation/start", json!({})).await;
+    assert!(began.is_ok(), "{began:?}");
+    let refused = other
+        .request("dictation/start", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["message"], "another dictation is under way");
+    drop(one);
+    let deadline = Instant::now() + WAIT;
+    while other.request("dictation/start", json!({})).await.is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "a client that left still dictates"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let heard = other.seen();
+    let of_dictation = |line: &&Value| {
+        let method = line["method"].as_str().unwrap_or_default();
+        method == "dictation/updated" || method == "dictation/completed"
+    };
+    assert!(!heard.iter().any(|line| of_dictation(&line)), "{heard:?}");
+    let told = std::fs::read_to_string(place.join("model.heard")).unwrap();
+    assert!(told.contains(r#""names":["project"]"#), "{told}");
+    koda.stop().await;
+}
+
+/// A client that asks for a dictation and leaves without waiting for the answer has
+/// none, and the next client can begin one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_leaves_as_its_dictation_begins_holds_up_nobody() {
+    let _alone = DICTATION.lock().await;
+    let files = json!([{"name": "model", "url": "", "size": 1, "sha256": ""}]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", files.to_string());
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("model"), "m").unwrap();
+    let koda = Server::start_in_with(dir.path(), config(&model), Options::default()).await;
+    for _ in 0..10 {
+        let mut one = Client::ready(&koda).await;
+        one.send_request("dictation/start", json!({})).await;
+        drop(one);
+        let mut other = Client::ready(&koda).await;
+        let deadline = Instant::now() + WAIT;
+        while let Err(why) = other.request("dictation/start", json!({})).await {
+            assert!(Instant::now() < deadline, "{why}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    koda.stop().await;
+}
+
 /// A server that nobody uses stays until the model for dictation has come, and then
 /// ends as it would have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_server_ends_after_its_download_and_not_during_it() {
+    let _alone = DICTATION.lock().await;
     let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/model.bin", files.local_addr().unwrap());
     let (go, wait) = oneshot::channel::<()>();

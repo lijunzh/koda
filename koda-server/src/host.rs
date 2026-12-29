@@ -919,7 +919,11 @@ impl Host {
             // Speech recognition is the shared server's (`dictation/`), one for all.
             ClientRequest::DictationRead { .. }
             | ClientRequest::DictationModelDownload { .. }
-            | ClientRequest::DictationModelCancel { .. } => {
+            | ClientRequest::DictationModelCancel { .. }
+            | ClientRequest::DictationStart { .. }
+            | ClientRequest::DictationAppendAudio { .. }
+            | ClientRequest::DictationFinish { .. }
+            | ClientRequest::DictationCancel { .. } => {
                 let _ = reply.send(Err(ErrorObject::new(
                     codes::INVALID_REQUEST,
                     "dictation needs Koda's shared server (koda serve)",

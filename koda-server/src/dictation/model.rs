@@ -24,6 +24,12 @@ pub(super) struct File {
     sha256: String,
 }
 
+/// Where the files are in `folder`, or will be: Whisper's, then the speech detector's.
+pub(super) fn places(folder: &Path, files: &[File]) -> Vec<PathBuf> {
+    let files = files.iter().rev();
+    files.map(|file| folder.join(&file.name)).collect()
+}
+
 /// The Silero speech detector and Whisper large-v3, both under the MIT license, in
 /// whisper.cpp's format. Whisper's weights are stored in 5 bits: on recordings of
 /// spoken instructions that heard every name the full ones did, in a third of the
@@ -125,10 +131,13 @@ impl Model {
         let _changing = self.inner.changing.lock().await;
         let mut now = self.inner.lock();
         let begins = now.download.is_none() && !self.inner.ready();
+        let (told, begin) = tokio::sync::oneshot::channel::<()>();
         if begins {
             now.error = None;
             let inner = Arc::clone(&self.inner);
             now.download = Some(tokio::spawn(async move {
+                // Without room on the disk it ends at once, and clients hear of that last.
+                let _ = begin.await;
                 let ended = inner.fetch_all().await;
                 let shown = {
                     let mut now = inner.lock();
@@ -143,6 +152,7 @@ impl Model {
         drop(now);
         if begins {
             (self.inner.tell)(shown.clone());
+            let _ = told.send(());
         }
         shown
     }
