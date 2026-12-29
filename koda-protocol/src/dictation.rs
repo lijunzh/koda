@@ -93,6 +93,9 @@ pub struct DictationStartParams {
     /// The folder that is spoken about, whose project, branch and files may be named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The project of Koda's that it is about, whose name may be said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// The answer to `dictation/start`.

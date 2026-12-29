@@ -8801,7 +8801,10 @@ async fn a_client_dictates_and_only_it_hears_the_words() {
     for name in ["detector", "model"] {
         std::fs::write(place.join(name), "x").unwrap();
     }
-    let about = json!({"cwd": dir.path().join("project")});
+    let new = json!({"name": "Rainy Days", "roots": []});
+    let made = one.request("project/create", new).await.unwrap();
+    let project = &made["project"]["id"];
+    let about = json!({"cwd": dir.path().join("project"), "projectId": project});
     let begun = one.request("dictation/start", about).await.unwrap();
     let id = begun["dictationId"].clone();
     let sound = json!({"dictationId": id, "audio": "AAAA"});
@@ -8852,7 +8855,10 @@ async fn a_client_dictates_and_only_it_hears_the_words() {
     };
     assert!(!heard.iter().any(|line| of_dictation(&line)), "{heard:?}");
     let told = std::fs::read_to_string(place.join("model.heard")).unwrap();
-    assert!(told.contains(r#""names":["project"]"#), "{told}");
+    assert!(
+        told.contains(r#""names":["project","Rainy Days"]"#),
+        "{told}"
+    );
     koda.stop().await;
 }
 

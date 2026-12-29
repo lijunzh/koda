@@ -233,10 +233,9 @@ impl Names {
                 if !may_be_a_name(phrase) {
                     break;
                 }
-                let before = from
-                    .checked_sub(1)
-                    .map(|at| part(text, words[at].0, words[at].1));
-                if let Some(name) = self.meant(phrase, before.unwrap_or_default()) {
+                let at = |at: usize| words.get(at).map_or("", |word| part(text, word.0, word.1));
+                let before = from.checked_sub(1).map_or("", at);
+                if let Some(name) = self.meant(phrase, before, at(from + count)) {
                     found.push((count, from, name));
                 }
             }
@@ -265,8 +264,8 @@ impl Names {
         written
     }
 
-    /// The one name that `phrase` can mean, behind the word `before`.
-    fn meant(&self, phrase: &str, before: &str) -> Option<&str> {
+    /// The one name that `phrase` can mean, between the words `before` and `after`.
+    fn meant(&self, phrase: &str, before: &str, after: &str) -> Option<&str> {
         let other = GENERAL.iter().find(|(_, others)| others.contains(&phrase));
         if let Some((name, _)) = other {
             if *name == "Koda" && !self.used.contains("koda") {
@@ -279,6 +278,11 @@ impl Names {
             let name = own.map_or(*name, |own| self.list[own[0]].written.as_str());
             let ours = self.used.iter().any(|used| used.contains(&letters(phrase)));
             return (!ours && before != "Google").then_some(name);
+        }
+        // Its letters one by one: "K D A", and not the start of "K D A B".
+        let more = is_letter(before) || is_letter(bare(after));
+        if let Some(name) = self.by_letter(phrase).filter(|_| !more) {
+            return Some(name);
         }
         let undotted = |said: &str| said.replace(" dot ", ".");
         let (stem, ending) = without_ending(phrase);
@@ -306,6 +310,21 @@ impl Names {
             return meant.then_some(name.written.as_str());
         }
         None
+    }
+
+    /// The project's own name that `phrase` says letter by letter, at least three of them:
+    /// "a", "I" and "plan B" are words.
+    fn by_letter(&self, phrase: &str) -> Option<&str> {
+        let letters: Vec<&str> = phrase.split([' ', '.', '-']).collect();
+        if letters.len() < 3 || !letters.iter().all(|one| is_letter(one)) {
+            return None;
+        }
+        let key = (letters.concat().to_ascii_lowercase(), String::new());
+        let [at] = self.by_letters.get(&key)?[..] else {
+            return None;
+        };
+        let name = &self.list[at];
+        (!name.general).then_some(name.written.as_str())
     }
 
     /// The names with this ending that have the letters and numbers of `said`.
@@ -396,6 +415,11 @@ fn parts(name: &str, project: &str) -> Vec<Part> {
         letters,
     };
     parts.into_iter().map(part).collect()
+}
+
+/// Whether `said` is one letter or digit, as in "K D A".
+fn is_letter(said: &str) -> bool {
+    said.len() == 1 && said.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 /// Whether a name may hold `c`, as far as it can be said.
@@ -831,6 +855,25 @@ mod tests {
             assert_eq!(written(&["shop"], &[], text), text);
         }
         assert_eq!(written(&["shop"], &[], "Try Quen"), "Try Qwen");
+    }
+
+    #[test]
+    fn a_projects_name_may_be_said_letter_by_letter() {
+        let own = ["shop", "KDA", "b2x", "ui"];
+        for (heard, right) in [
+            (
+                "Open K D A, then K.D.A. and K-D-A.",
+                "Open KDA, then KDA. and KDA.",
+            ),
+            ("Is B 2 X slow?", "Is b2x slow?"),
+            // Letters that are words, or are no name.
+            ("Plan A B C and k d a", "Plan A B C and k d a"),
+            ("Take U I or plan K", "Take U I or plan K"),
+            ("K D A B, or X K D A", "K D A B, or X K D A"),
+        ] {
+            assert_eq!(written(&own, &[], heard), right);
+        }
+        assert_eq!(written(&["shop"], &[], "Open K D A"), "Open K D A");
     }
 
     #[test]
