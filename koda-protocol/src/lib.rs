@@ -34,6 +34,7 @@ pub mod background;
 pub mod command_exec;
 pub mod config;
 pub mod context;
+pub mod dictation;
 pub mod feedback;
 pub mod folders;
 pub mod fs;

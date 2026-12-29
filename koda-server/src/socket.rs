@@ -482,10 +482,21 @@ async fn start_router(
         .map_err(ServeError::Start)?;
     let initialized = serde_json::to_value(initialized).unwrap_or_default();
 
-    let router = Arc::new(Router {
+    let home = config_file.path().parent().unwrap_or(Path::new("."));
+    let home = home.to_path_buf();
+    let router = Arc::new_cyclic(|router: &std::sync::Weak<Router>| Router {
         state: Mutex::default(),
         handle,
         config_file,
+        recognition: {
+            let router = std::sync::Weak::clone(router);
+            let tell = move |notice| {
+                if let Some(router) = router.upgrade() {
+                    router.tell_all(notice);
+                }
+            };
+            Arc::new(crate::dictation::Recognition::new(&home, Box::new(tell)))
+        },
         unload_delay,
         approval_wait,
         update_grace,
@@ -729,6 +740,8 @@ pub(crate) struct Router {
     /// The server's config file, which `command/exec` takes its sandbox
     /// settings from, as the host's threads do.
     config_file: koda_config::ConfigFile,
+    /// Speech recognition, one for every client.
+    recognition: Arc<crate::dictation::Recognition>,
     unload_delay: Duration,
     /// How long a request waits for an answer before Koda answers no.
     approval_wait: Duration,
@@ -1439,8 +1452,8 @@ impl Router {
 
     /// Why stopping now would lose something, if it would: a thread with a
     /// client, a running turn, a request waiting or background work the
-    /// host has said is running, or a client other than `asking`. An open thread with none of those is stored and opens
-    /// again as it was, as Claude Code's supervisor moves idle threads over.
+    /// host has said is running, a download, or a client other than `asking`. An open
+    /// thread with none of those is stored and opens again as it was, as Claude Code's supervisor moves idle threads over.
     fn busy_reason(&self, asking: Option<u64>) -> Option<String> {
         let state = self.lock();
         let working = state
@@ -1452,6 +1465,9 @@ impl Router {
         }
         if !state.runs_starting.is_empty() {
             return Some("a scheduled job is starting".into());
+        }
+        if self.recognition.is_busy() {
+            return Some("the model for dictation is being downloaded".into());
         }
         let others = state
             .connections
@@ -1916,6 +1932,15 @@ impl Router {
         });
     }
 
+    /// Send every client `notice`.
+    fn tell_all(&self, notice: koda_protocol::ServerNotification) {
+        if let Ok(line) = crate::events::Outgoing::Notification(notice).to_json() {
+            for outbox in self.lock().connections.values() {
+                outbox.push(line.clone());
+            }
+        }
+    }
+
     /// Tell every client the server is making way for `version`.
     fn announce(&self, state: &RouterState, version: &str, working: u32) {
         let notice = crate::events::Outgoing::Notification(
@@ -1942,13 +1967,14 @@ type ExecWork =
 /// A request that is this connection's own (`method` and its `params`):
 /// `command/exec` and its follow-ups, run on its processes (`execs`), and
 /// `fs/watch` and `fs/unwatch`, on its watches (`watches`), what they send
-/// going out through `outbox`; as the work that answers it, or `None` for
-/// any other method.
+/// going out through `outbox`; or one about speech recognition (`recognition`), the
+/// server's; as the work that answers it, or `None` for any other method.
 fn connection_request(
     method: &str,
     params: Option<Value>,
     execs: &Arc<crate::command_exec::CommandExecs>,
     watches: &Arc<crate::fs_watch::FsWatches>,
+    recognition: &Arc<crate::dictation::Recognition>,
     outbox: &Arc<Outbox>,
 ) -> Option<ExecWork> {
     fn parse<T: serde::de::DeserializeOwned>(
@@ -2014,6 +2040,18 @@ fn connection_request(
             }
             Err(e) => Box::pin(async move { Err(e) }),
         },
+        m if m == methods::DictationRead::NAME => {
+            let recognition = Arc::clone(recognition);
+            Box::pin(async move { answer(Ok(recognition.read())) })
+        }
+        m if m == methods::DictationModelDownload::NAME => {
+            let recognition = Arc::clone(recognition);
+            Box::pin(async move { answer(recognition.download().await) })
+        }
+        m if m == methods::DictationModelCancel::NAME => {
+            let recognition = Arc::clone(recognition);
+            Box::pin(async move { answer(Ok(recognition.cancel().await)) })
+        }
         _ => return None,
     })
 }
@@ -2171,6 +2209,7 @@ impl Connection {
             request.params.clone(),
             &self.execs,
             &self.watches,
+            &self.router.recognition,
             &self.outbox,
         ) {
             self.spawn_work(work, request_id);
@@ -2813,6 +2852,10 @@ mod tests {
             },
             // Not there: these tests run no commands.
             config_file: koda_config::ConfigFile::new("/no/such/config.toml"),
+            recognition: Arc::new(crate::dictation::Recognition::new(
+                Path::new("/no/such"),
+                Box::new(|_| {}),
+            )),
             unload_delay,
             approval_wait: Duration::from_secs(60),
             update_grace: UPDATE_GRACE,
