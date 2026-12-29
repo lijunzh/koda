@@ -333,7 +333,18 @@ async fn a_folder_with_a_space_in_its_name_is_listed_into() {
     std::fs::write(project.join("my dir/notes.md"), "PAPAYA-42\n").unwrap();
     tui.run(async |driver: Driver| {
         driver.type_keys("why @my di");
-        driver.wait_for_screen("my dir/").await;
+        // The search may list `my dir/notes.md` first: Enter takes the row
+        // that is selected.
+        driver
+            .wait_for_screen_that(
+                |screen| {
+                    screen.lines().any(|row| {
+                        row.trim_start().starts_with("› my dir/") && !row.contains("notes.md")
+                    })
+                },
+                "select the folder",
+            )
+            .await;
         driver.press(KeyCode::Enter);
         driver.wait_for_screen("why @\"my dir/\"").await;
         driver.type_keys("no");
