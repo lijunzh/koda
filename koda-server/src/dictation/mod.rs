@@ -7,6 +7,7 @@ mod project;
 mod speech;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use koda_protocol::ServerNotification;
 use koda_protocol::dictation::{
@@ -26,22 +27,31 @@ pub(crate) type Tell = Box<dyn Fn(ServerNotification) + std::marker::Send + Sync
 pub(crate) struct Recognition {
     model: model::Model,
     /// The dictations; `None` where this Koda came without the program.
-    speech: Option<speech::Speech>,
+    speech: Option<Arc<speech::Speech>>,
 }
 
 impl Recognition {
     /// For a Koda whose folder is `koda_home`.
     pub(crate) fn new(koda_home: &Path, tell: Tell) -> Self {
+        let (folder, files) = (koda_home.join("dictation"), model::files());
+        let speech = program().map(|path| {
+            let args = model::places(&folder, &files);
+            Arc::new(speech::Speech::new(speech::Program { path, args }))
+        });
+        let first = speech.clone();
         let tell = move |model: DictationModel| {
+            // It has just come, and is likely to be used.
+            if let Some(speech) = first
+                .as_ref()
+                .filter(|_| model.state == DictationModelState::Ready)
+            {
+                speech.prepare();
+            }
             tell(ServerNotification::DictationModelUpdated(
                 DictationModelUpdatedNotification { model },
             ));
         };
-        let model = model::Model::new(koda_home.join("dictation"), model::files(), Box::new(tell));
-        let speech = program().map(|path| {
-            let args = model.places();
-            speech::Speech::new(speech::Program { path, args })
-        });
+        let model = model::Model::new(folder, files, Box::new(tell));
         Self { model, speech }
     }
 
@@ -95,7 +105,7 @@ impl Recognition {
 
     pub(crate) fn speech(&self) -> Result<&speech::Speech, ErrorObject> {
         let why = "this Koda can't turn speech into text";
-        let speech = self.speech.as_ref();
+        let speech = self.speech.as_deref();
         speech.ok_or_else(|| ErrorObject::new(codes::INVALID_REQUEST, why))
     }
 

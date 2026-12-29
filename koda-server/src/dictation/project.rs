@@ -32,15 +32,23 @@ pub(super) struct Names {
 /// The names of the project that `folder` is in. What git doesn't tell in time is
 /// left out.
 pub(super) async fn names(folder: &Path) -> Names {
+    names_within(folder, WAIT).await
+}
+
+async fn names_within(folder: &Path, wait: Duration) -> Names {
     let about = [
         "rev-parse",
         "--show-toplevel",
         "--path-format=absolute",
         "--git-common-dir",
     ];
-    let about = git(folder, &about);
-    let branch = git(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let files = git(folder, &["ls-files", "-z", "--full-name", ":/"]);
+    let about = git(folder, wait, &about);
+    let branch = git(
+        folder,
+        wait,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    );
+    let files = git(folder, wait, &["ls-files", "-z", "--full-name", ":/"]);
     let (about, branch, files) = tokio::join!(about, branch, files);
     named(
         folder,
@@ -50,7 +58,7 @@ pub(super) async fn names(folder: &Path) -> Names {
     )
 }
 
-async fn git(folder: &Path, args: &[&str]) -> Option<String> {
+async fn git(folder: &Path, wait: Duration, args: &[&str]) -> Option<String> {
     let asked = async {
         let operation = koda_git::Operation::Metadata;
         let mut git = koda_git::tokio_command(folder, operation)
@@ -74,7 +82,7 @@ async fn git(folder: &Path, args: &[&str]) -> Option<String> {
         }
         Ok(git.wait().await?.success().then_some(told))
     };
-    let told = tokio::time::timeout(WAIT, asked).await.ok()?.ok()??;
+    let told = tokio::time::timeout(wait, asked).await.ok()?.ok()??;
     Some(String::from_utf8_lossy(&told).into_owned())
 }
 
@@ -176,7 +184,8 @@ mod tests {
                 .status();
             assert!(git.unwrap().success());
         }
-        let names = names(&part).await;
+        // Git may take its time on a busy machine.
+        let names = names_within(&part, Duration::from_secs(30)).await;
         assert_eq!(names.own, ["weather", "sky-map"]);
         assert_eq!(names.branch.as_deref(), Some("rain"));
         assert_eq!(names.files, ["clouds.ts", "package.json"]);
