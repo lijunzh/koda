@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. Koda knows the names of your project and its files, and writes them as they are spelled. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
+
 ### Fixed
 
 - **`/resume` in the terminal takes a thread's name too,** as in `/resume budget`, and says so when no thread matches or when several have that name. With anything but an ID it did nothing. Thanks to [jay23606](https://github.com/jay23606).
@@ -13,6 +17,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **`koda --oss` says so when `llama-server` stops while it starts,** as with a broken model file or too little memory, and shows the end of its log. It went on saying that the model was still loading. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **Koda names the folder it can't open.** `koda -C` with a folder that doesn't exist said only "No such file or directory", and in a folder that was deleted, such as an old worktree, Koda crashed. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **Settings and the manual say to remove an old Koda from the Full Disk Access list first.** After an update that changes the program that reads Mail and Messages, Koda stays in the list and switched on, but macOS means the old program and refuses the new one. Switching it off and on doesn't help. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
+
+### For programs that speak to `koda serve`
+
+- `dictation/*` turns speech into text on the shared server: the sound goes in as it is recorded, and `dictation/updated` has the words so far.
 
 ## [0.10.7] - 2026-12-28
 

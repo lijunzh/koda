@@ -9,6 +9,7 @@ export const SHORTCUTS: Array<[string, string]> = [
   ['Enter', 'Send, or add to the running turn'],
   ['Shift Enter', 'A new line in the prompt'],
   ['Esc', 'Stop the turn; close a menu'],
+  ['⌘D', 'Dictate, or stop dictating'],
   ['⌘⇧I', 'The model menu'],
   ['⌘⇧M', 'The mode menu'],
   ['Ctrl O', 'Cycle Normal, Thinking, Verbose'],

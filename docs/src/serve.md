@@ -50,11 +50,12 @@ provider and folder in `thread/start`.
 | `job/list`, `job/create`, `job/update`, `job/delete`, `job/run`, `job/runs/list` | [Scheduled jobs](./scheduled-jobs.md) and their runs |
 | `config/read`, `config/batchWrite`, `modelProvider/list`, `model/list`, `skills/list`, `agent/list`, `mcpServerStatus/list` | What Koda is set up with |
 | `fuzzyFileSearch`, `gitDiffToRemote`, `fs/readFile`, `fs/watch`, `command/exec` | What a client needs around the conversation |
+| `dictation/read`, `dictation/model/download`, `dictation/start`, `dictation/appendAudio`, `dictation/finish`, `dictation/cancel` | Turning speech into text on this computer |
 
 `fs/*` and `command/exec` are the client's own actions, not the model's. The
 file methods act as the user, outside the sandbox; a command runs inside it
-unless the client asks otherwise. `command/exec`, `fs/watch` and `serve/stop`
-work only on the shared server.
+unless the client asks otherwise. `command/exec`, `fs/watch`, `serve/stop`
+and `dictation/*` work only on the shared server.
 
 ## Turns and items
 
