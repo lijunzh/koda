@@ -1574,7 +1574,7 @@
       "description": "`dictation/appendAudio`: what was heard next.",
       "properties": {
         "audio": {
-          "description": "16-bit samples, little-endian, 16,000 a second, one channel, in base64: two\nseconds at most. What comes after eleven minutes is left out.",
+          "description": "16-bit samples, little-endian, 16,000 a second, one channel, in base64: two\nseconds at most. After eleven minutes the dictation is finished, as if the client\nhad asked for it; after two minutes without sound it ends without text.",
           "type": "string"
         },
         "dictationId": {
