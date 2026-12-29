@@ -64,6 +64,7 @@ export class SpeechDownload {
   changed(): void {
     const going = this.deps.model()?.state === 'downloading';
     if (this.owed && going) this.cancel();
+    this.owed = false;
     this.put(this.cancelling && !going ? null : this.box);
   }
 

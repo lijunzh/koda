@@ -84,6 +84,15 @@ describe('the first use of dictation', () => {
     is({ state: 'missing' });
     is({ state: 'downloading' });
     expect(cancel).toHaveBeenCalledTimes(2);
+
+    // It came back with nothing downloading: a later one is somebody else's.
+    cancel.mockRejectedValueOnce(new Error('not connected'));
+    store.wanted('a');
+    store.cancel();
+    await vi.waitFor(() => expect(store.card('a')).toBeNull());
+    is({ state: 'missing' });
+    is({ state: 'downloading' });
+    expect(cancel).toHaveBeenCalledTimes(3);
   });
 
   it('shows for a click that comes right after Cancel, and for another’s download that goes on', async () => {
