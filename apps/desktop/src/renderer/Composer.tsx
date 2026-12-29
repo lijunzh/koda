@@ -186,7 +186,7 @@ export function Composer({
     setMentions: fieldSetter(edit, 'mentions'),
   });
   const menu = usePromptMenu(folder, commands, box);
-  const dictate = usePromptDictation(draftBox(key), box, true);
+  const dictate = usePromptDictation(draftBox(key, folder), box, true);
   const dictating = dictate.listening !== null;
   useEffect(() => {
     if (!dictating) return;

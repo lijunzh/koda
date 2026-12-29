@@ -8,6 +8,7 @@
 // the words belong to the box they were said in, by its thread's id, also
 // when another thread is on screen by the time the last ones come.
 import { useSyncExternalStore } from 'react';
+import type { DictationResponse } from '../protocol/types.gen';
 import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
 import { draftOf, editDraft, onDropped } from './drafts';
 import { type Microphone, type MicrophoneHeard, type MicrophoneProblem, microphoneProblem, openMicrophone } from './microphone';
@@ -16,6 +17,8 @@ import { type Microphone, type MicrophoneHeard, type MicrophoneProblem, micropho
 export interface DictationBox {
   /** The thread's id, or another name of its own. */
   key: string;
+  /** The folder that is spoken about, whose names the recognizer spells right. */
+  folder?: string | null;
   read(key: string): string;
   write(key: string, text: string): void;
 }
@@ -60,7 +63,7 @@ const QUIET: readonly number[] = Array.from({ length: LEVELS }, () => 0);
 /** What dictation needs of the page and the main process. */
 export interface DictationDeps {
   open(heard: MicrophoneHeard): Promise<Microphone>;
-  start(id: number): Promise<MicrophoneAccess>;
+  start(id: number, folder: string | null): Promise<MicrophoneAccess>;
   audio(id: number, pcm: ArrayBuffer): void;
   finish(id: number): Promise<void>;
   cancel(id: number): Promise<void>;
@@ -221,9 +224,9 @@ export class DictationStore {
   }
 
   private async listen(session: Session): Promise<void> {
-    let problem: MicrophoneProblem | null = null;
+    let problem: DictationProblem | null = null;
     try {
-      if ((await this.deps.start(session.id)) === 'blocked') problem = 'blocked';
+      if ((await this.deps.start(session.id, session.box.folder ?? null)) === 'blocked') problem = 'blocked';
       else if (!session.over) {
         const microphone = await this.deps.open({
           sound: (pcm, peak) => {
@@ -241,7 +244,7 @@ export class DictationStore {
         return;
       }
     } catch (e) {
-      problem = microphoneProblem(e);
+      problem = microphoneProblem(e) ?? 'failed';
     }
     if (session.over) return;
     if (problem) this.problems.set(session.key, problem);
@@ -412,8 +415,9 @@ export class DictationStore {
 }
 
 /** A thread's prompt box: its draft, whichever thread is on screen. */
-export const draftBox = (key: string): DictationBox => ({
+export const draftBox = (key: string, folder?: string | null): DictationBox => ({
   key,
+  folder,
   read: (now) => draftOf(now).text,
   write: (now, text) => editDraft(now, (d) => ({ ...d, text })),
 });
@@ -444,24 +448,29 @@ export function renameDictation(from: string, to: string): void {
   store?.rename(from, to);
 }
 
-let offered = false;
-let asked: Promise<void> | undefined;
+let state: DictationResponse | null = null;
+let asked = false;
 const waiting = new Set<() => void>();
+const stateIs = (now: DictationResponse | null) => {
+  state = now;
+  for (const watcher of waiting) watcher();
+};
 
-/** Whether the prompt boxes have a microphone: not before the main process said so. */
-export function useDictationOffered(): boolean {
+/** Whether speech can be turned into text here, and its model: null before the server has said so. */
+export function useDictationState(): DictationResponse | null {
   return useSyncExternalStore(
     (watcher) => {
       waiting.add(watcher);
-      asked ??= window.koda.dictationAvailable().then(
-        (yes) => {
-          offered = yes;
-          for (const w of waiting) w();
-        },
-        () => {},
-      );
+      if (!asked) {
+        asked = true;
+        window.koda.onDictationState(stateIs);
+        void window.koda.dictationState().then((now) => state ?? stateIs(now));
+      }
       return () => waiting.delete(watcher);
     },
-    () => offered,
+    () => state,
   );
 }
+
+/** Whether the prompt boxes have a microphone. */
+export const useDictationOffered = (): boolean => useDictationState()?.supported === true;
