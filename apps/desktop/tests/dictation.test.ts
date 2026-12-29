@@ -330,11 +330,11 @@ describe('dictating', () => {
 
   it('says why the microphone gave no sound, until the next try', async () => {
     const named = (name: string) => Object.assign(new Error(name), { name });
-    const cases: Array<[Partial<DictationDeps>, string | null]> = [
+    const cases: Array<[Partial<DictationDeps>, string]> = [
       [{ start: async (): Promise<MicrophoneAccess> => 'blocked' }, 'blocked'],
       [{ open: () => Promise.reject(named('NotAllowedError')) }, 'blocked'],
       [{ open: () => Promise.reject(named('NotFoundError')) }, 'missing'],
-      [{ open: () => Promise.reject(named('AbortError')) }, null],
+      [{ open: () => Promise.reject(named('AbortError')) }, 'failed'],
     ];
     for (const [deps, problem] of cases) {
       const { store, texts, box } = setUp({ a: 'mine' }, deps);

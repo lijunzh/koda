@@ -1,7 +1,7 @@
 // Dictating a prompt, in the app: Chromium's own fake microphone gives the
-// sound (no test opens a real one) and a stand-in for the recognizer
+// sound (no test opens a real one) and a stand-in for `koda-dictation`
 // (`tests/fake-recognizer.mjs`) the words, so what is tested is the box, the
-// keys and the way from the page to the recognizer and back.
+// keys and the way from the page over Koda's server to the program and back.
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ElectronApplication, Page } from 'playwright-core';
@@ -33,7 +33,7 @@ interface Said {
 
 const long = { timeout: 30_000 };
 
-/** The app on the New thread page, with a recognizer that says `said`, one for each dictation. */
+/** The app on the New thread page, with a recognizer that says `said`, one for each dictation; or without dictation. */
 async function start(replies: Reply[], said: Said[] | null) {
   const home = scratch();
   homes.push(home);
@@ -42,9 +42,18 @@ async function start(replies: Reply[], said: Said[] | null) {
   const project = path.join(home, 'project');
   mkdirSync(project);
   writeFileSync(path.join(project, 'notes.txt'), 'keep me\n');
-  const heardIn = path.join(home, 'heard');
-  const recognizer = { KODA_DICTATION_RECOGNIZER: path.join(__dirname, '../fake-recognizer.mjs'), FAKE_DICTATION: JSON.stringify(said?.map((one) => (one.hold ? { ...one, hold: path.join(home, one.hold) } : one))), FAKE_DICTATION_HEARD: heardIn };
-  open = await openApp(home, said ? recognizer : {}, ['--use-fake-device-for-media-stream']);
+  // What the server would have downloaded, and what the stand-in reads and writes beside it.
+  const place = path.join(home, 'koda/dictation');
+  const files = ['detector', 'model'].map((name) => ({ name, url: 'http://127.0.0.1:9/', size: 1, sha256: '' }));
+  const heardIn = path.join(place, 'model.heard');
+  mkdirSync(place);
+  for (const { name } of files) writeFileSync(path.join(place, name), '.');
+  writeFileSync(path.join(place, 'model.script'), JSON.stringify((said ?? []).map((one) => (one.hold ? { ...one, hold: path.join(home, one.hold) } : one))));
+  const recognizer = {
+    KODA_DICTATION_PROGRAM: path.join(__dirname, '../fake-recognizer.mjs'),
+    KODA_DICTATION_FILES: JSON.stringify(files),
+  };
+  open = await openApp(home, said ? { ...recognizer, KODA_DICTATION: '1' } : recognizer, ['--use-fake-device-for-media-stream']);
   const { app, page } = open;
   await page.getByRole('button', { name: 'New thread' }).waitFor(long);
   await app.evaluate(({ dialog }, picked) => {

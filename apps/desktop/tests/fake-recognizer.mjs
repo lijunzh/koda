@@ -11,14 +11,17 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const model = process.argv[2];
-const script = JSON.parse(readFileSync(`${model}.script`, 'utf8'));
+const heardIn = `${model}.heard`;
+// One that takes over from another goes on where that one was.
+const before = existsSync(heardIn) ? readFileSync(heardIn, 'utf8').match(/"type":"start"/g)?.length ?? 0 : 0;
+const script = JSON.parse(readFileSync(`${model}.script`, 'utf8')).slice(before);
 const open = new Map();
 const say = (line) => process.stdout.write(`${JSON.stringify(line)}\n`);
 
 createInterface({ input: process.stdin }).on('line', (line) => {
   const { pcm, ...message } = JSON.parse(line);
   const heard = pcm === undefined ? message : { ...message, bytes: Buffer.from(pcm, 'base64').length };
-  appendFileSync(`${model}.heard`, `${JSON.stringify(heard)}\n`);
+  appendFileSync(heardIn, `${JSON.stringify(heard)}\n`);
   const { id, type } = message;
   if (type === 'start') return void open.set(id, { ...(script.shift() ?? { final: '' }), spoken: false });
   const now = open.get(id);
