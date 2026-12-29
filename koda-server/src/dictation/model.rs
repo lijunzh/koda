@@ -251,6 +251,9 @@ impl Inner {
     ) -> Result<(), DictationModelError> {
         let part = self.part(file);
         let mut tries = TRIES;
+        // Only more than there ever was is progress, or one that has to begin again
+        // each time would never end.
+        let mut most = size(&part).unwrap_or(0);
         loop {
             let before = size(&part).unwrap_or(0);
             if before >= file.size {
@@ -258,10 +261,9 @@ impl Inner {
             }
             match self.fetch_rest(client, file, before).await {
                 Err(DictationModelError::Connection) => {
-                    tries = match size(&part).unwrap_or(0) > before {
-                        true => TRIES,
-                        false => tries - 1,
-                    };
+                    let here = size(&part).unwrap_or(0);
+                    tries = if here > most { TRIES } else { tries - 1 };
+                    most = most.max(here);
                     if tries == 0 {
                         return Err(DictationModelError::Connection);
                     }
@@ -309,10 +311,11 @@ impl Inner {
         let goes_on = answer.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         if goes_on && begins_at(&answer) != Some(from) {
             // Not what was asked for: from the start, then.
-            tokio::fs::remove_file(self.part(file))
-                .await
-                .map_err(storage)?;
-            return Err(DictationModelError::Connection);
+            let removed = tokio::fs::remove_file(self.part(file)).await;
+            return match removed {
+                Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(storage(why)),
+                _ => Err(DictationModelError::Connection),
+            };
         }
         let mut to = tokio::fs::OpenOptions::new()
             .create(true)
@@ -413,11 +416,13 @@ fn begins_at(answer: &reqwest::Response) -> Option<u64> {
 fn connection(why: reqwest::Error) -> DictationModelError {
     // Without the address, which can hold a signature after a redirect.
     let why = why.without_url();
-    let cause = std::error::Error::source(&why).map(|cause| format!(": {cause}"));
-    tracing::info!(
-        "dictation: the download stopped: {why}{}",
-        cause.unwrap_or_default()
-    );
+    let mut text = why.to_string();
+    let mut cause = std::error::Error::source(&why);
+    while let Some(why) = cause {
+        text = format!("{text}: {why}");
+        cause = why.source();
+    }
+    tracing::info!("dictation: the download stopped: {text}");
     DictationModelError::Connection
 }
 
@@ -678,6 +683,14 @@ mod tests {
         test.model.download().await;
         assert_eq!(test.end().await.state, DictationModelState::Ready);
         assert_eq!(*asked.lock().unwrap(), [0, 5, 0]);
+
+        // From a server that does so each time it ends all the same.
+        let does = [Does::Some(5), Does::WrongPart].repeat(20);
+        let (url, _) = serve(BYTES, does).await;
+        let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
+        test.model.download().await;
+        let ended = test.end().await;
+        assert_eq!(ended.error, Some(DictationModelError::Connection));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

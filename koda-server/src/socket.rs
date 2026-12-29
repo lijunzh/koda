@@ -431,10 +431,9 @@ async fn serve_on(
                     continue;
                 }
                 asked_background = false;
-                // A scheduled job waits for its time, and a download for its end.
+                // A scheduled job waits for its time.
                 let idle = connections.is_empty()
                     && router.busy_reason(None).is_none()
-                    && !router.recognition.is_busy()
                     && !router.jobs.active();
                 if idle_limit_passed(idle, &mut idle_since, options.idle_exit) {
                     break Ended::Stopped;
@@ -1457,8 +1456,8 @@ impl Router {
 
     /// Why stopping now would lose something, if it would: a thread with a
     /// client, a running turn, a request waiting or background work the
-    /// host has said is running, or a client other than `asking`. An open thread with none of those is stored and opens
-    /// again as it was, as Claude Code's supervisor moves idle threads over.
+    /// host has said is running, a download, or a client other than `asking`. An open
+    /// thread with none of those is stored and opens again as it was, as Claude Code's supervisor moves idle threads over.
     fn busy_reason(&self, asking: Option<u64>) -> Option<String> {
         let state = self.lock();
         let working = state
@@ -1470,6 +1469,9 @@ impl Router {
         }
         if !state.runs_starting.is_empty() {
             return Some("a scheduled job is starting".into());
+        }
+        if self.recognition.is_busy() {
+            return Some("the model for dictation is being downloaded".into());
         }
         let others = state
             .connections
