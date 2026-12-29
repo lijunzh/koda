@@ -237,7 +237,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 
 # What threads may read of the Mac's own apps. Reading only.
 # [mac_apps]
-# Ask before a thread first reads them.
+# Ask before a thread first reads each. An app can have an `ask` of its own.
 # ask = true
 
 # [mac_apps.calendar]
@@ -251,6 +251,7 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 
 # [mac_apps.messages]
 # enabled = true
+# ask = false    # allowed in all threads
 
 # ── Memory from past threads ──────────────────────────────────────────
 # Experimental and unfinished: nothing uses the summaries yet.

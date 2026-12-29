@@ -3,8 +3,8 @@
 //!
 //! **Who decides.** The user turns an app on and picks the calendars and the mail
 //! accounts, in Koda's own config (`[mac_apps]`); macOS asks them once whether
-//! Koda may read it at all. A thread then asks before it first reads: one question for all the apps
-//! that are on, which only a person answers, in every mode, as with a closed
+//! Koda may read it at all. A thread then asks before it first reads one: a question about
+//! that app alone, which only a person answers, in every mode, as with a closed
 //! folder ([`crate::closed_folders`]). They can turn that question off.
 //!
 //! **What holds it.** The apps' data is read by a small program of its own, to
@@ -14,7 +14,19 @@
 //! ([`crate::untrusted`]), since anyone can send an invitation.
 
 use async_trait::async_trait;
-use koda_protocol::mac_apps::{MacApp, MacAppScope, MacAppsRequest, ModelPlace};
+use koda_protocol::mac_apps::{MacApp, MacAppsRequest, ModelPlace};
+
+/// An app that is on, and what of it threads can read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacAppScope {
+    /// The app.
+    pub app: MacApp,
+    /// The calendars or mail accounts the user picked, by name; none for Messages,
+    /// which is read whole.
+    pub names: Vec<String>,
+    /// Whether the user is still to be asked for this thread and its model.
+    pub ask: bool,
+}
 
 /// The apps that a thread can read, asked anew for each turn and call, so that a
 /// change in Settings holds from the next one on.
@@ -22,8 +34,6 @@ use koda_protocol::mac_apps::{MacApp, MacAppScope, MacAppsRequest, ModelPlace};
 pub struct Readable {
     /// The apps that are on, each with what of it.
     pub apps: Vec<MacAppScope>,
-    /// Whether the user is still to be asked for this thread and its model.
-    pub ask: bool,
     /// The settings these are from. The user can change them while a question
     /// waits, and a yes is for what they were asked about.
     pub settings: koda_config::MacAppsToml,
@@ -221,14 +231,14 @@ pub trait MacApps: Send + Sync {
     /// a provider.
     async fn readable(&self, place: ModelPlace) -> Result<Readable, String>;
 
-    /// The user said yes to `asked` on a model that runs at `place`: for this
+    /// The user said yes to `app` on a model that runs at `place`: for this
     /// thread or, with `every_thread`, for all of them and for good.
-    async fn allow(
-        &self,
-        asked: &Readable,
-        place: ModelPlace,
-        every_thread: bool,
-    ) -> Result<(), String>;
+    async fn allow(&self, app: MacApp, place: ModelPlace, every_thread: bool)
+    -> Result<(), String>;
+
+    /// The user said that no thread may read `app`: turn it off, until they turn it on
+    /// in Settings.
+    async fn turn_off(&self, app: MacApp) -> Result<(), String>;
 
     /// The events from the day `from` to the day `to`, that one included, of the
     /// calendars in `asked`; an error if the user has changed those since.
@@ -322,12 +332,13 @@ pub(crate) fn other_host(config: &crate::config::KodaConfig) -> Option<String> {
 
 /// The question, for a client that lays it out itself.
 pub(crate) fn request(
-    readable: &Readable,
+    scope: &MacAppScope,
     reason: String,
     config: &crate::config::KodaConfig,
 ) -> MacAppsRequest {
     MacAppsRequest {
-        apps: readable.apps.clone(),
+        app: scope.app,
+        names: scope.names.clone(),
         reason,
         model: config.model.clone(),
         model_provider: config.provider_type.to_string(),
@@ -338,15 +349,11 @@ pub(crate) fn request(
 
 /// The question in lines, for one that doesn't.
 pub(crate) fn in_words(request: &MacAppsRequest) -> String {
-    let apps = request.apps.iter().map(|scope| {
-        let names = match scope.names.is_empty() {
-            true => "all conversations".to_string(),
-            false => scope.names.join(", "),
-        };
-        format!("  {}: {names}", named(scope.app))
-    });
-    let mut lines = vec!["Read what the Mac's own apps keep:".to_string()];
-    lines.extend(apps);
+    let what = match request.names.is_empty() {
+        true => "all conversations".to_string(),
+        false => request.names.join(", "),
+    };
+    let mut lines = vec![format!("Read the user's {}: {what}", named(request.app))];
     lines.push(format!("Why: {}", request.reason));
     let place = match request.place {
         ModelPlace::ThisComputer => "on this computer".to_string(),

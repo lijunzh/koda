@@ -33,6 +33,10 @@ pub(crate) const NOBODY: &str = "Nobody is here to say whether this thread may r
 /// What it reads after a no.
 pub(crate) const NO: &str =
     "The user said no: this thread can't read it. Go on without it, and don't ask again.";
+/// What it reads after a no for every thread.
+pub(crate) const TURNED_OFF: &str = "The user said no, and turned this off for every thread. Go on \
+     without it, and don't ask again. They can turn it on in the desktop app under Settings > Mac \
+     apps.";
 /// What it reads where Calendar is off.
 pub(crate) const OFF: &str = "Reading the calendar is off. The user can turn it on, and pick the \
      calendars, in the desktop app under Settings > Mac apps.";

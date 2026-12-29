@@ -17,17 +17,18 @@ const APPS: Array<{ app: MacApp; name: string }> = [
 ];
 
 /** The line under an app, and whether something keeps Koda from reading it. */
-export function appNote(app: MacApp, { enabled, access, error }: { enabled: boolean; access: MacAppAccess; error?: string | null }, parts: readonly Part[]): { text: string; blocked: boolean } {
+export function appNote(app: MacApp, { enabled, ask, access, error }: { enabled: boolean; ask: boolean; access: MacAppAccess; error?: string | null }, parts: readonly Part[]): { text: string; blocked: boolean } {
   const part = app === 'calendar' ? 'calendar' : 'account';
   if (!enabled) return { text: 'Off', blocked: false };
   if (error) return { text: `Koda couldn’t look: ${error}`, blocked: true };
   if (access === 'refused') return { text: 'macOS doesn’t let Koda read it', blocked: true };
   // macOS doesn't ask for this one: the user turns it on.
   if (access === 'notAsked') return { text: app === 'calendar' ? 'Needs your yes to macOS' : 'Waiting for Full Disk Access in System Settings', blocked: true };
-  if (app === 'messages') return { text: 'All conversations', blocked: false };
+  const freely = ask ? '' : ', without asking';
+  if (app === 'messages') return { text: `All conversations${freely}`, blocked: false };
   if (!parts.some((one) => one.chosen)) return { text: `Pick the ${part}s Koda may read`, blocked: false };
   const there = parts.filter((one) => !one.missing);
-  return { text: `${there.filter((one) => one.chosen).length} of ${there.length} ${part}${there.length === 1 ? '' : 's'}`, blocked: false };
+  return { text: `${there.filter((one) => one.chosen).length} of ${there.length} ${part}${there.length === 1 ? '' : 's'}${freely}`, blocked: false };
 }
 
 /** `apps` with a part of one picked, or not. */
@@ -107,7 +108,7 @@ export function MacApps() {
           <div className="setting">
             <span>
               Before a thread reads them
-              <span className="setting-description">Ask me: one question in each thread, for all of them together.</span>
+              <span className="setting-description">Ask me: one question in each thread, for each app. To be asked about one again, turn it off and on.</span>
             </span>
             <Choice label="Before a thread reads them" value={apps.ask ? 'ask' : 'dont'} choices={[ASK, DONT]} onPick={(to) => run(() => window.koda.setMacAppsAsk(to === 'ask'))} />
           </div>

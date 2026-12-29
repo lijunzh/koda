@@ -94,7 +94,7 @@ to the thread's model. **Settings > Conversation** turns them off, as
 A card marked **Needs your input** appears above the prompt box when Koda needs an
 approval, asks a question, reaches its step limit, or an MCP server wants something.
 A question's choices each say what Koda will do. Click one to answer, or press its letter
-while the keyboard isn't in a text box, or type your own under **Something else**. The one
+or number while the keyboard isn't in a text box, or type your own under **Something else**. The one
 Koda recommends comes first with a badge, and ⌘↵ takes it. **Skip**, or Esc, lets Koda go on
 without an answer. An approval is answered the same way: it says [what
 Koda reads in the command](./approval.md#what-a-prompt-tells-you), with **Show the command**

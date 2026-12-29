@@ -10,7 +10,7 @@ export interface OpenRequest {
   params: Record<string, unknown>;
 }
 
-const DECISIONS = new Set(['accept', 'acceptForSession', 'acceptForRepository', 'acceptAlways', 'decline', 'cancel']);
+const DECISIONS = new Set(['accept', 'acceptForSession', 'acceptForRepository', 'acceptAlways', 'decline', 'declineAlways', 'cancel']);
 const LOOP_CAP = new Set(['continue50', 'continue200', 'stop']);
 const ELICITATION = new Set(['accept', 'decline', 'cancel']);
 
@@ -25,7 +25,7 @@ export function answerRefusal(request: OpenRequest | undefined, result: unknown)
         if (!DECISIONS.has(d)) return `not a decision: ${d}`;
         if (d === 'acceptForSession' && !request.params.allowForSession) return 'this request has no "for the thread"';
         if (d === 'acceptForRepository' && typeof request.params.repository !== 'string') return 'this request has no "for the repository"';
-        if (d === 'acceptAlways' && !request.params.macApps) return 'this request has no "in any thread"';
+        if ((d === 'acceptAlways' || d === 'declineAlways') && !request.params.macApps) return 'this request has no "in any thread"';
         return null;
       }
       const shaped = (d ?? {}) as {

@@ -725,8 +725,8 @@ pub enum FolderAccess {
 /// Nothing when unset.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacAppsToml {
-    /// Whether a thread asks before it first reads them: one question for all
-    /// of them together. On when unset.
+    /// Whether a thread asks before it first reads one of them, for each by itself. On
+    /// when unset; an app's own `ask` goes before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<bool>,
     /// `[mac_apps.calendar]`: Calendar.
@@ -746,6 +746,10 @@ pub struct MessagesToml {
     /// Whether threads may read it. Off when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Whether a thread asks before it first reads it, where that isn't as `[mac_apps]`
+    /// says: off once the user allowed it in all threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
 }
 
 impl MessagesToml {
@@ -760,6 +764,10 @@ pub struct MailToml {
     /// Whether threads may read it. Off when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Whether a thread asks before it first reads it, where that isn't as `[mac_apps]`
+    /// says: off once the user allowed it in all threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
     /// The accounts they may read; the others stay out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<MailAccountToml>,
@@ -785,6 +793,10 @@ pub struct CalendarToml {
     /// Whether threads may read it. Off when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// Whether a thread asks before it first reads it, where that isn't as `[mac_apps]`
+    /// says: off once the user allowed it in all threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
     /// The calendars they may read; the others stay out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calendars: Vec<CalendarNameToml>,

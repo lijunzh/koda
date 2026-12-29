@@ -25,7 +25,7 @@ The settings are in `config.toml`, and hold from the next thing a thread does:
 ```toml
 # ~/.config/koda/config.toml
 [mac_apps]
-ask = true        # a thread asks you before it first reads
+ask = true        # a thread asks you before it first reads each
 
 [mac_apps.calendar]
 enabled = true
@@ -37,6 +37,7 @@ accounts = [{ name = "iCloud", address = "me@example.com" }]
 
 [mac_apps.messages]
 enabled = true
+ask = false       # you allowed it in all threads
 ```
 
 The app also writes the `id` of each calendar and account, and then only that one counts, whatever
@@ -72,21 +73,23 @@ back in System Settings, under **Privacy & Security > Calendars** and **Full Dis
 
 ## What Koda asks
 
-The first time a thread wants to read, you are asked: one question for all that is on. It says why,
-which calendars and accounts, and where the text goes. Only you can answer it, in Auto too.
+The first time a thread wants to read one of the three, you are asked about that one. The question says
+why and where the text goes; **Details** says which calendars or accounts, and more. Only you can answer
+it, in Auto too.
 
 | Your answer | What it does |
 |---|---|
-| **Yes, in this thread** | The thread, and a copy you make of it, can read from now on. If its model ran on your Mac and you switch to a remote one, Koda asks again before it reads more. So it does once you turn on another app |
-| **Yes, and don't ask in any thread** | Every thread can, on any model. **Before a thread reads them** in the settings turns the question back on |
-| **No** | Koda goes on without it. It can ask again later |
+| **Allow in this thread** | The thread, and a copy you make of it, can read this app from now on. If its model ran on your Mac and you switch to a remote one, Koda asks again before it reads more |
+| **Allow in all threads** | Every thread can read this app, on any model. To be asked again, turn the app off and on in the settings |
+| **Don't allow in any thread** | Turns this app off, for all threads. You can turn it on again in the settings |
+| **Not now**, or `Esc` | Koda goes on without it. It can ask again later |
 
-A yes in one thread is for any remote model you use there, and for calendars and accounts you pick
-later.
+A yes in one thread is for any remote model you use there, and for calendars or accounts you pick
+later. **Before a thread reads them** in the settings turns the questions off or on for all three.
 
 Where nobody is there to answer, as in a [scheduled job](./scheduled-jobs.md) or [`koda
-exec`](./headless.md), they are read only in a thread that has your yes, or if you chose
-**Don't ask**. Sub-agents can't read them.
+exec`](./headless.md), an app is read only in a thread that has your yes to it, or if you allowed it in
+all threads. Sub-agents can't read them.
 
 ## What it finds in Mail
 

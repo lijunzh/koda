@@ -124,6 +124,11 @@
           "type": "string"
         },
         {
+          "const": "declineAlways",
+          "description": "No, in any thread: turns the app of the request's `macApps` off, until the user\nturns it on in Settings. Only for those. Koda's own.",
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
           "description": "Save the host's rule for good, as Codex's\n`applyNetworkPolicyAmendment`: allowing it runs the command, refusing\nit declines. Only for a network request, with one of its\n`proposedNetworkPolicyAmendments`.",
           "properties": {
@@ -653,6 +658,10 @@
           "$ref": "#/$defs/MacAppAccess",
           "description": "Whether macOS lets Koda read it."
         },
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads it.",
+          "type": "boolean"
+        },
         "calendars": {
           "description": "The Mac's calendars, once macOS lets Koda read them.",
           "items": {
@@ -674,6 +683,7 @@
       },
       "required": [
         "enabled",
+        "ask",
         "access",
         "calendars"
       ],
@@ -4132,27 +4142,6 @@
       ],
       "type": "object"
     },
-    "MacAppScope": {
-      "description": "An app, and what of it threads can read.",
-      "properties": {
-        "app": {
-          "$ref": "#/$defs/MacApp",
-          "description": "The app."
-        },
-        "names": {
-          "description": "The calendars or mail accounts the user picked, by name; none for Messages,\nwhich is read whole.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "app",
-        "names"
-      ],
-      "type": "object"
-    },
     "MacAppsAccessRequestParams": {
       "description": "`macApps/access/request`: have macOS ask the user whether Koda may read an\napp. Answered once they have; at once if they were asked before.",
       "properties": {
@@ -4171,14 +4160,11 @@
       "type": "object"
     },
     "MacAppsRequest": {
-      "description": "What the user is asked before a thread first reads one of these apps: on\n`item/toolCall/requestApproval`. One question for all that are on.\n`acceptForSession` lets this thread read them from now on, until its model runs\nfarther away than now ([`ModelPlace`]), and `acceptAlways` every thread, on any\nmodel. Only the user answers it.",
+      "description": "What the user is asked before a thread first reads one of these apps: on\n`item/toolCall/requestApproval`. The answer is for this app alone.\n`acceptForSession` lets this thread read it from now on, until its model runs\nfarther away than now ([`ModelPlace`]), and `acceptAlways` every thread, on any\nmodel. `declineAlways` turns the app off, and `decline` is for this time. Only the\nuser answers it.",
       "properties": {
-        "apps": {
-          "description": "The apps that are on, each with what of it can be read.",
-          "items": {
-            "$ref": "#/$defs/MacAppScope"
-          },
-          "type": "array"
+        "app": {
+          "$ref": "#/$defs/MacApp",
+          "description": "The app."
         },
         "host": {
           "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
@@ -4195,6 +4181,13 @@
           "description": "That model's provider, by its id.",
           "type": "string"
         },
+        "names": {
+          "description": "The calendars or mail accounts the user picked, by name; none for Messages,\nwhich is read whole.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "place": {
           "$ref": "#/$defs/ModelPlace",
           "description": "Where that model runs, and so where the text goes."
@@ -4205,7 +4198,8 @@
         }
       },
       "required": [
-        "apps",
+        "app",
+        "names",
         "reason",
         "model",
         "modelProvider",
@@ -4217,7 +4211,7 @@
       "description": "The Mac's apps as Settings shows them.",
       "properties": {
         "ask": {
-          "description": "Whether a thread asks the user before it first reads them.",
+          "description": "Whether a thread asks the user before it first reads one of them, at least for\none that is on.",
           "type": "boolean"
         },
         "calendar": {
@@ -4299,6 +4293,10 @@
           },
           "type": "array"
         },
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads it.",
+          "type": "boolean"
+        },
         "enabled": {
           "description": "Whether the user turned it on.",
           "type": "boolean"
@@ -4313,6 +4311,7 @@
       },
       "required": [
         "enabled",
+        "ask",
         "access",
         "accounts"
       ],
@@ -4928,6 +4927,10 @@
           "$ref": "#/$defs/MacAppAccess",
           "description": "Whether macOS lets Koda read it."
         },
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads it.",
+          "type": "boolean"
+        },
         "enabled": {
           "description": "Whether the user turned it on.",
           "type": "boolean"
@@ -4942,6 +4945,7 @@
       },
       "required": [
         "enabled",
+        "ask",
         "access"
       ],
       "type": "object"
