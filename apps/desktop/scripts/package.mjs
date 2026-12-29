@@ -1,6 +1,8 @@
 // Package the app as Koda.app (macOS, Apple Silicon), with the matching
-// `koda` inside it, so the app and the server it starts are one version.
+// `koda` inside it, so the app and the server it starts are one version, and
+// `koda-dictation`, which that server turns speech into text with.
 //
+//   ../../scripts/build_dictation.sh
 //   KODA_BIN=../../target/release/koda node scripts/package.mjs
 //
 // Writes release/Koda.app and release/Koda.app.zip. Electron's fuses are set as its security
@@ -27,6 +29,12 @@ if (!existsSync(koda)) {
   console.error(`No koda at ${koda}: build it (cargo build --release -p koda-cli) or set KODA_BIN.`);
   process.exit(1);
 }
+const target = process.env.CARGO_TARGET_DIR ?? '../../target';
+const dictation = resolve(app, target, 'aarch64-apple-darwin/release/koda-dictation');
+if (!existsSync(dictation)) {
+  console.error(`No koda-dictation at ${dictation}: build it (scripts/build_dictation.sh).`);
+  process.exit(1);
+}
 const version = JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).version;
 const kodaVersion = execFileSync(koda, ['--version'], { encoding: 'utf8' }).trim().split(/\s+/).pop();
 if (kodaVersion !== version) {
@@ -36,10 +44,11 @@ if (kodaVersion !== version) {
 
 execFileSync(process.execPath, [join(app, 'scripts/build.mjs')], { cwd: app, stdio: 'inherit' });
 
-// The app's Resources get bin/koda.
+// The app's Resources get bin/koda and, beside it, bin/koda-dictation.
 const staging = mkdtempSync(join(os.tmpdir(), 'koda-app-'));
 mkdirSync(join(staging, 'bin'));
 copyFileSync(koda, join(staging, 'bin', 'koda'));
+copyFileSync(dictation, join(staging, 'bin', 'koda-dictation'));
 
 const out = join(app, 'release');
 rmSync(out, { recursive: true, force: true });

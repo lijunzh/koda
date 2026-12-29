@@ -283,8 +283,9 @@ impl Names {
         let undotted = |said: &str| said.replace(" dot ", ".");
         let (stem, ending) = without_ending(phrase);
         // `AGENTS.md`, `LSP` or `PathUri` is written by someone who knows it.
+        let written = !phrase.contains(" dot ");
         let shouted = stem.len() > 1 && stem.chars().all(|c| c.is_ascii_uppercase());
-        let as_file = ending.filter(|_| !shouted);
+        let as_file = ending.filter(|_| !(shouted && written));
         let as_file = as_file.map(|ending| (undotted(stem), ending));
         // "a file search" isn't the crate `file-search`.
         let is_common = phrase.split(' ').all(is_common);
@@ -860,6 +861,7 @@ mod tests {
     #[test]
     fn an_identifier_stays_as_it_was_written() {
         assert_eq!(in_koda("Read CONFIG.toml"), "Read CONFIG.toml");
+        assert_eq!(in_koda("Read CONFIG dot toml"), "Read config.toml");
         let text = "Move koda_core::context, PathUri and LSP, and koda dot files";
         assert_eq!(
             written(

@@ -8729,9 +8729,11 @@ async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
         "sha256": "97ff8a35544dcf40ad84047074439dd6aa3a0be469ea578a1b1c017d939ec61c",
     }]);
     koda_config::runtime_env::set("KODA_DICTATION_FILES", file.to_string());
-    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", "/bin/cat");
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
     let model = FakeLlmServer::spawn().await;
-    let koda = Server::start(config(&model), Duration::from_secs(60)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in_with(dir.path(), config(&model), Options::default()).await;
     let (mut one, mut other) = (Client::ready(&koda).await, Client::ready(&koda).await);
 
     let read = one.request("dictation/read", json!({})).await.unwrap();
@@ -8748,6 +8750,16 @@ async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
         let told = client.until(ended).await.pop().unwrap();
         assert_eq!(told["method"], "dictation/model/updated");
         assert_eq!(told["params"]["model"], ready);
+    }
+    // Its program is made ready for the first dictation.
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    let deadline = Instant::now() + WAIT;
+    while !std::fs::read_to_string(place.join("model.bin.heard"))
+        .is_ok_and(|heard| heard.starts_with("started"))
+    {
+        assert!(Instant::now() < deadline, "the program wasn't started");
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     // There already: nothing is fetched, and there is nothing to cancel.
     let again = other
