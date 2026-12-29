@@ -46,7 +46,7 @@ JSON
 ]}
 JSON
   ;;
-*'"mail"'*'"unanswered":true'*)
+*'"mail"'*'"unanswered":true,"unread":true'*)
   cat <<'JSON'
 {"access":"granted","total":1,"mail":[
 {"id":1,"account":"acc-mine","from":"The School","address":"office@school.example","subject":"Trip form","date":"2027-01-06T08:00:00-06:00","read":false,"answered":false,"inbox":true,"summary":"Please send it","link":"message://%3Ctrip%40school.example%3E"},
@@ -60,8 +60,8 @@ JSON
 *'"messages"'*)
   cat <<'JSON'
 {"access":"granted","conversations":[
-{"with":"Dana","people":["Dana"],"addresses":["+15551234567"],"group":false,"answered":false,"unknownSender":false,"link":"imessage://+15551234567","messages":[{"from":"Dana","date":"2027-01-10T14:02:00-06:00","text":"Can we do Saturday at 2?","attached":0}]},
-{"with":"Sam","people":["Sam"],"addresses":["sam@example.com"],"group":false,"answered":true,"unknownSender":false,"link":"","messages":[{"date":"2027-01-09T14:02:00-06:00","text":"See you","attached":0}]}
+{"with":"Dana","people":["Dana"],"addresses":["+15551234567"],"group":false,"answered":false,"unknownSender":false,"link":"imessage://+15551234567","messages":[{"from":"Dana","date":"2027-01-10T14:02:00-06:00","text":"Can we do Saturday at 2?","attached":0,"unread":true,"reactions":[]}]},
+{"with":"Sam","people":["Sam"],"addresses":["sam@example.com"],"group":false,"answered":true,"unknownSender":false,"link":"","messages":[{"date":"2027-01-09T14:02:00-06:00","text":"See you","attached":0,"unread":false,"reactions":[]}]}
 ]}
 JSON
   ;;

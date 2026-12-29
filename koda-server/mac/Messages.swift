@@ -26,12 +26,42 @@ struct MessageEntry: Encodable {
   let date: String
   let text: String
   let attached: Int
+  /// Whether it came to the user and they haven't opened it yet.
+  let unread: Bool
+  let reactions: [ReactionEntry]
+}
+
+/// What somebody reacted to a message with.
+struct ReactionEntry: Encodable {
+  /// Who; nothing for the user.
+  let from: String?
+  /// "a thumbs up", or the emoji.
+  let with: String
 }
 
 /// A reaction by its number in Messages; nothing for one that was taken back.
-func reaction(_ kind: Int) -> String? {
+func reaction(_ kind: Int, _ emoji: String) -> String? {
   let known = ["a heart", "a thumbs up", "a thumbs down", "a laugh", "exclamation marks", "a question mark"]
-  return kind >= 3000 ? nil : kind - 2000 < known.count ? known[kind - 2000] : "an emoji"
+  if kind >= 3000 { return nil }
+  return kind - 2000 < known.count ? known[kind - 2000] : emoji.isEmpty ? "an emoji" : emoji
+}
+
+/// The reactions there are to each message, by its id: of each person the last to it, or to
+/// one part of it, unless it was taken back.
+func reactions(_ rows: [Row], _ named: (String) -> String) -> [String: [ReactionEntry]] {
+  var found: [String: [(key: String, entry: ReactionEntry)]] = [:]
+  for row in rows {
+    // `p:0/<id>`, `bp:<id>`, or the id alone.
+    let part = row.text(0)
+    let id = String(part.split(whereSeparator: { "/:".contains($0) }).last ?? "")
+    let from = row.int(1) != 0 ? nil : named(row.text(2))
+    let key = "\(part) \(from.map { "from \($0)" } ?? "")"
+    found[id]?.removeAll { $0.key == key }
+    if let with = reaction(row.int(3), row.text(4)) {
+      found[id, default: []].append((key, ReactionEntry(from: from, with: with)))
+    }
+  }
+  return found.mapValues { $0.map(\.entry) }
 }
 
 /// The most characters of a message that are given.
@@ -188,7 +218,7 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
   }
   let store = try Database(messagesFile)
   let stamp = { (date: Date) in (Int(date.timeIntervalSince1970) - start2001) * 1_000_000_000 }
-  // Without reactions, notes such as "Dana left", what was taken back, junk, and what
+  // Without reactions, which are told with their message, notes such as "Dana left", what was taken back, junk, and what
   // the user wrote that wasn't sent, or not yet.
   // What was taken back is kept as edited, with nothing left in it.
   let there = "NOT (m.is_from_me = 1 AND COALESCE(m.error, 0) != 0) AND m.date <= \(stamp(Date()) + 60_000_000_000)"
@@ -200,7 +230,7 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
   let rows = try store.rows(
     """
     SELECT j.chat_id, m.is_from_me, h.id, m.date, m.text, m.attributedBody,
-           (SELECT COUNT(*) FROM message_attachment_join f WHERE f.message_id = m.ROWID)
+           (SELECT COUNT(*) FROM message_attachment_join f WHERE f.message_id = m.ROWID), m.is_read, m.guid
     FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID
     LEFT JOIN handle h ON h.ROWID = m.handle_id
     WHERE m.date >= ? AND m.date < ? AND \(real)
@@ -226,6 +256,18 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
   }
   let place = Dictionary(uniqueKeysWithValues: together.flatMap { key, chats in chats.map { ($0.int(0), key) } })
 
+  // Since macOS 15.
+  let has = try store.rows("SELECT 1 FROM pragma_table_info('message') WHERE name = 'associated_message_emoji'")
+  let emoji = has.isEmpty ? "NULL" : "m.associated_message_emoji"
+  // One comes after its message, so those from before these days are to others.
+  let reacted = reactions(
+    try store.rows(
+      """
+      SELECT m.associated_message_guid, m.is_from_me, h.id, m.associated_message_type, \(emoji)
+      FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
+      WHERE m.date >= ? AND m.associated_message_type BETWEEN 2000 AND 3999 AND \(there) ORDER BY m.date, m.ROWID
+      """, [stamp(from)]), named)
+
   let time = ISO8601DateFormatter()
   time.timeZone = .current
   var said: [String: [MessageEntry]] = [:]
@@ -240,7 +282,8 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
     // One with no words and no file, such as a payment, is told as one that can't be read.
     said[key, default: []].append(MessageEntry(
       from: row.int(1) != 0 ? nil : named(row.text(2)), date: time.string(from: date), text: String(words.prefix(mostOfText)),
-      attached: row.int(6)))
+      attached: row.int(6), unread: row.int(1) == 0 && row.int(7) == 0,
+      reactions: reacted[row.text(8)] ?? []))
     latest[key] = row.int(3)
   }
   let found = try said.compactMap { key, messages -> (Int, ConversationEntry)? in
@@ -262,13 +305,13 @@ func messages(_ question: Question, _ people: Contacts) throws -> [ConversationE
     // The user's own since then: 2001 is a thumbs up, and 3001 takes it back.
     let reactions = try store.rows(
       """
-      SELECT m.associated_message_type FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID
+      SELECT m.associated_message_type, \(emoji) FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID
       WHERE j.chat_id IN (\(marks(ids))) AND m.is_from_me = 1 AND m.date > \(last?.int(1) ?? 0) AND \(there)
       AND m.associated_message_type BETWEEN 2000 AND 3999 ORDER BY m.date DESC, m.ROWID DESC LIMIT 1
       """, ids)
     return (at, ConversationEntry(
       with: with, people: names, addresses: addresses, group: group, answered: last?.int(0) == 1,
-      reaction: last?.int(0) == 1 ? nil : reactions.first.flatMap { reaction($0.int(0)) },
+      reaction: last?.int(0) == 1 ? nil : reactions.first.flatMap { reaction($0.int(0), $0.text(1)) },
       unknownSender: chats.allSatisfy { $0.int(4) != 0 },
       // Messages has no link to a group.
       link: group ? "" : link(toConversationWith: addresses.first ?? ""), messages: messages))

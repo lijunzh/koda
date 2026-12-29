@@ -90,7 +90,7 @@ import { type TerminalDeps, Terminals } from './terminal';
 import { fileExists, type FilesDeps, FileWatches, listFolder, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, writeFileIn } from './files';
 import { openByKind } from './open-file';
 import { BrowserViews } from './browser-views';
-import { chooseMacAppPart, type MacAppsDeps, privacyPage, readMacApps, setMacAppOn, setMacAppsAsk } from './mac-apps';
+import { chooseMacAppPart, type MacAppsDeps, openPrivacy, readMacApps, setMacAppOn, setMacAppsAsk } from './mac-apps';
 import { opensOutside } from './outside-links';
 import { pageMayUse } from './permissions';
 import { Dictation } from './dictation';
@@ -566,7 +566,7 @@ async function main() {
   ipcMain.handle('koda:setMacAppOn', guarded((sent: unknown) => setMacAppOn(macAppsDeps, sent)));
   ipcMain.handle('koda:chooseMacAppPart', guarded((sent: unknown) => chooseMacAppPart(macAppsDeps, sent)));
   ipcMain.handle('koda:setMacAppsAsk', guarded((ask: unknown) => setMacAppsAsk(macAppsDeps, ask)));
-  ipcMain.handle('koda:openMacAppPrivacy', guarded((app: unknown) => shell.openExternal(privacyPage(app))));
+  ipcMain.handle('koda:openMacAppPrivacy', guarded((app: unknown) => openPrivacy(macAppsDeps, app, { show: (path) => shell.showItemInFolder(path), open: (url) => shell.openExternal(url) })));
   ipcMain.handle('koda:projectFolders', guarded((id: unknown) => readProjectFolders(privateDeps, id)));
   ipcMain.handle('koda:addProjectFolder', guarded((id: unknown) => addProjectFolder(privateDeps, id)));
   ipcMain.handle('koda:setProjectFolder', guarded((sent: unknown) => setProjectFolder(privateDeps, sent)));

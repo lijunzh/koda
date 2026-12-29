@@ -13,7 +13,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use koda_core::mac_apps::{
-    CalendarEvent, Conversation, Email, EmailText, Message, MessagesRead, Sought,
+    CalendarEvent, Conversation, Email, EmailText, Message, MessagesRead, Reaction, Sought,
 };
 use koda_protocol::mac_apps::MacAppAccess;
 use serde::Deserialize;
@@ -117,6 +117,14 @@ struct MacMessage {
     date: String,
     text: String,
     attached: usize,
+    unread: bool,
+    reactions: Vec<MacReaction>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MacReaction {
+    from: Option<String>,
+    with: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,8 +211,14 @@ impl Reader {
         Ok(told.collect())
     }
 
-    /// Whether macOS lets it read what Mail keeps, and the accounts, if so. The
-    /// first try puts it on the list in System Settings where the user can.
+    /// Where it is, as the app that the user finds, once it was needed.
+    pub(crate) fn app(&self) -> Option<String> {
+        let app = self.folder.join("Koda.app");
+        (self.instead.is_none() && app.exists()).then(|| app.display().to_string())
+    }
+
+    /// Whether macOS lets it read what Mail keeps, and the accounts, if so. Some versions
+    /// of macOS put it on the list in System Settings, where the user can, at the first try.
     pub(crate) async fn mail_accounts(&self) -> Result<(MacAppAccess, Vec<MacAccount>), String> {
         let answer = self.ask(json!({"do": "mailAccounts"}), TO_READ).await?;
         let access = answer.access.ok_or("the reader gave no answer")?;
@@ -222,7 +236,7 @@ impl Reader {
         let question = json!({
             "do": "mail", "accounts": ids, "from": sought.from, "to": sought.to,
             "search": sought.search, "unanswered": sought.unanswered,
-            "inbox": sought.inbox,
+            "inbox": sought.inbox, "unread": sought.unread,
         });
         let answer = self.ask(question, TO_READ).await?;
         let mail = answer.mail.ok_or("the reader gave no mail")?;
@@ -274,11 +288,17 @@ impl Reader {
         let question = json!({"do": "messages", "from": from, "to": to});
         let answer = self.ask(question, TO_READ).await?;
         let all = answer.conversations.ok_or("the reader gave no messages")?;
+        let reaction = |one: MacReaction| Reaction {
+            from: one.from,
+            with: one.with,
+        };
         let message = |one: MacMessage| Message {
             from: one.from,
             date: one.date,
             text: one.text,
             attached: one.attached,
+            unread: one.unread,
+            reactions: one.reactions.into_iter().map(reaction).collect(),
         };
         let told = all.into_iter().map(|one| Conversation {
             with: one.with,
@@ -495,7 +515,10 @@ mod tests {
             folder: dir.path().join("reader"),
             writing: Default::default(),
         };
+        assert_eq!(reader.app(), None, "not needed yet");
         let wrong = reader.ask(json!({"do": "sing"}), TO_READ).await;
+        let app = dir.path().join("reader/Koda.app").display().to_string();
+        assert_eq!(reader.app(), Some(app));
         assert_eq!(wrong.unwrap_err(), "the reader can't do sing");
         let signed = std::process::Command::new("codesign")
             .args(["--verify", "--strict"])
@@ -650,6 +673,17 @@ mod tests {
         );
         let waiting = week("UTC", json!({"accounts": ["MINE"], "unanswered": true}));
         assert_eq!(waiting, ["No id B", "No id A", "Trip form"]);
+        // Opened in one mailbox, it isn't unread for being unopened in another.
+        let unread = json!({"accounts": ["MINE"], "unread": true});
+        let unopened = ["+Shared", "No id B", "No id A", "Trip form"];
+        assert_eq!(week("UTC", unread.clone()), unopened);
+        let opened = |read: u8| {
+            let sql_text = format!("UPDATE messages SET read = {read} WHERE ROWID = 7;");
+            sql(&mail.join("MailData/Envelope Index"), &sql_text);
+        };
+        opened(1);
+        assert_eq!(week("UTC", unread), unopened[..3]);
+        opened(0);
         // A reply that was begun, or thrown away, answers no one.
         for (mailbox, deleted) in [(60, 0), (6, 0), (2, 1)] {
             let reply = format!(
@@ -811,9 +845,28 @@ mod tests {
             ]
         );
         assert_eq!(all[0].people, ["Dana Doe", "Sam"]);
+        // Only Dana's last one, and none of the user's own.
+        let unread = all.iter().flat_map(|one| &one.messages);
+        let unread: Vec<_> = unread
+            .filter(|one| one.unread)
+            .map(|one| &one.date)
+            .collect();
+        assert_eq!(unread, ["2026-01-05T12:03:00Z"]);
         // Of the user's own since the last word, the latest that they left there.
         let reactions: Vec<_> = all.iter().map(|one| one.reaction.as_deref()).collect();
         assert_eq!(reactions, [None, Some("a thumbs up"), None, None, None]);
+        // Told with the message they are to, the last of each person that is still there.
+        let to = |talk: usize, message: usize| {
+            let there = all[talk].messages[message].reactions.iter();
+            let one = |one: &MacReaction| (one.from.clone(), one.with.clone());
+            there.map(one).collect::<Vec<_>>()
+        };
+        let dana = Some("Dana Doe".to_string());
+        assert_eq!(to(0, 0), []);
+        let laugh = (dana.clone(), "a laugh".into());
+        assert_eq!(to(0, 1), [laugh, (None, "\u{1f389}".into())]);
+        assert_eq!(to(1, 0), [(dana, "a heart".into())]);
+        assert_eq!(to(1, 2), [(None, "a thumbs up".into())]);
         assert_eq!(answer["nameless"], false);
         assert!(all[0].group && all[0].link.is_empty());
         assert_eq!(all[1].addresses, ["+15551234567", "dana@example.com"]);
@@ -835,6 +888,15 @@ mod tests {
                 ("Pat or Pat & Robin", false, None),
             ]
         );
+        // An older macOS, without reactions of any emoji.
+        let store = home.join("Library/Messages/chat.db");
+        sql(
+            &store,
+            "ALTER TABLE message DROP COLUMN associated_message_emoji;",
+        );
+        let week = json!({"do": "messages", "from": "2026-01-04", "to": "2026-01-10"});
+        let old = run_reader(&program, &home, week)["conversations"][0].clone();
+        assert_eq!(old["messages"][1]["reactions"][1]["with"], "an emoji");
         let broken = home.join("Library/Application Support/AddressBook/Sources/B");
         std::fs::create_dir_all(&broken).unwrap();
         std::fs::write(broken.join("AddressBook-v22.abcddb"), "not a database").unwrap();

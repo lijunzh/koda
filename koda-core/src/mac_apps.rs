@@ -112,6 +112,8 @@ pub struct Sought {
     pub search: Option<String>,
     /// Only those that the user hasn't answered.
     pub unanswered: bool,
+    /// Only those that the user hasn't opened.
+    pub unread: bool,
     /// Only those that are in an inbox.
     pub inbox: bool,
 }
@@ -196,6 +198,19 @@ pub struct Message {
     pub text: String,
     /// How many files came with it.
     pub attached: usize,
+    /// Whether it came to the user and they haven't opened it.
+    pub unread: bool,
+    /// What there is of reactions to it.
+    pub reactions: Vec<Reaction>,
+}
+
+/// What somebody reacted to a [`Message`] with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reaction {
+    /// Who, empty where the Mac doesn't say; `None` for the user.
+    pub from: Option<String>,
+    /// Such as `a heart`, or the emoji.
+    pub with: String,
 }
 
 /// The way of one thread to the Mac's apps: the host, asked as that thread.

@@ -1472,6 +1472,7 @@ async fn read_wanted(
         count: 0,
         found: None,
         unanswered: false,
+        unread: false,
         with: None,
         search: None,
         from: None,
@@ -1503,6 +1504,7 @@ async fn read_wanted(
                 found: Some(read.total),
                 search: ask.search,
                 unanswered: ask.unanswered,
+                unread: ask.unread,
                 from: Some(ask.from),
                 to: Some(ask.to),
                 ..reading(MacApp::Mail, read.names)
@@ -1517,6 +1519,7 @@ async fn read_wanted(
                 count,
                 with: ask.with,
                 unanswered: ask.unanswered,
+                unread: ask.unread,
                 from: Some(ask.from),
                 to: Some(ask.to),
                 ..reading(MacApp::Messages, Vec::new())

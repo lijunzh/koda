@@ -3,7 +3,7 @@
 -- 789307200 seconds on.
 CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, style INTEGER, chat_identifier TEXT, display_name TEXT, is_filtered INTEGER);
 CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT UNIQUE, id TEXT NOT NULL);
-CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, is_spam INTEGER DEFAULT 0, date_retracted INTEGER, error INTEGER DEFAULT 0, date_edited INTEGER);
+CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0, is_spam INTEGER DEFAULT 0, date_retracted INTEGER, error INTEGER DEFAULT 0, date_edited INTEGER, is_read INTEGER DEFAULT 0, guid TEXT, associated_message_guid TEXT, associated_message_emoji TEXT);
 CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, PRIMARY KEY (chat_id, message_id));
 CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
 CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
@@ -41,6 +41,7 @@ INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_typ
  (23,'Loved',4,789307393000000000,0,2000),
  -- Claire's was taken back.
  (24,'Liked',0,789220930000000000,1,2001),(25,'Removed',0,789220931000000000,1,3001);
+UPDATE message SET is_read = 1 WHERE is_from_me = 0 AND ROWID != 11;
 -- A week of its own: Pat asks, and Robin and Lee are answered, Lee from another place.
 INSERT INTO handle VALUES (21,'+15552220001'),(22,'+15552220002'),(23,'+15552220003'),(24,'lee@example.com');
 INSERT INTO chat VALUES (21,45,'+15552220001',NULL,0),(22,45,'+15552220002',NULL,0),(23,45,'+15552220003',NULL,0),(24,45,'lee@example.com',NULL,0);
@@ -53,5 +54,15 @@ INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_typ
 INSERT INTO chat_message_join VALUES (21,130),(22,131),(22,132),(23,133),(24,134),(21,135),(24,136);
 -- Taken back, as macOS 27 keeps it.
 INSERT INTO message (ROWID,handle_id,date,date_edited) VALUES (18,1,789307500000000000,789307600000000000);
+UPDATE message SET guid = 'M-' || ROWID;
+-- To which messages: the user's to Dana's long one, and Dana's to the user's first; to Sam's in the group
+-- Dana's laugh in place of a heart, the user's emoji, and a heart of Claire's that she took back.
+UPDATE message SET associated_message_guid = 'p:0/M-11' WHERE ROWID IN (20,21,22);
+UPDATE message SET associated_message_guid = 'p:0/M-1' WHERE ROWID = 23;
+INSERT INTO message (ROWID,text,handle_id,date,is_from_me,associated_message_type,associated_message_guid,associated_message_emoji) VALUES
+ (201,'Loved',1,789393610000000000,0,2000,'p:0/M-4',NULL),(202,'Laughed',1,789393611000000000,0,2003,'p:0/M-4',NULL),
+ (203,'Reacted',0,789393612000000000,1,2006,'bp:M-4','🎉'),
+ (204,'Loved',5,789393613000000000,0,2000,'M-4',NULL),(205,'Removed',5,789393614000000000,0,3000,'M-4',NULL);
+INSERT INTO chat_message_join VALUES (2,201),(2,202),(2,203),(2,204),(2,205);
 INSERT INTO chat_message_join VALUES (1,20),(1,21),(1,22),(4,23),(5,24),(5,25),(1,18),(6,16),(8,19),(7,17),(1,15),(1,1),(1,2),(1,3),(1,9),(1,10),(2,4),(2,5),(2,6),(3,7),(3,8),(4,11),(5,12),(5,13),(5,14);
 INSERT INTO message_attachment_join VALUES (5,1);

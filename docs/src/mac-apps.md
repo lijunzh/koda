@@ -48,12 +48,15 @@ model are told so.
 
 ### Full Disk Access
 
-**Open…** beside Mail or Messages shows **Full Disk Access** in System Settings. If **Koda** is in the
-list, switch it on. Some versions of macOS, 27.3.1 among them, don't put it there by themselves. Then
-add it:
+**Open…** beside Mail or Messages shows **Full Disk Access** in System Settings, and **Koda** in a Finder
+window. If **Koda** is in the list already, switch it on. Some versions of macOS, 27.3.1 among them, don't
+put it there by themselves. Then drag it from the Finder window into the list, and switch it on.
+
+If dragging doesn't work, add it by hand:
 
 1. Click **+** below the list.
-2. Press **⌘⇧G**, paste `~/.config/koda/reader/Koda.app` and press Return.
+2. Press **⌘⇧G**, paste `~/.config/koda/reader/Koda.app` and press Return. If you set `XDG_CONFIG_HOME`,
+   it is in `koda/reader` there.
 3. Click **Add**, and see that the switch beside **Koda** is on.
 
 If **Koda** is on there and Mail still waits, as it can after an update of Koda, take it out with **−**
@@ -94,6 +97,7 @@ a time.
 - **"Answered"** means that Mail marks the email so, or that you wrote later in the same conversation,
   also to someone else. A reply from an account you didn't pick, or one that you threw away since, only
   counts if Mail marks the email.
+- **Unread** is what you haven't opened, as Mail marks it. Koda can look for that alone.
 - **Left out** are the trash, junk, drafts and what you sent. Koda knows those mailboxes by their usual
   names in a few languages; one with another name counts as your mail.
 - **In the inbox or not:** Koda tells the model which emails aren't in the inbox, as a rule or you put
@@ -109,12 +113,15 @@ The conversations of the days it asks for, the latest first, with who wrote what
 
 - **"Answered"** means that the last word is yours. If you only reacted since, as with a thumbs up, the
   model is told so. A note to yourself can count as not answered.
+- **Unread** is what you haven't opened, as Messages marks it. Koda can look for only the conversations that
+  have some, on the days it asks for. It tells which conversations macOS keeps apart as from unknown senders.
 - **People** have their names from your Contacts, and what someone writes from several numbers and
   addresses is put together. Contacts with the same first and last name count as one person, so a father
   and son of one name are told as one. So do two that share a number if one's name is a part of the
   other's, but not a card for two, such as "Dana & Sam". A number that two of your contacts share is told
   as either's, apart from what each writes from elsewhere.
-- **Left out** are junk, other people's reactions, what was taken back and what you wrote that wasn't sent.
+- **Reactions** are told with their message, with who they are from.
+- **Left out** are junk, what was taken back and what you wrote that wasn't sent.
 - **Attached files** are counted and not read.
 - **Where there is much,** the beginning of each conversation goes first.
 
