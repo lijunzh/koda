@@ -36,6 +36,10 @@ const MOST_AUDIO: usize = 2 * 32_000 * 4 / 3 + 4;
 /// The most of one dictation: eleven minutes.
 const LONGEST: usize = 11 * 60 * 32_000 * 4 / 3;
 
+/// The most dictations that aren't over: the one that listens, and those whose last
+/// words are on their way.
+const MOST_OPEN: usize = 8;
+
 /// Sends the connection that dictates a notification.
 pub(crate) type Send = Arc<dyn Fn(ServerNotification) + std::marker::Send + Sync>;
 
@@ -116,8 +120,10 @@ impl Speech {
     /// hears of it with [`Speech::named`].
     pub(super) fn begin(&self, connection: u64, send: Send) -> Result<u64, ErrorObject> {
         let mut now = self.inner.lock();
-        // There is one microphone, and one user.
-        if now.open.values().any(|one| !one.finished) {
+        // There is one microphone, and one user. A client that begins another ends its
+        // own, though it may say so a moment later.
+        let others = |one: &Open| !one.finished && one.connection != connection;
+        if now.open.values().any(others) || now.open.len() >= MOST_OPEN {
             return Err(refused("another dictation is under way"));
         }
         now.last += 1;
@@ -512,12 +518,19 @@ mod tests {
         assert_eq!(test.speech.cancel(2, &id).unwrap_err().message, none);
         let long = "A".repeat(MOST_AUDIO + 1);
         assert!(test.speech.hear(1, &id, &long).is_err());
-        // Another may begin while the last words of this one are on their way.
+        // Its own client may begin another at once, and any client while the last words
+        // are on their way.
+        let own = test.begin(1).unwrap();
+        test.speech.cancel(1, &own).unwrap();
         test.speech.finish(1, &id).unwrap();
         let other = test.begin(2).unwrap();
         assert_eq!(test.completed().await, (id, Some("0 sounds".into())));
         test.speech.finish(2, &other).unwrap();
         assert_eq!(test.completed().await.0, other);
+        for _ in 0..MOST_OPEN {
+            test.begin(3).unwrap();
+        }
+        assert!(test.begin(3).is_err(), "not without end");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
