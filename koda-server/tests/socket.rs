@@ -8706,10 +8706,15 @@ async fn messages_are_read_once_they_are_on() {
     koda.stop().await;
 }
 
+/// Held by the tests that say where dictation's program and model are, which is for the
+/// whole process.
+static DICTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The model for speech recognition comes once a client asks for it, and every client
 /// hears that it is there. (How a download goes wrong and goes on: `dictation/model.rs`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
+    let _alone = DICTATION.lock().await;
     // It sends the file once: a second request would wait without end.
     let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/model.bin", files.local_addr().unwrap());
@@ -8762,6 +8767,7 @@ async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
 /// names of the project it is about. (What goes wrong: `dictation/speech.rs`.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_dictates_and_only_it_hears_the_words() {
+    let _alone = DICTATION.lock().await;
     let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
     let files = json!([
         {"name": "detector", "url": "", "size": 1, "sha256": ""},
@@ -8842,6 +8848,7 @@ async fn a_client_dictates_and_only_it_hears_the_words() {
 /// ends as it would have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_server_ends_after_its_download_and_not_during_it() {
+    let _alone = DICTATION.lock().await;
     let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/model.bin", files.local_addr().unwrap());
     let (go, wait) = oneshot::channel::<()>();
