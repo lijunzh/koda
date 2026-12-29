@@ -1,4 +1,7 @@
-//! The lines the program reads and writes, one JSON object each.
+//! The lines the program reads and writes, one JSON object each. A dictation goes by
+//! the number its server gave it, which is never used again. It is in English, and
+//! what is said after eleven minutes is left out. A number that isn't open gets no
+//! answer.
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -25,7 +28,9 @@ pub enum Told {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Said {
-    /// The words so far: `settled` ones stay, a `guess` may still change.
+    /// All the words so far, each time: `settled` ones most likely stay, though a
+    /// long dictation's may still change once, and the `guess` after them may well
+    /// not.
     Partial {
         id: u64,
         settled: String,

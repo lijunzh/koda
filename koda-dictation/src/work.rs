@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -52,8 +52,8 @@ impl Under {
 /// Pass the lines of `from` on until it ends. A line that isn't one of ours is
 /// left out.
 pub fn listen(from: impl BufRead, to: &Sender<Told>, under: &Under) {
-    for line in from.lines().map_while(Result::ok) {
-        let Ok(told) = serde_json::from_str::<Told>(&line) else {
+    for line in from.split(b'\n').map_while(Result::ok) {
+        let Ok(told) = serde_json::from_slice::<Told>(&line) else {
             continue;
         };
         // Passed on first: once a reading stops, what stopped it is there.
@@ -87,13 +87,9 @@ pub fn serve(
     loop {
         // All that was told by now, before the next reading.
         loop {
-            let told = if open.is_empty() {
-                from.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                from.try_recv().map_err(|e| match e {
-                    TryRecvError::Empty => RecvTimeoutError::Timeout,
-                    TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
-                })
+            let told = match open.is_empty() {
+                true => from.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                false => from.recv_timeout(Duration::ZERO),
             };
             match told {
                 Ok(told) => take(&mut open, told),
@@ -118,6 +114,13 @@ pub fn serve(
             continue;
         };
         under.begin(id, one.finished);
+        // Told between the last look at the lines and now, it found no reading to
+        // stop.
+        if let Ok(told) = from.try_recv() {
+            under.end();
+            take(&mut open, told);
+            continue;
+        }
         let said = if one.finished {
             Some(match one.dictation.finish(by, &under.stop) {
                 Some(text) => Said::Final { id, text },
@@ -200,8 +203,24 @@ mod tests {
                 }
             }
         }
-        fn speech(&mut self, _: &[f32]) -> Vec<(usize, usize)> {
-            Vec::new()
+        fn speech(&mut self, _: &[f32]) -> Option<Vec<(usize, usize)>> {
+            Some(Vec::new())
+        }
+    }
+
+    /// Says which words it was told to expect, and how much it was given.
+    struct Words;
+
+    impl Recognizer for Words {
+        fn read(&mut self, sound: &[f32], words: &[String], _: &AtomicBool) -> Option<String> {
+            Some(format!(
+                "{} for {} seconds",
+                words.join(" "),
+                sound.len() / RATE
+            ))
+        }
+        fn speech(&mut self, _: &[f32]) -> Option<Vec<(usize, usize)>> {
+            Some(Vec::new())
         }
     }
 
@@ -259,6 +278,7 @@ mod tests {
         let mut to = program();
         to.tell(r#"{"type":"start","id":1,"words":["Koda"]}"#);
         to.tell("not a line of ours");
+        std::io::Write::write_all(&mut to.tell, b"\xff not even text\n").unwrap();
         to.speak(1, 2);
         to.begun.recv_timeout(LONG).unwrap();
         to.gate.send(()).unwrap();
@@ -296,6 +316,75 @@ mod tests {
             to.said.recv_timeout(LONG).unwrap(),
             Said::Final { id: 1, text }
         );
+    }
+
+    #[test]
+    fn a_reading_is_stopped_only_when_it_is_useless() {
+        let (cancel, finish) = (|id| Told::Cancel { id }, |id| Told::Finish { id });
+        let (look, last) = (Some((1, false)), Some((1, true)));
+        for (under_way, told, stops) in [
+            (look, cancel(1), true),
+            (look, cancel(2), false),
+            (look, finish(1), true),
+            // Another's last words are waited for, and this is only a look.
+            (look, finish(2), true),
+            (last, cancel(1), true),
+            (last, cancel(2), false),
+            // Its own last words would be lost.
+            (last, finish(2), false),
+            (None, finish(1), false),
+        ] {
+            let under = Under::default();
+            if let Some((id, last)) = under_way {
+                under.begin(id, last);
+            }
+            under.hear(&told);
+            assert_eq!(
+                under.stop.load(Ordering::Relaxed),
+                stops,
+                "{told:?} during {under_way:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn those_that_are_over_come_first_and_hold_what_was_said_until_then() {
+        let (to, from) = channel();
+        let pcm =
+            |seconds: usize| base64::prelude::BASE64_STANDARD.encode(vec![1; seconds * RATE * 2]);
+        for id in 1..=3 {
+            to.send(Told::Start {
+                id,
+                words: vec![format!("name {id}")],
+            })
+            .unwrap();
+            to.send(Told::Audio { id, pcm: pcm(1) }).unwrap();
+        }
+        to.send(Told::Finish { id: 2 }).unwrap();
+        to.send(Told::Audio { id: 2, pcm: pcm(5) }).unwrap();
+        to.send(Told::Finish { id: 3 }).unwrap();
+        // All that was told before the first reading.
+        let (say, said) = channel();
+        std::thread::spawn(move || {
+            serve(&mut Words, &from, &Under::default(), |one| {
+                say.send(one).unwrap_or(())
+            });
+        });
+        let of = |id: u64| format!("name {id} for 1 seconds");
+        let got: Vec<Said> = (0..3).map(|_| said.recv_timeout(LONG).unwrap()).collect();
+        assert_eq!(
+            got,
+            [
+                Said::Final { id: 2, text: of(2) },
+                Said::Final { id: 3, text: of(3) },
+                Said::Partial {
+                    id: 1,
+                    settled: String::new(),
+                    guess: of(1)
+                },
+            ]
+        );
+        drop(to);
     }
 
     #[test]

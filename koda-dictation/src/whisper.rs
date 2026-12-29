@@ -62,7 +62,7 @@ fn params(words: &[String]) -> FullParams<'static, 'static> {
 
 impl Recognizer for Whisper {
     fn read(&mut self, sound: &[f32], words: &[String], stop: &AtomicBool) -> Option<String> {
-        let sound = only_speech(sound, &self.speech(sound));
+        let sound = only_speech(sound, &self.speech(sound)?);
         // Less than a tenth of a second is refused, and holds no word.
         if sound.len() < RATE / 10 {
             return Some(String::new());
@@ -87,7 +87,7 @@ impl Recognizer for Whisper {
         Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
     }
 
-    fn speech(&mut self, sound: &[f32]) -> Vec<(usize, usize)> {
+    fn speech(&mut self, sound: &[f32]) -> Option<Vec<(usize, usize)>> {
         let found = self
             .detector
             .segments_from_samples(WhisperVadParams::new(), sound);
@@ -97,9 +97,12 @@ impl Recognizer for Whisper {
             reason = "a place in under a minute of sound"
         )]
         let at = |hundredths: f32| ((hundredths.max(0.0) as usize) * RATE / 100).min(sound.len());
-        found
-            .map(|all| all.map(|one| (at(one.start), at(one.end))).collect())
-            .unwrap_or_default()
+        Some(
+            found
+                .ok()?
+                .map(|one| (at(one.start), at(one.end)))
+                .collect(),
+        )
     }
 }
 

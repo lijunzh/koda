@@ -29,8 +29,9 @@ pub trait Recognizer {
     /// The text of `sound`, in which `words` may be said; empty where nobody
     /// speaks. `None` when `stop` was set or it couldn't be read.
     fn read(&mut self, sound: &[f32], words: &[String], stop: &AtomicBool) -> Option<String>;
-    /// Where someone speaks in `sound`, in samples, in order.
-    fn speech(&mut self, sound: &[f32]) -> Vec<(usize, usize)>;
+    /// Where someone speaks in `sound`, in samples, in order. `None` when it couldn't
+    /// be told, which isn't silence.
+    fn speech(&mut self, sound: &[f32]) -> Option<Vec<(usize, usize)>>;
 }
 
 /// One dictation.
@@ -104,13 +105,14 @@ impl Dictation {
             .take_while(|(a, b)| sounds(a) == sounds(b))
             .count();
         // A settled word stays as it is.
-        if agreed > self.settled.len() {
+        let more = agreed > self.settled.len();
+        if more {
             self.settled
                 .extend_from_slice(&new[self.settled.len()..agreed]);
         }
         let changed = new != self.last;
         self.last = new;
-        changed
+        more || changed
     }
 
     /// Everything was said: the whole text. `None` when it couldn't be read.
@@ -131,7 +133,10 @@ impl Dictation {
             return true;
         }
         let window = &self.sound[self.kept..self.kept + LONGEST];
-        let cut = pause_in(window, &by.speech(window));
+        let Some(speech) = by.speech(window) else {
+            return false;
+        };
+        let cut = pause_in(window, &speech);
         let Some(text) = by.read(&window[..cut], &self.words, stop) else {
             return false;
         };
@@ -223,7 +228,7 @@ mod tests {
     #[derive(Default)]
     struct Script {
         texts: VecDeque<Option<&'static str>>,
-        speech: Vec<(usize, usize)>,
+        speech: Option<Vec<(usize, usize)>>,
         asked: Vec<usize>,
     }
 
@@ -235,7 +240,7 @@ mod tests {
                 .expect("a reading too many")
                 .map(str::to_owned)
         }
-        fn speech(&mut self, _: &[f32]) -> Vec<(usize, usize)> {
+        fn speech(&mut self, _: &[f32]) -> Option<Vec<(usize, usize)>> {
             self.speech.clone()
         }
     }
@@ -243,7 +248,8 @@ mod tests {
     fn script(texts: &[Option<&'static str>]) -> Script {
         Script {
             texts: texts.iter().copied().collect(),
-            ..Script::default()
+            speech: Some(Vec::new()),
+            asked: Vec::new(),
         }
     }
 
@@ -275,11 +281,17 @@ mod tests {
 
     #[test]
     fn says_nothing_when_a_reading_is_stopped_or_brings_nothing_new() {
-        let mut by = script(&[Some("Open"), None, Some("Open")]);
+        let mut by = script(&[Some("Open"), None, Some("Open"), Some("Open")]);
         let mut one = heard(1);
         assert!(one.listen(&mut by, &GO).is_some());
         assert_eq!(one.listen(&mut by, &GO), None, "stopped");
-        assert_eq!(one.listen(&mut by, &GO), None, "the same words");
+        let settled = Some(("Open".to_owned(), String::new()));
+        assert_eq!(
+            one.listen(&mut by, &GO),
+            settled,
+            "the same, so it is settled"
+        );
+        assert_eq!(one.listen(&mut by, &GO), None, "nothing new");
     }
 
     #[test]
@@ -296,13 +308,16 @@ mod tests {
     fn a_long_one_is_cut_in_its_last_pause_and_nothing_is_lost() {
         let mut by = script(&[Some("First part."), Some("Second"), Some("Second part.")]);
         // Speech from the start, with pauses at 5 (too early), 12 and 20 seconds.
-        by.speech = vec![
+        by.speech = Some(vec![
             (0, 5 * RATE),
             (6 * RATE, 12 * RATE),
             (13 * RATE, 20 * RATE),
             (21 * RATE, 28 * RATE),
-        ];
+        ]);
         let mut one = heard(30);
+        // Words of before the cut, which mustn't come again after it.
+        one.settled = vec!["First".into()];
+        one.last = vec!["First".into(), "part".into()];
         let (settled, guess) = one.listen(&mut by, &GO).unwrap();
         assert_eq!((&*settled, &*guess), ("First part.", "Second"));
         assert_eq!(
@@ -356,6 +371,13 @@ mod tests {
         );
         assert_eq!(by.asked.iter().sum::<usize>(), 70 * RATE);
         assert!(by.asked.iter().all(|asked| *asked <= LONGEST));
+    }
+
+    #[test]
+    fn where_speech_cant_be_told_from_silence_nothing_is_dropped_as_silence() {
+        let mut by = script(&[]);
+        by.speech = None;
+        assert_eq!(heard(30).finish(&mut by, &GO), None);
     }
 
     #[test]
