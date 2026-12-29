@@ -71,14 +71,41 @@ describe('the first use of dictation', () => {
     expect(store.card('b')).not.toBeNull();
   });
 
-  it('stays when Cancel reaches no server, and goes along with a box that gets another name', async () => {
+  it('cancels again once a server is back that didn’t hear it', async () => {
     const { store, is, cancel } = setUp();
     cancel.mockRejectedValueOnce(new Error('not connected'));
-    store.wanted('opening');
+    store.wanted('a');
     is({ state: 'downloading' });
     store.cancel();
-    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
-    await Promise.resolve();
+    await vi.waitFor(() => expect(store.card('a')).toBeNull());
+    expect(cancel).toHaveBeenCalledTimes(1);
+    is({ state: 'downloading' });
+    expect(cancel).toHaveBeenCalledTimes(2);
+    is({ state: 'missing' });
+    is({ state: 'downloading' });
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows for a click that comes right after Cancel, and for another’s download that goes on', async () => {
+    const { store, is } = setUp();
+    store.wanted('a');
+    is({ state: 'downloading' });
+    store.cancel();
+    store.wanted('b');
+    is({ state: 'missing' });
+    expect(store.card('b')).toMatchObject({ is: 'asking' });
+    is({ state: 'downloading' });
+    store.cancel();
+    is({ state: 'downloading' });
+    await new Promise((resolve) => setImmediate(resolve));
+    is({ state: 'ready' });
+    expect(store.card('b')).toEqual({ is: 'ready' });
+  });
+
+  it('goes along with a box that gets another name', () => {
+    const { store, is } = setUp();
+    store.wanted('opening');
+    is({ state: 'downloading' });
     store.rename('opening', 'side');
     store.onScreen(['main', 'side']);
     expect(store.card('side')).toMatchObject({ is: 'downloading' });

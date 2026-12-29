@@ -232,12 +232,13 @@ contextBridge.exposeInMainWorld('koda', {
   /** Everything was said: the final text comes to `onDictation`. */
   dictationFinish: (id: number) => ipcRenderer.invoke('koda:dictationFinish', id),
   dictationCancel: (id: number) => ipcRenderer.invoke('koda:dictationCancel', id),
-  /** Called with what the recognizer said. Returns a function that stops it. */
+  /** Called when the window was closed, and the app goes on, or minimized. */
   onOutOfSight: (listener: () => void) => {
     const handler = () => listener();
     ipcRenderer.on('koda:outOfSight', handler);
     return () => ipcRenderer.removeListener('koda:outOfSight', handler);
   },
+  /** Called with what the recognizer said. Returns a function that stops it. */
   onDictation: (listener: (event: unknown) => void) => {
     const handler = (_event: IpcRendererEvent, event: unknown) => listener(event);
     ipcRenderer.on('koda:dictation', handler);

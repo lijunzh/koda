@@ -967,7 +967,7 @@ describe.skipIf(!koda)('dictation', () => {
     const { box, microphone, words, row } = parts(page);
     await microphone.click();
     await words.getByText('far').waitFor(long);
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('hide'));
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('minimize'));
     await row.waitFor({ state: 'detached', ...long });
     expect(await box.inputValue()).toBe('So far.');
   });

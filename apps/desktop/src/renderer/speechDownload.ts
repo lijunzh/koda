@@ -27,6 +27,8 @@ export class SpeechDownload {
   private shown: DownloadCard | null = null;
   /** Cancel was pressed: the card goes once the server says that the download ended. */
   private cancelling = false;
+  /** The server wasn't there to hear it, and may still be downloading. */
+  private owed = false;
 
   constructor(private readonly deps: DownloadDeps) {}
 
@@ -37,6 +39,7 @@ export class SpeechDownload {
 
   /** Dictation was asked for in box `key`: whether it can begin. If not, the card says what is missing. */
   wanted(key: string): boolean {
+    this.cancelling = this.owed = false;
     const ready = this.deps.model()?.state === 'ready';
     this.put(ready ? null : key);
     return ready;
@@ -59,9 +62,9 @@ export class SpeechDownload {
 
   /** The server said something new of the model. */
   changed(): void {
-    const over = this.cancelling && this.deps.model()?.state !== 'downloading';
-    if (over) this.cancelling = false;
-    this.put(over ? null : this.box);
+    const going = this.deps.model()?.state === 'downloading';
+    if (this.owed && going) this.cancel();
+    this.put(this.cancelling && !going ? null : this.box);
   }
 
   /** Download, or Try again. */
@@ -73,8 +76,15 @@ export class SpeechDownload {
   /** Cancel: the next click asks again. */
   cancel = (): void => {
     this.cancelling = true;
-    // The card stays when the server isn't there to ask: the download may go on.
-    void this.deps.cancel().catch(() => void (this.cancelling = false));
+    this.owed = false;
+    void this.deps
+      .cancel()
+      .catch(() => {
+        if (!this.cancelling) return;
+        this.owed = true;
+        this.put(null);
+      })
+      .finally(() => void (this.cancelling = false));
   };
 
   /** Not now, or Dismiss. */
