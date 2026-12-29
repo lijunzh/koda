@@ -208,6 +208,9 @@ server_notifications! {
     /// the turns running in it finish. Sent to every client; one of the
     /// server's version asks its user to start it again.
     ServeUpdating => "serve/updating" (crate::serve::ServeUpdatingNotification),
+    /// The download of the model for speech recognition: how far it is, or how it
+    /// ended.
+    DictationModelUpdated => "dictation/model/updated" (crate::dictation::DictationModelUpdatedNotification),
     /// `koda exec`'s last line: the run as a whole.
     ExecSummary => "exec/summary" (ExecSummary),
 }

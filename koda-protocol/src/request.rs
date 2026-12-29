@@ -276,6 +276,22 @@ client_requests! {
         params: crate::mac_apps::MacAppsAccessRequestParams,
         response: crate::mac_apps::MacAppsResponse,
     },
+    /// Whether speech can be turned into text here, and its model.
+    DictationRead => "dictation/read" {
+        params: crate::dictation::DictationReadParams,
+        response: crate::dictation::DictationResponse,
+    },
+    /// Download the model, which is gigabytes: `dictation/model/updated` says how
+    /// far it is. Answered at once.
+    DictationModelDownload => "dictation/model/download" {
+        params: crate::dictation::DictationModelDownloadParams,
+        response: crate::dictation::DictationResponse,
+    },
+    /// Stop that and remove what came.
+    DictationModelCancel => "dictation/model/cancel" {
+        params: crate::dictation::DictationModelCancelParams,
+        response: crate::dictation::DictationResponse,
+    },
     /// The models a provider offers.
     ModelList => "model/list" {
         params: crate::model::ModelListParams,

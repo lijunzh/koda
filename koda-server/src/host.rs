@@ -916,6 +916,16 @@ impl Host {
                 )));
                 return;
             }
+            // Speech recognition is the shared server's (`dictation/`), one for all.
+            ClientRequest::DictationRead { .. }
+            | ClientRequest::DictationModelDownload { .. }
+            | ClientRequest::DictationModelCancel { .. } => {
+                let _ = reply.send(Err(ErrorObject::new(
+                    codes::INVALID_REQUEST,
+                    "dictation needs Koda's shared server (koda serve)",
+                )));
+                return;
+            }
             // Watches are a connection's too (`fs_watch.rs`).
             ClientRequest::FsWatch { .. } | ClientRequest::FsUnwatch { .. } => {
                 let _ = reply.send(Err(ErrorObject::new(

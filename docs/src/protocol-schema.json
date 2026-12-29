@@ -1570,6 +1570,132 @@
       ],
       "type": "object"
     },
+    "DictationModel": {
+      "description": "The files that speech recognition needs.",
+      "properties": {
+        "downloadedBytes": {
+          "description": "How many of their bytes are here.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DictationModelError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the last download ended without them."
+        },
+        "state": {
+          "$ref": "#/$defs/DictationModelState",
+          "description": "Whether they are here."
+        },
+        "totalBytes": {
+          "description": "How many there are.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "downloadedBytes",
+        "totalBytes"
+      ],
+      "type": "object"
+    },
+    "DictationModelCancelParams": {
+      "description": "`dictation/model/cancel`: takes nothing. Stops the download and removes what\ncame.",
+      "type": "object"
+    },
+    "DictationModelDownloadParams": {
+      "description": "`dictation/model/download`: takes nothing. Goes on from what an earlier one that\nfailed left.",
+      "type": "object"
+    },
+    "DictationModelError": {
+      "description": "Why a download failed.",
+      "oneOf": [
+        {
+          "const": "connection",
+          "description": "The place it comes from couldn't be reached, or stopped answering.",
+          "type": "string"
+        },
+        {
+          "const": "diskSpace",
+          "description": "The disk has too little room for it.",
+          "type": "string"
+        },
+        {
+          "const": "damaged",
+          "description": "What came isn't the file it should be. It was removed.",
+          "type": "string"
+        },
+        {
+          "const": "storage",
+          "description": "It couldn't be written to Koda's folder.",
+          "type": "string"
+        }
+      ]
+    },
+    "DictationModelState": {
+      "description": "Whether the model is here.",
+      "oneOf": [
+        {
+          "const": "missing",
+          "description": "It isn't, or only a part of it.",
+          "type": "string"
+        },
+        {
+          "const": "downloading",
+          "description": "It is coming.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "It is.",
+          "type": "string"
+        }
+      ]
+    },
+    "DictationModelUpdatedNotification": {
+      "description": "The model's download went on, ended or was cancelled. Sent to every client.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/DictationModel",
+          "description": "The model now."
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "DictationReadParams": {
+      "description": "`dictation/read`: takes nothing.",
+      "type": "object"
+    },
+    "DictationResponse": {
+      "description": "Speech recognition as it is now. `dictation/model/updated` has the same.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/DictationModel",
+          "description": "The model, which isn't part of Koda."
+        },
+        "supported": {
+          "description": "Whether this Koda can turn speech into text at all: it runs on an Apple\nSilicon Mac and came with the program for it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported",
+        "model"
+      ],
+      "type": "object"
+    },
     "ErrorNotification": {
       "description": "`error`.",
       "properties": {
@@ -10159,6 +10285,30 @@
         "$ref": "#/$defs/ConfigReadResponse"
       }
     },
+    "dictation/model/cancel": {
+      "params": {
+        "$ref": "#/$defs/DictationModelCancelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationResponse"
+      }
+    },
+    "dictation/model/download": {
+      "params": {
+        "$ref": "#/$defs/DictationModelDownloadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationResponse"
+      }
+    },
+    "dictation/read": {
+      "params": {
+        "$ref": "#/$defs/DictationReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationResponse"
+      }
+    },
     "feedback/save": {
       "params": {
         "$ref": "#/$defs/FeedbackSaveParams"
@@ -10713,6 +10863,11 @@
     "configWarning": {
       "params": {
         "$ref": "#/$defs/ConfigWarningNotification"
+      }
+    },
+    "dictation/model/updated": {
+      "params": {
+        "$ref": "#/$defs/DictationModelUpdatedNotification"
       }
     },
     "error": {
