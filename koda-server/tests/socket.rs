@@ -8757,3 +8757,50 @@ async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
     assert_eq!(cancelled["model"], ready);
     koda.stop().await;
 }
+
+/// A server that nobody uses stays until the model for dictation has come, and then
+/// ends as it would have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_server_ends_after_its_download_and_not_during_it() {
+    let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/model.bin", files.local_addr().unwrap());
+    let (go, wait) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut stream, _) = files.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 4096]).await;
+        let head = b"HTTP/1.1 200 OK\r\ncontent-length: 7\r\nconnection: close\r\n\r\na ";
+        stream.write_all(head).await.unwrap();
+        wait.await.unwrap();
+        // Gone, if the server ended.
+        let _ = stream.write_all(b"model").await;
+    });
+    let file = json!([{
+        "name": "model.bin", "url": url, "size": 7,
+        "sha256": "97ff8a35544dcf40ad84047074439dd6aa3a0be469ea578a1b1c017d939ec61c",
+    }]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", file.to_string());
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", "/bin/cat");
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let idle = Duration::from_millis(50);
+    let options = Options {
+        idle_exit: Some(idle),
+        ..Options::default()
+    };
+    let koda = Server::start_in_with(dir.path(), config(&model), options).await;
+    let mut client = Client::ready(&koda).await;
+    let begun = client.request("dictation/model/download", json!({})).await;
+    assert_eq!(begun.unwrap()["model"]["state"], "downloading");
+    let refused = client.request("serve/stop", json!({"ifIdle": true})).await;
+    let why = json!("the model for dictation is being downloaded");
+    assert_eq!(refused.unwrap()["reason"], why);
+    drop(client);
+    // Many times as long as it stays for nobody: had it ended, no model would come.
+    tokio::time::sleep(idle * 10).await;
+    go.send(()).unwrap();
+    let ended = tokio::time::timeout(WAIT, koda.served).await;
+    ended.expect("it ends").unwrap().unwrap();
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    assert!(place.join("model.bin").exists(), "the model came first");
+}
