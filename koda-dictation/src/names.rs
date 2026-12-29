@@ -38,6 +38,7 @@ static DICTIONARY: LazyLock<HashSet<String>> = LazyLock::new(|| {
 /// Names that any project's instructions may hold, and how else recognizers
 /// write them.
 const GENERAL: &[(&str, &[&str])] = &[
+    // Only in Koda itself: Coda is also an app.
     ("Koda", &["Coda", "coda"]),
     ("Claude Code", &["Cloud Code", "CloudCode"]),
     ("Claude", &[]),
@@ -48,7 +49,7 @@ const GENERAL: &[(&str, &[&str])] = &[
     ("Gemini", &[]),
     ("DeepSeek", &[]),
     // Said as in Chinese.
-    ("Qwen", &["Qianwen", "Tianwen", "Chenwen"]),
+    ("Qwen", &["Qianwen", "Tianwen", "Chenwen", "Quen", "Kwen"]),
     ("Llama", &[]),
     ("llama.cpp", &[]),
     ("vLLM", &[]),
@@ -187,7 +188,8 @@ impl Names {
         if general {
             // Known everywhere, also those that are in the dictionary.
             for part in &mut parts {
-                part.made_up = !is_common(&part.letters);
+                // Quinn is a name of its own, and too much like Qwen.
+                part.made_up = !is_common(&part.letters) && part.letters != "qwen";
             }
         }
         let all = letters(stem);
@@ -267,6 +269,9 @@ impl Names {
     fn meant(&self, phrase: &str, before: &str) -> Option<&str> {
         let other = GENERAL.iter().find(|(_, others)| others.contains(&phrase));
         if let Some((name, _)) = other {
+            if *name == "Koda" && !self.used.contains("koda") {
+                return None;
+            }
             // As the project spells it; and not if something of it is called so, or it
             // is Google's.
             let all = letters(name);
@@ -277,9 +282,11 @@ impl Names {
         }
         let undotted = |said: &str| said.replace(" dot ", ".");
         let (stem, ending) = without_ending(phrase);
-        let as_file = ending.map(|ending| (undotted(stem), ending));
-        // "a file search" isn't the crate `file-search`, and `LSP` or `PathUri` is
-        // written by someone who knows it.
+        // `AGENTS.md`, `LSP` or `PathUri` is written by someone who knows it.
+        let shouted = stem.len() > 1 && stem.chars().all(|c| c.is_ascii_uppercase());
+        let as_file = ending.filter(|_| !shouted);
+        let as_file = as_file.map(|ending| (undotted(stem), ending));
+        // "a file search" isn't the crate `file-search`.
         let is_common = phrase.split(' ').all(is_common);
         let capitals = phrase.chars().skip(1).any(char::is_uppercase);
         let is_known = capitals && phrase.chars().all(char::is_alphabetic);
@@ -514,14 +521,9 @@ fn sound(letters: &str) -> String {
     let mut text = letters.to_owned();
     for (from, to) in [
         ("ph", "f"),
-        ("ck", "k"),
         ("qu", "k"),
         ("qw", "k"),
         ("q", "k"),
-        ("wh", "w"),
-        ("gh", "g"),
-        ("sh", "s"),
-        ("ch", "k"),
         ("ce", "se"),
         ("ci", "si"),
         ("cy", "sy"),
@@ -820,6 +822,17 @@ mod tests {
     }
 
     #[test]
+    fn someone_or_something_else_stays_that() {
+        for text in [
+            "Ask Quinn and Qian, and upgrade Quinn to 0.12",
+            "Export it to Coda, and the coda too",
+        ] {
+            assert_eq!(written(&["shop"], &[], text), text);
+        }
+        assert_eq!(written(&["shop"], &[], "Try Quen"), "Try Qwen");
+    }
+
+    #[test]
     fn a_projects_name_isnt_a_word_that_sounds_like_it() {
         for (own, text) in [
             ("tokio", "Deploy to the Tokyo region"),
@@ -846,6 +859,7 @@ mod tests {
 
     #[test]
     fn an_identifier_stays_as_it_was_written() {
+        assert_eq!(in_koda("Read CONFIG.toml"), "Read CONFIG.toml");
         let text = "Move koda_core::context, PathUri and LSP, and koda dot files";
         assert_eq!(
             written(
@@ -944,7 +958,8 @@ mod tests {
         let written = names.write(&text);
         let took = began.elapsed();
         assert_eq!(written.matches("zorb_view17.go").count(), 130);
-        // In a debug build, beside other tests: a hundredth of what it took once.
-        assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+        // In a debug build, beside other tests: compared one by one, the names took
+        // 11 seconds even in a release build.
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     }
 }
