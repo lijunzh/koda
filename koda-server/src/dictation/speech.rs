@@ -140,6 +140,14 @@ impl Speech {
         }
     }
 
+    /// Start the program before anyone dictates. The first time that a new one runs, macOS
+    /// takes some seconds to make its graphics code ready.
+    pub(super) fn prepare(&self) {
+        let mut now = self.inner.lock();
+        Inner::start(&self.inner, &mut now);
+        self.inner.rest(&now);
+    }
+
     /// A dictation of `connection` begins: its number. The program starts now, and
     /// hears of it with [`Speech::named`].
     pub(super) fn begin(&self, connection: u64, send: Send) -> Result<u64, ErrorObject> {
@@ -743,6 +751,25 @@ mod tests {
             assert_eq!(test.programs().await.len(), 1);
             std::fs::remove_file(test.folder.path().join("model.heard")).unwrap();
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_that_was_prepared_serves_the_first_dictation_and_ends_without_one() {
+        let mut test = speech("", PATIENT);
+        test.speech.prepare();
+        test.heard("environment ends").await;
+        let id = test.begin(1).unwrap();
+        test.speech.finish(1, &id).unwrap();
+        assert_eq!(test.completed().await, (id, Some("0 sounds".into())));
+        assert_eq!(test.programs().await.len(), 1);
+
+        let idle = Limits {
+            idle: SHORT,
+            ..PATIENT
+        };
+        let test = speech("", idle);
+        test.speech.prepare();
+        test.heard("ended").await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
