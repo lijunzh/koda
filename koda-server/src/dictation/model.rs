@@ -521,7 +521,7 @@ mod tests {
 
     const BYTES: &[u8] = b"what a model is made of";
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn it_is_ready_once_it_came_whole_and_right() {
         let (url, asked) = serve(BYTES, vec![Does::Rest]).await;
         let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
@@ -545,7 +545,7 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), [0]);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn after_a_broken_connection_it_goes_on_from_what_came() {
         let does = vec![Does::Some(5), Does::Refuse, Does::Some(4), Does::Rest];
         let (url, asked) = serve(BYTES, does).await;
@@ -556,7 +556,7 @@ mod tests {
         assert_eq!(test.kept("model.bin").as_deref(), Some(BYTES));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_that_failed_keeps_what_came_and_the_next_goes_on() {
         let mut does = vec![Does::Some(5)];
         does.extend([Does::Refuse; TRIES as usize]);
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(test.kept("model.bin").as_deref(), Some(BYTES));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_isnt_the_file_is_removed() {
         for (size, why) in [(23, "other bytes"), (20, "more than there should be")] {
             let (url, _) = serve(BYTES, vec![Does::Rest]).await;
@@ -594,7 +594,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn without_room_for_it_nothing_is_fetched() {
         let (url, asked) = serve(BYTES, vec![Does::Rest]).await;
         let mut test = model(url, u64::MAX / 4, String::new());
@@ -604,7 +604,7 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_it_stops_and_leaves_nothing() {
         let (url, asked) = serve(BYTES, vec![Does::Hang(5), Does::Rest]).await;
         let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));

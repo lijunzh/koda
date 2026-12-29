@@ -8708,7 +8708,7 @@ async fn messages_are_read_once_they_are_on() {
 
 /// The model for speech recognition comes once a client asks for it, and every client
 /// hears that it is there. (How a download goes wrong and goes on: `dictation/model.rs`.)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
     // It sends the file once: a second request would wait without end.
     let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
