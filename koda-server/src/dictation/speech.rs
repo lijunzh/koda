@@ -143,7 +143,10 @@ impl Speech {
     /// meanwhile.
     pub(super) fn named(&self, id: u64, names: &Names) -> bool {
         let now = self.inner.lock();
-        let line = json!({"type": "start", "id": id, "names": names.own, "files": names.files});
+        let line = json!({
+            "type": "start", "id": id,
+            "names": names.own, "branch": names.branch, "files": names.files,
+        });
         now.open.contains_key(&id) && now.tell(&line)
     }
 
@@ -412,6 +415,7 @@ mod tests {
             let id = id.map_err(|e| e.message)?;
             let names = Names {
                 own: vec!["weather".into()],
+                branch: Some("rain".into()),
                 files: vec!["clouds.ts".into()],
             };
             assert!(self.speech.named(id, &names));
@@ -469,7 +473,10 @@ mod tests {
         test.speech.finish(7, &next).unwrap();
         assert_eq!(test.completed().await.0, next);
         let heard = test.heard("finish 2").await;
-        let start = r#"{"files":["clouds.ts"],"id":1,"names":["weather"],"type":"start"}"#;
+        let start = concat!(
+            r#"{"branch":"rain","files":["clouds.ts"],"id":1,"#,
+            r#""names":["weather"],"type":"start"}"#
+        );
         let started = heard.iter().filter(|line| *line == "started").count();
         assert_eq!((started, heard[1].as_str()), (1, start));
     }
