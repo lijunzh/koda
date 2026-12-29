@@ -41,7 +41,7 @@ fn turns_speech_into_text_and_silence_into_none_and_ends_without_a_crash() {
     let mut to = program.stdin.take().unwrap();
     let mut from = BufReader::new(program.stdout.take().unwrap()).lines();
     let mut dictate = |id: u64, sound: &[u8]| {
-        writeln!(to, r#"{{"type":"start","id":{id},"words":["Koda"]}}"#).unwrap();
+        writeln!(to, r#"{{"type":"start","id":{id},"names":["Koda"]}}"#).unwrap();
         for piece in sound.chunks(3200) {
             let pcm = base64::prelude::BASE64_STANDARD.encode(piece);
             writeln!(to, r#"{{"type":"audio","id":{id},"pcm":"{pcm}"}}"#).unwrap();
