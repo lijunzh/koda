@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. Koda knows the names of your project and its files, and writes them as they are spelled. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
+- **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak, in English. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. It usually writes the names of your project and its files as they are spelled, but check them before you send. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
 
 ### Fixed
 

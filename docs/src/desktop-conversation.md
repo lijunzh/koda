@@ -84,27 +84,32 @@ Each shows as a chip above the text. What the model gets is the same as in the T
 
 ### Dictating a prompt
 
-Click the microphone in the box or press **⌘D**, and talk. The words appear as you
-speak; the gray ones may still change. ⌘D again, the gray square or a click on the words
-stops it and leaves them in the box to edit. **Enter** sends them, and **Esc** drops
-them. A pause doesn't stop it, but a minute without words does, and so do ten minutes in
-all.
+Click the microphone in the box or press **⌘D**, and talk, in English. The words appear
+as you speak; the gray ones may still change. ⌘D again, the gray square or a click on the
+words stops it and leaves them in the box to edit. **Enter** sends them, and **Esc** drops
+them. A pause doesn't stop it. A minute without words does, and so do ten minutes in all,
+another text field, and closing or minimizing the window. The words stay then, too.
 
 - **The first time,** Koda asks before it downloads the model for it, OpenAI's Whisper
-  (1.1 GB, once). A download that stops goes on where it was.
+  (1.1 GB, once). A download that breaks off goes on from there; **Cancel** removes what
+  came.
 - **Your voice stays on this Mac.** Koda turns it into text itself and keeps no
-  recording. The text goes to your model's provider when you send it, as if typed. While
-  you dictate, and for five minutes after, this takes about 1.9 GB of memory.
-- **Names are matched.** Koda writes the names of your project, its parts and its files
-  as they are spelled: say "request cards dot TSX" for `RequestCards.tsx`. Check them
-  before you send. One it doesn't know comes out as it sounded.
+  recording. The text goes to your model's provider when you send it, as if typed.
+- **Memory:** about 1.9 GB while you dictate and for five minutes after, and for five
+  minutes once the model was downloaded.
+- **Check the names before you send.** Koda usually writes those of your project, its
+  parts and the files that git tracks as they are spelled: say "request cards dot TSX" for
+  `RequestCards.tsx`. Others come out as they sound, and a name can be wrong.
 - **The microphone** is the one chosen in macOS, unless you pick another under
-  **Settings > Conversation**. Its name shows while you talk.
+  **Settings > Conversation**. Its name shows while you talk. If yours isn't connected,
+  Koda says so and uses the one from macOS.
 - **macOS asks once** whether Koda may use the microphone, and may ask again after an
   update. If you said no, turn Koda on under **System Settings > Privacy & Security >
   Microphone**.
 
-It needs macOS 13.3 or later.
+It needs macOS 13.3 or later, and Koda from Homebrew or a [release
+archive](./installation.md), with `koda-dictation` beside `koda`. Without that, the box has
+no microphone.
 
 ### A suggested prompt
 
