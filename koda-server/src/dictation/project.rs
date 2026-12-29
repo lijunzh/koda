@@ -18,8 +18,10 @@ const PART_OF: [&str; 4] = ["Cargo.toml", "package.json", "pyproject.toml", "go.
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Names {
-    /// The project's name, its branch's and its parts', in this order.
+    /// The project's name and its parts', in this order.
     pub own: Vec<String>,
+    /// The branch that is checked out.
+    pub branch: Option<String>,
     /// Its files', without their folders.
     pub files: Vec<String>,
 }
@@ -80,13 +82,13 @@ fn named(folder: &Path, about: &str, branch: &str, files: &str) -> Names {
     let mut seen = BTreeSet::new();
     let own = last(&main.unwrap_or(top))
         .into_iter()
-        .chain(branch.lines().next().map(str::to_owned))
         .chain(parts.into_iter().filter_map(last).take(MOST_PARTS))
         .filter(|name| !name.is_empty() && seen.insert(name.clone()))
         .collect();
     let files: BTreeSet<String> = paths.into_iter().filter_map(last).collect();
     Names {
         own,
+        branch: branch.lines().next().map(str::to_owned),
         files: files.into_iter().take(MOST_FILES).collect(),
     }
 }
@@ -96,7 +98,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_project_is_named_first_then_its_branch_and_its_parts() {
+    fn a_project_is_named_first_and_then_its_parts() {
         let files = [
             "README.md",
             "Cargo.toml",
@@ -115,13 +117,8 @@ mod tests {
             )
         };
         let names = told("/code/week\n/code/week/.git\n", "feat/month-view\n");
-        let own = [
-            "week",
-            "feat/month-view",
-            "week-core",
-            "week-tui",
-            "desktop",
-        ];
+        assert_eq!(names.branch.as_deref(), Some("feat/month-view"));
+        let own = ["week", "week-core", "week-tui", "desktop"];
         assert_eq!(names.own, own);
         let bare = ["Cargo.toml", "README.md", "main.rs", "package.json"];
         assert_eq!(names.files, bare, "each once");
@@ -135,6 +132,7 @@ mod tests {
             names,
             Names {
                 own: vec!["notes".into()],
+                branch: None,
                 files: Vec::new()
             }
         );
@@ -160,7 +158,8 @@ mod tests {
             assert!(git.unwrap().success());
         }
         let names = names(&part).await;
-        assert_eq!(names.own, ["weather", "rain", "sky-map"]);
+        assert_eq!(names.own, ["weather", "sky-map"]);
+        assert_eq!(names.branch.as_deref(), Some("rain"));
         assert_eq!(names.files, ["clouds.ts", "package.json"]);
     }
 }
