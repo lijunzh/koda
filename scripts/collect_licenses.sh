@@ -37,7 +37,7 @@ for folder in "$vendor"/*/; do
   }
 done
 
-# The C libraries of three crates, from the versions that Cargo.lock names.
+# The C libraries of four crates, from the versions that Cargo.lock names.
 metadata=$(cd "$root" && cargo metadata --format-version 1 --locked)
 library() { # CRATE FILE NAME
   local manifests manifest
@@ -49,5 +49,7 @@ library() { # CRATE FILE NAME
 library libz-sys src/zlib/LICENSE zlib-LICENSE
 library bzip2-sys bzip2-1.0.8/LICENSE bzip2-LICENSE
 library zstd-sys zstd/LICENSE zstd-LICENSE
+# In koda-dictation.
+library whisper-rs-sys whisper.cpp/LICENSE whisper.cpp-LICENSE
 
 echo "✅ The licenses are in $out"

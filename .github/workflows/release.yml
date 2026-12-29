@@ -189,6 +189,11 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.target }} -p koda-cli
 
+      # The program that turns speech into text for the server, on Macs alone.
+      - name: Build koda-dictation
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: scripts/build_dictation.sh
+
       - name: Check which Linux systems it runs on
         if: runner.os == 'Linux'
         run: |
@@ -215,6 +220,9 @@ jobs:
         run: |
           mkdir koda-${{ matrix.target }}
           cp target/${{ matrix.target }}/release/koda target/${{ matrix.target }}/release/koda-logs koda-${{ matrix.target }}/
+          if [ '${{ matrix.target }}' = aarch64-apple-darwin ]; then
+            cp target/${{ matrix.target }}/release/koda-dictation koda-${{ matrix.target }}/
+          fi
           cp README.md LICENSE NOTICE koda-${{ matrix.target }}/
           # The licenses of what is built into koda (NOTICE).
           scripts/collect_licenses.sh koda-${{ matrix.target }}/licenses
@@ -382,6 +390,8 @@ jobs:
 
             def install
               bin.install "koda", "koda-logs"
+              # Koda's server starts it from beside `koda`, for dictation in the app.
+              bin.install "koda-dictation" if OS.mac?
               # The desktop app (Apple Silicon), zipped so Homebrew leaves
               # its signature alone; `koda app` unzips it into ~/Applications.
               (share/"koda").install "Koda.app.zip" if OS.mac? && File.exist?("Koda.app.zip")
