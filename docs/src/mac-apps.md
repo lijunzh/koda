@@ -60,8 +60,8 @@ If dragging doesn't work, add it by hand:
    it is in `koda/reader` there.
 3. Click **Add**, and see that the switch beside **Koda** is on.
 
-If **Koda** is on there and Mail still waits, as it can after an update of Koda, take it out with **−**
-and add it again.
+If **Koda** is on there and Mail still waits, as it can after an update of Koda, macOS has the program from
+before the update. Switching it off and on doesn't change that: take it out with **−** and add it again.
 
 That is the small program that reads for Koda, not the app that you open. The Koda in your
 Applications folder has the same name, and adding that one doesn't help.
