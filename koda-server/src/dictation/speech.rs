@@ -393,8 +393,9 @@ impl Inner {
         };
         let ended: std::io::Result<()> = tokio::select! {
             biased;
-            ended = reading => ended,
+            // First, or one that never stops writing would never be ended.
             _ = ended => Ok(()),
+            ended = reading => ended,
             // Never by itself. Dropped with the others, its stdin closes.
             () = writing => Ok(()),
         };
@@ -615,9 +616,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_program_that_hangs_is_killed_and_another_takes_over() {
-        // It says nothing more; and it reads nothing more either, with more sound for it
-        // than a pipe holds.
-        for does in ["hang", "stop"] {
+        // It says nothing more; it reads nothing more either, with more sound for it than a
+        // pipe holds; or it never stops writing.
+        for does in ["hang", "stop", "write"] {
             let limits = Limits {
                 last_words: SHORT,
                 to_end: SHORT,
@@ -628,9 +629,10 @@ mod tests {
             for _ in 0..40 {
                 test.speech.hear(1, &id, &"A".repeat(MOST_AUDIO)).unwrap();
             }
+            test.heard("sound 1").await;
+            let first = test.programs().await[0];
             test.speech.finish(1, &id).unwrap();
             assert_eq!(test.completed().await, (id, None), "{does}");
-            let first = test.programs().await[0];
             let is_gone = || unsafe { libc::kill(first, 0) } != 0;
             until(is_gone).await;
             test.does("");
@@ -733,7 +735,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_program_ends_a_while_after_the_last_and_starts_again() {
         let idle = Limits {
-            idle: SHORT,
+            // Long enough for the next one to begin within it on a busy machine.
+            idle: SHORT * 10,
             ..PATIENT
         };
         let mut test = speech("", idle);
@@ -743,7 +746,7 @@ mod tests {
             assert_eq!(test.completed().await, (id, Some("0 sounds".into())));
             // The next one begins before that while is over, and outlasts it.
             let next = test.begin(connection).unwrap();
-            tokio::time::sleep(SHORT * 3).await;
+            tokio::time::sleep(idle.idle + SHORT).await;
             test.speech.finish(connection, &next).unwrap();
             assert_eq!(test.completed().await, (next, Some("0 sounds".into())));
             let heard = test.heard("ended").await;

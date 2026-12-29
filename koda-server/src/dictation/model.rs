@@ -83,6 +83,8 @@ const TELL_EVERY: Duration = Duration::from_millis(500);
 const ROOM: u64 = 200 * 1024 * 1024;
 
 type Told = Box<dyn Fn(DictationModel) + Send + Sync>;
+/// Called when it has just been downloaded.
+type Came = Box<dyn Fn() + Send + Sync>;
 
 pub(super) struct Model {
     inner: Arc<Inner>,
@@ -92,6 +94,7 @@ struct Inner {
     folder: PathBuf,
     files: Vec<File>,
     tell: Told,
+    came: Came,
     pause: Duration,
     now: Mutex<Now>,
     /// Held while a download is begun or cancelled, so that one begun by another
@@ -108,12 +111,13 @@ struct Now {
 }
 
 impl Model {
-    pub(super) fn new(folder: PathBuf, files: Vec<File>, tell: Told) -> Self {
+    pub(super) fn new(folder: PathBuf, files: Vec<File>, tell: Told, came: Came) -> Self {
         Self {
             inner: Arc::new(Inner {
                 folder,
                 files,
                 tell,
+                came,
                 pause: PAUSE,
                 now: Mutex::default(),
                 changing: tokio::sync::Mutex::default(),
@@ -139,6 +143,9 @@ impl Model {
                 // Without room on the disk it ends at once, and clients hear of that last.
                 let _ = begin.await;
                 let ended = inner.fetch_all().await;
+                if ended.is_ok() {
+                    (inner.came)();
+                }
                 let shown = {
                     let mut now = inner.lock();
                     now.download = None;
@@ -569,6 +576,7 @@ mod tests {
                 folder: folder.path().join("dictation"),
                 files: vec![file],
                 tell: Box::new(move |model| tell.send(model).unwrap_or(())),
+                came: Box::new(|| ()),
                 pause: Duration::from_millis(1),
                 now: Mutex::default(),
                 changing: tokio::sync::Mutex::default(),
