@@ -8757,3 +8757,83 @@ async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
     assert_eq!(cancelled["model"], ready);
     koda.stop().await;
 }
+
+/// A dictation from its first sound to its text, on the connection that has it, with the
+/// names of the project it is about. (What goes wrong: `dictation/speech.rs`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_dictates_and_only_it_hears_the_words() {
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    let files = json!([
+        {"name": "detector", "url": "", "size": 1, "sha256": ""},
+        {"name": "model", "url": "", "size": 1, "sha256": ""},
+    ]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", files.to_string());
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&model), Duration::from_secs(60)).await;
+    let (mut one, mut other) = (Client::ready(&koda).await, Client::ready(&koda).await);
+    let refused = one.request("dictation/start", json!({})).await.unwrap_err();
+    assert_eq!(refused["message"], "the model for dictation isn't here");
+
+    // Beside the config file. Both are the size they should be.
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    std::fs::create_dir_all(&place).unwrap();
+    for name in ["detector", "model"] {
+        std::fs::write(place.join(name), "x").unwrap();
+    }
+    let about = json!({"cwd": dir.path().join("project")});
+    let begun = one.request("dictation/start", about).await.unwrap();
+    let id = begun["dictationId"].clone();
+    let sound = json!({"dictationId": id, "audio": "AAAA"});
+    let taken = one.request("dictation/appendAudio", sound.clone()).await;
+    assert_eq!(taken, Ok(json!({})));
+    let refused = other
+        .request("dictation/appendAudio", sound)
+        .await
+        .unwrap_err();
+    assert_eq!(refused["message"], "there is no such dictation");
+    let which = json!({"dictationId": id});
+    one.request("dictation/finish", which.clone())
+        .await
+        .unwrap();
+    let told = one
+        .until(|line| line["method"] == "dictation/completed")
+        .await;
+    let words = json!({"dictationId": id, "settled": "so far", "guess": "1"});
+    assert!(
+        told.iter()
+            .any(|line| line["method"] == "dictation/updated" && line["params"] == words),
+        "{told:?}"
+    );
+    let text = json!({"dictationId": id, "text": "1 sounds"});
+    assert_eq!(told.last().unwrap()["params"], text);
+
+    // The other heard nothing of it, and may begin once this client is gone.
+    let began = one.request("dictation/start", json!({})).await;
+    assert!(began.is_ok(), "{began:?}");
+    let refused = other
+        .request("dictation/start", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["message"], "another dictation is under way");
+    drop(one);
+    let deadline = Instant::now() + WAIT;
+    while other.request("dictation/start", json!({})).await.is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "a client that left still dictates"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let heard = other.seen();
+    let of_dictation = |line: &&Value| {
+        let method = line["method"].as_str().unwrap_or_default();
+        method == "dictation/updated" || method == "dictation/completed"
+    };
+    assert!(!heard.iter().any(|line| of_dictation(&line)), "{heard:?}");
+    let told = std::fs::read_to_string(place.join("model.heard")).unwrap();
+    assert!(told.contains(r#""names":["project"]"#), "{told}");
+    koda.stop().await;
+}

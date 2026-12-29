@@ -369,3 +369,216 @@ impl Inner {
 fn refused(why: &str) -> ErrorObject {
     ErrorObject::new(codes::INVALID_REQUEST, why)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    struct Test {
+        folder: tempfile::TempDir,
+        speech: Speech,
+        send: Send,
+        told: mpsc::UnboundedReceiver<ServerNotification>,
+    }
+
+    /// With the stand-in program, which does `does` at the end of a dictation.
+    fn speech(does: &str, idle: Duration, last_words: Duration) -> Test {
+        let folder = tempfile::tempdir().unwrap();
+        let model = folder.path().join("model");
+        std::fs::write(folder.path().join("model.does"), does).unwrap();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh").into();
+        let args = vec![model];
+        let (tell, told) = mpsc::unbounded_channel();
+        Test {
+            folder,
+            speech: Speech::with(Program { path, args }, idle, last_words),
+            send: Arc::new(move |one| tell.send(one).unwrap_or(())),
+            told,
+        }
+    }
+
+    impl Test {
+        fn begin(&self, connection: u64) -> Result<String, String> {
+            let id = self.speech.begin(connection, Arc::clone(&self.send));
+            let id = id.map_err(|e| e.message)?;
+            let names = Names {
+                own: vec!["weather".into()],
+                files: vec!["clouds.ts".into()],
+            };
+            assert!(self.speech.named(id, &names));
+            Ok(id.to_string())
+        }
+        /// How the next dictation that ends does: its id and text.
+        async fn completed(&mut self) -> (String, Option<String>) {
+            loop {
+                let told = tokio::time::timeout(LONG, self.told.recv()).await;
+                if let ServerNotification::DictationCompleted(one) = told.unwrap().unwrap() {
+                    return (one.dictation_id, one.text);
+                }
+            }
+        }
+        /// What the program was told, once `line` is in it.
+        async fn heard(&self, line: &str) -> Vec<String> {
+            let deadline = Instant::now() + LONG;
+            loop {
+                let heard = std::fs::read_to_string(self.folder.path().join("model.heard"));
+                let lines: Vec<String> = heard
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+                if lines.iter().any(|one| one == line) {
+                    return lines;
+                }
+                assert!(Instant::now() < deadline, "no {line:?} in {lines:?}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_words_come_while_it_is_spoken_and_then_the_text() {
+        let mut test = speech("", LONG, LONG);
+        let id = test.begin(7).unwrap();
+        test.speech.hear(7, &id, "AAAA").unwrap();
+        test.speech.hear(7, &id, "AAAA").unwrap();
+        test.speech.finish(7, &id).unwrap();
+        // Said after its end, so not part of it.
+        test.speech.hear(7, &id, "AAAA").unwrap();
+        for sounds in ["1", "2"] {
+            let told = tokio::time::timeout(LONG, test.told.recv()).await;
+            let Some(ServerNotification::DictationUpdated(one)) = told.unwrap() else {
+                panic!("the words so far come first");
+            };
+            let words = (&*one.dictation_id, &*one.settled, &*one.guess);
+            assert_eq!(words, (&*id, "so far", sounds));
+        }
+        assert_eq!(test.completed().await, (id, Some("2 sounds".into())));
+
+        // The next one is served by the same program.
+        let next = test.begin(7).unwrap();
+        test.speech.finish(7, &next).unwrap();
+        assert_eq!(test.completed().await.0, next);
+        let heard = test.heard("finish 2").await;
+        let start = r#"{"files":["clouds.ts"],"id":1,"names":["weather"],"type":"start"}"#;
+        let started = heard.iter().filter(|line| *line == "started").count();
+        assert_eq!((started, heard[1].as_str()), (1, start));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_that_fails_ends_without_text_and_the_next_one_works() {
+        for (does, last_words) in [("die", LONG), ("hang", Duration::from_millis(50))] {
+            let mut test = speech(does, LONG, last_words);
+            let id = test.begin(1).unwrap();
+            test.speech.hear(1, &id, "AAAA").unwrap();
+            test.speech.finish(1, &id).unwrap();
+            assert_eq!(test.completed().await, (id, None), "{does}");
+            std::fs::write(test.folder.path().join("model.does"), "").unwrap();
+            let next = test.begin(1).unwrap();
+            test.speech.hear(1, &next, "AAAA").unwrap();
+            // Long enough for the one that hung to be noticed, had it been this one.
+            test.heard("sound 2").await;
+            test.speech.finish(1, &next).unwrap();
+            let ended = test.completed().await;
+            assert_eq!(ended, (next, Some("1 sounds".into())), "{does}");
+        }
+        let mut test = speech("error", LONG, LONG);
+        let id = test.begin(1).unwrap();
+        test.speech.finish(1, &id).unwrap();
+        assert_eq!(test.completed().await, (id, None));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_program_that_isnt_there_ends_the_dictation_too() {
+        let mut test = speech("", LONG, LONG);
+        let mut program = test.speech.inner.program.clone();
+        program.path = "/no/such/program".into();
+        test.speech = Speech::with(program, LONG, LONG);
+        let id = test.speech.begin(1, Arc::clone(&test.send)).unwrap();
+        assert_eq!(test.completed().await, (id.to_string(), None));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_one_listens_and_only_its_connection_reaches_it() {
+        let mut test = speech("", LONG, LONG);
+        let id = test.begin(1).unwrap();
+        assert_eq!(test.begin(2).unwrap_err(), "another dictation is under way");
+        let none = "there is no such dictation";
+        assert_eq!(test.speech.hear(2, &id, "AAAA").unwrap_err().message, none);
+        assert_eq!(test.speech.finish(2, &id).unwrap_err().message, none);
+        assert_eq!(test.speech.cancel(2, &id).unwrap_err().message, none);
+        let long = "A".repeat(MOST_AUDIO + 1);
+        assert!(test.speech.hear(1, &id, &long).is_err());
+        // Another may begin while the last words of this one are on their way.
+        test.speech.finish(1, &id).unwrap();
+        let other = test.begin(2).unwrap();
+        assert_eq!(test.completed().await, (id, Some("0 sounds".into())));
+        test.speech.finish(2, &other).unwrap();
+        assert_eq!(test.completed().await.0, other);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn of_one_that_is_cancelled_or_whose_client_left_nothing_is_told() {
+        let mut test = speech("", LONG, LONG);
+        let cancelled = test.begin(1).unwrap();
+        test.speech.cancel(1, &cancelled).unwrap();
+        assert!(
+            test.speech.cancel(1, &cancelled).is_err(),
+            "it is forgotten"
+        );
+        let left = test.begin(1).unwrap();
+        test.speech.leave(1);
+        let last = test.begin(2).unwrap();
+        // Another client's stays.
+        test.speech.leave(1);
+        test.speech.finish(2, &last).unwrap();
+        assert_eq!(test.completed().await, (last, Some("0 sounds".into())));
+        let heard = test.heard("finish 3").await;
+        for id in [cancelled, left] {
+            let line = format!(r#"{{"id":{id},"type":"cancel"}}"#);
+            assert!(heard.contains(&line), "{heard:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_program_ends_a_while_after_the_last_and_starts_again() {
+        let mut test = speech("", Duration::from_millis(20), LONG);
+        for connection in 1..=2 {
+            let id = test.begin(connection).unwrap();
+            // Longer than that while: it stays for as long as someone dictates.
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            test.speech.finish(connection, &id).unwrap();
+            assert_eq!(test.completed().await, (id, Some("0 sounds".into())));
+            let heard = test.heard("ended").await;
+            assert_eq!(heard.last().unwrap(), "ended");
+            std::fs::remove_file(test.folder.path().join("model.heard")).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_is_said_isnt_in_the_debug_text_of_a_message() {
+        let one = koda_protocol::dictation::DictationAppendAudioParams {
+            dictation_id: "1".into(),
+            audio: "c2VjcmV0".into(),
+        };
+        let updated = DictationUpdatedNotification {
+            dictation_id: "1".into(),
+            settled: "secret".into(),
+            guess: "secret".into(),
+        };
+        let completed = DictationCompletedNotification {
+            dictation_id: "1".into(),
+            text: Some("secret".into()),
+        };
+        for text in [
+            format!("{one:?}"),
+            format!("{updated:?}"),
+            format!("{completed:?}"),
+        ] {
+            assert!(!text.contains("secret") && !text.contains("c2Vj"), "{text}");
+        }
+    }
+}

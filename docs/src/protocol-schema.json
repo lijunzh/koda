@@ -1570,6 +1570,74 @@
       ],
       "type": "object"
     },
+    "DictationAppendAudioParams": {
+      "description": "`dictation/appendAudio`: what was heard next.",
+      "properties": {
+        "audio": {
+          "description": "16-bit samples, little-endian, 16,000 a second, one channel, in base64: two\nseconds at most. What comes after eleven minutes is left out.",
+          "type": "string"
+        },
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId",
+        "audio"
+      ],
+      "type": "object"
+    },
+    "DictationCancelParams": {
+      "description": "`dictation/cancel`: nothing more is wanted of it, and nothing more is told.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
+    "DictationCompletedNotification": {
+      "description": "A dictation is over. Sent to the connection that dictated.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        },
+        "text": {
+          "description": "All that was said, empty if nothing was. Absent when it couldn't be turned into\ntext: the words told so far are all there is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
+    "DictationEmptyResponse": {
+      "description": "The answer to `dictation/appendAudio`, `dictation/finish` and `dictation/cancel`.",
+      "type": "object"
+    },
+    "DictationFinishParams": {
+      "description": "`dictation/finish`: everything was said. `dictation/completed` follows.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
     "DictationModel": {
       "description": "The files that speech recognition needs.",
       "properties": {
@@ -1693,6 +1761,55 @@
       "required": [
         "supported",
         "model"
+      ],
+      "type": "object"
+    },
+    "DictationStartParams": {
+      "description": "`dictation/start`: a dictation begins. Its sound may follow once this is answered.",
+      "properties": {
+        "cwd": {
+          "description": "The folder that is spoken about, whose project, branch and files may be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DictationStartResponse": {
+      "description": "The answer to `dictation/start`.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation's id, on this connection.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
+    "DictationUpdatedNotification": {
+      "description": "The words so far, all of them each time. Sent to the connection that dictates.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        },
+        "guess": {
+          "description": "Those after them, which may.",
+          "type": "string"
+        },
+        "settled": {
+          "description": "The first words, which rarely change any more.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId",
+        "settled",
+        "guess"
       ],
       "type": "object"
     },
@@ -10285,6 +10402,30 @@
         "$ref": "#/$defs/ConfigReadResponse"
       }
     },
+    "dictation/appendAudio": {
+      "params": {
+        "$ref": "#/$defs/DictationAppendAudioParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationEmptyResponse"
+      }
+    },
+    "dictation/cancel": {
+      "params": {
+        "$ref": "#/$defs/DictationCancelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationEmptyResponse"
+      }
+    },
+    "dictation/finish": {
+      "params": {
+        "$ref": "#/$defs/DictationFinishParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationEmptyResponse"
+      }
+    },
     "dictation/model/cancel": {
       "params": {
         "$ref": "#/$defs/DictationModelCancelParams"
@@ -10307,6 +10448,14 @@
       },
       "result": {
         "$ref": "#/$defs/DictationResponse"
+      }
+    },
+    "dictation/start": {
+      "params": {
+        "$ref": "#/$defs/DictationStartParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationStartResponse"
       }
     },
     "feedback/save": {
@@ -10865,9 +11014,19 @@
         "$ref": "#/$defs/ConfigWarningNotification"
       }
     },
+    "dictation/completed": {
+      "params": {
+        "$ref": "#/$defs/DictationCompletedNotification"
+      }
+    },
     "dictation/model/updated": {
       "params": {
         "$ref": "#/$defs/DictationModelUpdatedNotification"
+      }
+    },
+    "dictation/updated": {
+      "params": {
+        "$ref": "#/$defs/DictationUpdatedNotification"
       }
     },
     "error": {

@@ -27,10 +27,13 @@ pub(super) struct Names {
 /// The names of the project that `folder` is in. What git doesn't tell in time is
 /// left out.
 pub(super) async fn names(folder: &Path) -> Names {
-    let about = git(
-        folder,
-        &["rev-parse", "--show-toplevel", "--git-common-dir"],
-    );
+    let about = [
+        "rev-parse",
+        "--show-toplevel",
+        "--path-format=absolute",
+        "--git-common-dir",
+    ];
+    let about = git(folder, &about);
     let branch = git(folder, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     let files = git(folder, &["ls-files", "-z", "--full-name", ":/"]);
     let (about, branch, files) = tokio::join!(about, branch, files);
@@ -43,10 +46,12 @@ pub(super) async fn names(folder: &Path) -> Names {
 }
 
 async fn git(folder: &Path, args: &[&str]) -> Option<String> {
-    let mut command = koda_git::tokio_command(folder)?;
-    command.args(args).kill_on_drop(true);
-    let output = tokio::time::timeout(WAIT, command.output());
-    let output = output.await.ok()?.ok()?;
+    let asked = async {
+        let operation = koda_git::Operation::Metadata;
+        let mut command = koda_git::tokio_command(folder, operation).await?;
+        command.args(args).output().await
+    };
+    let output = tokio::time::timeout(WAIT, asked).await.ok()?.ok()?;
     let told = output.stdout.get(..MOST_BYTES).unwrap_or(&output.stdout);
     let told = String::from_utf8_lossy(told).into_owned();
     output.status.success().then_some(told)
@@ -58,7 +63,7 @@ fn named(folder: &Path, about: &str, branch: &str, files: &str) -> Names {
     // A worktree has a name of its own; its project's is the main checkout's.
     let main = lines
         .next()
-        .map(|git| folder.join(git))
+        .map(Path::new)
         .filter(|git| git.file_name().is_some_and(|name| name == ".git"))
         .and_then(|git| git.parent().map(Path::to_path_buf));
     let last = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
@@ -109,7 +114,7 @@ mod tests {
                 &files.join("\0"),
             )
         };
-        let names = told("/code/week\n../.git\n", "feat/month-view\n");
+        let names = told("/code/week\n/code/week/.git\n", "feat/month-view\n");
         let own = [
             "week",
             "feat/month-view",
