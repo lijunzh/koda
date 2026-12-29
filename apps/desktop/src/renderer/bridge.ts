@@ -77,7 +77,7 @@ interface KodaBridge {
   onDictationState(listener: (state: DictationResponse) => void): () => void;
   /** Download the model for it, or go on with that; `onDictationState` says how far it is. */
   dictationDownload(): Promise<void>;
-  /** What came so far is kept. */
+  /** What came so far goes. */
   dictationCancelDownload(): Promise<void>;
   dictationStart(id: number, folder: string | null): Promise<MicrophoneAccess>;
   dictationAudio(id: number, pcm: ArrayBuffer): void;

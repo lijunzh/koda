@@ -223,7 +223,7 @@ contextBridge.exposeInMainWorld('koda', {
   },
   /** Download the model for it, or go on with that; `onDictationState` says how far it is. */
   dictationDownload: () => ipcRenderer.invoke('koda:dictationDownload'),
-  /** What came so far is kept. */
+  /** What came so far goes. */
   dictationCancelDownload: () => ipcRenderer.invoke('koda:dictationCancelDownload'),
   /** Begin dictation `id`, about what is in `folder`; resolves with whether the system lets the app use the microphone. */
   dictationStart: (id: number, folder: string | null) => ipcRenderer.invoke('koda:dictationStart', id, folder),

@@ -75,15 +75,15 @@ export class Dictation {
     this.deps.send({ id, type: 'final', text: params.text });
   }
 
-  /** Download the model, or go on with that. */
+  /** Download the model. `dictation/model/updated` says how that goes, and may have said that it ended before this is answered. */
   async download(): Promise<void> {
     if (!this.offered) throw new Error('refused: this Koda has no dictation');
-    this.said((await this.deps.request('dictation/model/download', {})) as DictationResponse);
+    await this.deps.request('dictation/model/download', {});
   }
 
-  /** Stop the download; what came is kept. */
+  /** Stop the download; what came goes. */
   async cancelDownload(): Promise<void> {
-    this.said((await this.deps.request('dictation/model/cancel', {})) as DictationResponse);
+    await this.deps.request('dictation/model/cancel', {});
   }
 
   /**

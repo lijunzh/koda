@@ -57,20 +57,26 @@ describe('dictation in the main process', () => {
 
   it('downloads the model, and tells the page how that goes', async () => {
     const model = (state: DictationResponse['model']['state'], downloadedBytes: number) => ({ state, downloadedBytes, totalBytes: 7 });
+    const updated = (now: DictationResponse['model']) => dictation.hear({ method: 'dictation/model/updated', params: { model: now } });
     const { dictation, asked, told } = await atServer({
       'dictation/read': () => ({ supported: true, model: model('missing', 0) }),
-      'dictation/model/download': () => ({ supported: true, model: model('downloading', 0) }),
-      'dictation/model/cancel': () => ({ supported: true, model: model('missing', 3) }),
+      'dictation/model/download': () => {
+        updated(model('downloading', 0));
+        // It ended before the answer, which is older than that.
+        updated({ ...model('missing', 0), error: 'diskSpace' });
+        return { supported: true, model: model('downloading', 0) };
+      },
     });
     await dictation.download();
-    dictation.hear({ method: 'dictation/model/updated', params: { model: model('downloading', 3) } });
+    expect(dictation.now?.model).toMatchObject({ state: 'missing', error: 'diskSpace' });
+    updated(model('downloading', 3));
     await dictation.cancelDownload();
     expect(asked.map(([method]) => method)).toEqual(['model/download', 'model/cancel']);
     expect(told.map(({ model: { state, downloadedBytes } }) => [state, downloadedBytes])).toEqual([
       ['missing', 0],
       ['downloading', 0],
+      ['missing', 0],
       ['downloading', 3],
-      ['missing', 3],
     ]);
 
     const without = await atServer({ 'dictation/read': () => ({ supported: false, model: model('missing', 0) }) });

@@ -61,7 +61,7 @@ export class SpeechDownload {
     void this.deps.download().catch(() => {});
   };
 
-  /** Cancel: what came is kept, and the next click asks again. */
+  /** Cancel: the next click asks again. */
   cancel = (): void => {
     this.put(null);
     void this.deps.cancel().catch(() => {});
