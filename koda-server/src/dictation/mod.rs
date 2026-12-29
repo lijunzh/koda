@@ -9,6 +9,7 @@ use koda_protocol::ServerNotification;
 use koda_protocol::dictation::{
     DictationModel, DictationModelUpdatedNotification, DictationResponse,
 };
+use koda_protocol::rpc::{ErrorObject, codes};
 
 /// The program that turns speech into text, beside `koda`.
 const PROGRAM: &str = "koda-dictation";
@@ -39,8 +40,17 @@ impl Recognition {
         self.with(self.model.now())
     }
 
-    pub(crate) fn download(&self) -> DictationResponse {
-        self.with(self.model.download())
+    pub(crate) async fn download(&self) -> Result<DictationResponse, ErrorObject> {
+        if self.program.is_none() {
+            let why = "this Koda can't turn speech into text";
+            return Err(ErrorObject::new(codes::INVALID_REQUEST, why));
+        }
+        Ok(self.with(self.model.download().await))
+    }
+
+    /// Whether it does something that the server shouldn't end in the middle of.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.model.is_downloading()
     }
 
     pub(crate) async fn cancel(&self) -> DictationResponse {

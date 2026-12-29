@@ -427,9 +427,10 @@ async fn serve_on(
                     continue;
                 }
                 asked_background = false;
-                // A scheduled job waits for its time.
+                // A scheduled job waits for its time, and a download for its end.
                 let idle = connections.is_empty()
                     && router.busy_reason(None).is_none()
+                    && !router.recognition.is_busy()
                     && !router.jobs.active();
                 if idle_limit_passed(idle, &mut idle_since, options.idle_exit) {
                     break Ended::Stopped;
@@ -2043,7 +2044,7 @@ fn connection_request(
         }
         m if m == methods::DictationModelDownload::NAME => {
             let recognition = Arc::clone(recognition);
-            Box::pin(async move { answer(Ok(recognition.download())) })
+            Box::pin(async move { answer(recognition.download().await) })
         }
         m if m == methods::DictationModelCancel::NAME => {
             let recognition = Arc::clone(recognition);
