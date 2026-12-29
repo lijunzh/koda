@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Told {
     /// A dictation begins; its sound follows. It may hold these names: the
-    /// project's own (its name, its branch's, its parts', the likeliest first) and
-    /// its files', without their folders.
+    /// project's and its parts', in this order, its branch's, and its files',
+    /// without their folders.
     Start {
         id: u64,
         #[serde(default)]
         names: Vec<String>,
+        #[serde(default)]
+        branch: Option<String>,
         #[serde(default)]
         files: Vec<String>,
     },
@@ -32,8 +34,9 @@ pub enum Told {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Said {
-    /// All the words so far, each time. `settled` ones rarely change, once at most
-    /// and in a long dictation; the `guess` after them often does.
+    /// All the words so far, each time. `settled` ones seldom change, but may: a name
+    /// is written right once all of it was said, and a long dictation is read again in
+    /// parts. The `guess` after them often does.
     Partial {
         id: u64,
         settled: String,
@@ -72,6 +75,7 @@ mod tests {
             Told::Start {
                 id: 3,
                 names: vec!["Koda".into()],
+                branch: None,
                 files: Vec::new(),
             }
         );

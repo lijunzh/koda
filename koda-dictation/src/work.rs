@@ -149,11 +149,16 @@ pub fn serve(
 
 fn take(open: &mut BTreeMap<u64, Open>, told: Told) {
     match told {
-        Told::Start { id, names, files } => {
+        Told::Start {
+            id,
+            names,
+            branch,
+            files,
+        } => {
             open.insert(
                 id,
                 Open {
-                    dictation: Dictation::new(&names, &files),
+                    dictation: Dictation::new(&names, branch.as_deref(), &files),
                     finished: false,
                 },
             );
@@ -353,6 +358,7 @@ mod tests {
             to.send(Told::Start {
                 id,
                 names: vec![format!("name {id}")],
+                branch: None,
                 files: Vec::new(),
             })
             .unwrap();
