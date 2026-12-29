@@ -1,0 +1,29 @@
+[package]
+name = "koda-dictation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Turns speech into text on this computer, for Koda's server"
+# A program of the release archives and the app, not a library: `cargo install`
+# would need a C++ compiler for it.
+publish = false
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# whisper.cpp, built in, on the Mac's GPU. Its shaders are inside the program.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+libc = { workspace = true }
+whisper-rs = { version = "0.16", features = ["metal"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
