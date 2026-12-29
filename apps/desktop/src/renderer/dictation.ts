@@ -8,14 +8,19 @@
 // the words belong to the box they were said in, by its thread's id, also
 // when another thread is on screen by the time the last ones come.
 import { useSyncExternalStore } from 'react';
+import type { DictationResponse } from '../protocol/types.gen';
 import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
 import { draftOf, editDraft, onDropped } from './drafts';
-import { type Microphone, type MicrophoneHeard, type MicrophoneProblem, microphoneProblem, openMicrophone } from './microphone';
+import { type HeardWith, type Microphone, type MicrophoneHeard, type MicrophoneProblem, microphoneProblem, openMicrophone } from './microphone';
+import { loadPrefs } from './prefs';
+import { SpeechDownload } from './speechDownload';
 
 /** A prompt box to dictate in: its text, read and changed as it is by then. */
 export interface DictationBox {
   /** The thread's id, or another name of its own. */
   key: string;
+  /** The folder that is spoken about, whose names the recognizer spells right. */
+  folder?: string | null;
   read(key: string): string;
   write(key: string, text: string): void;
 }
@@ -30,7 +35,15 @@ export interface Listening {
   guess: string;
   /** Everything was said; the final text is on its way. */
   finishing: boolean;
+  /** What it is heard with, once that is open. */
+  microphone?: HeardWith;
 }
+
+/**
+ * What the box says above itself: why the microphone gave nothing, or why a
+ * dictation stopped by itself. The words so far stay, unsent.
+ */
+export type DictationProblem = MicrophoneProblem | 'nothingHeard' | 'silence' | 'limit' | 'failed';
 
 /** A dictation that ended with its words in the box. */
 export interface Dictated {
@@ -54,7 +67,7 @@ const QUIET: readonly number[] = Array.from({ length: LEVELS }, () => 0);
 /** What dictation needs of the page and the main process. */
 export interface DictationDeps {
   open(heard: MicrophoneHeard): Promise<Microphone>;
-  start(id: number): Promise<MicrophoneAccess>;
+  start(id: number, folder: string | null): Promise<MicrophoneAccess>;
   audio(id: number, pcm: ArrayBuffer): void;
   finish(id: number): Promise<void>;
   cancel(id: number): Promise<void>;
@@ -130,7 +143,7 @@ const saidBy = (text: string) =>
 export class DictationStore {
   /** The dictations not over yet, by box: the one that listens, and any whose last words are coming. */
   private readonly sessions = new Map<string, Session>();
-  private readonly problems = new Map<string, MicrophoneProblem>();
+  private readonly problems = new Map<string, DictationProblem>();
   private readonly watchers = new Set<() => void>();
   private heard: readonly number[] = QUIET;
   /** The one that was over last, and how. */
@@ -150,9 +163,14 @@ export class DictationStore {
     return this.sessions.get(key)?.shows ?? null;
   }
 
-  /** Why dictation didn't start in box `key`. */
-  problem(key: string): MicrophoneProblem | null {
+  /** What box `key` has to say of its last dictation. */
+  problem(key: string): DictationProblem | null {
     return this.problems.get(key) ?? null;
+  }
+
+  /** Box `key` is typed in: it was read. */
+  read(key: string): void {
+    if (this.problems.delete(key)) this.changed();
   }
 
   /** How the last dictation in box `key` ended, null for one cancelled; undefined once another began. */
@@ -210,9 +228,9 @@ export class DictationStore {
   }
 
   private async listen(session: Session): Promise<void> {
-    let problem: MicrophoneProblem | null = null;
+    let problem: DictationProblem | null = null;
     try {
-      if ((await this.deps.start(session.id)) === 'blocked') problem = 'blocked';
+      if ((await this.deps.start(session.id, session.box.folder ?? null)) === 'blocked') problem = 'blocked';
       else if (!session.over) {
         const microphone = await this.deps.open({
           sound: (pcm, peak) => {
@@ -227,10 +245,12 @@ export class DictationStore {
         // Ended while the microphone opened: nothing was said.
         if (session.over) return void microphone.close();
         session.microphone = microphone;
+        const { name, missing } = microphone;
+        this.show(session, { microphone: { name, missing } });
         return;
       }
     } catch (e) {
-      problem = microphoneProblem(e);
+      problem = microphoneProblem(e) ?? 'failed';
     }
     if (session.over) return;
     if (problem) this.problems.set(session.key, problem);
@@ -265,6 +285,8 @@ export class DictationStore {
    * As `finish`, then `act` with the box's text, such as sending it: once,
    * however often it is asked for while the last words are coming. What was
    * typed meanwhile goes in the box after that, and then `more` is called.
+   * When the recognizer failed it only says so: more may have been said than
+   * the words that came.
    */
   finishWith(key: string, act: (dictated: Dictated) => void, more: () => void = () => {}): void {
     const session = this.sessions.get(key);
@@ -272,7 +294,7 @@ export class DictationStore {
     session.claimed = true;
     void this.finish(key).then((dictated) => {
       if (!dictated) return;
-      act(dictated);
+      if (this.problems.get(session.key) !== 'failed') act(dictated);
       if (!session.next) return;
       session.box.write(session.key, joined(session.box.read(session.key), session.next));
       more();
@@ -292,6 +314,7 @@ export class DictationStore {
   cancel(key: string): void {
     const session = this.sessions.get(key);
     if (!session) return;
+    this.problems.delete(key);
     this.end(session, null);
     void this.deps.cancel(session.id);
   }
@@ -322,6 +345,8 @@ export class DictationStore {
     this.sessions.delete(from);
     session.key = to;
     this.sessions.set(to, session);
+    const problem = this.problems.get(from);
+    if (problem && this.problems.delete(from)) this.problems.set(to, problem);
     this.changed();
   }
 
@@ -329,9 +354,16 @@ export class DictationStore {
   hear(event: DictationEvent): void {
     const session = [...this.sessions.values()].find((s) => s.id === event.id);
     if (!session) return;
-    if (event.type === 'final') return this.put(session, event.text);
-    // It gave up: the words that showed stay.
-    if (event.type === 'error') return this.put(session, `${session.shows.settled} ${session.shows.guess}`);
+    if (event.type === 'final') {
+      // Ended by what was typed, it was no mistake.
+      const sent = session.claimed && session.box.read(session.key).trim();
+      if (!event.text.trim() && !session.typed && !session.erased && !sent && !this.problems.has(session.key)) this.problems.set(session.key, 'nothingHeard');
+      return this.put(session, event.text);
+    }
+    if (event.type === 'error') {
+      this.problems.set(session.key, 'failed');
+      return this.put(session, `${session.shows.settled} ${session.shows.guess}`);
+    }
     const { settled, guess } = event;
     if (saidBy(`${settled} ${guess}`) !== saidBy(`${session.shows.settled} ${session.shows.guess}`)) session.wordAt = this.deps.now();
     this.show(session, { settled, guess });
@@ -351,7 +383,8 @@ export class DictationStore {
     if (typed) head = words && !erased ? joined(head, typed) : head + typed;
     const text = words ? joined(head, now.slice(to)) : head + now.slice(to);
     box.write(key, text);
-    this.end(session, { words, text, cursor: head.length, shown });
+    // Sent, what is typed next isn't part of it, so it goes behind it all.
+    this.end(session, { words, text, cursor: session.claimed ? text.length : head.length, shown });
   }
 
   private end(session: Session, result: Dictated | null): void {
@@ -370,7 +403,12 @@ export class DictationStore {
 
   private checkLimits(): void {
     const now = this.deps.now();
-    for (const s of this.sessions.values()) if (now - s.wordAt >= SILENCE_MS || now - s.startedAt >= LONGEST_MS) void this.finish(s.key);
+    for (const { key, shows, startedAt, wordAt } of this.sessions.values()) {
+      const problem = now - startedAt >= LONGEST_MS ? 'limit' : now - wordAt >= SILENCE_MS ? 'silence' : null;
+      if (!problem || shows.finishing) continue;
+      this.problems.set(key, problem);
+      void this.finish(key);
+    }
   }
 
   private show(session: Session, change: Partial<Listening>): void {
@@ -384,8 +422,9 @@ export class DictationStore {
 }
 
 /** A thread's prompt box: its draft, whichever thread is on screen. */
-export const draftBox = (key: string): DictationBox => ({
+export const draftBox = (key: string, folder?: string | null): DictationBox => ({
   key,
+  folder,
   read: (now) => draftOf(now).text,
   write: (now, text) => editDraft(now, (d) => ({ ...d, text })),
 });
@@ -397,7 +436,7 @@ export function dictation(): DictationStore {
   if (!store) {
     const koda = window.koda;
     const made = new DictationStore({
-      open: openMicrophone,
+      open: (heard) => openMicrophone(heard, loadPrefs(window.localStorage).microphone),
       start: koda.dictationStart,
       audio: koda.dictationAudio,
       finish: koda.dictationFinish,
@@ -405,6 +444,7 @@ export function dictation(): DictationStore {
       now: Date.now,
     });
     koda.onDictation((event) => made.hear(event));
+    koda.onOutOfSight(() => void (made.active !== null && made.finish(made.active)));
     onDropped((key) => made.cancel(key));
     store = made;
   }
@@ -414,26 +454,45 @@ export function dictation(): DictationStore {
 /** Prompt box `from` is `to` now: what is being said goes on in it. */
 export function renameDictation(from: string, to: string): void {
   store?.rename(from, to);
+  download?.rename(from, to);
 }
 
-let offered = false;
-let asked: Promise<void> | undefined;
-const waiting = new Set<() => void>();
+let download: SpeechDownload | undefined;
 
-/** Whether the prompt boxes have a microphone: not before the main process said so. */
-export function useDictationOffered(): boolean {
+/** The window's one download of the model for speech recognition. */
+export function speechDownload(): SpeechDownload {
+  download ??= new SpeechDownload({
+    model: () => state?.model ?? null,
+    download: window.koda.dictationDownload,
+    cancel: window.koda.dictationCancelDownload,
+  });
+  return download;
+}
+
+let state: DictationResponse | null = null;
+let asked = false;
+const waiting = new Set<() => void>();
+const stateIs = (now: DictationResponse | null) => {
+  state = now;
+  download?.changed();
+  for (const watcher of waiting) watcher();
+};
+
+/** Whether speech can be turned into text here, and its model: null before the server has said so. */
+export function useDictationState(): DictationResponse | null {
   return useSyncExternalStore(
     (watcher) => {
       waiting.add(watcher);
-      asked ??= window.koda.dictationAvailable().then(
-        (yes) => {
-          offered = yes;
-          for (const w of waiting) w();
-        },
-        () => {},
-      );
+      if (!asked) {
+        asked = true;
+        window.koda.onDictationState(stateIs);
+        void window.koda.dictationState().then((now) => state ?? stateIs(now));
+      }
       return () => waiting.delete(watcher);
     },
-    () => offered,
+    () => state,
   );
 }
+
+/** Whether the prompt boxes have a microphone. */
+export const useDictationOffered = (): boolean => useDictationState()?.supported === true;

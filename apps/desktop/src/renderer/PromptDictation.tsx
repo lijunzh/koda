@@ -4,9 +4,11 @@
 // turn's own Stop steps aside meanwhile, so there is one square, and it never
 // stops the turn. What is said is kept in `dictation.ts`.
 import { type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { type Dictated, dictation, type DictationBox, LEVELS, gap, type Listening, placeIn, useDictationOffered } from './dictation';
+import { type Dictated, dictation, type DictationBox, type DictationProblem, LEVELS, gap, type Listening, placeIn, speechDownload, useDictationOffered } from './dictation';
+import { announced, SpeechDownloadCard } from './SpeechDownloadCard';
+import { useDownloadCard } from './speechDownload';
+import type { HeardWith } from './microphone';
 import { MicrophoneIcon, ReturnIcon } from './Icons';
-import type { MicrophoneProblem } from './microphone';
 import { windowOpen } from './useDialog';
 
 /** The prompt boxes on screen that can be dictated in, for ⌘D. */
@@ -16,6 +18,15 @@ interface OnScreen {
   toggle(): void;
 }
 const onScreen = new Set<OnScreen>();
+/** One came or went: once all have that do at once, the download's card may need another. */
+const changedOnScreen = () =>
+  queueMicrotask(() => {
+    const seen = [...onScreen].filter(shows);
+    const first = boxAt(document.activeElement);
+    speechDownload().onScreen([...(first ? [first] : []), ...seen].map((box) => box.key));
+  });
+/** Its text field hides while it listens; what holds it, only with the whole box. */
+const shows = (box: OnScreen) => box.element()?.parentElement?.checkVisibility() ?? false;
 
 /**
  * The box ⌘D pressed at `target` is for: the one of the part of the window it
@@ -24,8 +35,6 @@ const onScreen = new Set<OnScreen>();
 function boxAt(target: EventTarget | null): OnScreen | undefined {
   const scopeOf = (at: EventTarget | null) => (at && 'closest' in at ? (at as Element).closest('[data-request-scope]') : null);
   const inScope = (scope: Element | null) => (scope ? [...onScreen].find((box) => scopeOf(box.element()) === scope && shows(box)) : undefined);
-  // Its text field hides while it listens; what holds it, only with the whole box.
-  const shows = (box: OnScreen) => box.element()?.parentElement?.checkVisibility() ?? false;
   return inScope(scopeOf(target)) ?? inScope(document.querySelector('.pane.focused') ?? document.querySelector('.pane'));
 }
 
@@ -114,7 +123,9 @@ export interface PromptDictation {
   button: ReactNode;
   /** What the box shows in place of its text, or null while it doesn't listen. */
   listening: Listening | null;
-  /** Said above the box: the microphone can't be used. */
+  /** Over the box: the download that the first use needs. */
+  card: ReactNode;
+  /** Said above the box: the microphone can't be used, or why it stopped by itself. */
   problem: ReactNode;
   /** For a screen reader. */
   status: ReactNode;
@@ -122,6 +133,8 @@ export interface PromptDictation {
   endWith(act: (dictated: Dictated) => void, more?: () => void): void;
   type(typed: string): void;
   erase(): void;
+  /** The box is typed in: what it says of the last dictation goes. */
+  read(): void;
   stop(): void;
 }
 
@@ -134,6 +147,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
   const offered = useDictationOffered();
   const store = dictation();
   const { key } = made;
+  const card = useDownloadCard(speechDownload(), key);
   const listening = useSyncExternalStore(store.subscribe, () => store.listening(key));
   const problem = useSyncExternalStore(store.subscribe, () => store.problem(key));
   const ended = useSyncExternalStore(store.subscribe, () => store.ended(key));
@@ -141,6 +155,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
   box.current = made;
 
   const start = () => {
+    if (!speechDownload().wanted(key)) return;
     const el = field.current;
     void store.start(box.current, el ? [el.selectionStart, el.selectionEnd] : undefined);
   };
@@ -150,9 +165,11 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     if (!offered) return;
     const me: OnScreen = { key, element: () => field.current, toggle: () => toggle.current() };
     onScreen.add(me);
+    changedOnScreen();
     const quiet = hearWindow(field.current?.ownerDocument.defaultView ?? window);
     return () => {
       onScreen.delete(me);
+      changedOnScreen();
       quiet();
       store.leave(key, keep);
     };
@@ -171,7 +188,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     if (!activeElement || activeElement === body) el.focus();
     if (ended) el.setSelectionRange(ended.cursor, ended.cursor);
   }, [on]);
-  const said = on ? 'Listening' : ended === undefined || problem ? '' : (ended?.words ?? 'Dictation cancelled');
+  const said = card ? announced(card) : on ? 'Listening' : ended === undefined || problem ? '' : (ended?.words ?? 'Dictation cancelled');
 
   return {
     listening,
@@ -180,6 +197,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
         <MicrophoneIcon />
       </button>
     ),
+    card: card && <SpeechDownloadCard card={card} store={speechDownload()} onPressed={() => field.current?.focus()} />,
     problem: problem && (
       <p className="problem" role="alert">
         {PROBLEMS[problem]}
@@ -193,11 +211,12 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     endWith: (act, more) => store.finishWith(key, act, more),
     type: (typed) => store.type(key, typed),
     erase: () => store.erase(key),
+    read: () => store.read(key),
     stop: () => void store.finish(key),
   };
 }
 
-const PROBLEMS: Record<MicrophoneProblem, ReactNode> = {
+const PROBLEMS: Record<DictationProblem, ReactNode> = {
   blocked: (
     <>
       Koda can’t use the microphone.{' '}
@@ -208,6 +227,10 @@ const PROBLEMS: Record<MicrophoneProblem, ReactNode> = {
     </>
   ),
   missing: 'No microphone found. Connect one, such as a headset, and try again.',
+  nothingHeard: "Didn't hear any words.",
+  silence: 'Dictation stopped after a minute without words.',
+  limit: 'Dictation stopped at its 10-minute limit.',
+  failed: 'Dictation stopped working. Your words so far are kept.',
 };
 
 /** What the line under the box says while it listens. */
@@ -261,7 +284,7 @@ export function ListeningRow({
     seen.observe(el);
     return () => seen.disconnect();
   }, []);
-  const { settled, guess } = shows;
+  const { settled, guess, microphone } = shows;
   const [from, to] = placeIn(text, shows);
   const [before, after] = [text.slice(0, from), text.slice(to)];
   const words = [settled, guess].filter(Boolean).join(' ');
@@ -330,6 +353,9 @@ export function ListeningRow({
       </div>
       <div className="dictating-row">
         {add}
+        <span className="microphone-name" title={microphone && withName(microphone)}>
+          {microphone && withName(microphone)}
+        </span>
         <LevelLine />
         <button className="end-dictation" aria-label="Stop dictation" title="Stop dictation (⌘D)" onClick={pressed(dictate.stop)}>
           <span className="stop-square" aria-hidden />
@@ -341,6 +367,9 @@ export function ListeningRow({
     </div>
   );
 }
+
+/** What it is heard with; and that the one the user chose isn't there. */
+const withName = ({ name, missing }: HeardWith) => (missing ? `${missing} not found. Using ${name}.` : name);
 
 /** How loud it was over the last seconds, a bar for each tenth of one. */
 function LevelLine() {
