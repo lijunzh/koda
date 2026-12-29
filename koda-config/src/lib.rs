@@ -1396,10 +1396,95 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
             replace(table, last, item);
         }
         None => {
+            let kept = comment_to_keep(doc.as_table(), &parts);
             remove(doc.as_table_mut(), &parts);
+            if let Some((kept, removed)) = kept {
+                put_back(doc, &kept, removed);
+            }
         }
     }
     Ok(())
+}
+
+/// The part of a removed table's header comment that stays in the file, and
+/// the table's position: the lines up to its last blank line. A comment
+/// directly above the table goes with it.
+fn comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<(String, isize)> {
+    let (last, parents) = parts.split_last()?;
+    let mut parent = table;
+    for part in parents {
+        parent = parent.get(part)?.as_table_like()?;
+    }
+    let Item::Table(target) = parent.get(last)? else {
+        return None;
+    };
+    let position = target.position()?;
+    let prefix = target.decor().prefix()?.as_str()?;
+    let mut end = None;
+    let mut offset = 0;
+    for line in prefix.split_inclusive('\n') {
+        offset += line.len();
+        if line.trim().is_empty() {
+            end = Some(offset);
+        }
+    }
+    let kept = prefix.get(..end?)?;
+    (!kept.trim().is_empty()).then(|| (kept.to_string(), position))
+}
+
+/// Put `kept` back after the table removed at `removed`: at the top of the next
+/// table in the file, or at the end of the file if there is none.
+fn put_back(doc: &mut DocumentMut, kept: &str, removed: isize) {
+    match next_table(doc.as_table(), removed).and_then(|(_, path)| table_mut(doc, &path)) {
+        Some(table) => {
+            let existing = table
+                .decor()
+                .prefix()
+                .and_then(|prefix| prefix.as_str())
+                .unwrap_or("")
+                .trim_start_matches(['\n', '\r'])
+                .to_string();
+            table.decor_mut().set_prefix(format!("{kept}{existing}"));
+        }
+        None => {
+            let rest = doc.trailing().as_str().unwrap_or("").to_string();
+            doc.set_trailing(format!("{kept}{rest}"));
+        }
+    }
+}
+
+/// The table with the lowest position after `after`, and its path from the top.
+fn next_table(table: &dyn TableLike, after: isize) -> Option<(isize, Vec<String>)> {
+    let mut best: Option<(isize, Vec<String>)> = None;
+    for (key, item) in table.iter() {
+        let own = item
+            .as_table()
+            .and_then(toml_edit::Table::position)
+            .filter(|position| *position > after)
+            .map(|position| (position, vec![key.to_string()]));
+        let nested = item
+            .as_table_like()
+            .and_then(|inner| next_table(inner, after))
+            .map(|(position, mut path)| {
+                path.insert(0, key.to_string());
+                (position, path)
+            });
+        for candidate in own.into_iter().chain(nested) {
+            if best.as_ref().is_none_or(|b| candidate.0 < b.0) {
+                best = Some(candidate);
+            }
+        }
+    }
+    best
+}
+
+fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut toml_edit::Table> {
+    let (last, parents) = path.split_last()?;
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    for part in parents {
+        table = table.get_mut(part)?.as_table_like_mut()?;
+    }
+    table.get_mut(last)?.as_table_mut()
 }
 
 /// Set `key` to `item`, keeping what a person wrote around the old one: a
