@@ -136,7 +136,7 @@ it('says each in its words', () => {
   for (const [card, words] of [
     [
       { is: 'asking', total },
-      ['Download speech recognition?', '1.1 GB, once. It runs on this Mac, so your voice stays here. It uses about 1.9 GB of memory while you dictate and for a few minutes after.', 'Not now', 'Download'],
+      ['Download speech recognition?', '1.1 GB, once. English only. It runs on this Mac, so your voice stays here. It uses about 1.9 GB of memory while you dictate and for a few minutes after.', 'Not now', 'Download'],
     ],
     [{ is: 'downloading', downloaded: 400_000_000, total }, ['Downloading speech recognition', '0.4 of 1.1 GB', 'Cancel']],
     [{ is: 'ready' }, ['Dictation is ready', 'Click the microphone or press ⌘D.', 'Dismiss']],

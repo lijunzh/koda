@@ -60,7 +60,7 @@ async function start(replies: Reply[], said: Said[] | null, from?: { url: string
     KODA_DICTATION_PROGRAM: path.join(__dirname, '../fake-recognizer.mjs'),
     KODA_DICTATION_FILES: JSON.stringify(files),
   };
-  open = await openApp(home, said ? { ...recognizer, KODA_DICTATION: '1' } : recognizer, ['--use-fake-device-for-media-stream']);
+  open = await openApp(home, said ? recognizer : { KODA_DICTATION_PROGRAM: '' }, ['--use-fake-device-for-media-stream']);
   const { app, page } = open;
   await page.getByRole('button', { name: 'New thread' }).waitFor(long);
   await app.evaluate(({ dialog }, picked) => {

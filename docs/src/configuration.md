@@ -52,6 +52,7 @@ Everything of yours is in `~/.config/koda/`:
 | `history.jsonl` | What you typed, in the TUI and the app. The TUI keeps the newest 500 entries |
 | `mcp_oauth/` | [Sign-ins](./mcp.md#signing-in-with-oauth) to MCP servers |
 | `serve/` | The [background server](./background-server.md)'s socket and log |
+| `dictation/` | The model for [dictation](./desktop-conversation.md#dictating-a-prompt), once you agreed to the download |
 | `feedback/` | Reports that [`/feedback`](./commands.md#feedback) saved |
 | `reader/` | The small program that reads [the Mac's apps](./mac-apps.md), once you opened **Settings > Mac apps** |
 | `worktrees/` | [Worktrees](./threads.md#a-thread-in-its-own-worktree) Koda made |

@@ -32,7 +32,7 @@ export function SpeechDownloadCard({ card, store, onPressed }: { card: DownloadC
     switch (card.is) {
       case 'asking':
         return [
-          `${gigabytes(card.total)} GB, once. It runs on this Mac, so your voice stays here. It uses about 1.9 GB of memory while you dictate and for a few minutes after.`,
+          `${gigabytes(card.total)} GB, once. English only. It runs on this Mac, so your voice stays here. It uses about 1.9 GB of memory while you dictate and for a few minutes after.`,
           <>
             {later}
             {go('Download')}

@@ -123,14 +123,77 @@ impl Recognition {
     }
 }
 
-/// Where the program is, if this Koda came with it. `KODA_DICTATION_PROGRAM` names
-/// another, for tests.
+/// The oldest macOS that the program runs on, as `scripts/build_dictation.sh` builds it.
+#[cfg(target_os = "macos")]
+const OLDEST_MACOS: (u32, u32) = (13, 3);
+
+/// Where the program is, if this Koda came with it and it runs here.
+/// `KODA_DICTATION_PROGRAM` names another, for tests; empty, there is none.
 fn program() -> Option<PathBuf> {
     if let Some(instead) = koda_config::runtime_env::get("KODA_DICTATION_PROGRAM") {
-        return Some(PathBuf::from(instead));
+        return (!instead.is_empty()).then(|| PathBuf::from(instead));
+    }
+    #[cfg(target_os = "macos")]
+    if macos().is_some_and(|here| here < OLDEST_MACOS) {
+        return None;
     }
     // Homebrew's `koda` is a link to where both are.
     let koda = std::env::current_exe().ok()?.canonicalize().ok()?;
     let beside = koda.with_file_name(PROGRAM);
     beside.is_file().then_some(beside)
+}
+
+/// The version of macOS, such as 13.3.
+#[cfg(target_os = "macos")]
+fn macos() -> Option<(u32, u32)> {
+    let mut text = [0_u8; 32];
+    let mut length = text.len();
+    // SAFETY: the name ends with a null, and `length` is how much `text` holds.
+    let failed = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            text.as_mut_ptr().cast(),
+            &raw mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let text = std::ffi::CStr::from_bytes_until_nul(&text).ok()?;
+    (failed == 0).then(|| version(text.to_str().ok()?))?
+}
+
+#[cfg(target_os = "macos")]
+fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.split('.').map(str::parse);
+    let first = parts.next()?.ok()?;
+    Some((first, parts.next().and_then(Result::ok).unwrap_or(0)))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_macos_that_is_too_old_for_the_program_is_told_apart() {
+        for (text, is_too_old) in [
+            ("13.2.1", true),
+            ("12.7", true),
+            ("13.3", false),
+            ("14", false),
+            ("27.3.1", false),
+        ] {
+            assert_eq!(version(text).unwrap() < OLDEST_MACOS, is_too_old, "{text}");
+        }
+        assert_eq!(version("?"), None);
+        let said = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .unwrap();
+        let said = String::from_utf8(said.stdout).unwrap();
+        assert_eq!(macos(), version(said.trim()));
+        // The script that builds the program says the same.
+        let script = include_str!("../../../scripts/build_dictation.sh");
+        let (first, second) = OLDEST_MACOS;
+        assert!(script.contains(&format!("oldest={first}.{second}\n")));
+    }
 }

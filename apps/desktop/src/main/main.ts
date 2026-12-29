@@ -214,8 +214,7 @@ async function main() {
       },
     });
   });
-  // Speech to text for the prompt box (`dictation.ts`). Not offered yet: the
-  // tests and `KODA_DICTATION` turn it on.
+  // Speech to text for the prompt box (`dictation.ts`).
   const dictation = new Dictation({
     request: (method, params) => connection!.request(method, params),
     send: (event) => win?.webContents.send('koda:dictation', event),
@@ -266,13 +265,11 @@ async function main() {
   // would then wait on.
   if (TEST) (globalThis as { kodaTestConnection?: Connection }).kodaTestConnection = conn;
   conn.on('status', (status) => win?.webContents.send('koda:status', status));
-  if (process.env.KODA_DICTATION) {
-    conn.on('status', (status) => {
-      if (status.state === 'connected') dictation.connected().catch((e: unknown) => console.error('dictation:', e));
-    });
-    conn.on('closed', () => dictation.lost());
-    conn.on('messages', (batch: Array<{ method?: string; params?: Record<string, unknown> }>) => batch.forEach((message) => dictation.hear(message)));
-  }
+  conn.on('status', (status) => {
+    if (status.state === 'connected') dictation.connected().catch((e: unknown) => console.error('dictation:', e));
+  });
+  conn.on('closed', () => dictation.lost());
+  conn.on('messages', (batch: Array<{ method?: string; params?: Record<string, unknown> }>) => batch.forEach((message) => dictation.hear(message)));
   // Koda installed past this app (`brew upgrade koda`): the `koda` on the
   // login shell's PATH, never the app's own or KODA_BIN.
   const updates = new Updates({ appVersion: APP_VERSION, find: () => findKoda({}, env.PATH ?? '') });

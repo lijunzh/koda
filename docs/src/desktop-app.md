@@ -73,7 +73,7 @@ it.
 | Section | What it sets |
 |---|---|
 | Appearance | The theme and the transcript's width |
-| Conversation | The view a conversation opens in, and [suggested prompts](./desktop-conversation.md#a-suggested-prompt) |
+| Conversation | The view a conversation opens in, [suggested prompts](./desktop-conversation.md#a-suggested-prompt), and the microphone for [dictation](./desktop-conversation.md#dictating-a-prompt) |
 | Notes | Your [notes vault](./approval.md#the-notes-vault) |
 | Permissions | The commands that may [leave the sandbox without asking](./approval.md#not-being-asked-again), by repository, and the hosts that commands may or may not reach for good. **Remove** makes Koda ask again: about a command at once, about a host in new threads |
 | Private folders | The folders and files [closed to every thread](./private-folders.md) |
@@ -99,6 +99,7 @@ threads, in the TUI too. The rest of Koda's settings are in
 | Enter | Send, or add to the running turn |
 | Shift Enter | A new line in the prompt |
 | Esc | Stop the turn; close a menu |
+| ⌘D | Dictate, or stop dictating |
 | ⌘⇧I | The model menu |
 | ⌘⇧M | The mode menu |
 | Ctrl O | Cycle Normal, Thinking, Verbose |
