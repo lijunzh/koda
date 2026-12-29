@@ -660,21 +660,17 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_program_that_isnt_there_ends_the_dictation_too() {
+    async fn with_a_program_that_isnt_there_no_dictation_begins() {
         let mut test = speech("", PATIENT);
         let mut program = test.speech.inner.program.clone();
         program.path = "/no/such/program".into();
         test.speech = Speech::with(program, PATIENT);
         let id = test.speech.begin(1, Arc::clone(&test.send)).unwrap();
-        // It hears of it once it knows the number, and `dictation/start` fails if that is
-        // too late.
-        if test.speech.named(id, &Names::default()) {
-            assert_eq!(test.completed().await, (id.to_string(), None));
-        }
+        // Its client doesn't know the number yet: `dictation/start` fails instead.
         let gone = || test.speech.inner.lock().open.is_empty();
         until(gone).await;
         assert!(!test.speech.named(id, &Names::default()));
-        assert!(test.told.try_recv().is_err(), "nothing more of it");
+        assert!(test.told.try_recv().is_err(), "nothing of it");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
