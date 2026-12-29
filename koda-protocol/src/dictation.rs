@@ -110,7 +110,8 @@ pub struct DictationAppendAudioParams {
     /// The dictation.
     pub dictation_id: String,
     /// 16-bit samples, little-endian, 16,000 a second, one channel, in base64: two
-    /// seconds at most. What comes after eleven minutes is left out.
+    /// seconds at most. After eleven minutes the dictation is finished, as if the client
+    /// had asked for it; after two minutes without sound it ends without text.
     pub audio: String,
 }
 
