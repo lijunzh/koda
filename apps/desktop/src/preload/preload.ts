@@ -214,10 +214,19 @@ contextBridge.exposeInMainWorld('koda', {
     ipcRenderer.invoke('koda:openTerminal', target),
   /** What Settings says the main process should do: send notifications, keep the computer awake. */
   setAppPrefs: (prefs: { notifications: boolean; keepAwake: boolean }) => ipcRenderer.invoke('koda:setAppPrefs', prefs),
-  /** Whether speech can be turned into text here: the prompt boxes then have a microphone (`main/dictation.ts`). */
-  dictationAvailable: () => ipcRenderer.invoke('koda:dictationAvailable'),
-  /** Begin dictation `id`; resolves with whether the system lets the app use the microphone. */
-  dictationStart: (id: number) => ipcRenderer.invoke('koda:dictationStart', id),
+  /** Whether speech can be turned into text here, and its model; null while that isn't known (`main/dictation.ts`). */
+  dictationState: () => ipcRenderer.invoke('koda:dictationState'),
+  onDictationState: (listener: (state: unknown) => void) => {
+    const handler = (_: unknown, state: unknown) => listener(state);
+    ipcRenderer.on('koda:dictationState', handler);
+    return () => ipcRenderer.removeListener('koda:dictationState', handler);
+  },
+  /** Download the model for it, or go on with that; `onDictationState` says how far it is. */
+  dictationDownload: () => ipcRenderer.invoke('koda:dictationDownload'),
+  /** What came so far goes. */
+  dictationCancelDownload: () => ipcRenderer.invoke('koda:dictationCancelDownload'),
+  /** Begin dictation `id`, about what is in `folder`; resolves with whether the system lets the app use the microphone. */
+  dictationStart: (id: number, folder: string | null) => ipcRenderer.invoke('koda:dictationStart', id, folder),
   /** What the microphone heard next: 16 kHz, mono, 16-bit. */
   dictationAudio: (id: number, pcm: ArrayBuffer) => ipcRenderer.send('koda:dictationAudio', id, pcm),
   /** Everything was said: the final text comes to `onDictation`. */

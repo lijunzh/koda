@@ -299,6 +299,13 @@ textarea {
 .menu-button[aria-expanded='true'] {
   background: var(--hover);
 }
+.menu-button.bordered {
+  display: inline-flex;
+  align-items: center;
+  border-color: var(--border);
+  padding: 5px 12px;
+  font-size: 13px;
+}
 .caret {
   display: inline-flex;
   color: var(--muted);
@@ -1393,10 +1400,76 @@ textarea {
   justify-content: flex-end;
   gap: 4px;
   height: 18px;
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   margin-right: 8px;
+}
+/* Which microphone it is: with the level line, it gives way in a narrow box */
+.microphone-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+/* The first use: the model is downloaded once, after a question */
+.speech-download {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  margin-bottom: 8px;
+}
+.speech-download-says {
+  flex: 1;
+  min-width: 0;
+}
+.speech-download-says strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.speech-download-says p {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.speech-download-buttons {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+.speech-download-buttons button {
+  border-color: var(--border);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.speech-download-buttons button:not(.primary) {
+  background: var(--bg);
+}
+.speech-download-buttons button:not(.primary):hover {
+  background: var(--hover);
+}
+.speech-download-buttons button.primary {
+  font-weight: inherit;
+}
+.download-bar,
+.download-bar div {
+  height: 4px;
+  border-radius: 4px;
+}
+.download-bar {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  margin-top: 8px;
+}
+.download-bar div {
+  background: var(--accent);
 }
 .levels span {
   width: 2px;

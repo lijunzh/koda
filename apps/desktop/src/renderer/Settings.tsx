@@ -12,7 +12,10 @@ import { ApiKeys } from './ApiKeys';
 import { Logo } from './Logo';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
-import { CloseIcon } from './Icons';
+import { useDictationOffered } from './dictation';
+import { ChevronDownIcon, CloseIcon } from './Icons';
+import { type Entry, MenuButton } from './Menu';
+import { chosenOf, type ChosenMicrophone, microphones } from './microphone';
 import { KEEP_COOKIES, useKeepCookies } from './BrowserPane';
 import { folderName } from './requests';
 import { SHORTCUTS } from './shortcuts';
@@ -127,6 +130,44 @@ function PromptSuggestions() {
         </p>
       )}
     </>
+  );
+}
+
+/** What dictation is heard with: `chosen`, or null for whatever input macOS has at the time. */
+function MicrophoneSetting({ chosen, onChoose }: { chosen: ChosenMicrophone | null; onChoose(microphone: ChosenMicrophone | null): void }) {
+  const offered = useDictationOffered();
+  const [there, setThere] = useState<Awaited<ReturnType<typeof microphones>>>({ system: null, named: [] });
+  useEffect(() => {
+    if (!offered) return;
+    const { mediaDevices } = navigator;
+    const read = () => void microphones().then(setThere, () => {});
+    read();
+    // One is plugged in or out, or the system's is another.
+    mediaDevices.addEventListener('devicechange', read);
+    return () => mediaDevices.removeEventListener('devicechange', read);
+  }, [offered]);
+  if (!offered) return null;
+
+  const system = there.system ? `System (${there.system})` : 'System';
+  const now = chosen && (chosenOf(there.named, chosen) ?? chosen);
+  // The chosen one stays listed while it is unplugged.
+  const named = now && !there.named.includes(now) ? [...there.named, now] : there.named;
+  const entry = (one: ChosenMicrophone | null): Entry => ({
+    type: 'item',
+    id: one?.id ?? 'system',
+    label: one?.name ?? system,
+    checked: now?.id === one?.id,
+    onPick: () => onChoose(one),
+  });
+  return (
+    <Setting label="Microphone" description="For dictation. System follows the input chosen in macOS.">
+      <MenuButton label="Microphone" entries={[null, ...named].map(entry)} className="menu-button bordered" right>
+        {now?.name ?? system}
+        <span className="caret" aria-hidden>
+          <ChevronDownIcon size={14} />
+        </span>
+      </MenuButton>
+    </Setting>
   );
 }
 
@@ -308,6 +349,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
                 <Choice label="Default transcript view" value={prefs.view} choices={VIEWS} onPick={(view) => onPrefs({ ...prefs, view })} />
               </Setting>
               <PromptSuggestions />
+              <MicrophoneSetting chosen={prefs.microphone} onChoose={(microphone) => onPrefs({ ...prefs, microphone })} />
             </section>
           )}
           {section === 'notes' && (

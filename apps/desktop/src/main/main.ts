@@ -214,22 +214,22 @@ async function main() {
       },
     });
   });
-  // Speech to text for the prompt box (`dictation.ts`). No recognizer ships
-  // with the app yet, so it isn't offered; the tests bring one of their own.
+  // Speech to text for the prompt box (`dictation.ts`). Not offered yet: the
+  // tests and `KODA_DICTATION` turn it on.
   const dictation = new Dictation({
-    program: (TEST && process.env.KODA_DICTATION_RECOGNIZER) || null,
-    env: process.env,
-    // A test may hold the last words for as long as its steps take.
-    ...(TEST ? { finalWithinMs: 10 * 60_000 } : {}),
+    request: (method, params) => connection!.request(method, params),
     send: (event) => win?.webContents.send('koda:dictation', event),
+    tell: (state) => win?.webContents.send('koda:dictationState', state),
     microphone: async () => {
       // The tests' microphone is Chromium's own fake one: the system is never asked.
       if (TEST || process.platform !== 'darwin') return 'granted';
       return (await systemPreferences.askForMediaAccess('microphone')) ? 'granted' : 'blocked';
     },
   });
-  ipcMain.handle('koda:dictationAvailable', guarded(() => dictation.available));
-  ipcMain.handle('koda:dictationStart', guarded((id: unknown) => dictation.start(id)));
+  ipcMain.handle('koda:dictationState', guarded(() => dictation.now));
+  ipcMain.handle('koda:dictationDownload', guarded(() => dictation.download()));
+  ipcMain.handle('koda:dictationCancelDownload', guarded(() => dictation.cancelDownload()));
+  ipcMain.handle('koda:dictationStart', guarded((id: unknown, folder: unknown) => dictation.start(id, folder)));
   ipcMain.on('koda:dictationAudio', (event, id: unknown, pcm: unknown) => {
     if (fromOurPage(event)) dictation.audio(id, pcm);
   });
@@ -239,10 +239,10 @@ async function main() {
   app.on('will-quit', () => dictation.stop());
   // The clipboard write, for the page's Copy buttons, and the microphone where dictation is offered; nothing else.
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(pageMayUse(permission, details.requestingUrl, ORIGIN, details, dictation.available)),
+    callback(pageMayUse(permission, details.requestingUrl, ORIGIN, details, dictation.offered)),
   );
   session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
-    pageMayUse(permission, requestingOrigin, ORIGIN, details, dictation.available),
+    pageMayUse(permission, requestingOrigin, ORIGIN, details, dictation.offered),
   );
   // Nothing from outside the app: every other request is cancelled.
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
@@ -266,6 +266,13 @@ async function main() {
   // would then wait on.
   if (TEST) (globalThis as { kodaTestConnection?: Connection }).kodaTestConnection = conn;
   conn.on('status', (status) => win?.webContents.send('koda:status', status));
+  if (process.env.KODA_DICTATION) {
+    conn.on('status', (status) => {
+      if (status.state !== 'connected') return dictation.lost();
+      dictation.connected().catch((e: unknown) => console.error('dictation:', e));
+    });
+    conn.on('messages', (batch: Array<{ method?: string; params?: Record<string, unknown> }>) => batch.forEach((message) => dictation.hear(message)));
+  }
   // Koda installed past this app (`brew upgrade koda`): the `koda` on the
   // login shell's PATH, never the app's own or KODA_BIN.
   const updates = new Updates({ appVersion: APP_VERSION, find: () => findKoda({}, env.PATH ?? '') });
