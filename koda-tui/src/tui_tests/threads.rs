@@ -116,6 +116,22 @@ async fn threads_resume_and_delete_by_id() {
     .await;
 }
 
+/// `/resume` with a name that is no thread's id says no thread matches it,
+/// rather than doing nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn resume_with_a_name_that_matches_nothing_says_so() {
+    let tui = TestTui::start(vec![]).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/resume nosuchname").await;
+        driver
+            .wait_for_screen("No thread found matching 'nosuchname'")
+            .await;
+        driver
+    })
+    .await;
+}
+
 /// A thread `/resume` chose is open on the host before any prompt, so a
 /// command about it answers: `/rewind 1` takes its last turn out, and
 /// `/goal` reads its goal.

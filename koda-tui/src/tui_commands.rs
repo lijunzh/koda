@@ -180,7 +180,11 @@ pub async fn handle_slash_command(
                 {
                     handle_resume_thread(buffer, thread, client, id, renderer).await;
                 }
-                _ => {} // no-op: thread list is opened by the TUI context
+                // A name or a mistyped id: no thread can match it by id.
+                Some(text) if !text.is_empty() => {
+                    tui_output::err_msg(buffer, format!("No thread found matching '{text}'."));
+                }
+                _ => {} // bare `/resume`: the thread list is opened by the TUI context
             }
             SlashAction::Continue
         }
