@@ -179,6 +179,16 @@ fn null_removes_a_key_and_the_tables_it_leaves_empty() {
 }
 
 #[test]
+fn removing_the_first_entry_keeps_the_comment_above_it() {
+    let (_dir, file) = file_with(
+        "# Ask Ann before you change the gateway.\n\n[mcp_servers.foo]\ncommand = \"foo\"\n",
+    );
+    file.edit(None, &[edit("mcp_servers.foo", JsonValue::Null)])
+        .unwrap();
+    assert_eq!(text(&file), "# Ask Ann before you change the gateway.\n\n");
+}
+
+#[test]
 fn a_stale_version_is_refused_and_nothing_is_written() {
     let (_dir, file) = file_with("model = \"a\"\n");
     let read = file.load().unwrap();
