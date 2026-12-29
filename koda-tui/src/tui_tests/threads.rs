@@ -116,6 +116,76 @@ async fn threads_resume_and_delete_by_id() {
     .await;
 }
 
+/// `/resume` with a name that is no thread's id says no thread matches it,
+/// rather than doing nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn resume_with_a_name_that_matches_nothing_says_so() {
+    let tui = TestTui::start(vec![]).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/resume nosuchname").await;
+        driver
+            .wait_for_screen("No thread found matching 'nosuchname'")
+            .await;
+        driver
+    })
+    .await;
+}
+
+/// A thread named `budget` in a project that has one, and a new thread
+/// after it, which is the one a test resumes from.
+async fn budget_thread_then_a_new_one(tui: TestTui) -> Driver {
+    let driver = tui
+        .run(async |driver: Driver| {
+            driver.submit_and_finish("budget words", "All done.").await;
+            driver.submit("/rename budget").await;
+            driver.wait_for_screen("Renamed to \"budget\"").await;
+            driver
+        })
+        .await;
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/new").await;
+        driver.wait_for_screen("new thread").await;
+        driver
+    })
+    .await
+}
+
+/// `/resume <name>` opens the one thread with that name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn resume_by_a_name_opens_the_thread_with_it() {
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let driver = budget_thread_then_a_new_one(tui).await;
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/resume budget").await;
+        driver.wait_for_screen("Resumed thread").await;
+        driver.wait_for_screen("budget words").await;
+        driver
+    })
+    .await;
+}
+
+/// `/resume <name>` says so, rather than picking one, when two threads
+/// have that name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn resume_by_a_name_two_threads_share_says_so() {
+    let tui = TestTui::start(vec![text("All done."); 2]).await;
+    let driver = budget_thread_then_a_new_one(tui).await;
+    let tui = TestTui::start_again(driver, None).await;
+    tui.run(async |driver: Driver| {
+        driver.submit("/rename budget").await;
+        driver.wait_for_screen("Renamed to \"budget\"").await;
+        driver.submit("/resume budget").await;
+        driver.wait_for_screen("2 threads are named 'budget'").await;
+        driver
+    })
+    .await;
+}
+
 /// A thread `/resume` chose is open on the host before any prompt, so a
 /// command about it answers: `/rewind 1` takes its last turn out, and
 /// `/goal` reads its goal.

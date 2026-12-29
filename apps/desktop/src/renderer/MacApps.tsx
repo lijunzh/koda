@@ -52,7 +52,7 @@ function AppRow({ apps, at, run }: { apps: MacAppsResponse; at: (typeof APPS)[nu
         <span className="mac-app-name">
           {name}
           <span className={note.blocked ? 'private-goes' : 'meta'}>{note.text}</span>
-          {blocked && app !== 'calendar' && <span className="meta">Drag Koda from the Finder window into the list, then switch it on.</span>}
+          {blocked && app !== 'calendar' && <span className="meta">If Koda is already in the list, remove it with − first. Then drag Koda from the Finder window into the list and switch it on.</span>}
         </span>
         {blocked && app === 'calendar' && state.access === 'notAsked' && <button onClick={() => run(() => window.koda.setMacAppOn({ app, on: true }))}>Ask…</button>}
         {blocked && (app !== 'calendar' || state.access === 'refused') && <button onClick={() => run(() => window.koda.openMacAppPrivacy(app).then(() => window.koda.macApps()))}>Open…</button>}
