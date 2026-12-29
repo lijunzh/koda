@@ -124,7 +124,7 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
     // Drawn with the box's end, which puts the cursor in it.
     flushSync(() => setText(next));
   };
-  const dictate = usePromptDictation(project ? draftBox(draftKey) : { key: boxKey, read: () => written.current, write }, box, Boolean(project));
+  const dictate = usePromptDictation(project ? draftBox(draftKey, folder) : { key: boxKey, folder, read: () => written.current, write }, box, Boolean(project));
   const dictating = dictate.listening !== null;
   // What was typed before, shared with threads and the TUI: ↑/↓ and Ctrl+R.
   const recallHistory = usePromptHistory((typed: string) => {
@@ -345,6 +345,7 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
   const prompt = (
       <div className="bottom">
         {error && <p className="problem">{error}</p>}
+        {dictate.card}
         {dictate.problem}
         {dictate.status}
         <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>
@@ -385,6 +386,7 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
               onChange={(e) => {
                 setText(e.target.value);
                 recallHistory.typed();
+                dictate.read();
                 attach.typed(e.target.value, e.target.selectionStart);
                 menu.typed(e.target.value, e.target.selectionStart);
               }}

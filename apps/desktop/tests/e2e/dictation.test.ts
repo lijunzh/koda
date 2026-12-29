@@ -1,7 +1,9 @@
 // Dictating a prompt, in the app: Chromium's own fake microphone gives the
-// sound (no test opens a real one) and a stand-in for the recognizer
+// sound (no test opens a real one) and a stand-in for `koda-dictation`
 // (`tests/fake-recognizer.mjs`) the words, so what is tested is the box, the
-// keys and the way from the page to the recognizer and back.
+// keys and the way from the page over Koda's server to the program and back.
+import { createHash } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ElectronApplication, Page } from 'playwright-core';
@@ -13,10 +15,14 @@ import { gate, type Model, type Reply, scriptedModel, useModel } from './model';
 let open: OpenApp | undefined;
 let model: Model | undefined;
 const homes: string[] = [];
+let download: Server | undefined;
 
 afterEach(async () => {
   await shutDown(open, homes.splice(0));
   open = undefined;
+  download?.closeAllConnections();
+  download?.close();
+  download = undefined;
   model?.close();
   model = undefined;
 });
@@ -27,12 +33,14 @@ interface Said {
   final: string;
   /** The final text waits until this file is in the test's home. */
   hold?: string;
+  /** The recognizer ends in place of the final text. */
+  fail?: boolean;
 }
 
 const long = { timeout: 30_000 };
 
-/** The app on the New thread page, with a recognizer that says `said`, one for each dictation. */
-async function start(replies: Reply[], said: Said[] | null) {
+/** The app on the New thread page, with a recognizer that says `said`, one for each dictation; or without dictation. `from` has its model yet to be downloaded there. */
+async function start(replies: Reply[], said: Said[] | null, from?: { url: string; text: string }) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
@@ -40,9 +48,19 @@ async function start(replies: Reply[], said: Said[] | null) {
   const project = path.join(home, 'project');
   mkdirSync(project);
   writeFileSync(path.join(project, 'notes.txt'), 'keep me\n');
-  const heardIn = path.join(home, 'heard');
-  const recognizer = { KODA_DICTATION_RECOGNIZER: path.join(__dirname, '../fake-recognizer.mjs'), FAKE_DICTATION: JSON.stringify(said?.map((one) => (one.hold ? { ...one, hold: path.join(home, one.hold) } : one))), FAKE_DICTATION_HEARD: heardIn };
-  open = await openApp(home, said ? recognizer : {}, ['--use-fake-device-for-media-stream']);
+  // What the server would have downloaded, and what the stand-in reads and writes beside it.
+  const place = path.join(home, 'koda/dictation');
+  const files = ['detector', 'model'].map((name) => ({ name, url: 'http://127.0.0.1:9/', size: 1, sha256: '' }));
+  if (from) Object.assign(files[1], { url: from.url, size: from.text.length, sha256: createHash('sha256').update(from.text).digest('hex') });
+  const heardIn = path.join(place, 'model.heard');
+  mkdirSync(place);
+  for (const { name } of from ? files.slice(0, 1) : files) writeFileSync(path.join(place, name), '.');
+  writeFileSync(path.join(place, 'model.script'), JSON.stringify((said ?? []).map((one) => (one.hold ? { ...one, hold: path.join(home, one.hold) } : one))));
+  const recognizer = {
+    KODA_DICTATION_PROGRAM: path.join(__dirname, '../fake-recognizer.mjs'),
+    KODA_DICTATION_FILES: JSON.stringify(files),
+  };
+  open = await openApp(home, said ? { ...recognizer, KODA_DICTATION: '1' } : recognizer, ['--use-fake-device-for-media-stream']);
   const { app, page } = open;
   await page.getByRole('button', { name: 'New thread' }).waitFor(long);
   await app.evaluate(({ dialog }, picked) => {
@@ -92,6 +110,8 @@ describe.skipIf(!koda)('dictation', () => {
   it('has no microphone, no key and no permission while the app has no recognizer', async () => {
     const { page } = await start([], null);
     const { box, microphone, row } = parts(page);
+    const status = () => page.evaluate(async () => (await (window as unknown as { koda: { status(): Promise<{ state: string }> } }).koda.status()).state);
+    await expect.poll(status, long).toBe('connected');
     await box.fill('typed');
     await page.keyboard.press('Meta+d');
     expect(await microphone.count()).toBe(0);
@@ -427,6 +447,36 @@ describe.skipIf(!koda)('dictation', () => {
     writeFileSync(path.join(home, 'HOLD'), '');
     await reply('Second answer.').waitFor(long);
     expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
+  it('says why it stopped by itself, and keeps the words unsent', async () => {
+    const { page, model } = await start([], [{ final: '' }, { partials: [['Delete the', 'old']], final: '', fail: true }, { partials: [['Again', '']], final: 'Again.' }]);
+    const { box, microphone, row, words } = parts(page);
+    const failed = page.getByText('Dictation stopped working. Your words so far are kept.');
+    await box.fill('mine');
+    await microphone.click();
+    await expect.poll(() => page.getByTestId('levels').locator('.loud').count(), long).toBeGreaterThan(0);
+    await page.keyboard.press('Meta+d');
+    await page.getByText("Didn't hear any words.").waitFor(long);
+    expect(await box.inputValue()).toBe('mine');
+    // Read by the time the box is typed in.
+    await box.fill('');
+    expect(await page.getByText("Didn't hear any words.").count()).toBe(0);
+
+    // It fails after Enter: more may have been said than showed, so nothing is sent.
+    await microphone.click();
+    await words.getByText('old').waitFor(long);
+    await page.keyboard.press('Enter');
+    await failed.waitFor(long);
+    expect(await row.count()).toBe(0);
+    expect(await box.inputValue()).toBe('Delete the old');
+    expect(model.calls()).toBe(0);
+    // The next one has a recognizer of its own.
+    await microphone.click();
+    await row.waitFor(long);
+    expect(await failed.count()).toBe(0);
+    await page.keyboard.press('Escape');
+    expect(await box.inputValue()).toBe('Delete the old');
   });
 
   it('sends what was said, not the answer the model offers', async () => {
@@ -826,5 +876,99 @@ describe.skipIf(!koda)('dictation', () => {
     await microphone.click();
     await words.getByText('Heard').waitFor(long);
     expect(await page.getByText('Koda can’t use the microphone.').count()).toBe(0);
+  });
+
+  it('asks before its one download, goes on after one that stopped, and waits for the user to start', async () => {
+    const text = 'm'.repeat(4000);
+    const asked: string[] = [];
+    let rest: (() => void) | undefined;
+    let refuse = false;
+    download = createServer((request, response) => {
+      const from = Number(/bytes=(\d+)-/.exec(request.headers.range ?? '')?.[1] ?? 0);
+      asked.push(request.headers.range ?? 'all');
+      if (refuse) return void request.socket.destroy();
+      response.writeHead(from ? 206 : 200, { 'content-length': text.length - from, ...(from && { 'content-range': `bytes ${from}-${text.length - 1}/${text.length}` }) });
+      response.write(text.slice(from, 2000));
+      rest = () => void response.end(text.slice(Math.max(from, 2000)));
+    });
+    await new Promise<void>((resolve) => download!.listen(0, '127.0.0.1', resolve));
+    const { port } = download.address() as { port: number };
+    const { page } = await start([], [{ partials: [['Open the', 'file']], final: 'Open the file.' }], { url: `http://127.0.0.1:${port}/model`, text });
+    const { box, microphone, row, words } = parts(page);
+    const card = page.getByTestId('speech-download');
+    const pressed = (name: string) => card.getByRole('button', { name }).click();
+
+    await microphone.click();
+    await card.getByText('Download speech recognition?').waitFor(long);
+    expect(await row.count()).toBe(0);
+    await pressed('Not now');
+    expect(await card.count()).toBe(0);
+    // The keys are the box's again.
+    await expect.poll(() => box.evaluate((el) => el === document.activeElement), long).toBe(true);
+    expect(asked).toEqual([]);
+    await page.keyboard.press('Meta+d');
+    await pressed('Download');
+    await card.getByText('Downloading speech recognition').waitFor(long);
+    await card.getByRole('progressbar').waitFor(long);
+    await expect.poll(() => rest !== undefined, long).toBe(true);
+    // Typing goes on meanwhile.
+    await box.fill('mine');
+    refuse = true;
+    download.closeAllConnections();
+    await card.getByText('Check your internet connection.').waitFor(long);
+    refuse = false;
+    rest = undefined;
+    await pressed('Try again');
+    await expect.poll(() => rest !== undefined, long).toBe(true);
+    expect(asked.at(-1)).toBe('bytes=2000-');
+    rest!();
+    await card.getByText('Dictation is ready').waitFor(long);
+    expect(await row.count()).toBe(0);
+    await microphone.click();
+    await words.getByText('file').waitFor(long);
+    expect(await card.count()).toBe(0);
+  });
+
+  it('listens with the microphone chosen in Settings, and says which it is', async () => {
+    const { page } = await start([], [{ final: '' }, { final: '' }, { final: '' }]);
+    const { microphone, row } = parts(page);
+    const using = page.locator('.microphone-name');
+    // Chromium's fake ones: one that stands for the system's, and two with names.
+    await microphone.click();
+    await expect.poll(() => using.textContent(), long).toMatch(/Fake/);
+    await page.keyboard.press('Escape');
+    await row.waitFor({ state: 'detached', ...long });
+
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+    const chosen = page.getByRole('button', { name: 'Microphone', exact: true });
+    await expect.poll(() => chosen.textContent(), long).toMatch(/^System \(Fake/);
+    await chosen.click();
+    await page.getByRole('menuitemradio', { name: 'Fake Audio Input 2' }).click();
+    expect(await chosen.textContent()).toBe('Fake Audio Input 2');
+    await page.keyboard.press('Escape');
+    await microphone.click();
+    await expect.poll(() => using.textContent(), long).toBe('Fake Audio Input 2');
+    await page.keyboard.press('Escape');
+    await row.waitFor({ state: 'detached', ...long });
+
+    // Not there any more.
+    await page.evaluate(() => {
+      const { mediaDevices } = navigator;
+      const real = mediaDevices.enumerateDevices.bind(mediaDevices);
+      mediaDevices.enumerateDevices = async () => (await real()).filter((device) => device.label !== 'Fake Audio Input 2');
+    });
+    await microphone.click();
+    await expect.poll(() => using.textContent(), long).toMatch(/^Fake Audio Input 2 not found\. Using Fake.+\.$/);
+  });
+
+  it('stops listening when the window goes out of sight', async () => {
+    const { app, page } = await start([], [{ partials: [['So', 'far']], final: 'So far.' }]);
+    const { box, microphone, words, row } = parts(page);
+    await microphone.click();
+    await words.getByText('far').waitFor(long);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('minimize'));
+    await row.waitFor({ state: 'detached', ...long });
+    expect(await box.inputValue()).toBe('So far.');
   });
 });

@@ -55,7 +55,11 @@ const [built] = await packager({
   icon: join(app, 'assets', 'icon.icns'),
   // The Icon Composer icon in Assets.car, as Claude's app has its own: macOS 26 and later
   // draw it in their shape at full size, where an .icns that isn't that shape gets a plate.
-  extendInfo: { CFBundleIconName: 'Koda' },
+  // And what macOS shows as it asks for the microphone, in place of Electron's own words.
+  extendInfo: {
+    CFBundleIconName: 'Koda',
+    NSMicrophoneUsageDescription: 'Koda listens while you dictate a prompt. Audio stays on this Mac.',
+  },
   platform: 'darwin',
   arch: 'arm64',
   out,

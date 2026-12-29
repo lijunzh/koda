@@ -186,7 +186,7 @@ export function Composer({
     setMentions: fieldSetter(edit, 'mentions'),
   });
   const menu = usePromptMenu(folder, commands, box);
-  const dictate = usePromptDictation(draftBox(key), box, true);
+  const dictate = usePromptDictation(draftBox(key, folder), box, true);
   const dictating = dictate.listening !== null;
   useEffect(() => {
     if (!dictating) return;
@@ -508,6 +508,7 @@ export function Composer({
         </ul>
       )}
       {error && <p className="problem">{error}</p>}
+      {dictate.card}
       {dictate.problem}
       {dictate.status}
       <MentionList attach={attach} onPick={pickMention} />
@@ -547,6 +548,7 @@ export function Composer({
           onChange={(e) => {
             setText(e.target.value);
             recallHistory.typed();
+            dictate.read();
             attach.typed(e.target.value, e.target.selectionStart);
             menu.typed(e.target.value, e.target.selectionStart);
             // Changed since Enter: it isn't the prompt that was sent any more.

@@ -1,6 +1,6 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
-import type { FolderAccess } from '../protocol/types.gen';
+import type { DictationResponse, FolderAccess } from '../protocol/types.gen';
 import type { PrivateFolder, ProjectFolders } from '../main/private-folders';
 import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, MacApp, MacAppsResponse, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
@@ -72,12 +72,19 @@ interface KodaBridge {
   respond(id: number | string, result: unknown): Promise<void>;
   onMessages(listener: (batch: RpcMessage[]) => void): () => void;
   pickFolder(): Promise<string | null>;
-  /** Whether speech can be turned into text here. */
-  dictationAvailable(): Promise<boolean>;
-  dictationStart(id: number): Promise<MicrophoneAccess>;
+  /** Whether speech can be turned into text here, and its model; null while that isn't known. */
+  dictationState(): Promise<DictationResponse | null>;
+  onDictationState(listener: (state: DictationResponse) => void): () => void;
+  /** Download the model for it, or go on with that; `onDictationState` says how far it is. */
+  dictationDownload(): Promise<void>;
+  /** What came so far goes. */
+  dictationCancelDownload(): Promise<void>;
+  dictationStart(id: number, folder: string | null): Promise<MicrophoneAccess>;
   dictationAudio(id: number, pcm: ArrayBuffer): void;
   dictationFinish(id: number): Promise<void>;
   dictationCancel(id: number): Promise<void>;
+  /** The window was closed or minimized, and the app goes on without it. */
+  onOutOfSight(listener: () => void): () => void;
   onDictation(listener: (event: DictationEvent) => void): () => void;
   /** Open the system's settings where the microphone is allowed. */
   microphoneSettings(): Promise<void>;
