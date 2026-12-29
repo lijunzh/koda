@@ -50,8 +50,12 @@ model are told so.
 ### Full Disk Access
 
 **Open…** beside Mail or Messages shows **Full Disk Access** in System Settings, and **Koda** in a Finder
-window. If **Koda** is in the list already, switch it on. Some versions of macOS, 27.3.1 among them, don't
-put it there by themselves. Then drag it from the Finder window into the list, and switch it on.
+window. If **Koda** is in the list and switched off, switch it on. If it is on and Mail still waits, as it
+can after an update of Koda, macOS has the program from before the update. Switching it off and on doesn't
+change that: remove it with **−** first.
+
+Then drag **Koda** from the Finder window into the list, and switch it on. Some versions of macOS, 27.3.1
+among them, don't put it there by themselves.
 
 If dragging doesn't work, add it by hand:
 
@@ -59,9 +63,6 @@ If dragging doesn't work, add it by hand:
 2. Press **⌘⇧G**, paste `~/.config/koda/reader/Koda.app` and press Return. If you set `XDG_CONFIG_HOME`,
    it is in `koda/reader` there.
 3. Click **Add**, and see that the switch beside **Koda** is on.
-
-If **Koda** is on there and Mail still waits, as it can after an update of Koda, macOS has the program from
-before the update. Switching it off and on doesn't change that: take it out with **−** and add it again.
 
 That is the small program that reads for Koda, not the app that you open. The Koda in your
 Applications folder has the same name, and adding that one doesn't help.

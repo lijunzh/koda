@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Settings and the manual say to remove an old Koda from the Full Disk Access list first.** After an update that changes the program that reads Mail and Messages, Koda stays in the list and switched on, but macOS means the old program and refuses the new one. Switching it off and on doesn't help. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
+
 ## [0.10.7] - 2026-12-28
 
 ### Added
