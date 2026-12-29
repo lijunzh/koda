@@ -189,6 +189,35 @@ fn removing_the_first_entry_keeps_the_comment_above_it() {
 }
 
 #[test]
+fn removing_the_first_setting_keeps_the_comment_above_it() {
+    let (_dir, file) = file_with("# Ask Ann.\n\nmodel = \"a\"\nother = 1\n");
+    file.edit(None, &[edit("model", JsonValue::Null)]).unwrap();
+    assert_eq!(text(&file), "# Ask Ann.\n\nother = 1\n");
+}
+
+#[test]
+fn removing_the_last_setting_keeps_its_comment_at_the_end_of_the_file() {
+    let (_dir, file) = file_with("x = 1\n\n# Ask Ann.\n\nmodel = \"a\"\n");
+    file.edit(None, &[edit("model", JsonValue::Null)]).unwrap();
+    assert_eq!(text(&file), "x = 1\n\n# Ask Ann.\n\n");
+}
+
+#[test]
+fn removing_the_last_setting_of_a_table_keeps_its_comment_at_the_end_of_the_file() {
+    let (_dir, file) = file_with("[t]\nx = 1\n\n# Ask Ann.\n\nmodel = \"a\"\n");
+    file.edit(None, &[edit("t.model", JsonValue::Null)])
+        .unwrap();
+    assert_eq!(text(&file), "[t]\nx = 1\n\n# Ask Ann.\n\n");
+}
+
+#[test]
+fn removing_a_setting_keeps_its_comment_above_a_dotted_key() {
+    let (_dir, file) = file_with("# Ask Ann.\n\nmodel = \"a\"\nb.c = 2\n");
+    file.edit(None, &[edit("model", JsonValue::Null)]).unwrap();
+    assert_eq!(text(&file), "# Ask Ann.\n\nb.c = 2\n");
+}
+
+#[test]
 fn a_stale_version_is_refused_and_nothing_is_written() {
     let (_dir, file) = file_with("model = \"a\"\n");
     let read = file.load().unwrap();
