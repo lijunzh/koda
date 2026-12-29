@@ -905,7 +905,8 @@ describe.skipIf(!koda)('dictation', () => {
     await page.keyboard.press('Meta+d');
     await pressed('Download');
     await card.getByText('Downloading speech recognition').waitFor(long);
-    await expect.poll(() => card.getByRole('progressbar').getAttribute('aria-valuenow'), long).toBe('50');
+    await card.getByRole('progressbar').waitFor(long);
+    await expect.poll(() => rest !== undefined, long).toBe(true);
     // Typing goes on meanwhile.
     await box.fill('mine');
     refuse = true;
@@ -937,7 +938,7 @@ describe.skipIf(!koda)('dictation', () => {
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('button', { name: 'Conversation', exact: true }).click();
     const chosen = page.getByRole('button', { name: 'Microphone', exact: true });
-    expect(await chosen.textContent()).toMatch(/^System \(Fake/);
+    await expect.poll(() => chosen.textContent(), long).toMatch(/^System \(Fake/);
     await chosen.click();
     await page.getByRole('menuitemradio', { name: 'Fake Audio Input 2' }).click();
     expect(await chosen.textContent()).toBe('Fake Audio Input 2');

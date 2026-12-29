@@ -84,6 +84,18 @@ describe('dictation in the main process', () => {
     expect(without.asked).toEqual([]);
   });
 
+  it('hears what the server says of a dictation before its number', async () => {
+    const { dictation, said } = await atServer({
+      'dictation/start': () => {
+        dictation.hear({ method: 'dictation/completed', params: { dictationId: 'd8', text: 'Not ours.' } });
+        dictation.hear({ method: 'dictation/completed', params: { dictationId: 'd9' } });
+        return { dictationId: 'd9' };
+      },
+    });
+    await dictation.start(1, null);
+    expect(said).toEqual([{ id: 1, type: 'error' }]);
+  });
+
   it('says nothing more of one that was cancelled, also before the server had begun it', async () => {
     const { dictation, asked, said } = await atServer();
     await dictation.start(1, null);

@@ -38,6 +38,8 @@ interface Open {
 
 export class Dictation {
   private readonly open = new Map<number, Open>();
+  /** What the server said of a dictation before it said its id: the last words come after those before. */
+  private early: Array<{ method: string; params: Record<string, unknown> }> = [];
   private state: DictationResponse | null = null;
 
   constructor(private readonly deps: DictationDeps) {}
@@ -68,7 +70,10 @@ export class Dictation {
     if (method === 'dictation/model/updated' && this.state) this.said({ ...this.state, model: params.model as DictationResponse['model'] });
     if (method !== 'dictation/updated' && method !== 'dictation/completed') return;
     const id = [...this.open].find(([, one]) => one.server === params.dictationId)?.[0];
-    if (id === undefined) return;
+    if (id === undefined) {
+      if ([...this.open.values()].some((one) => one.server === null)) this.early.push({ method, params });
+      return;
+    }
     if (method === 'dictation/updated') return this.deps.send({ id, type: 'partial', settled: String(params.settled), guess: String(params.guess) });
     if (typeof params.text !== 'string') return this.fail(id);
     this.open.delete(id);
@@ -99,13 +104,16 @@ export class Dictation {
     const about = typeof folder === 'string' ? { cwd: folder } : {};
     const begun = this.deps.request('dictation/start', about).then((answer) => {
       one.server = (answer as DictationStartResponse).dictationId;
+      const early = this.early.splice(0);
       // Cancelled, or lost, before the server had answered.
       if (this.open.get(id as number) !== one) void this.request('dictation/cancel', one);
+      else early.forEach((message) => this.hear(message));
     });
     const access = this.deps.microphone();
     try {
       await begun;
     } catch (e) {
+      this.early = [];
       this.open.delete(id as number);
       throw e;
     }
