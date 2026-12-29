@@ -11,6 +11,8 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use crate::names::{Names, to_expect};
+
 /// Samples in a second.
 pub const RATE: usize = 16_000;
 /// The most it reads at once: Whisper's half minute, less some room.
@@ -37,7 +39,9 @@ pub trait Recognizer {
 /// One dictation.
 #[derive(Debug, Default)]
 pub struct Dictation {
+    /// What Whisper is told to expect, and the names it may write otherwise.
     words: Vec<String>,
+    names: Names,
     sound: Vec<f32>,
     /// The text of `sound[..kept]`, read for the last time.
     before: String,
@@ -53,9 +57,11 @@ pub struct Dictation {
 }
 
 impl Dictation {
-    pub fn new(words: Vec<String>) -> Self {
+    /// Of what may be said in a project with these names of its own, branch and files.
+    pub fn new(own: &[String], branch: Option<&str>, files: &[String]) -> Self {
         Self {
-            words,
+            words: to_expect(own, branch),
+            names: Names::new(own, files),
             ..Self::default()
         }
     }
@@ -123,7 +129,7 @@ impl Dictation {
             }
         }
         let rest = by.read(&self.sound[self.kept..], &self.words, stop)?;
-        Some(joined(&self.before, &rest))
+        Some(self.names.write(&joined(&self.before, &rest)))
     }
 
     /// Where more is there than is read at once, the part before a pause is
@@ -149,9 +155,10 @@ impl Dictation {
 
     fn so_far(&self) -> (String, String) {
         let guess = self.last.get(self.settled.len()..).unwrap_or_default();
+        let settled = joined(&self.before, &self.settled.join(" "));
         (
-            joined(&self.before, &self.settled.join(" ")),
-            guess.join(" "),
+            self.names.write(&settled),
+            self.names.write(&guess.join(" ")),
         )
     }
 }
@@ -254,7 +261,7 @@ mod tests {
     }
 
     fn heard(seconds: usize) -> Dictation {
-        let mut one = Dictation::new(Vec::new());
+        let mut one = Dictation::new(&[], None, &[]);
         one.hear(&vec![0.1; seconds * RATE]);
         one
     }
@@ -317,7 +324,7 @@ mod tests {
         let mut one = heard(30);
         // Words of before the cut, which mustn't come again after it.
         one.settled = vec!["First".into()];
-        one.last = vec!["First".into(), "part".into()];
+        one.last = vec!["Second".into(), "part".into()];
         let (settled, guess) = one.listen(&mut by, &GO).unwrap();
         assert_eq!((&*settled, &*guess), ("First part.", "Second"));
         assert_eq!(
@@ -371,6 +378,20 @@ mod tests {
         );
         assert_eq!(by.asked.iter().sum::<usize>(), 70 * RATE);
         assert!(by.asked.iter().all(|asked| *asked <= LONGEST));
+    }
+
+    #[test]
+    fn a_name_of_the_project_is_spelled_as_it_is() {
+        let mut by = script(&[
+            Some("Run the coder server"),
+            Some("Run the coder server tests."),
+        ]);
+        let mut one = Dictation::new(&["koda".into(), "koda-server".into()], None, &[]);
+        one.hear(&vec![0.1; RATE]);
+        let (_, guess) = one.listen(&mut by, &GO).unwrap();
+        assert_eq!(guess, "Run the koda-server");
+        let text = one.finish(&mut by, &GO);
+        assert_eq!(text.as_deref(), Some("Run the koda-server tests."));
     }
 
     #[test]
