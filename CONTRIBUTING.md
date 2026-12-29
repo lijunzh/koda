@@ -34,8 +34,8 @@ cargo test --workspace --doc       # the doc tests
 ```
 
 rustup installs the pinned toolchain by itself; you also need a C and C++
-compiler. No test needs an API key or a model: they script a mock provider or a
-stub server (`koda-test-utils`).
+compiler, and CMake on a Mac. No test needs an API key or a model: they script
+a mock provider or a stub server (`koda-test-utils`).
 
 - **One test file:** `cargo nextest run -p koda-core -E
   'test(/^suite::thread_test::/)'`. The integration tests of `koda-core` and
