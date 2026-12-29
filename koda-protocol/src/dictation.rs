@@ -31,7 +31,7 @@ pub struct DictationModelCancelParams {}
 #[serde(rename_all = "camelCase")]
 pub struct DictationResponse {
     /// Whether this Koda can turn speech into text at all: it runs on an Apple
-    /// Silicon Mac and came with the program for it.
+    /// Silicon Mac with macOS 13.3 or later and came with the program for it.
     pub supported: bool,
     /// The model, which isn't part of Koda.
     pub model: DictationModel,

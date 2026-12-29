@@ -112,6 +112,8 @@ describe.skipIf(!koda)('dictation', () => {
     const { box, microphone, row } = parts(page);
     const status = () => page.evaluate(async () => (await (window as unknown as { koda: { status(): Promise<{ state: string }> } }).koda.status()).state);
     await expect.poll(status, long).toBe('connected');
+    const offered = () => page.evaluate(async () => (await (window as unknown as { koda: { dictationState(): Promise<{ supported: boolean } | null> } }).koda.dictationState())?.supported);
+    await expect.poll(offered, long).toBe(false);
     await box.fill('typed');
     await page.keyboard.press('Meta+d');
     expect(await microphone.count()).toBe(0);

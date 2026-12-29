@@ -3,9 +3,12 @@ import type { ReactNode } from 'react';
 import type { DictationModelError } from '../protocol/types.gen';
 import { type DownloadCard, gigabytes, type SpeechDownload } from './speechDownload';
 
+/** What the server leaves free on the disk beside the model (`ROOM` in `koda-server/src/dictation/model.rs`). */
+const ROOM = 200 * 1024 * 1024;
+
 const STOPPED: Record<DictationModelError, (total: number) => string> = {
   connection: () => 'Check your internet connection.',
-  diskSpace: (total) => `Koda needs ${gigabytes(total)} GB of free disk space.`,
+  diskSpace: (total) => `Koda needs ${gigabytes(total + ROOM)} GB of free disk space.`,
   damaged: () => 'The file arrived damaged.',
   storage: () => 'Koda couldn’t save the file.',
 };
