@@ -149,11 +149,11 @@ pub fn serve(
 
 fn take(open: &mut BTreeMap<u64, Open>, told: Told) {
     match told {
-        Told::Start { id, words } => {
+        Told::Start { id, names, files } => {
             open.insert(
                 id,
                 Open {
-                    dictation: Dictation::new(words),
+                    dictation: Dictation::new(&names, &files),
                     finished: false,
                 },
             );
@@ -213,11 +213,8 @@ mod tests {
 
     impl Recognizer for Words {
         fn read(&mut self, sound: &[f32], words: &[String], _: &AtomicBool) -> Option<String> {
-            Some(format!(
-                "{} for {} seconds",
-                words.join(" "),
-                sound.len() / RATE
-            ))
+            let own = words.last().map_or("", String::as_str);
+            Some(format!("{own} for {} seconds", sound.len() / RATE))
         }
         fn speech(&mut self, _: &[f32]) -> Option<Vec<(usize, usize)>> {
             Some(Vec::new())
@@ -276,7 +273,7 @@ mod tests {
     #[test]
     fn says_the_words_so_far_and_then_the_whole_text() {
         let mut to = program();
-        to.tell(r#"{"type":"start","id":1,"words":["Koda"]}"#);
+        to.tell(r#"{"type":"start","id":1,"names":["Koda"]}"#);
         to.tell("not a line of ours");
         std::io::Write::write_all(&mut to.tell, b"\xff not even text\n").unwrap();
         to.speak(1, 2);
@@ -355,7 +352,8 @@ mod tests {
         for id in 1..=3 {
             to.send(Told::Start {
                 id,
-                words: vec![format!("name {id}")],
+                names: vec![format!("name {id}")],
+                files: Vec::new(),
             })
             .unwrap();
             to.send(Told::Audio { id, pcm: pcm(1) }).unwrap();

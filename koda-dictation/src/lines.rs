@@ -10,11 +10,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Told {
-    /// A dictation begins; its sound follows. `words` are names it may hold.
+    /// A dictation begins; its sound follows. It may hold these names: the
+    /// project's own (its name, its branch's, its parts', the likeliest first) and
+    /// its files', without their folders.
     Start {
         id: u64,
         #[serde(default)]
-        words: Vec<String>,
+        names: Vec<String>,
+        #[serde(default)]
+        files: Vec<String>,
     },
     /// What was heard next: base64 of 16-bit samples, 16 kHz, one channel.
     Audio { id: u64, pcm: String },
@@ -28,9 +32,8 @@ pub enum Told {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Said {
-    /// All the words so far, each time: `settled` ones most likely stay, though a
-    /// long dictation's may still change once, and the `guess` after them may well
-    /// not.
+    /// All the words so far, each time. `settled` ones rarely change, once at most
+    /// and in a long dictation; the `guess` after them often does.
     Partial {
         id: u64,
         settled: String,
@@ -63,12 +66,13 @@ mod tests {
     #[test]
     fn reads_and_writes_the_lines_the_server_has() {
         let told: Told =
-            serde_json::from_str(r#"{"id":3,"type":"start","words":["Koda"]}"#).unwrap();
+            serde_json::from_str(r#"{"id":3,"type":"start","names":["Koda"]}"#).unwrap();
         assert_eq!(
             told,
             Told::Start {
                 id: 3,
-                words: vec!["Koda".into()]
+                names: vec!["Koda".into()],
+                files: Vec::new(),
             }
         );
         let said = Said::Partial {

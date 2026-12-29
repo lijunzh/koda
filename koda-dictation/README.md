@@ -13,5 +13,7 @@ so that ending it gives the model's memory back.
 koda-dictation MODEL SPEECH_DETECTOR
 ```
 
-Both are files in whisper.cpp's format. Nothing that is said goes to a file or
+Both are files in whisper.cpp's format. With each dictation comes a list of the
+project's names: Whisper is told to expect the first ones, and what sounds like
+a name is written as it is spelled (`src/names.rs`). Nothing that is said goes to a file or
 a log.
