@@ -38,20 +38,19 @@ impl Recognition {
             let args = model::places(&folder, &files);
             Arc::new(speech::Speech::new(speech::Program { path, args }))
         });
-        let first = speech.clone();
         let tell = move |model: DictationModel| {
-            // It has just come, and is likely to be used.
-            if let Some(speech) = first
-                .as_ref()
-                .filter(|_| model.state == DictationModelState::Ready)
-            {
-                speech.prepare();
-            }
             tell(ServerNotification::DictationModelUpdated(
                 DictationModelUpdatedNotification { model },
             ));
         };
-        let model = model::Model::new(folder, files, Box::new(tell));
+        // It is likely to be used now.
+        let first = speech.clone();
+        let came = move || {
+            if let Some(speech) = &first {
+                speech.prepare();
+            }
+        };
+        let model = model::Model::new(folder, files, Box::new(tell), Box::new(came));
         Self { model, speech }
     }
 
