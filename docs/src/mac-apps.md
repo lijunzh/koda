@@ -50,12 +50,12 @@ model are told so.
 ### Full Disk Access
 
 **Open…** beside Mail or Messages shows **Full Disk Access** in System Settings, and **Koda** in a Finder
-window. If **Koda** is in the list and switched off, switch it on. If it is on and Mail still waits, as it
-can after an update of Koda, macOS has the program from before the update. Switching it off and on doesn't
-change that: remove it with **−** first.
+window. If **Koda** is in the list and switched off, switch it on. If it is on and Mail or
+Messages still waits, as they can after an update of Koda, macOS has the program from before the update.
+Switching it off and on doesn't change that: remove it with **−**.
 
-Then drag **Koda** from the Finder window into the list, and switch it on. Some versions of macOS, 27.3.1
-among them, don't put it there by themselves.
+If **Koda** isn't in the list, or you removed it, drag it from the Finder window into the list, and switch
+it on. Some versions of macOS, 27.3.1 among them, don't put it there by themselves.
 
 If dragging doesn't work, add it by hand:
 
