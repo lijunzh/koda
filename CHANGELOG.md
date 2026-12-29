@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **Koda names the folder it can't open.** `koda -C` with a folder that doesn't exist said only "No such file or directory", and in a folder that was deleted, such as an old worktree, Koda crashed.
+- **Settings and the manual say to remove an old Koda from the Full Disk Access list first.** After an update that changes the program that reads Mail and Messages, Koda stays in the list and switched on, but macOS means the old program and refuses the new one. Switching it off and on doesn't help. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
 
 ## [0.10.7] - 2026-12-28
 
@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`/resume` with a name that matches no thread says so,** rather than doing nothing. A typo in a thread's ID gets the same message.
 - **The manual says how to give Koda Full Disk Access where macOS doesn't list it,** as on macOS 27.3.1, and so does the model when it can't read Mail or Messages. Koda has to be added to the list by hand there. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
 - **Koda has the app's icon in System Settings,** without a gray plate around it, for the program that reads Calendar, Mail and Messages. macOS takes the changed program for a new one: after this update, open **Settings > Mac apps** and allow Calendar again, and for Mail and Messages take Koda out of the Full Disk Access list and add it again.
 
