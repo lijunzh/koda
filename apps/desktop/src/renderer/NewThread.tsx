@@ -385,6 +385,7 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
               onChange={(e) => {
                 setText(e.target.value);
                 recallHistory.typed();
+                dictate.read();
                 attach.typed(e.target.value, e.target.selectionStart);
                 menu.typed(e.target.value, e.target.selectionStart);
               }}

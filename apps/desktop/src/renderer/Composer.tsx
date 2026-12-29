@@ -547,6 +547,7 @@ export function Composer({
           onChange={(e) => {
             setText(e.target.value);
             recallHistory.typed();
+            dictate.read();
             attach.typed(e.target.value, e.target.selectionStart);
             menu.typed(e.target.value, e.target.selectionStart);
             // Changed since Enter: it isn't the prompt that was sent any more.

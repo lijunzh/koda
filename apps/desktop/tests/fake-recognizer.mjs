@@ -5,7 +5,8 @@
 //   {"partials":[["Open the","file"]],"final":"Open the file.","hold":"/path"}
 // The partials come with the first sound, the final text once everything was
 // said and, with `hold`, once that file is there. `"exit":true` ends the
-// program with the first sound instead. What it was sent goes to the file
+// program with the first sound instead, and `"fail":true` once everything was
+// said. What it was sent goes to the file
 // FAKE_DICTATION_HEARD, sound as its size alone.
 import { appendFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -31,6 +32,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (type === 'finish') {
     const end = () => {
       if (now.hold && !existsSync(now.hold)) return void setTimeout(end, 20);
+      if (now.fail) process.exit(1);
       say({ id, type: 'final', text: now.final });
     };
     end();

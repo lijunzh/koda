@@ -27,6 +27,8 @@ interface Said {
   final: string;
   /** The final text waits until this file is in the test's home. */
   hold?: string;
+  /** The recognizer ends in place of the final text. */
+  fail?: boolean;
 }
 
 const long = { timeout: 30_000 };
@@ -427,6 +429,36 @@ describe.skipIf(!koda)('dictation', () => {
     writeFileSync(path.join(home, 'HOLD'), '');
     await reply('Second answer.').waitFor(long);
     expect(await page.getByTestId('queued').count()).toBe(0);
+  });
+
+  it('says why it stopped by itself, and keeps the words unsent', async () => {
+    const { page, model } = await start([], [{ final: '' }, { partials: [['Delete the', 'old']], final: '', fail: true }, { partials: [['Again', '']], final: 'Again.' }]);
+    const { box, microphone, row, words } = parts(page);
+    const failed = page.getByText('Dictation stopped working. Your words so far are kept.');
+    await box.fill('mine');
+    await microphone.click();
+    await expect.poll(() => page.getByTestId('levels').locator('.loud').count(), long).toBeGreaterThan(0);
+    await page.keyboard.press('Meta+d');
+    await page.getByText("Didn't hear any words.").waitFor(long);
+    expect(await box.inputValue()).toBe('mine');
+    // Read by the time the box is typed in.
+    await box.fill('');
+    expect(await page.getByText("Didn't hear any words.").count()).toBe(0);
+
+    // It fails after Enter: more may have been said than showed, so nothing is sent.
+    await microphone.click();
+    await words.getByText('old').waitFor(long);
+    await page.keyboard.press('Enter');
+    await failed.waitFor(long);
+    expect(await row.count()).toBe(0);
+    expect(await box.inputValue()).toBe('Delete the old');
+    expect(model.calls()).toBe(0);
+    // The next one has a recognizer of its own.
+    await microphone.click();
+    await row.waitFor(long);
+    expect(await failed.count()).toBe(0);
+    await page.keyboard.press('Escape');
+    expect(await box.inputValue()).toBe('Delete the old');
   });
 
   it('sends what was said, not the answer the model offers', async () => {

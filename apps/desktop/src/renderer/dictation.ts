@@ -32,6 +32,12 @@ export interface Listening {
   finishing: boolean;
 }
 
+/**
+ * What the box says above itself: why the microphone gave nothing, or why a
+ * dictation stopped by itself. The words so far stay, unsent.
+ */
+export type DictationProblem = MicrophoneProblem | 'nothingHeard' | 'silence' | 'limit' | 'failed';
+
 /** A dictation that ended with its words in the box. */
 export interface Dictated {
   /** The words alone. */
@@ -130,7 +136,7 @@ const saidBy = (text: string) =>
 export class DictationStore {
   /** The dictations not over yet, by box: the one that listens, and any whose last words are coming. */
   private readonly sessions = new Map<string, Session>();
-  private readonly problems = new Map<string, MicrophoneProblem>();
+  private readonly problems = new Map<string, DictationProblem>();
   private readonly watchers = new Set<() => void>();
   private heard: readonly number[] = QUIET;
   /** The one that was over last, and how. */
@@ -150,9 +156,14 @@ export class DictationStore {
     return this.sessions.get(key)?.shows ?? null;
   }
 
-  /** Why dictation didn't start in box `key`. */
-  problem(key: string): MicrophoneProblem | null {
+  /** What box `key` has to say of its last dictation. */
+  problem(key: string): DictationProblem | null {
     return this.problems.get(key) ?? null;
+  }
+
+  /** Box `key` is typed in: it was read. */
+  read(key: string): void {
+    if (this.problems.delete(key)) this.changed();
   }
 
   /** How the last dictation in box `key` ended, null for one cancelled; undefined once another began. */
@@ -265,6 +276,8 @@ export class DictationStore {
    * As `finish`, then `act` with the box's text, such as sending it: once,
    * however often it is asked for while the last words are coming. What was
    * typed meanwhile goes in the box after that, and then `more` is called.
+   * When the recognizer failed it only says so: more may have been said than
+   * the words that came.
    */
   finishWith(key: string, act: (dictated: Dictated) => void, more: () => void = () => {}): void {
     const session = this.sessions.get(key);
@@ -272,7 +285,7 @@ export class DictationStore {
     session.claimed = true;
     void this.finish(key).then((dictated) => {
       if (!dictated) return;
-      act(dictated);
+      if (this.problems.get(session.key) !== 'failed') act(dictated);
       if (!session.next) return;
       session.box.write(session.key, joined(session.box.read(session.key), session.next));
       more();
@@ -292,6 +305,7 @@ export class DictationStore {
   cancel(key: string): void {
     const session = this.sessions.get(key);
     if (!session) return;
+    this.problems.delete(key);
     this.end(session, null);
     void this.deps.cancel(session.id);
   }
@@ -322,6 +336,8 @@ export class DictationStore {
     this.sessions.delete(from);
     session.key = to;
     this.sessions.set(to, session);
+    const problem = this.problems.get(from);
+    if (problem && this.problems.delete(from)) this.problems.set(to, problem);
     this.changed();
   }
 
@@ -329,9 +345,15 @@ export class DictationStore {
   hear(event: DictationEvent): void {
     const session = [...this.sessions.values()].find((s) => s.id === event.id);
     if (!session) return;
-    if (event.type === 'final') return this.put(session, event.text);
-    // It gave up: the words that showed stay.
-    if (event.type === 'error') return this.put(session, `${session.shows.settled} ${session.shows.guess}`);
+    if (event.type === 'final') {
+      // Ended by what was typed, it was no mistake.
+      if (!event.text.trim() && !session.typed && !session.erased && !this.problems.has(session.key)) this.problems.set(session.key, 'nothingHeard');
+      return this.put(session, event.text);
+    }
+    if (event.type === 'error') {
+      this.problems.set(session.key, 'failed');
+      return this.put(session, `${session.shows.settled} ${session.shows.guess}`);
+    }
     const { settled, guess } = event;
     if (saidBy(`${settled} ${guess}`) !== saidBy(`${session.shows.settled} ${session.shows.guess}`)) session.wordAt = this.deps.now();
     this.show(session, { settled, guess });
@@ -351,7 +373,8 @@ export class DictationStore {
     if (typed) head = words && !erased ? joined(head, typed) : head + typed;
     const text = words ? joined(head, now.slice(to)) : head + now.slice(to);
     box.write(key, text);
-    this.end(session, { words, text, cursor: head.length, shown });
+    // Sent, what is typed next isn't part of it, so it goes behind it all.
+    this.end(session, { words, text, cursor: session.claimed ? text.length : head.length, shown });
   }
 
   private end(session: Session, result: Dictated | null): void {
@@ -370,7 +393,12 @@ export class DictationStore {
 
   private checkLimits(): void {
     const now = this.deps.now();
-    for (const s of this.sessions.values()) if (now - s.wordAt >= SILENCE_MS || now - s.startedAt >= LONGEST_MS) void this.finish(s.key);
+    for (const { key, shows, startedAt, wordAt } of this.sessions.values()) {
+      const problem = now - startedAt >= LONGEST_MS ? 'limit' : now - wordAt >= SILENCE_MS ? 'silence' : null;
+      if (!problem || shows.finishing) continue;
+      this.problems.set(key, problem);
+      void this.finish(key);
+    }
   }
 
   private show(session: Session, change: Partial<Listening>): void {
