@@ -7,10 +7,12 @@ target=aarch64-apple-darwin
 oldest=13.3
 cd "$(dirname "$0")/.."
 
+# Cargo doesn't build whisper.cpp again for these settings alone.
+cargo clean --release --locked --target "$target" -p whisper-rs-sys
 MACOSX_DEPLOYMENT_TARGET=$oldest GGML_NATIVE=OFF \
   cargo build --release --locked --target "$target" -p koda-dictation
 
-program=target/$target/release/koda-dictation
+program=${CARGO_TARGET_DIR:-target}/$target/release/koda-dictation
 needs=$(otool -l "$program" | awk '$1 == "minos" { print $2; exit }')
 if [ "$needs" != "$oldest" ]; then
   echo "::error::$program needs macOS $needs, not $oldest" >&2
