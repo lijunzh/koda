@@ -73,8 +73,9 @@ interface KodaBridge {
   onMessages(listener: (batch: RpcMessage[]) => void): () => void;
   pickFolder(): Promise<string | null>;
   /** Whether speech can be turned into text here. */
-  dictationAvailable(): Promise<boolean>;
-  dictationStart(id: number): Promise<MicrophoneAccess>;
+  dictationState(): Promise<DictationResponse | null>;
+  onDictationState(listener: (state: DictationResponse) => void): () => void;
+  dictationStart(id: number, folder: string | null): Promise<MicrophoneAccess>;
   dictationAudio(id: number, pcm: ArrayBuffer): void;
   dictationFinish(id: number): Promise<void>;
   dictationCancel(id: number): Promise<void>;
