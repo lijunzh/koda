@@ -508,6 +508,7 @@ export function Composer({
         </ul>
       )}
       {error && <p className="problem">{error}</p>}
+      {dictate.card}
       {dictate.problem}
       {dictate.status}
       <MentionList attach={attach} onPick={pickMention} />

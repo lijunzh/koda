@@ -345,6 +345,7 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
   const prompt = (
       <div className="bottom">
         {error && <p className="problem">{error}</p>}
+        {dictate.card}
         {dictate.problem}
         {dictate.status}
         <div className={`composer${attach.dragging ? ' dropping' : ''}`} {...attach.dropHandlers}>

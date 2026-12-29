@@ -75,6 +75,17 @@ export class Dictation {
     this.deps.send({ id, type: 'final', text: params.text });
   }
 
+  /** Download the model, or go on with that. */
+  async download(): Promise<void> {
+    if (!this.offered) throw new Error('refused: this Koda has no dictation');
+    this.said((await this.deps.request('dictation/model/download', {})) as DictationResponse);
+  }
+
+  /** Stop the download; what came is kept. */
+  async cancelDownload(): Promise<void> {
+    this.said((await this.deps.request('dictation/model/cancel', {})) as DictationResponse);
+  }
+
   /**
    * Begin dictation `id`, about what is in `folder`; its sound may follow once
    * this resolves with whether the microphone may be used.

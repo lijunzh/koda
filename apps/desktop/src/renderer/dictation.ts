@@ -11,7 +11,9 @@ import { useSyncExternalStore } from 'react';
 import type { DictationResponse } from '../protocol/types.gen';
 import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
 import { draftOf, editDraft, onDropped } from './drafts';
-import { type Microphone, type MicrophoneHeard, type MicrophoneProblem, microphoneProblem, openMicrophone } from './microphone';
+import { type HeardWith, type Microphone, type MicrophoneHeard, type MicrophoneProblem, microphoneProblem, openMicrophone } from './microphone';
+import { loadPrefs } from './prefs';
+import { SpeechDownload } from './speechDownload';
 
 /** A prompt box to dictate in: its text, read and changed as it is by then. */
 export interface DictationBox {
@@ -33,6 +35,8 @@ export interface Listening {
   guess: string;
   /** Everything was said; the final text is on its way. */
   finishing: boolean;
+  /** What it is heard with, once that is open. */
+  microphone?: HeardWith;
 }
 
 /**
@@ -241,6 +245,8 @@ export class DictationStore {
         // Ended while the microphone opened: nothing was said.
         if (session.over) return void microphone.close();
         session.microphone = microphone;
+        const { name, missing } = microphone;
+        this.show(session, { microphone: { name, missing } });
         return;
       }
     } catch (e) {
@@ -429,7 +435,7 @@ export function dictation(): DictationStore {
   if (!store) {
     const koda = window.koda;
     const made = new DictationStore({
-      open: openMicrophone,
+      open: (heard) => openMicrophone(heard, loadPrefs(window.localStorage).microphone),
       start: koda.dictationStart,
       audio: koda.dictationAudio,
       finish: koda.dictationFinish,
@@ -448,11 +454,24 @@ export function renameDictation(from: string, to: string): void {
   store?.rename(from, to);
 }
 
+let download: SpeechDownload | undefined;
+
+/** The window's one download of the model for speech recognition. */
+export function speechDownload(): SpeechDownload {
+  download ??= new SpeechDownload({
+    model: () => state?.model ?? null,
+    download: window.koda.dictationDownload,
+    cancel: window.koda.dictationCancelDownload,
+  });
+  return download;
+}
+
 let state: DictationResponse | null = null;
 let asked = false;
 const waiting = new Set<() => void>();
 const stateIs = (now: DictationResponse | null) => {
   state = now;
+  download?.changed();
   for (const watcher of waiting) watcher();
 };
 

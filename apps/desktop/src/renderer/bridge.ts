@@ -75,6 +75,10 @@ interface KodaBridge {
   /** Whether speech can be turned into text here, and its model; null while that isn't known. */
   dictationState(): Promise<DictationResponse | null>;
   onDictationState(listener: (state: DictationResponse) => void): () => void;
+  /** Download the model for it, or go on with that; `onDictationState` says how far it is. */
+  dictationDownload(): Promise<void>;
+  /** What came so far is kept. */
+  dictationCancelDownload(): Promise<void>;
   dictationStart(id: number, folder: string | null): Promise<MicrophoneAccess>;
   dictationAudio(id: number, pcm: ArrayBuffer): void;
   dictationFinish(id: number): Promise<void>;

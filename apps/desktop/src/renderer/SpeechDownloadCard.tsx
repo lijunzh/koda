@@ -1,0 +1,67 @@
+// The card over the prompt box when dictation is used for the first time.
+import type { ReactNode } from 'react';
+import type { DictationModelError } from '../protocol/types.gen';
+import { type DownloadCard, gigabytes, type SpeechDownload } from './speechDownload';
+
+const STOPPED: Record<DictationModelError, (total: number) => string> = {
+  connection: () => 'Check your internet connection.',
+  diskSpace: (total) => `Koda needs ${gigabytes(total)} GB of free disk space.`,
+  damaged: () => 'The file arrived damaged.',
+  storage: () => 'Koda couldn’t save the file.',
+};
+
+/** The card's title, also for a screen reader. */
+export const TITLES: Record<DownloadCard['is'], string> = {
+  asking: 'Download speech recognition?',
+  downloading: 'Downloading speech recognition',
+  ready: 'Dictation is ready',
+  stopped: 'The download stopped',
+};
+
+export function SpeechDownloadCard({ card, store }: { card: DownloadCard; store: SpeechDownload }) {
+  const later = <button onClick={store.close}>Not now</button>;
+  const go = (label: string) => (
+    <button className="primary" onClick={store.download}>
+      {label}
+    </button>
+  );
+  const [says, buttons] = ((): [ReactNode, ReactNode] => {
+    switch (card.is) {
+      case 'asking':
+        return [
+          `${gigabytes(card.total)} GB, once. It runs on this Mac, so your voice stays here. It uses about 1.9 GB of memory while you dictate and for a few minutes after.`,
+          <>
+            {later}
+            {go('Download')}
+          </>,
+        ];
+      case 'downloading':
+        return [`${gigabytes(card.downloaded)} of ${gigabytes(card.total)} GB`, <button onClick={store.cancel}>Cancel</button>];
+      case 'ready':
+        return ['Click the microphone or press ⌘D.', <button onClick={store.close}>Dismiss</button>];
+      case 'stopped':
+        return [
+          STOPPED[card.error](card.total),
+          <>
+            {later}
+            {go('Try again')}
+          </>,
+        ];
+    }
+  })();
+  const percent = card.is === 'downloading' && card.total ? Math.min(100, Math.floor((card.downloaded / card.total) * 100)) : 0;
+  return (
+    <div className="speech-download" role="group" aria-label={TITLES[card.is]} data-testid="speech-download">
+      <div className="speech-download-says">
+        <strong>{TITLES[card.is]}</strong>
+        <p>{says}</p>
+        {card.is === 'downloading' && (
+          <div className="download-bar" role="progressbar" aria-label="Download" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+            <div style={{ width: `${percent}%` }} />
+          </div>
+        )}
+      </div>
+      <div className="speech-download-buttons">{buttons}</div>
+    </div>
+  );
+}

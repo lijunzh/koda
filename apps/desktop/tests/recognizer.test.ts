@@ -55,6 +55,29 @@ describe('dictation in the main process', () => {
     ]);
   });
 
+  it('downloads the model, and tells the page how that goes', async () => {
+    const model = (state: DictationResponse['model']['state'], downloadedBytes: number) => ({ state, downloadedBytes, totalBytes: 7 });
+    const { dictation, asked, told } = await atServer({
+      'dictation/read': () => ({ supported: true, model: model('missing', 0) }),
+      'dictation/model/download': () => ({ supported: true, model: model('downloading', 0) }),
+      'dictation/model/cancel': () => ({ supported: true, model: model('missing', 3) }),
+    });
+    await dictation.download();
+    dictation.hear({ method: 'dictation/model/updated', params: { model: model('downloading', 3) } });
+    await dictation.cancelDownload();
+    expect(asked.map(([method]) => method)).toEqual(['model/download', 'model/cancel']);
+    expect(told.map(({ model: { state, downloadedBytes } }) => [state, downloadedBytes])).toEqual([
+      ['missing', 0],
+      ['downloading', 0],
+      ['downloading', 3],
+      ['missing', 3],
+    ]);
+
+    const without = await atServer({ 'dictation/read': () => ({ supported: false, model: model('missing', 0) }) });
+    await expect(without.dictation.download()).rejects.toThrow(/no dictation/);
+    expect(without.asked).toEqual([]);
+  });
+
   it('says nothing more of one that was cancelled, also before the server had begun it', async () => {
     const { dictation, asked, said } = await atServer();
     await dictation.start(1, null);

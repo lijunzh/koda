@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MicrophoneAccess } from '../src/main/dictation';
 import { added, type DictationBox, type DictationDeps, DictationStore } from '../src/renderer/dictation';
-import { type MicrophoneHeard, microphoneProblem, openMicrophone } from '../src/renderer/microphone';
+import { chosenOf, type MicrophoneHeard, microphoneProblem, microphones, openMicrophone, plainName } from '../src/renderer/microphone';
 import { unseen } from '../src/renderer/comments';
 
 /** A store with a microphone and a recognizer the test plays. */
@@ -14,6 +14,7 @@ function setUp(texts: Record<string, string> = {}, deps: Partial<DictationDeps> 
       const microphone = { ...heard, closed: false };
       microphones.push(microphone);
       return {
+        name: 'Webcam',
         close: async () => {
           microphone.closed = true;
         },
@@ -351,7 +352,7 @@ describe('dictating', () => {
   it('closes a microphone that opens after its dictation was over', async () => {
     let opened!: () => void;
     const closed = vi.fn(async () => {});
-    const { store, box } = setUp({}, { open: () => new Promise((resolve) => (opened = () => resolve({ close: closed }))) });
+    const { store, box } = setUp({}, { open: () => new Promise((resolve) => (opened = () => resolve({ name: 'Webcam', close: closed }))) });
     void store.start(box('a'));
     await vi.waitFor(() => expect(opened).toBeDefined());
     store.cancel('a');
@@ -397,7 +398,7 @@ describe('a dictation nobody ends', () => {
 it('turns the microphone off when its sound cannot be read', async () => {
   const stopped = vi.fn();
   const closed = vi.fn(async () => {});
-  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopped }] }) } });
+  vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: async () => [], getUserMedia: async () => ({ getTracks: () => [{ stop: stopped }], getAudioTracks: () => [] }) } });
   vi.stubGlobal('AudioContext', class {
     audioWorklet = { addModule: () => Promise.reject(new Error('no worklet')) };
     close = closed;
@@ -409,6 +410,84 @@ it('turns the microphone off when its sound cannot be read', async () => {
   }
   expect(stopped).toHaveBeenCalledTimes(1);
   expect(closed).toHaveBeenCalledTimes(1);
+});
+
+/** The page's microphones as Chromium lists them, and what opening one was asked with. */
+function devices(...list: Array<[deviceId: string, label: string, groupId?: string]>) {
+  const asked: Array<string | undefined> = [];
+  let gone: string | undefined;
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => [...list.map(([deviceId, label, groupId = deviceId]) => ({ kind: 'audioinput', deviceId, label, groupId })), { kind: 'audiooutput', deviceId: 'x', label: 'Speakers', groupId: 'x' }],
+      getUserMedia: async ({ audio }: { audio: { deviceId?: { exact: string } } }) => {
+        const id = audio.deviceId?.exact;
+        asked.push(id);
+        if (id && id === gone) throw Object.assign(new Error(), { name: 'OverconstrainedError' });
+        const track = { stop: () => {}, addEventListener: () => {}, label: 'Default' };
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      },
+    },
+  });
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      audioWorklet = { addModule: async () => {} };
+      createMediaStreamSource = () => ({ connect: () => {} });
+    },
+  );
+  vi.stubGlobal(
+    'AudioWorkletNode',
+    class {
+      port = {};
+    },
+  );
+  return { asked, unplug: (id: string) => void (gone = id) };
+}
+
+describe('which microphone', () => {
+  const heard = { sound: () => {}, lost: () => {} };
+  const webcam = { id: 'w', name: 'Webcam' };
+  const headset = { id: 'h', name: 'Headset' };
+  afterEach(() => void vi.unstubAllGlobals());
+
+  it('is named without what Chromium adds', () => {
+    for (const [label, name] of [
+      ['Webcam (046d:0825)', 'Webcam'],
+      ['MacBook Pro Microphone (Built-in)', 'MacBook Pro Microphone'],
+      ['Desk Mic (Virtual)', 'Desk Mic'],
+      ['Studio Mic (left)', 'Studio Mic (left)'],
+    ]) {
+      expect(plainName(label)).toBe(name);
+    }
+  });
+
+  it('lists each once, and says which one is the system’s', async () => {
+    devices(['default', 'Default - Webcam (046d:0825)', 'g'], ['h', 'Headset'], ['w', 'Webcam (046d:0825)', 'g']);
+    expect(await microphones()).toEqual({ system: 'Webcam', named: [headset, webcam] });
+    // Before the user has allowed it they have no names.
+    devices(['', '']);
+    expect(await microphones()).toEqual({ system: null, named: [] });
+    expect(chosenOf([webcam], { id: 'an older id', name: 'Webcam' })).toBe(webcam);
+    expect(chosenOf([webcam], headset)).toBeUndefined();
+  });
+
+  it('is the chosen one, or the system’s with word that the chosen one is missing', async () => {
+    const { asked, unplug } = devices(['default', 'Default - Webcam', 'g'], ['h', 'Headset'], ['w', 'Webcam', 'g']);
+    expect(await openMicrophone(heard)).toMatchObject({ name: 'Webcam' });
+    expect(await openMicrophone(heard, headset)).toMatchObject({ name: 'Headset' });
+    expect(await openMicrophone(heard, { id: 'z', name: 'iPhone Microphone' })).toMatchObject({ name: 'Webcam', missing: 'iPhone Microphone' });
+    expect(asked).toEqual([undefined, 'h', undefined]);
+    // Listed, and gone as it is opened.
+    unplug('h');
+    expect(await openMicrophone(heard, headset)).toMatchObject({ name: 'Webcam', missing: 'Headset' });
+    expect(asked.slice(3)).toEqual(['h', undefined]);
+  });
+
+  it('is shown while it listens', async () => {
+    const { store, box } = setUp({}, { open: async () => ({ name: 'Webcam', missing: 'Headset', close: async () => {} }) });
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(store.listening('a')?.microphone).toEqual({ name: 'Webcam', missing: 'Headset' }));
+  });
 });
 
 it('leaves the mark for typed text off words nobody saw, and the other parts as they are', () => {

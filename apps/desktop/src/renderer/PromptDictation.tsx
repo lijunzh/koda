@@ -4,7 +4,10 @@
 // turn's own Stop steps aside meanwhile, so there is one square, and it never
 // stops the turn. What is said is kept in `dictation.ts`.
 import { type ClipboardEvent, type KeyboardEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { type Dictated, dictation, type DictationBox, type DictationProblem, LEVELS, gap, type Listening, placeIn, useDictationOffered } from './dictation';
+import { type Dictated, dictation, type DictationBox, type DictationProblem, LEVELS, gap, type Listening, placeIn, speechDownload, useDictationOffered } from './dictation';
+import { SpeechDownloadCard, TITLES } from './SpeechDownloadCard';
+import { useDownloadCard } from './speechDownload';
+import type { HeardWith } from './microphone';
 import { MicrophoneIcon, ReturnIcon } from './Icons';
 import { windowOpen } from './useDialog';
 
@@ -15,6 +18,8 @@ interface OnScreen {
   toggle(): void;
 }
 const onScreen = new Set<OnScreen>();
+/** One came or went: once all have that do at once, the download's card may need another. */
+const changedOnScreen = () => queueMicrotask(() => speechDownload().onScreen([...onScreen].map((box) => box.key)));
 
 /**
  * The box ⌘D pressed at `target` is for: the one of the part of the window it
@@ -113,6 +118,8 @@ export interface PromptDictation {
   button: ReactNode;
   /** What the box shows in place of its text, or null while it doesn't listen. */
   listening: Listening | null;
+  /** Over the box: the download that the first use needs. */
+  card: ReactNode;
   /** Said above the box: the microphone can't be used, or why it stopped by itself. */
   problem: ReactNode;
   /** For a screen reader. */
@@ -135,6 +142,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
   const offered = useDictationOffered();
   const store = dictation();
   const { key } = made;
+  const card = useDownloadCard(speechDownload(), key);
   const listening = useSyncExternalStore(store.subscribe, () => store.listening(key));
   const problem = useSyncExternalStore(store.subscribe, () => store.problem(key));
   const ended = useSyncExternalStore(store.subscribe, () => store.ended(key));
@@ -142,6 +150,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
   box.current = made;
 
   const start = () => {
+    if (!speechDownload().wanted(key)) return;
     const el = field.current;
     void store.start(box.current, el ? [el.selectionStart, el.selectionEnd] : undefined);
   };
@@ -151,9 +160,11 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     if (!offered) return;
     const me: OnScreen = { key, element: () => field.current, toggle: () => toggle.current() };
     onScreen.add(me);
+    changedOnScreen();
     const quiet = hearWindow(field.current?.ownerDocument.defaultView ?? window);
     return () => {
       onScreen.delete(me);
+      changedOnScreen();
       quiet();
       store.leave(key, keep);
     };
@@ -172,7 +183,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
     if (!activeElement || activeElement === body) el.focus();
     if (ended) el.setSelectionRange(ended.cursor, ended.cursor);
   }, [on]);
-  const said = on ? 'Listening' : ended === undefined || problem ? '' : (ended?.words ?? 'Dictation cancelled');
+  const said = card ? TITLES[card.is] : on ? 'Listening' : ended === undefined || problem ? '' : (ended?.words ?? 'Dictation cancelled');
 
   return {
     listening,
@@ -181,6 +192,7 @@ export function usePromptDictation(made: DictationBox, field: RefObject<HTMLText
         <MicrophoneIcon />
       </button>
     ),
+    card: card && <SpeechDownloadCard card={card} store={speechDownload()} />,
     problem: problem && (
       <p className="problem" role="alert">
         {PROBLEMS[problem]}
@@ -267,7 +279,7 @@ export function ListeningRow({
     seen.observe(el);
     return () => seen.disconnect();
   }, []);
-  const { settled, guess } = shows;
+  const { settled, guess, microphone } = shows;
   const [from, to] = placeIn(text, shows);
   const [before, after] = [text.slice(0, from), text.slice(to)];
   const words = [settled, guess].filter(Boolean).join(' ');
@@ -336,6 +348,9 @@ export function ListeningRow({
       </div>
       <div className="dictating-row">
         {add}
+        <span className="microphone-name" title={microphone && withName(microphone)}>
+          {microphone && withName(microphone)}
+        </span>
         <LevelLine />
         <button className="end-dictation" aria-label="Stop dictation" title="Stop dictation (⌘D)" onClick={pressed(dictate.stop)}>
           <span className="stop-square" aria-hidden />
@@ -347,6 +362,9 @@ export function ListeningRow({
     </div>
   );
 }
+
+/** What it is heard with; and that the one the user chose isn't there. */
+const withName = ({ name, missing }: HeardWith) => (missing ? `${missing} not found. Using ${name}.` : name);
 
 /** How loud it was over the last seconds, a bar for each tenth of one. */
 function LevelLine() {

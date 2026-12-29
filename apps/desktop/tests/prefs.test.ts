@@ -11,12 +11,12 @@ describe('prefs', () => {
   it('follows the system and runs narrow until the user says otherwise', () => {
     expect(loadPrefs(storage())).toEqual(DEFAULT_PREFS);
     expect(loadPrefs(storage({ 'koda.prefs': 'not json' }))).toEqual(DEFAULT_PREFS);
-    expect(loadPrefs(storage({ 'koda.prefs': '{"theme":"pink","width":7}' }))).toEqual(DEFAULT_PREFS);
+    expect(loadPrefs(storage({ 'koda.prefs': '{"theme":"pink","width":7,"microphone":"Headset"}' }))).toEqual(DEFAULT_PREFS);
   });
 
   it('remembers what was set', () => {
     const s = storage();
-    const set = { theme: 'dark', width: 'wide', view: 'verbose', notifications: false, keepAwake: true, sidebar: false } as const;
+    const set = { theme: 'dark', width: 'wide', view: 'verbose', notifications: false, keepAwake: true, sidebar: false, microphone: { id: 'a1', name: 'Headset' } } as const;
     savePrefs(s, set);
     expect(loadPrefs(s)).toEqual(set);
   });
