@@ -538,6 +538,15 @@ fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
+/// Whether the server `pid` has ended. One this Koda started is its child, and
+/// stays a zombie (still [`alive`]) until reaped here; one another Koda started
+/// goes by [`alive`].
+fn ended(pid: u32) -> bool {
+    // SAFETY: WNOHANG never blocks; a pid that isn't our child is ECHILD.
+    let reaped = unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
+    reaped == pid as libc::pid_t || !alive(pid)
+}
+
 /// Whether process `pid` is a `llama-server`, so Koda never signals a
 /// process that reused a dead server's pid.
 fn is_llama_server(pid: u32) -> bool {
@@ -826,7 +835,7 @@ impl Server {
                 return Ok(());
             }
             if let Some(state) = self.state()
-                && !alive(state.pid)
+                && ended(state.pid)
             {
                 let tail = std::fs::read_to_string(log)
                     .map(|text| {
@@ -978,21 +987,13 @@ fn stop(pid: u32) {
     // SAFETY: signalling a pid checked to be a llama-server this Koda started.
     unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     let deadline = Instant::now() + Duration::from_secs(10);
-    while alive(pid) && Instant::now() < deadline {
-        // A server this Koda started is its child, and stays a zombie (still
-        // "alive" to `kill -0`) until reaped; one another Koda started is
-        // reaped by init.
-        // SAFETY: WNOHANG never blocks; a pid that isn't our child is ECHILD.
-        if unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) }
-            == pid as libc::pid_t
-        {
+    while !ended(pid) {
+        if Instant::now() >= deadline {
+            // SAFETY: as above.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
             return;
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
-    if alive(pid) {
-        // SAFETY: as above.
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
 }
 
@@ -1266,6 +1267,43 @@ mod tests {
         assert!(notice.contains("too small for real coding"), "{notice}");
         assert!(notice.contains("32 GB"), "{notice}");
         assert!(start_notice(&full_model(), Some(128 * GIB)).is_empty());
+    }
+
+    #[tokio::test]
+    #[expect(clippy::zombie_processes, reason = "the wait under test reaps it")]
+    async fn a_server_that_stops_while_it_starts_ends_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo 'error: broken model file' >&2; exit 1"])
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let server = Server {
+            port: free_port().unwrap(),
+            key: "key".into(),
+            dir: dir.path().to_path_buf(),
+            slug: "broken".into(),
+        };
+        let state = State {
+            pid: child.id(),
+            port: server.port,
+            spec: "broken".into(),
+            key: server.key.clone(),
+        };
+        write_state(&dir.path().join("broken.json"), &state).unwrap();
+
+        let wait = server.wait_until_ready("Broken", &log, true);
+        let error = tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .expect("the wait goes on after the server has stopped")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("llama-server stopped before Broken was ready"),
+            "{error}"
+        );
+        assert!(error.contains("error: broken model file"), "{error}");
     }
 
     #[test]
