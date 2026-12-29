@@ -577,6 +577,14 @@ mod tests {
                 }
             }
         }
+        /// Waits until this many bytes came.
+        async fn came(&self, bytes: u64) {
+            let deadline = Instant::now() + LONG;
+            while self.model.now().downloaded_bytes < bytes {
+                assert!(Instant::now() < deadline, "the first bytes come");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
         fn kept(&self, name: &str) -> Option<Vec<u8>> {
             std::fs::read(self.folder.path().join("dictation").join(name)).ok()
         }
@@ -667,21 +675,42 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn begun_as_it_is_cancelled_it_comes_whole_or_not_at_all() {
-        let (url, _) = serve(BYTES, vec![Does::Some(5), Does::Rest]).await;
-        for _ in 0..50 {
-            let test = model(url.clone(), BYTES.len() as u64, hash_of(BYTES));
-            test.model.download().await;
-            tokio::join!(test.model.cancel(), test.model.download());
-            let deadline = Instant::now() + LONG;
-            while test.model.is_downloading() {
-                assert!(Instant::now() < deadline, "it ends");
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            let shown = test.model.now();
-            assert_eq!(shown.error, None);
-            assert!([0, 23].contains(&shown.downloaded_bytes), "{shown:?}");
+    async fn begun_as_it_is_cancelled_it_comes_whole() {
+        let (url, _) = serve(BYTES, vec![Does::Hang(5), Does::Rest]).await;
+        let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
+        // Many files that are here already come first, so that cancelling takes long
+        // enough for the other to begin before it gets to the last one.
+        let inner = Arc::get_mut(&mut test.model.inner).unwrap();
+        std::fs::create_dir_all(&inner.folder).unwrap();
+        for at in 0..300 {
+            let name = format!("{at}");
+            std::fs::write(inner.folder.join(&name), "").unwrap();
+            let (url, sha256) = Default::default();
+            inner.files.insert(
+                0,
+                File {
+                    name,
+                    url,
+                    size: 0,
+                    sha256,
+                },
+            );
         }
+        test.model.download().await;
+        test.came(5).await;
+        tokio::join!(test.model.cancel(), test.model.download());
+        let ended = loop {
+            let ended = test.end().await;
+            // The one that was cancelled is told of first.
+            if ended.downloaded_bytes > 0 || ended.error.is_some() {
+                break ended;
+            }
+        };
+        assert_eq!(
+            (ended.state, ended.error),
+            (DictationModelState::Ready, None)
+        );
+        assert_eq!(test.kept("model.bin").as_deref(), Some(BYTES));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -728,11 +757,7 @@ mod tests {
         let (url, asked) = serve(BYTES, vec![Does::Hang(5), Does::Rest]).await;
         let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
         test.model.download().await;
-        let deadline = Instant::now() + LONG;
-        while test.model.now().downloaded_bytes < 5 {
-            assert!(Instant::now() < deadline, "the first bytes come");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        test.came(5).await;
         let shown = test.model.cancel().await;
         assert_eq!(shown.state, DictationModelState::Missing);
         assert_eq!((shown.downloaded_bytes, shown.error), (0, None));
