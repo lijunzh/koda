@@ -131,10 +131,13 @@ impl Model {
         let _changing = self.inner.changing.lock().await;
         let mut now = self.inner.lock();
         let begins = now.download.is_none() && !self.inner.ready();
+        let (told, begin) = tokio::sync::oneshot::channel::<()>();
         if begins {
             now.error = None;
             let inner = Arc::clone(&self.inner);
             now.download = Some(tokio::spawn(async move {
+                // Without room on the disk it ends at once, and clients hear of that last.
+                let _ = begin.await;
                 let ended = inner.fetch_all().await;
                 let shown = {
                     let mut now = inner.lock();
@@ -149,6 +152,7 @@ impl Model {
         drop(now);
         if begins {
             (self.inner.tell)(shown.clone());
+            let _ = told.send(());
         }
         shown
     }
