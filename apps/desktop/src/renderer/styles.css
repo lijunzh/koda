@@ -1417,6 +1417,7 @@ textarea {
 }
 /* The first use: the model is downloaded once, after a question */
 .speech-download {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;

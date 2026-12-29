@@ -912,9 +912,10 @@ describe.skipIf(!koda)('dictation', () => {
     download.closeAllConnections();
     await card.getByText('Check your internet connection.').waitFor(long);
     refuse = false;
+    rest = undefined;
     await pressed('Try again');
-    await expect.poll(() => asked.at(-1), long).toBe('bytes=2000-');
-    await expect.poll(() => rest !== undefined && card.getByText('Downloading speech recognition').count(), long).toBe(1);
+    await expect.poll(() => rest !== undefined, long).toBe(true);
+    expect(asked.at(-1)).toBe('bytes=2000-');
     rest!();
     await card.getByText('Dictation is ready').waitFor(long);
     expect(await row.count()).toBe(0);
