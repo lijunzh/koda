@@ -46,10 +46,14 @@ const FILES: [(&str, &str, u64, &str); 2] = [
 /// Which files there are: the detector's, then the model's. For tests,
 /// `KODA_DICTATION_FILES` has others, as JSON.
 pub(super) fn files() -> Vec<File> {
-    if let Some(others) = koda_config::runtime_env::get("KODA_DICTATION_FILES")
-        && let Ok(files) = serde_json::from_str(&others)
-    {
-        return files;
+    if let Some(others) = koda_config::runtime_env::get("KODA_DICTATION_FILES") {
+        let files: Vec<File> = serde_json::from_str(&others).unwrap_or_else(|why| {
+            // Not the real ones instead, which a test would then fetch.
+            tracing::error!("KODA_DICTATION_FILES can't be read: {why}");
+            Vec::new()
+        });
+        let plain = |file: &File| Path::new(&file.name).file_name() == Some(file.name.as_ref());
+        return files.into_iter().filter(plain).collect();
     }
     FILES
         .map(|(name, url, size, sha256)| File {
@@ -84,6 +88,9 @@ struct Inner {
     tell: Told,
     pause: Duration,
     now: Mutex<Now>,
+    /// Held while a download is begun or cancelled, so that one begun by another
+    /// client doesn't start on what is being removed.
+    changing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -103,6 +110,7 @@ impl Model {
                 tell,
                 pause: PAUSE,
                 now: Mutex::default(),
+                changing: tokio::sync::Mutex::default(),
             }),
         }
     }
@@ -119,9 +127,11 @@ impl Model {
     }
 
     /// Begin to download what is missing, unless that is under way.
-    pub(super) fn download(&self) -> DictationModel {
+    pub(super) async fn download(&self) -> DictationModel {
+        let _changing = self.inner.changing.lock().await;
         let mut now = self.inner.lock();
-        if now.download.is_none() && !self.inner.ready() {
+        let begins = now.download.is_none() && !self.inner.ready();
+        if begins {
             now.error = None;
             let inner = Arc::clone(&self.inner);
             now.download = Some(tokio::spawn(async move {
@@ -135,11 +145,22 @@ impl Model {
                 (inner.tell)(shown);
             }));
         }
-        self.inner.shown(&now)
+        let shown = self.inner.shown(&now);
+        drop(now);
+        if begins {
+            (self.inner.tell)(shown.clone());
+        }
+        shown
+    }
+
+    /// Whether a download is under way.
+    pub(super) fn is_downloading(&self) -> bool {
+        self.inner.lock().download.is_some()
     }
 
     /// Stop the download and remove what came of it, also of one that failed.
     pub(super) async fn cancel(&self) -> DictationModel {
+        let _changing = self.inner.changing.lock().await;
         let under_way = self.inner.lock().download.take();
         if let Some(download) = under_way {
             download.abort();
@@ -251,10 +272,14 @@ impl Inner {
         }
         let checked = {
             let part = part.clone();
-            tokio::task::spawn_blocking(move || sha256(&part))
-                .await
-                .map_err(storage)?
-                .map_err(storage)?
+            tokio::task::spawn_blocking(move || {
+                // On the disk before it gets its name, which says that it is right.
+                std::fs::File::open(&part)?.sync_all()?;
+                sha256(&part)
+            })
+            .await
+            .map_err(storage)?
+            .map_err(storage)?
         };
         if checked != file.sha256 {
             tracing::warn!("dictation: {} isn't the file it should be", file.name);
@@ -282,6 +307,13 @@ impl Inner {
         let answer = answer.error_for_status().map_err(connection)?;
         // A server may send all of it again.
         let goes_on = answer.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        if goes_on && begins_at(&answer) != Some(from) {
+            // Not what was asked for: from the start, then.
+            tokio::fs::remove_file(self.part(file))
+                .await
+                .map_err(storage)?;
+            return Err(DictationModelError::Connection);
+        }
         let mut to = tokio::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -307,6 +339,7 @@ impl Inner {
             to.write_all(&piece).await.map_err(written)?;
             if told.elapsed() >= TELL_EVERY {
                 told = Instant::now();
+                to.flush().await.map_err(written)?;
                 let shown = self.shown_under_way();
                 (self.tell)(shown);
             }
@@ -370,8 +403,21 @@ fn sha256(file: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
+/// The first byte of the part of the file that `answer` has.
+fn begins_at(answer: &reqwest::Response) -> Option<u64> {
+    let range = answer.headers().get("content-range")?.to_str().ok()?;
+    let range = range.strip_prefix("bytes ")?;
+    range.split('-').next()?.parse().ok()
+}
+
 fn connection(why: reqwest::Error) -> DictationModelError {
-    tracing::info!("dictation: the download stopped: {why}");
+    // Without the address, which can hold a signature after a redirect.
+    let why = why.without_url();
+    let cause = std::error::Error::source(&why).map(|cause| format!(": {cause}"));
+    tracing::info!(
+        "dictation: the download stopped: {why}{}",
+        cause.unwrap_or_default()
+    );
     DictationModelError::Connection
 }
 
@@ -409,7 +455,11 @@ mod tests {
         Hang(usize),
         /// Sends the whole file, whatever was asked for.
         Whole,
+        /// Says that it sends a part, and sends it from the start.
+        WrongPart,
         Refuse,
+        /// Sends the first byte, after this long half of it, and then the rest.
+        Slow(Duration),
     }
 
     /// A server with one file, which does these things in turn, and then the last one
@@ -451,19 +501,31 @@ mod tests {
         let (rest, status) = match does {
             Does::Refuse => (&[][..], "503 Service Unavailable"),
             Does::Whole => (file, "200 OK"),
+            Does::WrongPart => (file, "206 Partial Content"),
             _ if start > 0 => (&file[start..], "206 Partial Content"),
             _ => (file, "200 OK"),
         };
         let head = format!(
-            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            rest.len()
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\ncontent-range: bytes {}-{}/{}\r\n\
+             connection: close\r\n\r\n",
+            rest.len(),
+            file.len() - rest.len(),
+            file.len() - 1,
+            file.len(),
         );
         let sent = match does {
             Does::Some(count) | Does::Hang(count) => &rest[..count],
+            Does::Slow(_) => &rest[11..],
             _ => rest,
         };
         // A client that was cancelled is gone.
         let _ = to.write_all(head.as_bytes()).await;
+        if let Does::Slow(wait) = does {
+            to.write_all(&rest[..1]).await.unwrap();
+            tokio::time::sleep(wait).await;
+            to.write_all(&rest[1..11]).await.unwrap();
+            tokio::time::sleep(wait / 4).await;
+        }
         let _ = to.write_all(sent).await;
         if let Does::Hang(_) = does {
             std::future::pending::<()>().await;
@@ -500,6 +562,7 @@ mod tests {
                 tell: Box::new(move |model| tell.send(model).unwrap_or(())),
                 pause: Duration::from_millis(1),
                 now: Mutex::default(),
+                changing: tokio::sync::Mutex::default(),
             }),
         };
         Test {
@@ -520,6 +583,14 @@ mod tests {
                 }
             }
         }
+        /// Waits until this many bytes came.
+        async fn came(&self, bytes: u64) {
+            let deadline = Instant::now() + LONG;
+            while self.model.now().downloaded_bytes < bytes {
+                assert!(Instant::now() < deadline, "the first bytes come");
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
         fn kept(&self, name: &str) -> Option<Vec<u8>> {
             std::fs::read(self.folder.path().join("dictation").join(name)).ok()
         }
@@ -535,10 +606,15 @@ mod tests {
         assert_eq!(shown.state, DictationModelState::Missing);
         assert_eq!((shown.downloaded_bytes, shown.total_bytes), (0, 23));
 
-        let shown = test.model.download();
+        let shown = test.model.download().await;
         assert_eq!(shown.state, DictationModelState::Downloading);
+        assert_eq!(
+            test.told.recv().await,
+            Some(shown),
+            "all hear that it began"
+        );
         // Asked for twice, it comes once.
-        test.model.download();
+        test.model.download().await;
         let ended = test.end().await;
         assert_eq!(
             (ended.state, ended.error),
@@ -547,18 +623,26 @@ mod tests {
         assert_eq!(ended.downloaded_bytes, 23);
         assert_eq!(test.kept("model.bin").as_deref(), Some(BYTES));
         assert_eq!(test.kept("model.bin.part"), None);
-        assert_eq!(test.model.download().state, DictationModelState::Ready);
+        assert_eq!(
+            test.model.download().await.state,
+            DictationModelState::Ready
+        );
         assert_eq!(*asked.lock().unwrap(), [0]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn after_a_broken_connection_it_goes_on_from_what_came() {
-        let does = vec![Does::Some(5), Does::Refuse, Does::Some(4), Does::Rest];
+        // In all more often than it is tried without any progress.
+        let mut does = vec![Does::Some(5)];
+        does.extend([Does::Refuse; TRIES as usize - 1]);
+        does.push(Does::Some(4));
+        does.extend([Does::Refuse; TRIES as usize - 1]);
+        does.push(Does::Rest);
         let (url, asked) = serve(BYTES, does).await;
         let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
-        test.model.download();
+        test.model.download().await;
         assert_eq!(test.end().await.state, DictationModelState::Ready);
-        assert_eq!(*asked.lock().unwrap(), [0, 5, 5, 9]);
+        assert_eq!(*asked.lock().unwrap(), [0, 5, 5, 5, 5, 9, 9, 9, 9]);
         assert_eq!(test.kept("model.bin").as_deref(), Some(BYTES));
     }
 
@@ -570,7 +654,7 @@ mod tests {
         does.push(Does::Whole);
         let (url, _) = serve(BYTES, does).await;
         let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
-        test.model.download();
+        test.model.download().await;
         let ended = test.end().await;
         assert_eq!(ended.state, DictationModelState::Missing);
         assert_eq!(ended.error, Some(DictationModelError::Connection));
@@ -581,9 +665,73 @@ mod tests {
             "a client that asks later hears it too"
         );
 
-        assert_eq!(test.model.download().error, None);
+        assert_eq!(test.model.download().await.error, None);
         assert_eq!(test.end().await.state, DictationModelState::Ready);
         assert_eq!(test.kept("model.bin").as_deref(), Some(BYTES));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_part_that_wasnt_asked_for_isnt_put_behind_what_came() {
+        let does = vec![Does::Some(5), Does::WrongPart, Does::Rest];
+        let (url, asked) = serve(BYTES, does).await;
+        let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
+        test.model.download().await;
+        assert_eq!(test.end().await.state, DictationModelState::Ready);
+        assert_eq!(*asked.lock().unwrap(), [0, 5, 0]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn begun_as_it_is_cancelled_it_comes_whole() {
+        let (url, _) = serve(BYTES, vec![Does::Hang(5), Does::Rest]).await;
+        let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
+        // Many files that are here already come first, so that cancelling takes long
+        // enough for the other to begin before it gets to the last one.
+        let inner = Arc::get_mut(&mut test.model.inner).unwrap();
+        std::fs::create_dir_all(&inner.folder).unwrap();
+        for at in 0..300 {
+            let name = format!("{at}");
+            std::fs::write(inner.folder.join(&name), "").unwrap();
+            let (url, sha256) = Default::default();
+            inner.files.insert(
+                0,
+                File {
+                    name,
+                    url,
+                    size: 0,
+                    sha256,
+                },
+            );
+        }
+        test.model.download().await;
+        test.came(5).await;
+        tokio::join!(test.model.cancel(), test.model.download());
+        let ended = loop {
+            let ended = test.end().await;
+            // The one that was cancelled is told of first.
+            if ended.downloaded_bytes > 0 || ended.error.is_some() {
+                break ended;
+            }
+        };
+        assert_eq!(
+            (ended.state, ended.error),
+            (DictationModelState::Ready, None)
+        );
+        assert_eq!(test.kept("model.bin").as_deref(), Some(BYTES));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clients_hear_how_far_it_is() {
+        let (url, _) = serve(BYTES, vec![Does::Slow(TELL_EVERY + PAUSE / 4)]).await;
+        let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
+        test.model.download().await;
+        let mut far = Vec::new();
+        while let Some(told) = tokio::time::timeout(LONG, test.told.recv()).await.unwrap() {
+            far.push(told.downloaded_bytes);
+            if told.state != DictationModelState::Downloading {
+                break;
+            }
+        }
+        assert_eq!(far, [0, 11, 23], "as it begins, halfway and at the end");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -591,7 +739,7 @@ mod tests {
         for (size, why) in [(23, "other bytes"), (20, "more than there should be")] {
             let (url, _) = serve(BYTES, vec![Does::Rest]).await;
             let mut test = model(url, size, hash_of(b"another model, not this"));
-            test.model.download();
+            test.model.download().await;
             let ended = test.end().await;
             assert_eq!(ended.error, Some(DictationModelError::Damaged), "{why}");
             assert_eq!(ended.downloaded_bytes, 0, "{why}");
@@ -604,7 +752,7 @@ mod tests {
     async fn without_room_for_it_nothing_is_fetched() {
         let (url, asked) = serve(BYTES, vec![Does::Rest]).await;
         let mut test = model(url, u64::MAX / 4, String::new());
-        test.model.download();
+        test.model.download().await;
         let ended = test.end().await;
         assert_eq!(ended.error, Some(DictationModelError::DiskSpace));
         assert!(asked.lock().unwrap().is_empty());
@@ -614,19 +762,15 @@ mod tests {
     async fn cancelled_it_stops_and_leaves_nothing() {
         let (url, asked) = serve(BYTES, vec![Does::Hang(5), Does::Rest]).await;
         let mut test = model(url, BYTES.len() as u64, hash_of(BYTES));
-        test.model.download();
-        let deadline = Instant::now() + LONG;
-        while test.model.now().downloaded_bytes < 5 {
-            assert!(Instant::now() < deadline, "the first bytes come");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        test.model.download().await;
+        test.came(5).await;
         let shown = test.model.cancel().await;
         assert_eq!(shown.state, DictationModelState::Missing);
         assert_eq!((shown.downloaded_bytes, shown.error), (0, None));
         assert_eq!(test.end().await, shown, "every client hears it");
         assert_eq!(test.kept("model.bin.part"), None);
 
-        test.model.download();
+        test.model.download().await;
         assert_eq!(test.end().await.state, DictationModelState::Ready);
         assert_eq!(*asked.lock().unwrap(), [0, 0]);
     }
