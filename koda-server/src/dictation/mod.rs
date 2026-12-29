@@ -63,25 +63,30 @@ impl Recognition {
         self.with(self.model.cancel().await)
     }
 
-    /// Begin a dictation of `connection`; `send` tells it the words.
-    pub(crate) async fn start(
-        &self,
-        connection: u64,
-        params: DictationStartParams,
-        send: Send,
-    ) -> Result<DictationStartResponse, ErrorObject> {
-        let refused = |why: &str| ErrorObject::new(codes::INVALID_REQUEST, why);
+    /// Begin a dictation of `connection`, whose number this is; `send` tells it the
+    /// words. To be followed by [`Recognition::named`].
+    pub(crate) fn begin(&self, connection: u64, send: Send) -> Result<u64, ErrorObject> {
         let speech = self.speech()?;
         if self.model.now().state != DictationModelState::Ready {
-            return Err(refused("the model for dictation isn't here"));
+            let why = "the model for dictation isn't here";
+            return Err(ErrorObject::new(codes::INVALID_REQUEST, why));
         }
-        let id = speech.begin(connection, send)?;
+        speech.begin(connection, send)
+    }
+
+    /// Say what dictation `id` is about, which answers `dictation/start`.
+    pub(crate) async fn named(
+        &self,
+        id: u64,
+        params: DictationStartParams,
+    ) -> Result<DictationStartResponse, ErrorObject> {
         let names = match &params.cwd {
             Some(folder) => project::names(Path::new(folder)).await,
             None => project::Names::default(),
         };
-        if !speech.named(id, &names) {
-            return Err(refused("the dictation couldn't begin"));
+        if !self.speech()?.named(id, &names) {
+            let why = "the dictation couldn't begin";
+            return Err(ErrorObject::new(codes::INVALID_REQUEST, why));
         }
         Ok(DictationStartResponse {
             dictation_id: id.to_string(),

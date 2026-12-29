@@ -2054,8 +2054,14 @@ fn connection_request(
                     outbox.push(line);
                 }
             });
-            let params = parse(&method, params);
-            Box::pin(async move { answer(recognition.start(connection, params?, send).await) })
+            // Begun here, before anything else of this client's: one that has left by the
+            // time it is answered has ended it then.
+            let begun = parse(&method, params)
+                .and_then(|params| Ok((recognition.begin(connection, send)?, params)));
+            Box::pin(async move {
+                let (id, params) = begun?;
+                answer(recognition.named(id, params).await)
+            })
         }
         // Passed on here, in the order they were sent.
         m if m == methods::DictationAppendAudio::NAME => {
