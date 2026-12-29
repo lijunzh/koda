@@ -4,13 +4,14 @@
 //! code.
 //!
 //! **A wrong name is worse than one that is misspelled:** the instruction then reads
-//! well and means something else. So of a name with several parts, the ordinary words
-//! and the numbers have to be said exactly, and only a made-up part, such as "koda",
-//! may be one that sounds the same: "payments v1" isn't `payments-v2`, nor "async
-//! client" `sync-client`. A phrase of common words alone (`common_words.txt`) isn't a
-//! name at all, except a file's with its ending ("main dot rs"). What has a sign in it
-//! that no name is said with, such as a path or an option, stays as it is, and so does
-//! what two names could be.
+//! well and means something else. So a name is written where its letters and numbers
+//! were said, however they were spaced; and of one with several parts, a made-up part
+//! such as "zorb" may be a word that sounds the same, if an ordinary part beside it was
+//! said exactly. "payments v1" isn't `payments-v2`, nor "async client" `sync-client`. A
+//! phrase of common words alone (`common_words.txt`) isn't a name at all, except a
+//! file's with its ending ("main dot rs"). What has a sign in it that no name is said
+//! with, such as a path or an option, stays as it is, and so does what two names could
+//! be.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -37,7 +38,7 @@ static DICTIONARY: LazyLock<HashSet<String>> = LazyLock::new(|| {
 /// Names that any project's instructions may hold, and how else recognizers
 /// write them.
 const GENERAL: &[(&str, &[&str])] = &[
-    ("Koda", &[]),
+    ("Koda", &["Coda", "coda"]),
     ("Claude Code", &["Cloud Code", "CloudCode"]),
     ("Claude", &[]),
     ("Opus", &[]),
@@ -123,8 +124,6 @@ pub fn to_expect(own: &[String], branch: Option<&str>) -> Vec<String> {
 
 /// The most words a name is looked for in: "session manager state dot test dot tsx".
 const WORDS: usize = 8;
-/// How alike the letters of a phrase and of a name have to be, of 1.
-const ALIKE: f64 = 0.75;
 /// A part with fewer letters than this has too little sound to go by: "LLM" isn't
 /// Llama, nor "ops" Opus.
 const SOUNDS_FROM: usize = 4;
@@ -150,8 +149,7 @@ pub struct Names {
     list: Vec<Name>,
     /// Those with these letters, and this ending.
     by_letters: HashMap<(String, String), Vec<usize>>,
-    /// Those with a made-up part that have this sound, or that without one of its
-    /// consonants. Two sounds that differ in one place share such a form.
+    /// Those with a made-up part, by the sounds of all their parts, and this ending.
     by_sound: HashMap<(String, String), Vec<usize>>,
     /// The letters of what is called something in the project.
     used: HashSet<String>,
@@ -164,10 +162,7 @@ impl Names {
         let mut names = Self::default();
         let project = own.first().map(|name| letters(name)).unwrap_or_default();
         for name in own {
-            // A name that is a common word is written right as it is.
-            if !is_common(name) {
-                names.add(name, "", false, &project);
-            }
+            names.add(name, "", false, &project);
         }
         for (name, _) in GENERAL {
             names.add(name, "", true, "koda");
@@ -184,7 +179,7 @@ impl Names {
 
     fn add(&mut self, written: &str, ending: &str, general: bool, project: &str) {
         // One in another script, or with a sign that isn't said, isn't recognized.
-        if !written.chars().all(is_said) || written.len() > 60 {
+        if !written.chars().all(is_said) {
             return;
         }
         let stem = written.strip_suffix(ending).unwrap_or(written);
@@ -195,9 +190,15 @@ impl Names {
                 part.made_up = !is_common(&part.letters);
             }
         }
-        let all: String = parts.iter().map(|part| part.letters.as_str()).collect();
+        let all = letters(stem);
         let ending = ending.to_ascii_lowercase();
-        if all.is_empty() || (general && self.used.contains(&all)) {
+        if parts.is_empty() {
+            return;
+        }
+        let key = (all.clone(), String::new());
+        if general && let Some(own) = self.by_letters.get(&key) {
+            // It is the project's, and is spelled as that has it.
+            self.list[own[0]].general = true;
             return;
         }
         if !general {
@@ -205,10 +206,9 @@ impl Names {
         }
         let at = self.list.len();
         if parts.iter().any(|part| part.made_up) {
-            for form in forms(&sound(&all)) {
-                let same = self.by_sound.entry((form, ending.clone())).or_default();
-                same.push(at);
-            }
+            let sounds = parts.iter().map(|part| sound(&part.letters)).collect();
+            let same = self.by_sound.entry((sounds, ending.clone())).or_default();
+            same.push(at);
         }
         let same = self.by_letters.entry((all, ending)).or_default();
         same.push(at);
@@ -219,11 +219,11 @@ impl Names {
         });
     }
 
-    /// `text` with its names written as they are spelled. The closest matches
-    /// first, of those the longest, and a word belongs to one name.
+    /// `text` with its names written as they are spelled. The longest
+    /// first, and a word belongs to one name.
     pub fn write(&self, text: &str) -> String {
         let words = words(text);
-        let mut found: Vec<(f64, usize, usize, &str)> = Vec::new();
+        let mut found: Vec<(usize, usize, &str)> = Vec::new();
         for from in 0..words.len() {
             for count in 1..=WORDS.min(words.len() - from) {
                 let phrase = part(text, words[from].0, words[from + count - 1].1);
@@ -234,15 +234,15 @@ impl Names {
                 let before = from
                     .checked_sub(1)
                     .map(|at| part(text, words[at].0, words[at].1));
-                if let Some((alike, name)) = self.meant(phrase, before.unwrap_or_default()) {
-                    found.push((alike, count, from, name));
+                if let Some(name) = self.meant(phrase, before.unwrap_or_default()) {
+                    found.push((count, from, name));
                 }
             }
         }
-        found.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        found.sort_by_key(|(count, from, _)| (WORDS - count, *from));
         let mut taken = vec![false; words.len()];
         let mut swaps = Vec::new();
-        for (_, count, from, name) in found {
+        for (count, from, name) in found {
             if taken[from..from + count].contains(&true) {
                 continue;
             }
@@ -263,118 +263,97 @@ impl Names {
         written
     }
 
-    /// The one name that `phrase` can mean, behind the word `before`, and how alike they
-    /// are.
-    fn meant(&self, phrase: &str, before: &str) -> Option<(f64, &str)> {
+    /// The one name that `phrase` can mean, behind the word `before`.
+    fn meant(&self, phrase: &str, before: &str) -> Option<&str> {
         let other = GENERAL.iter().find(|(_, others)| others.contains(&phrase));
         if let Some((name, _)) = other {
-            // Unless something of the project is called so, or it is Google's.
+            // As the project spells it; and not if something of it is called so, or it
+            // is Google's.
+            let all = letters(name);
+            let own = self.by_letters.get(&(all, String::new()));
+            let name = own.map_or(*name, |own| self.list[own[0]].written.as_str());
             let ours = self.used.iter().any(|used| used.contains(&letters(phrase)));
-            return (!ours && before != "Google").then_some((1.0, *name));
+            return (!ours && before != "Google").then_some(name);
         }
         let undotted = |said: &str| said.replace(" dot ", ".");
         let (stem, ending) = without_ending(phrase);
         let as_file = ending.map(|ending| (undotted(stem), ending));
-        // "a file search" isn't the crate `file-search`.
-        let is_common = phrase.split_whitespace().all(is_common);
-        let as_other = (!is_common).then(|| (undotted(phrase), String::new()));
-        let mut found: Vec<(f64, &Name)> = Vec::new();
-        for (said, ending) in as_file.into_iter().chain(as_other) {
-            found.extend(self.like(&said, &ending));
+        // "a file search" isn't the crate `file-search`, and `LSP` or `PathUri` is
+        // written by someone who knows it.
+        let is_common = phrase.split(' ').all(is_common);
+        let capitals = phrase.chars().skip(1).any(char::is_uppercase);
+        let is_known = capitals && phrase.chars().all(char::is_alphabetic);
+        let as_other = (!is_common && !is_known).then(|| (undotted(phrase), String::new()));
+        let said: Vec<_> = as_file.into_iter().chain(as_other).collect();
+        for like in [Self::spelled as Like, Self::sounding] {
+            let mut found = said
+                .iter()
+                .flat_map(|(said, ending)| like(self, said, ending));
+            let Some(name) = found.next() else {
+                continue;
+            };
+            // Two that it may be, or one that it is already.
+            let other = found.any(|other| other.written != name.written);
+            let meant = !other && name.written != phrase;
+            return meant.then_some(name.written.as_str());
         }
-        let best = found.iter().map(|(alike, _)| *alike).fold(0.0, f64::max);
-        let mut best = found.iter().filter(|(alike, _)| *alike >= best);
-        let (alike, name) = best.next()?;
-        // Two that it may be, or one that it is already.
-        let other = best.any(|(_, other)| other.written != name.written);
-        (!other && name.written != phrase).then_some((*alike, name.written.as_str()))
+        None
     }
 
-    /// The names with this ending that `said` may be, and how alike they are.
-    fn like(&self, said: &str, ending: &str) -> Vec<(f64, &Name)> {
-        let spelled = letters(said);
-        let key = |form: String| (form, ending.to_owned());
-        if let Some(same) = self.by_letters.get(&key(spelled.clone())) {
-            let same = same.iter().map(|at| &self.list[*at]);
-            // "a llama" is one, and "sonnet" is right as it is.
-            let right = |name: &&Name| !(name.general && is_word(said));
-            return same.filter(right).map(|name| (1.0, name)).collect();
-        }
-        if spelled.len() < SOUNDS_FROM {
+    /// The names with this ending that have the letters and numbers of `said`.
+    fn spelled(&self, said: &str, ending: &str) -> Vec<&Name> {
+        let same = self.by_letters.get(&(letters(said), ending.to_owned()));
+        let same = same.into_iter().flatten().map(|at| &self.list[*at]);
+        // "a llama" is one, and "sonnet" is right as it is.
+        let right = |name: &&Name| !(name.general && is_word(said));
+        // Every dot that was said is one of the name's: "koda dot files" isn't `koda-files`.
+        let dots = |text: &str| text.matches('.').count();
+        let dotted =
+            |name: &&Name| dots(said) + usize::from(!ending.is_empty()) <= dots(&name.written);
+        same.filter(right).filter(dotted).collect()
+    }
+
+    /// The names with this ending that `said` sounds like.
+    fn sounding(&self, said: &str, ending: &str) -> Vec<&Name> {
+        // A dot is said clearly.
+        if said.contains('.') {
             return Vec::new();
         }
-        let known = is_word(said);
-        let said: Vec<String> = said.split([' ', '-', '_', '.']).map(letters).collect();
-        let near: HashSet<usize> = forms(&sound(&spelled))
-            .into_iter()
-            .filter_map(|form| self.by_sound.get(&key(form)))
-            .flatten()
-            .copied()
-            .collect();
-        near.into_iter()
-            .map(|at| &self.list[at])
-            // A word of its own: "clawed" isn't Claude.
-            .filter(|name| !(name.general && known))
-            .filter(|name| said_as(&said, &name.parts))
-            .map(|name| {
-                let all: String = name
-                    .parts
-                    .iter()
-                    .map(|part| part.letters.as_str())
-                    .collect();
-                (alike(&spelled, &all), name)
-            })
-            .filter(|(alike, _)| *alike >= ALIKE)
+        let words: Vec<&str> = said.split([' ', '-']).collect();
+        let sounds = words.iter().map(|word| sound(&letters(word))).collect();
+        let same = self.by_sound.get(&(sounds, ending.to_owned()));
+        let same = same.into_iter().flatten().map(|at| &self.list[*at]);
+        // A word of its own: "clawed" isn't Claude.
+        let right = |name: &&Name| !(name.general && is_word(said));
+        same.filter(right)
+            .filter(|name| said_as(&words, name))
             .collect()
     }
 }
 
-/// Whether the words `said` are a name's `parts`, in order: each part in one word or
-/// several, the ordinary ones exactly.
-fn said_as(said: &[String], parts: &[Part]) -> bool {
-    // Something has to be said exactly for a made-up part to be a little different.
-    let anchored = parts
-        .iter()
-        .any(|part| !part.made_up && part.letters.len() >= SOUNDS_FROM);
-    fn fit(said: &[String], parts: &[Part], anchored: bool) -> bool {
-        let Some((part, others)) = parts.split_first() else {
-            return said.is_empty();
-        };
-        (1..=said.len().min(4)).any(|count| {
-            let word = said[..count].concat();
-            // A word that has its own meaning isn't a piece of a made-up one, or it would
-            // be lost: "a llama" isn't Ollama, nor "while LM Studio" LM Studio.
-            let words = &said[..count];
-            let own = || match count {
-                1 => is_common(&word),
-                _ => words.iter().any(|word| is_word(word) || is_common(word)),
-            };
-            let same = part.letters == word
-                || (part.made_up && !own() && sounds_like(&word, &part.letters, anchored));
-            same && fit(&said[count..], others, anchored)
+/// Finds the names that something said may be, with an ending.
+type Like = for<'a> fn(&'a Names, &str, &str) -> Vec<&'a Name>;
+
+/// Whether the words `said` are a name's parts, one for each: the ordinary ones
+/// exactly, and a made-up one at least by its sound. Of a project's name, one ordinary
+/// part has to be there to go by: "Tokyo" alone isn't `tokio`.
+fn said_as(said: &[&str], name: &Name) -> bool {
+    let ordinary = |part: &Part| !part.made_up && part.letters.len() >= SOUNDS_FROM;
+    said.len() == name.parts.len()
+        && (name.general || name.parts.iter().any(ordinary))
+        && said.iter().zip(&name.parts).all(|(word, part)| {
+            part.letters == letters(word) || (part.made_up && sounds_like(word, &part.letters))
         })
-    }
-    fit(said, parts, anchored)
 }
 
-/// Whether `word` sounds like the made-up `part`; with something else to go by, one
-/// consonant may differ, but not the first.
-fn sounds_like(word: &str, part: &str, anchored: bool) -> bool {
-    let (word, part) = (sound(word), sound(part));
-    word == part
-        || (anchored
-            && part.len().min(word.len()) >= 2
-            && word.chars().next() == part.chars().next()
-            && forms(&word).iter().any(|form| forms(&part).contains(form)))
-}
-
-/// A sound, and it without each of its consonants.
-fn forms(sound: &str) -> Vec<String> {
-    let without = (0..sound.len()).map(|gone| {
-        let left = sound.char_indices().filter(|(at, _)| *at != gone);
-        left.map(|(_, c)| c).collect()
-    });
-    std::iter::once(sound.to_owned()).chain(without).collect()
+/// Whether `word` may be another spelling of the made-up `part`. A common word means
+/// itself, and an abbreviation or a number is said clearly: "CUDA core" isn't `koda-core`.
+fn sounds_like(word: &str, part: &str) -> bool {
+    word.len() >= SOUNDS_FROM
+        && part.len() >= SOUNDS_FROM
+        && !is_common(word)
+        && word.chars().skip(1).all(char::is_lowercase)
+        && sound(&letters(word)) == sound(part)
 }
 
 /// The parts of a name: `koda-server`, `RequestCards`, `phase2_report`. The name of the
@@ -418,16 +397,15 @@ fn is_said(c: char) -> bool {
 
 /// Whether `phrase` may be a name at all: words of plain letters and numbers, with
 /// nothing before or between them that says otherwise. "Don't" isn't Donut, nor `.claude`
-/// Claude.
+/// Claude, and `koda_core` is written by someone who knows it.
 fn may_be_a_name(phrase: &str) -> bool {
-    !phrase.contains(". ")
-        && phrase.split(' ').all(|word| {
-            word.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && word.ends_with(|c: char| c.is_ascii_alphanumeric())
-                && word
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-        })
+    phrase.split(' ').all(|word| {
+        word.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && word.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c))
+    })
 }
 
 /// `name` as it is written where `phrase` stands. A folder's name is often a word in
@@ -495,10 +473,23 @@ fn is_common(word: &str) -> bool {
     })
 }
 
-/// The letters and digits of `text`, in lower case.
+/// The letters and digits of `text`, in lower case, and a space where two numbers would
+/// run together: "1.2" isn't "12".
 fn letters(text: &str) -> String {
-    let all = text.chars().filter(char::is_ascii_alphanumeric);
-    all.map(|c| c.to_ascii_lowercase()).collect()
+    let mut all = String::with_capacity(text.len());
+    let mut between = false;
+    for c in text.chars() {
+        if !c.is_ascii_alphanumeric() {
+            between = true;
+            continue;
+        }
+        if between && c.is_ascii_digit() && all.ends_with(|c: char| c.is_ascii_digit()) {
+            all.push(' ');
+        }
+        all.push(c.to_ascii_lowercase());
+        between = false;
+    }
+    all
 }
 
 /// `phrase` without the ending of a file's name, and that ending, if it says one:
@@ -517,79 +508,56 @@ fn without_ending(phrase: &str) -> (&str, Option<String>) {
     }
 }
 
-/// How something with these letters sounds, roughly: its consonants, those that
-/// sound alike written alike, and whether it begins with a vowel.
+/// How a word with these letters sounds, roughly: its consonants, those that sound
+/// alike written alike, with its first vowel and one that it ends with.
 fn sound(letters: &str) -> String {
     let mut text = letters.to_owned();
     for (from, to) in [
         ("ph", "f"),
         ("ck", "k"),
         ("qu", "k"),
+        ("qw", "k"),
         ("q", "k"),
-        ("x", "ks"),
         ("wh", "w"),
         ("gh", "g"),
         ("sh", "s"),
         ("ch", "k"),
-        ("ce", "s"),
-        ("ci", "s"),
-        ("cy", "s"),
+        ("ce", "se"),
+        ("ci", "si"),
+        ("cy", "sy"),
         ("c", "k"),
         ("z", "s"),
         ("d", "t"),
-        ("v", "f"),
     ] {
         text = text.replace(from, to);
     }
-    let vowel = |c: char| "aeiouy".contains(c);
-    let mut heard = String::new();
-    // What it begins with is heard, also a vowel, a "w" or an "h".
-    if let Some(first) = text
-        .chars()
-        .next()
-        .filter(|c| vowel(*c) || "hw".contains(*c))
-    {
-        heard.push(if vowel(first) { 'a' } else { first });
+    let vowel = |c: char| match c {
+        'a' | 'o' | 'u' => Some(c),
+        'e' | 'i' | 'y' => Some('e'),
+        _ => None,
+    };
+    // "Claude" ends as "Claud", and "coder" as "coda".
+    if text.len() > 3 && text.ends_with('e') {
+        text.pop();
+    } else if let Some(stem) = text.strip_suffix("er") {
+        text = format!("{stem}a");
     }
-    let mut last = None;
-    for c in text.chars().filter(|c| !vowel(*c) && !"hw".contains(*c)) {
-        if last != Some(c) {
-            heard.push(c);
+    let mut heard = String::new();
+    for (at, c) in text.char_indices() {
+        let last = at + c.len_utf8() == text.len();
+        match vowel(c) {
+            Some(sound) if last || !heard.contains(['a', 'o', 'u', 'e']) => heard.push(sound),
+            // Inside a word they are hardly heard.
+            None if at > 0 && "hw".contains(c) => {}
+            None if !heard.ends_with(c) => heard.push(c),
+            _ => {}
         }
-        last = Some(c);
     }
     heard
 }
 
-/// How much of two strings is the same, in order, of 1: twice the letters they
-/// share over all of them, as Python's `difflib` counts.
-fn alike(a: &str, b: &str) -> f64 {
-    fn shared(a: &[u8], b: &[u8]) -> usize {
-        let (mut best, mut in_a, mut in_b) = (0, 0, 0);
-        let mut before = vec![0; b.len() + 1];
-        for (i, x) in a.iter().enumerate() {
-            let mut now = vec![0; b.len() + 1];
-            for (j, y) in b.iter().enumerate() {
-                if x == y {
-                    now[j + 1] = before[j] + 1;
-                    if now[j + 1] > best {
-                        (best, in_a, in_b) = (now[j + 1], i + 1 - now[j + 1], j + 1 - now[j + 1]);
-                    }
-                }
-            }
-            before = now;
-        }
-        if best == 0 {
-            return 0;
-        }
-        best + shared(&a[..in_a], &b[..in_b]) + shared(&a[in_a + best..], &b[in_b + best..])
-    }
-    #[expect(clippy::cast_precision_loss, reason = "the length of a name")]
-    let share = |letters: usize| letters as f64;
-    2.0 * share(shared(a.as_bytes(), b.as_bytes())) / share(a.len() + b.len())
-}
-
-#[cfg(test)]
+// They need the words of macOS's dictionary, and only a Mac uses this.
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
@@ -620,6 +588,7 @@ mod tests {
             "run.go",
             "state.test.ts",
             "koda_home.rs",
+            "session-manager.state.test.tsx",
         ];
         written(&own, &files, heard)
     }
@@ -642,6 +611,11 @@ mod tests {
             // A made-up part that sounds the same, alone or beside others that are right.
             ("Ask Claud about coda.", "Ask Claude about koda."),
             ("Run the coder server tests", "Run the koda-server tests"),
+            ("Run the coder-server tests", "Run the koda-server tests"),
+            (
+                "Open session manager state dot test dot tsx",
+                "Open session-manager.state.test.tsx",
+            ),
             ("Open coda home dot rs", "Open koda_home.rs"),
             // How else recognizers write them.
             (
@@ -673,6 +647,7 @@ mod tests {
             "The LLM and the ops team",
             // Words of their own.
             "Play the clawed codecs",
+            "Set up an open router",
             "a llama and a sonnet, or an opus",
             // A word that hardly sounds isn't swallowed by the name beside it.
             "Does it work while LM Studio is loading, or as Koda is in it?",
@@ -772,10 +747,114 @@ mod tests {
     }
 
     #[test]
-    fn the_closest_one_is_meant() {
-        // Both sound like "zipper", and one has more of its letters.
-        let own = ["x", "zypr-web", "zipr-web"];
-        assert_eq!(written(&own, &[], "the zippr web"), "the zipr-web");
+    fn a_word_beside_a_name_is_never_swallowed() {
+        let own = [
+            "posthog",
+            "posthog-client",
+            "posthog-server",
+            "supabase-client",
+            "zorb-server",
+        ];
+        for text in [
+            "Fix the posthog iOS client, not the posthog QA server",
+            "Fix the supabase iOS client and the supabase SSO client",
+            "Don't touch the zorb UK server",
+        ] {
+            assert_eq!(written(&own, &[], text), text);
+        }
+        assert_eq!(written(&own, &[], "the Zorbe server"), "the zorb-server");
+    }
+
+    #[test]
+    fn one_that_only_sounds_a_little_alike_is_another() {
+        let own = [
+            "koda",
+            "koda-core",
+            "koda-protocol",
+            "webgl-renderer",
+            "opengl-backend",
+            "mysql-store",
+            "ecs-client",
+            "redis-cache",
+        ];
+        for text in [
+            "Replace it with a WebGPU renderer and a webgpu renderer",
+            "Delete the OpenCL backend and the opencl backend",
+            "Delete the MSSQL store and the mssql store",
+            "Remove the EC2 client and the ec2 client",
+            "Clear the redux cache",
+            "the CUDA core, the cuda core and the kube protocol",
+            "the CODA core",
+            "Write a Kodi plugin",
+        ] {
+            assert_eq!(written(&own, &["webgl_renderer.ts"], text), text);
+        }
+        let text = "Create webgpu_renderer.ts";
+        assert_eq!(written(&own, &["webgl_renderer.ts"], text), text);
+    }
+
+    #[test]
+    fn a_common_word_means_itself() {
+        let own = [
+            "zorb-reader",
+            "kode-parrot",
+            "okey-parrot",
+            "phase12",
+            "plan-b",
+        ];
+        for text in [
+            "the zorb rider",
+            "Feed the code parrot",
+            "Okay parrot, go",
+            "In phase 12 we go with plan B",
+        ] {
+            assert_eq!(written(&own, &[], text), text);
+        }
+    }
+
+    #[test]
+    fn a_general_name_is_spelled_as_the_project_has_it() {
+        let text = "Start olama for Koda";
+        assert_eq!(written(&["ollama"], &[], text), "Start ollama for Koda");
+        assert_eq!(written(&["shop"], &[], text), "Start Ollama for Koda");
+    }
+
+    #[test]
+    fn a_projects_name_isnt_a_word_that_sounds_like_it() {
+        for (own, text) in [
+            ("tokio", "Deploy to the Tokyo region"),
+            ("prisma", "Look through the Prism at a prism"),
+            ("astro", "Use Astra DB"),
+        ] {
+            assert_eq!(written(&[own], &[], text), text);
+        }
+    }
+
+    #[test]
+    fn numbers_are_said_as_they_are() {
+        let own = ["zorb-12", "web3", "zorb-1.2-beta"];
+        for text in [
+            "Upgrade to zorb 1.2",
+            "Upgrade to zorb 1-2 or zorb 1 2",
+            "Open zorb v1.2 dot md",
+            "Try web33 and web 33",
+        ] {
+            assert_eq!(written(&own, &["zorb_v12.md"], text), text);
+        }
+        assert_eq!(written(&own, &[], "zorb 12 beta"), "zorb-12 beta");
+    }
+
+    #[test]
+    fn an_identifier_stays_as_it_was_written() {
+        let text = "Move koda_core::context, PathUri and LSP, and koda dot files";
+        assert_eq!(
+            written(
+                &["koda", "koda-core", "koda-files", "path-uri", "lsp"],
+                &[],
+                text
+            ),
+            text
+        );
     }
 
     #[test]
@@ -783,6 +862,7 @@ mod tests {
         let text = "Ask Cloud Code about CloudCode and Qianwen";
         assert_eq!(in_koda(text), "Ask Claude Code about Claude Code and Qwen");
         let kept = "Ask Cloud Code about CloudCode and Qwen";
+        assert_eq!(written(&["shop", "cloud-code"], &[], text), kept);
         assert_eq!(written(&["shop", "cloudcode-client"], &[], text), kept);
         assert_eq!(written(&[], &["cloud_code.ts"], text), kept);
         let text = "Google Cloud Code is an IDE plugin";
@@ -815,7 +895,6 @@ mod tests {
             ("phone", "fone"),
             ("back", "bak"),
             ("quick", "kik"),
-            ("fax", "faks"),
             ("whale", "wale"),
             ("ghost", "gost"),
             ("shell", "sell"),
@@ -824,9 +903,9 @@ mod tests {
             ("city", "sity"),
             ("cycle", "sykle"),
             ("coda", "koda"),
+            ("kohda", "koda"),
             ("zed", "sed"),
             ("code", "kote"),
-            ("vim", "fim"),
             ("attic", "atik"),
         ] {
             assert_eq!(sound(a), sound(b), "{a} and {b}");
