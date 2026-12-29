@@ -1164,11 +1164,20 @@ fn apply_config_overrides(
 
 /// The project root: `--project-root` or the working directory, made absolute.
 fn resolve_project_root(flags: &mut ConfigFlags) -> Result<PathBuf> {
-    let project_root = flags
-        .project_root
-        .take()
-        .unwrap_or_else(|| std::env::current_dir().expect("Failed to get current directory"));
-    Ok(std::fs::canonicalize(&project_root)?)
+    let project_root = match flags.project_root.take() {
+        Some(dir) => dir,
+        None => std::env::current_dir().with_context(|| {
+            // A deleted folder has no path any more; the shell still knows it.
+            match std::env::var_os("PWD").map(PathBuf::from) {
+                Some(dir) if !dir.exists() => {
+                    format!("can't open the current folder, {}", dir.display())
+                }
+                _ => "can't open the current folder".to_string(),
+            }
+        })?,
+    };
+    std::fs::canonicalize(&project_root)
+        .with_context(|| format!("can't open the folder {}", project_root.display()))
 }
 
 /// The `--worktree` checkout this run works in, if it asked for one.

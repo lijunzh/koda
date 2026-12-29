@@ -355,3 +355,49 @@ fn short_flags_for_the_model_and_the_directory() {
         "the old name is listed: {help}"
     );
 }
+
+/// `-C` with a folder that isn't there: the error names it.
+#[test]
+fn a_folder_that_does_not_exist_is_named() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("missing");
+    let output = Command::new(koda_bin())
+        .args(["exec", "hi", "-C"])
+        .arg(&missing)
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("failed to run koda");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let want = format!("can't open the folder {}", missing.display());
+    assert!(stderr.contains(&want), "{stderr}");
+}
+
+/// Started in a folder that was deleted, such as an old worktree, Koda stops
+/// with an error that names the folder. It panicked.
+#[test]
+fn a_deleted_working_folder_is_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let gone = home.path().join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let output = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"cd "$1" && rmdir "$1" && export PWD && exec "$2" exec hi"#,
+        ])
+        .arg("sh")
+        .arg(&gone)
+        .arg(koda_bin())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("failed to run koda");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let want = format!("can't open the current folder, {}", gone.display());
+    assert!(stderr.contains(&want), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
