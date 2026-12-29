@@ -3,15 +3,21 @@
 # What it was told goes to the file MODEL.heard, sound as its length alone.
 # A file MODEL.does changes what it does at the end of a dictation:
 #   die   it ends    hang  it says nothing    error  it says that it couldn't
+# With `stop` it reads no more after the first sound.
 model=$1
 sounds=0
-printf 'started\n' >>"$model.heard"
+{
+  printf 'started %s\n' "$$"
+  env | sed -n 's/^\([A-Za-z_][A-Za-z_0-9]*\)=.*/has \1/p'
+  printf 'environment ends\n'
+} >>"$model.heard"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
   case "$line" in
     *'"type":"audio"'*)
       sounds=$((sounds + 1))
       printf 'sound %s\n' "$id" >>"$model.heard"
+      if [ "$(cat "$model.does" 2>/dev/null)" = stop ]; then exec sleep 600; fi
       printf '{"type":"partial","id":%s,"settled":"so far","guess":"%s"}\n' "$id" "$sounds"
       ;;
     *'"type":"finish"'*)

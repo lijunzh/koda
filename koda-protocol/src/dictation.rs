@@ -157,7 +157,8 @@ pub struct DictationUpdatedNotification {
     pub guess: String,
 }
 
-/// A dictation is over. Sent to the connection that dictated.
+/// A dictation is over. Sent to the connection that dictated, and perhaps before the
+/// answer to its `dictation/start`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DictationCompletedNotification {
