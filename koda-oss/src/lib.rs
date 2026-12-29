@@ -1269,7 +1269,7 @@ mod tests {
         assert!(start_notice(&full_model(), Some(128 * GIB)).is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[expect(clippy::zombie_processes, reason = "the wait under test reaps it")]
     async fn a_server_that_stops_while_it_starts_ends_the_wait() {
         let dir = tempfile::tempdir().unwrap();
