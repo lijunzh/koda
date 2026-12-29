@@ -49,8 +49,14 @@ impl Recognition {
         self.with(self.model.now())
     }
 
-    pub(crate) fn download(&self) -> DictationResponse {
-        self.with(self.model.download())
+    pub(crate) async fn download(&self) -> Result<DictationResponse, ErrorObject> {
+        self.speech()?;
+        Ok(self.with(self.model.download().await))
+    }
+
+    /// Whether it does something that the server shouldn't end in the middle of.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.model.is_downloading()
     }
 
     pub(crate) async fn cancel(&self) -> DictationResponse {
