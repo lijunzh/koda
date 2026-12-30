@@ -823,9 +823,9 @@ impl KodaConfig {
     /// back to a pinned one ([`Self::output_cap_override`]).
     /// For API-sourced values, call `apply_provider_capabilities` after this.
     pub fn recalculate_model_derived(&mut self) {
-        let new_ctx = self
-            .context_override
-            .unwrap_or_else(|| crate::model_context::context_window_for_model(&self.model));
+        let new_ctx = self.context_override.unwrap_or_else(|| {
+            crate::model_context::context_window_at(&self.model, self.provider_type)
+        });
         self.max_context_tokens = new_ctx;
         self.model_settings.max_context_tokens = new_ctx;
         // The output cap the provider reported was the old model's: back to
@@ -1937,6 +1937,21 @@ mod tests {
 
         assert_eq!(config.max_context_tokens, 1_000_000);
         assert_eq!(config.model_settings.max_context_tokens, 1_000_000);
+    }
+
+    #[test]
+    fn a_llama_the_table_does_not_know_gets_its_providers_window() {
+        let mut config = KodaConfig::default_for_testing(ProviderType::Groq);
+        config.model = "meta-llama/llama-5-70b".to_string();
+        config.recalculate_model_derived();
+        assert_eq!(config.max_context_tokens, 128_000);
+        config.provider_type = ProviderType::Ollama;
+        config.recalculate_model_derived();
+        assert_eq!(config.max_context_tokens, 4_096);
+
+        // Fireworks' own default is spelled `llama-v3p3`.
+        let fireworks = KodaConfig::default_for_testing(ProviderType::Fireworks);
+        assert_eq!(fireworks.max_context_tokens, 128_000);
     }
 
     #[test]
