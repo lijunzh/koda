@@ -61,7 +61,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
           components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         with:
           shared-key: coverage-${{ runner.os }}
           # PRs restore main's cache but don't save their own: a PR's cache
