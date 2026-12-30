@@ -154,7 +154,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
           components: clippy
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: clippy-Linux
@@ -186,7 +186,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: check-Linux
@@ -239,7 +239,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: ci-${{ runner.os }}
@@ -428,7 +428,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: doc  # stable across branches & workflow edits
@@ -610,7 +610,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           # The Linux test job's cache, which holds this debug build; that
