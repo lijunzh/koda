@@ -7364,6 +7364,54 @@ async fn a_plan_thread_asks_before_it_changes_an_auto_job() {
     koda.stop().await;
 }
 
+/// The model that checks a job is told which of the user's words were dictated, with the
+/// words as they were written. When it holds back what fits only a misheard word, the
+/// user is asked. So they are, without a check, when the words quoted for it are the ones
+/// that were meant and not the ones that are there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_check_is_told_which_words_were_dictated() {
+    let create = |request: &str| {
+        json!({
+            "action": "create", "name": "Mail", "instructions": "Look.",
+            "cron": "0 * * * *", "request": request,
+        })
+    };
+    let replies = vec![
+        says("Hello."),
+        calls("c1", "ScheduleJob", create("check the mail every hour")),
+        calls("c2", "ScheduleJob", create("check the male every hour")),
+    ];
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let checks = Arc::clone(&seen);
+    let server = checked_claude(replies, move |sent| {
+        checks.lock().unwrap().push(sent.to_string());
+        "block"
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let config = claude_config(&server);
+    let (koda, _db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    typed(&mut client, &thread, "Hello").await;
+    let text = "Check the male every hour";
+    let input = json!([{"type": "text", "text": text, "typed": true, "dictated": true}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let asked = client.until(asks).await.pop().unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    let yes = json!({"decision": "accept"});
+    client.answer(&asked["id"].clone(), yes).await;
+    client.until(asks).await;
+    let seen = seen.lock().unwrap().join("\n");
+    let mark = "[Koda: the user dictated the message above]";
+    assert_eq!(seen.matches(mark).count(), 1, "{seen}");
+    let (before, _) = seen.split_once(mark).unwrap();
+    assert!(before.contains("Check the male every hour"), "{seen}");
+    koda.stop().await;
+}
+
 /// What the user says while a job is checked may take it back, so then they are
 /// asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
