@@ -74,6 +74,7 @@ it('keeps what is typed on a New thread page while its pane shows one, and gives
   vi.resetModules();
   const first = await import('../src/renderer/newThreadText');
   expect(first.newThreadText(1)).toBe('');
+  first.addNewThreadDictated(1, 'long prompt');
   first.keepNewThreadText(1, 'a long prompt');
   // The server's page stood in its place, and the page is drawn again.
   expect(first.newThreadText(1)).toBe('a long prompt');
@@ -84,7 +85,11 @@ it('keeps what is typed on a New thread page while its pane shows one, and gives
   vi.resetModules();
   const next = await import('../src/renderer/newThreadText');
   expect(next.newThreadText(7)).toBe('a long prompt');
+  expect(next.newThreadDictated(7)).toEqual(['long prompt']);
   expect(next.newThreadText(8)).toBe('');
+  next.keepNewThreadText(7, '');
+  expect(next.newThreadDictated(7)).toEqual([]);
+  next.addNewThreadDictated(7, 'long prompt');
   next.keepNewThreadText(7, 'a long prompt');
   // Its pane shows a thread now.
   next.onlyNewThreads([8]);

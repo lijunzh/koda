@@ -15,6 +15,7 @@ use koda_protocol::dictation::{
     DictationStartParams, DictationStartResponse,
 };
 use koda_protocol::rpc::{ErrorObject, codes};
+use koda_state::db::Database;
 
 pub(crate) use speech::Send;
 
@@ -28,11 +29,13 @@ pub(crate) struct Recognition {
     model: model::Model,
     /// The dictations; `None` where this Koda came without the program.
     speech: Option<Arc<speech::Speech>>,
+    /// Where Koda's projects are.
+    db: Option<Database>,
 }
 
 impl Recognition {
     /// For a Koda whose folder is `koda_home`.
-    pub(crate) fn new(koda_home: &Path, tell: Tell) -> Self {
+    pub(crate) fn new(koda_home: &Path, db: Option<Database>, tell: Tell) -> Self {
         let (folder, files) = (koda_home.join("dictation"), model::files());
         let speech = program().map(|path| {
             let args = model::places(&folder, &files);
@@ -51,7 +54,7 @@ impl Recognition {
             }
         };
         let model = model::Model::new(folder, files, Box::new(tell), Box::new(came));
-        Self { model, speech }
+        Self { model, speech, db }
     }
 
     pub(crate) fn read(&self) -> DictationResponse {
@@ -89,10 +92,20 @@ impl Recognition {
         id: u64,
         params: DictationStartParams,
     ) -> Result<DictationStartResponse, ErrorObject> {
-        let names = match &params.cwd {
-            Some(folder) => project::names(Path::new(folder)).await,
-            None => project::Names::default(),
+        let of_folder = async {
+            match &params.cwd {
+                Some(folder) => project::names(Path::new(folder)).await,
+                None => project::Names::default(),
+            }
         };
+        let project = async {
+            let (db, id) = (self.db.as_ref()?, params.project_id.as_ref()?);
+            // Someone is about to speak.
+            let read = tokio::time::timeout(project::WAIT, db.get_project(id));
+            Some(read.await.ok()?.ok()??.project.name)
+        };
+        let (mut names, project) = tokio::join!(of_folder, project);
+        names.in_koda = project;
         if !self.speech()?.named(id, &names) {
             let why = "the dictation couldn't begin";
             return Err(ErrorObject::new(codes::INVALID_REQUEST, why));

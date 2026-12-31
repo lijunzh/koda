@@ -14,6 +14,13 @@ export type DictationEvent =
   | { id: number; type: 'final'; text: string }
   | { id: number; type: 'error' };
 
+/** What a dictation is about, whose names may be said. */
+export interface DictationAbout {
+  folder: string | null;
+  /** Koda's project. */
+  projectId: string | null;
+}
+
 /** Whether the app may use the microphone, as the system has it. */
 export type MicrophoneAccess = 'granted' | 'blocked';
 
@@ -98,17 +105,18 @@ export class Dictation {
   }
 
   /**
-   * Begin dictation `id`, about what is in `folder`; its sound may follow once
+   * Begin dictation `id` (`about`: `DictationAbout`); its sound may follow once
    * this resolves with whether the microphone may be used.
    */
-  async start(id: unknown, folder: unknown): Promise<MicrophoneAccess> {
+  async start(id: unknown, about: unknown): Promise<MicrophoneAccess> {
     if (!this.offered) throw new Error('refused: this Koda has no dictation');
     if (!Number.isSafeInteger(id) || this.open.has(id as number)) throw new Error('refused: a dictation has a new number');
     const one: Open = { server: null, finished: false };
     this.open.set(id as number, one);
     // Begun while the system asks, so that the model is ready by the first word.
-    const about = typeof folder === 'string' ? { cwd: folder } : {};
-    const begun = this.deps.request('dictation/start', about).then((answer) => {
+    const { folder, projectId } = (about ?? {}) as Record<string, unknown>;
+    const params = { ...(typeof folder === 'string' && { cwd: folder }), ...(typeof projectId === 'string' && { projectId }) };
+    const begun = this.deps.request('dictation/start', params).then((answer) => {
       one.server = (answer as DictationStartResponse).dictationId;
       const early = this.early.filter(({ params }) => params.dictationId === one.server);
       this.early = this.early.filter((message) => !early.includes(message));

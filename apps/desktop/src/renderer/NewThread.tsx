@@ -5,7 +5,7 @@
 // the main process checks that, so the page never sends a path of its own.
 // `/` and `$` list the folder's skills, and `/` the commands that work without
 // a thread; another says that it needs one, and never goes to the model.
-import { keepNewThreadText, newThreadText } from './newThreadText';
+import { addNewThreadDictated, keepNewThreadText, newThreadDictated, newThreadText } from './newThreadText';
 import { reason } from './jobs';
 import { Logo } from './Logo';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -17,6 +17,7 @@ import { appAction } from './appActions';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
 import { unseen } from './comments';
+import { marked } from './dictatedText';
 import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
 import { added, draftBox } from './dictation';
 import { carriedOver, draftOf, editDraft, fieldSetter, useDraft, withBack } from './drafts';
@@ -119,12 +120,14 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
   const written = useRef(text);
   written.current = text;
   const boxKey = useId();
-  const write = (_key: string, next: string) => {
+  const write = (_key: string, next: string, said: string) => {
     written.current = next;
+    if (said) addNewThreadDictated(pane, said);
     // Drawn with the box's end, which puts the cursor in it.
     flushSync(() => setText(next));
   };
-  const dictate = usePromptDictation(project ? draftBox(draftKey, folder) : { key: boxKey, folder, read: () => written.current, write }, box, Boolean(project));
+  const about = { folder, projectId: project?.id ?? null };
+  const dictate = usePromptDictation(project ? draftBox(draftKey, about) : { key: boxKey, about, read: () => written.current, write }, box, Boolean(project));
   const dictating = dictate.listening !== null;
   // What was typed before, shared with threads and the TUI: ↑/↓ and Ctrl+R.
   const recallHistory = usePromptHistory((typed: string) => {
@@ -292,8 +295,9 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
     // A project's box is empty for the next one at once: the page may be left
     // and shown again before this one has started. It comes back if it doesn't.
     const { attachments, mentions } = draftOf(draftKey);
+    const spoken = project ? draftOf(draftKey).dictated : newThreadDictated(pane);
     const back = (error: string | null) =>
-      editDraft(draftKey, (now) => ({ ...withBack(now, [{ text: whole, attachments, mentions }]), error }));
+      editDraft(draftKey, (now) => ({ ...withBack(now, [{ text: whole, attachments, mentions, dictated: spoken }]), error }));
     if (project) {
       editDraft(draftKey, (now) => ({ ...now, text: dictated ? added(whole, now.text).trimStart() : '', attachments: [], mentions: [] }));
     }
@@ -325,11 +329,11 @@ export function NewThread({ pane, threads, project, onStarted, onResume, onClose
       // What was typed while the last words came is the thread's: its box takes this one's place.
       const later = dictated && !project ? added(whole, written.current).trimStart() : '';
       if (later) {
-        editDraft(thread.id, (draft) => ({ ...draft, text: later }));
+        editDraft(thread.id, (draft) => ({ ...draft, text: later, dictated: spoken }));
         carriedOver.add(thread.id);
       }
-      const input = seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt));
-      onStarted(thread, { input, held: { text: prompt, ...(project ? { attachments, mentions } : attach.clear()) } });
+      const input = marked(seen ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt)), spoken);
+      onStarted(thread, { input, held: { text: prompt, dictated: spoken, ...(project ? { attachments, mentions } : attach.clear()) } });
       if (project) {
         setWorktree(false);
         setStarted((n) => n + 1);

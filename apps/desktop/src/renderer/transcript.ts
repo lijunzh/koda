@@ -27,6 +27,7 @@ import type {
   HeldBackCommand,
 } from '../protocol/types.gen';
 import type { RpcMessage } from './bridge';
+import { dictatedIn } from './dictatedText';
 
 /** A prompt's text as it was typed: without the boundary a side chat's first one carries. */
 export function withoutBoundary(text: string): string {
@@ -372,11 +373,16 @@ export function lastGoalCheck(state: TranscriptState | null): Notice | null {
   return null;
 }
 
+const firstMessage = (turn: TurnView) => turn.items.find((item): item is Extract<ItemView, { type: 'userMessage' }> => item.type === 'userMessage');
+
 /** A turn's prompt as it was typed: its text and skills, without a side chat's boundary. */
 export function promptOf(turn: TurnView): string {
-  const user = turn.items.find((item): item is Extract<ItemView, { type: 'userMessage' }> => item.type === 'userMessage');
+  const user = firstMessage(turn);
   return user ? userRow(user).text : '';
 }
+
+/** What of that prompt was dictated, for the box it goes back in. */
+export const dictatedOf = (turn: TurnView): string[] => dictatedIn(firstMessage(turn)?.content ?? []);
 
 /** The prompt that started a turn as you typed it: `/init`, not the prompt Koda sent for it. */
 export function typedPrompt(turn: TurnView): string {

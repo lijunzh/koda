@@ -55,7 +55,9 @@ provider and folder in `thread/start`.
 `fs/*` and `command/exec` are the client's own actions, not the model's. The
 file methods act as the user, outside the sandbox; a command runs inside it
 unless the client asks otherwise. `command/exec`, `fs/watch`, `serve/stop`
-and `dictation/*` work only on the shared server.
+and `dictation/*` work only on the shared server. `dictation/model/updated` goes to every
+client, and the words (`dictation/updated`, `dictation/completed`) only to the one that
+dictates.
 
 ## Turns and items
 

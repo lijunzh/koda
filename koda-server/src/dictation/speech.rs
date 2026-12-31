@@ -184,7 +184,7 @@ impl Speech {
         one.named = true;
         let line = json!({
             "type": "start", "id": id,
-            "names": names.own, "branch": names.branch, "files": names.files,
+            "names": names.own, "project": names.in_koda, "branch": names.branch, "files": names.files,
         });
         now.tell(&line);
         true
@@ -529,6 +529,7 @@ mod tests {
             let id = id.map_err(|e| e.message)?;
             let names = Names {
                 own: vec!["weather".into()],
+                in_koda: Some("Weather app".into()),
                 branch: Some("rain".into()),
                 files: vec!["clouds.ts".into()],
             };
@@ -589,7 +590,7 @@ mod tests {
         let heard = test.heard("finish 2").await;
         let start = concat!(
             r#"{"branch":"rain","files":["clouds.ts"],"id":1,"#,
-            r#""names":["weather"],"type":"start"}"#
+            r#""names":["weather"],"project":"Weather app","type":"start"}"#
         );
         assert!(heard.contains(&start.to_owned()), "{heard:?}");
         assert_eq!(test.programs().await.len(), 1);

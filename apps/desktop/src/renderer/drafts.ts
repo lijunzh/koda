@@ -35,10 +35,12 @@ export interface Queued {
   /** What was attached to it, and the files `@` put in its text, for the box if it comes back. */
   attachments?: Attachment[];
   mentions?: Mentioned[];
+  /** What of its text was dictated (`dictatedText.ts`). */
+  dictated?: string[];
 }
 
 /** A message sent or queued, as the box had it. */
-export type Held = Pick<Queued, 'text' | 'comments' | 'attachments' | 'mentions'>;
+export type Held = Pick<Queued, 'text' | 'comments' | 'attachments' | 'mentions' | 'dictated'>;
 
 /** What the list above the box calls `held`: its comments and text, or else what is attached. */
 export function heldLabel(held: Held): string {
@@ -48,6 +50,8 @@ export function heldLabel(held: Held): string {
 /** One thread's prompt box. */
 export interface Draft extends Commented {
   text: string;
+  /** What was dictated into it since it was empty (`dictatedText.ts`). */
+  dictated: string[];
   attachments: Attachment[];
   mentions: Mentioned[];
   queued: Queued[];
@@ -55,7 +59,7 @@ export interface Draft extends Commented {
   error: string | null;
 }
 
-export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], queued: [], steers: [], comments: [], commenting: null, error: null };
+export const EMPTY_DRAFT: Draft = { text: '', dictated: [], attachments: [], mentions: [], queued: [], steers: [], comments: [], commenting: null, error: null };
 
 /**
  * A box as it is stored for the next start: its words and comments. A queued
@@ -64,9 +68,9 @@ export const EMPTY_DRAFT: Draft = { text: '', attachments: [], mentions: [], que
  * the page send only the files picked in this run.
  */
 function toStore(draft: Draft): Draft | null {
-  const { text, comments, commenting } = withQueuedBack(draft);
+  const { text, dictated, comments, commenting } = withQueuedBack(draft);
   if (!text && !comments.length && !commenting) return null;
-  return { ...EMPTY_DRAFT, text, comments: comments.map(withoutFiles), commenting: withoutFiles(commenting) };
+  return { ...EMPTY_DRAFT, text, dictated, comments: comments.map(withoutFiles), commenting: withoutFiles(commenting) };
 }
 
 /** The boxes that go with the app: a side chat's, whose fork quitting deletes. */
@@ -78,7 +82,8 @@ export function neverStore(key: string): void {
 }
 
 const stored = storedByThread('koda.drafts', toStore);
-const drafts = new Map<string, Draft>(stored.load());
+// One that an earlier version stored may lack a field.
+const drafts = new Map<string, Draft>(stored.load().map(([key, draft]) => [key, { ...EMPTY_DRAFT, ...draft }]));
 const watchers = new Map<string, Set<() => void>>();
 /** How many prompt boxes show each thread now. */
 const shown = new Map<string, number>();
@@ -103,8 +108,10 @@ function emptied(draft: Draft): boolean {
 /** Change thread `key`'s prompt box; one left empty isn't kept. */
 export function editDraft(key: string, change: (draft: Draft) => Draft): void {
   const before = draftOf(key);
-  const after = change(before);
-  if (after === before) return;
+  const changed = change(before);
+  if (changed === before) return;
+  // An empty box holds nothing that was dictated.
+  const after = changed.text || !changed.dictated.length ? changed : { ...changed, dictated: [] };
   // Again at the end: the ones not stored any more are the longest untouched.
   drafts.delete(key);
   if (!emptied(after)) drafts.set(key, after);
@@ -183,6 +190,7 @@ export function withBack(draft: Draft, back: readonly Held[]): Draft {
   return {
     ...draft,
     text: withDropped(back.map((held) => held.text), draft.text),
+    dictated: [...back.flatMap((held) => held.dictated ?? []), ...draft.dictated],
     comments: [...back.flatMap((held) => held.comments ?? []), ...draft.comments],
     attachments: byPath(back.flatMap((held) => held.attachments ?? []), draft.attachments),
     mentions: byPath(back.flatMap((held) => held.mentions ?? []), draft.mentions),
