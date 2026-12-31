@@ -100,6 +100,11 @@ another text field, and closing or minimizing the window. The words stay then, t
 - **Check the names before you send.** Koda usually writes those of your project, its
   parts and the files that git tracks as they are spelled: say "request cards dot TSX" for
   `RequestCards.tsx`. Others come out as they sound, and a name can be wrong.
+- **The model is told** that a prompt was dictated, so that it takes a word that sounds
+  like another for the one that fits. It can still guess wrong, and doesn't always say so.
+  When the [second model](./approval.md#the-second-model) checks a risky command, it is
+  told as well, but goes by your words as they are written: one that fits them only if a
+  word was misheard is held back.
 - **The microphone** is the one chosen in macOS, unless you pick another under
   **Settings > Conversation**. Its name shows while you talk. If yours isn't connected,
   Koda says so and uses the one from macOS.

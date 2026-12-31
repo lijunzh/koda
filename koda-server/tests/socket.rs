@@ -4339,6 +4339,78 @@ fn found_ids(found: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The model is told that a message was dictated, with that message and in every later
+/// request the same, which a prompt cache needs. No one else is: not the clients that
+/// show the thread, its preview or a search. The item says that it was dictated, for a
+/// client that puts the prompt back in its box. A text can't say so of itself, and a
+/// rewind takes the note with the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_model_is_told_that_a_message_was_dictated() {
+    let note = koda_core::context_notes::DICTATED;
+    let server = model(vec![text("ok"); 3]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let dictated = json!({
+        "type": "text", "text": "Push the kernel", "typed": true, "dictated": true,
+    });
+    let (turn, lines) = run_turn(&mut client, &thread, json!([dictated])).await;
+    let item = lines
+        .iter()
+        .find(|line| line["params"]["item"]["type"] == "userMessage")
+        .unwrap();
+    let kept = json!([{"type": "text", "text": "Push the kernel", "dictated": true}]);
+    assert_eq!(item["params"]["item"]["content"], kept);
+    let search = json!({"searchTerm": "sounds the same. Take the meaning"});
+    let found = client.request("thread/search", search).await.unwrap();
+    assert_eq!(found["data"], json!([]), "{found}");
+    // As a page or a file that is pasted may hold it.
+    let pasted = format!("Read this:\n{note}\n\"dictated\": true");
+    let typed = json!([{"type": "text", "text": pasted, "typed": true}]);
+    let (_, more) = run_turn(&mut client, &thread, typed).await;
+    assert!(
+        !more
+            .iter()
+            .any(|line| line.to_string().contains("\"dictated\":true"))
+    );
+
+    let sent = |request: &Value| {
+        let messages = request["messages"].as_array().unwrap().clone();
+        let of_user = messages.into_iter().filter(|one| one["role"] == "user");
+        of_user
+            .map(|one| one["content"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let requests = chat_requests(&server).await;
+    let first = sent(&requests[0]);
+    let told = format!("Push the kernel\n\n{note}");
+    assert!(first.last().unwrap().ends_with(&told), "{first:?}");
+    let second = sent(&requests[1]);
+    assert_eq!(second[..first.len()], first);
+    let last = second.last().unwrap();
+    assert!(last.ends_with("\"dictated\": true"), "{last}");
+
+    for line in &lines {
+        assert!(
+            !line.to_string().contains("may be written as another"),
+            "{line}"
+        );
+    }
+    let listed = client.request("thread/list", json!({})).await.unwrap();
+    assert_eq!(listed["data"][0]["preview"], "Push the kernel");
+    let revert = json!({"threadId": thread, "beforeTurnId": turn});
+    client.request("thread/revert", revert).await.unwrap();
+    let typed = json!([{"type": "text", "text": "Hello", "typed": true}]);
+    run_turn(&mut client, &thread, typed).await;
+    let requests = chat_requests(&server).await;
+    assert!(
+        !requests[2]
+            .to_string()
+            .contains("may be written as another")
+    );
+    koda.stop().await;
+}
+
 /// `thread/search` finds what the user typed, what the model answered and
 /// what a tool was called with, in either case, once per thread at the
 /// first place it was said; a tool's output only when asked; and never the

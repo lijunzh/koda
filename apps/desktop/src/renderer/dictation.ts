@@ -22,7 +22,8 @@ export interface DictationBox {
   /** The folder that is spoken about, whose names the recognizer spells right. */
   folder?: string | null;
   read(key: string): string;
-  write(key: string, text: string): void;
+  /** `said` was dictated: it is in `text`. */
+  write(key: string, text: string, said: string): void;
 }
 
 /** What a prompt box shows of its dictation. */
@@ -296,7 +297,7 @@ export class DictationStore {
       if (!dictated) return;
       if (this.problems.get(session.key) !== 'failed') act(dictated);
       if (!session.next) return;
-      session.box.write(session.key, joined(session.box.read(session.key), session.next));
+      session.box.write(session.key, joined(session.box.read(session.key), session.next), '');
       more();
     });
   }
@@ -382,7 +383,7 @@ export class DictationStore {
     let head = shortened(joined(now.slice(0, from), words), Math.max(0, more));
     if (typed) head = words && !erased ? joined(head, typed) : head + typed;
     const text = words ? joined(head, now.slice(to)) : head + now.slice(to);
-    box.write(key, text);
+    box.write(key, text, words);
     // Sent, what is typed next isn't part of it, so it goes behind it all.
     this.end(session, { words, text, cursor: session.claimed ? text.length : head.length, shown });
   }
@@ -426,7 +427,7 @@ export const draftBox = (key: string, folder?: string | null): DictationBox => (
   key,
   folder,
   read: (now) => draftOf(now).text,
-  write: (now, text) => editDraft(now, (d) => ({ ...d, text })),
+  write: (now, text, said) => editDraft(now, (d) => ({ ...d, text, dictated: said ? [...d.dictated, said] : d.dictated })),
 });
 
 let store: DictationStore | undefined;
