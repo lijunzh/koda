@@ -10,13 +10,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Told {
-    /// A dictation begins; its sound follows. It may hold these names: the
-    /// project's and its parts', in this order, its branch's, and its files',
-    /// without their folders.
+    /// A dictation begins; its sound follows. It may hold these names: its
+    /// folder's and its parts', in this order, what its project is called in Koda, its
+    /// branch's, and its files', without their folders.
     Start {
         id: u64,
         #[serde(default)]
         names: Vec<String>,
+        #[serde(default)]
+        project: Option<String>,
         #[serde(default)]
         branch: Option<String>,
         #[serde(default)]
@@ -75,6 +77,7 @@ mod tests {
             Told::Start {
                 id: 3,
                 names: vec!["Koda".into()],
+                project: None,
                 branch: None,
                 files: Vec::new(),
             }

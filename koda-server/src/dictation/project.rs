@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use tokio::io::AsyncReadExt as _;
 
-/// How long git has. Someone is about to speak.
-const WAIT: Duration = Duration::from_secs(1);
+/// How long git and the database have. Someone is about to speak.
+pub(super) const WAIT: Duration = Duration::from_secs(1);
 /// The most that is read of a list of files.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
 /// The most parts and files of a project.
@@ -23,6 +23,8 @@ const PART_OF: [&str; 4] = ["Cargo.toml", "package.json", "pyproject.toml", "go.
 pub(super) struct Names {
     /// The project's name and its parts', in this order.
     pub own: Vec<String>,
+    /// What the project is called in Koda, if it is one there.
+    pub in_koda: Option<String>,
     /// The branch that is checked out.
     pub branch: Option<String>,
     /// Its files', without their folders.
@@ -115,6 +117,7 @@ fn named(folder: &Path, about: &str, branch: &str, files: &str) -> Names {
     let files: BTreeSet<String> = paths.into_iter().filter_map(last).collect();
     Names {
         own,
+        in_koda: None,
         branch: branch.lines().next().map(str::to_owned),
         files: files.into_iter().take(MOST_FILES).collect(),
     }
@@ -159,6 +162,7 @@ mod tests {
             names,
             Names {
                 own: vec!["notes".into()],
+                in_koda: None,
                 branch: None,
                 files: Vec::new()
             }

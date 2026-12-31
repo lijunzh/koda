@@ -15,6 +15,7 @@ import { AttachButton, AttachmentChips, MentionList, useAttachments } from './At
 import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
+import type { DictationAbout } from '../main/dictation';
 import { type Dictated, draftBox } from './dictation';
 import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
 import { usePromptHistory } from './HistoryRecall';
@@ -58,6 +59,8 @@ interface Props {
   prepare?(input: UserInput[]): UserInput[];
   /** The thread's folder, whose skills `/` and `$` offer. */
   folder?: string | null;
+  /** What is likely to be dictated about. */
+  about?: DictationAbout;
   /** The commands `/` offers, run by `onCommand`; none, none offered. */
   commands?: readonly Command[];
   /**
@@ -126,6 +129,7 @@ export function Composer({
   placeholder,
   prepare,
   folder,
+  about,
   commands = NO_COMMANDS,
   onCommand,
   onQueuedCommand,
@@ -186,7 +190,7 @@ export function Composer({
     setMentions: fieldSetter(edit, 'mentions'),
   });
   const menu = usePromptMenu(folder, commands, box);
-  const dictate = usePromptDictation(draftBox(key, folder), box, true);
+  const dictate = usePromptDictation(draftBox(key, about), box, true);
   const dictating = dictate.listening !== null;
   useEffect(() => {
     if (!dictating) return;

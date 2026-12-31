@@ -87,8 +87,10 @@ Each shows as a chip above the text. What the model gets is the same as in the T
 Click the microphone in the box or press **⌘D**, and talk, in English. The words appear
 as you speak; the gray ones may still change. ⌘D again, the gray square or a click on the
 words stops it and leaves them in the box to edit. **Enter** sends them, and **Esc** drops
-them. A pause doesn't stop it. A minute without words does, and so do ten minutes in all,
-another text field, and closing or minimizing the window. The words stay then, too.
+them. What you type ends it, too, and goes behind the words. A pause doesn't stop it. A
+minute without words does, and so do ten minutes in all, another text field, and closing or
+minimizing the window. The words stay then, too. **It keeps listening while you are in
+another app.**
 
 - **The first time,** Koda asks before it downloads the model for it, OpenAI's Whisper
   (1.1 GB, once). A download that breaks off goes on from there; **Cancel** removes what
@@ -97,9 +99,11 @@ another text field, and closing or minimizing the window. The words stay then, t
   recording. The text goes to your model's provider when you send it, as if typed.
 - **Memory:** about 1.9 GB while you dictate and for five minutes after, and for five
   minutes once the model was downloaded.
-- **Check the names before you send.** Koda usually writes those of your project, its
-  parts and the files that git tracks as they are spelled: say "request cards dot TSX" for
-  `RequestCards.tsx`. Others come out as they sound, and a name can be wrong.
+- **Check the names before you send.** Koda usually writes those of your
+  [project](./projects.md), its folder and parts, and the files that git tracks as they are
+  spelled: say "request cards dot TSX" for `RequestCards.tsx`. It also knows some that many
+  projects use, such as Claude Code. Others come out as they sound, and a name can be wrong.
+  On **New thread**, pick the folder first, so that Koda knows its names.
 - **The microphone** is the one chosen in macOS, unless you pick another under
   **Settings > Conversation**. Its name shows while you talk. If yours isn't connected,
   Koda says so and uses the one from macOS.
@@ -109,7 +113,8 @@ another text field, and closing or minimizing the window. The words stay then, t
 
 It needs macOS 13.3 or later, and Koda from Homebrew or a [release
 archive](./installation.md), with `koda-dictation` beside `koda`. Without that, the box has
-no microphone.
+no microphone. What counts is the `koda` that started the background server: if that was
+another one, such as Cargo's, run `koda serve --stop` and open the app again.
 
 ### A suggested prompt
 

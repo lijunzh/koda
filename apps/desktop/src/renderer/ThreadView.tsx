@@ -259,6 +259,7 @@ export function ThreadView({
     preview: listed?.preview || thread?.preview || prompted || '',
   });
   const folder = thread?.cwd ?? listed?.cwd ?? null;
+  const about = { folder, projectId: (listed ? listed.projectId : thread?.projectId) ?? null };
   // Everything the working tree changes, for Changes: an open thread in a
   // repository only (its `gitInfo` says so).
   const working = useWorkingTree(selected.id, Boolean(thread?.gitInfo) && !archived, transcript, diffs);
@@ -876,6 +877,7 @@ export function ThreadView({
               beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
               cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
               folder={folder}
+              about={about}
               commands={COMMANDS}
               onCommand={runCommand}
               onQueuedCommand={runQueued}
@@ -952,7 +954,7 @@ export function ThreadView({
               ) : kind === 'terminal' ? (
                 <TerminalPane key={selected.id} threadId={selected.id} onActions={terminalActions} />
               ) : kind === 'side' ? (
-                <SideChatPane chat={sideChat} view={view} requests={sideRequests} onAnswer={onAnswer} />
+                <SideChatPane chat={sideChat} view={view} requests={sideRequests} onAnswer={onAnswer} about={about} />
               ) : kind === 'changes' ? (
                 <ReviewPanel
                   key={selected.id}
