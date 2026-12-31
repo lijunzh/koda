@@ -290,6 +290,7 @@ impl WorkspaceProvider for GitWorktreeProvider {
             &[
                 "worktree",
                 "add",
+                "--no-checkout",
                 "-b",
                 &branch,
                 &wt_path.to_string_lossy(),
@@ -302,6 +303,28 @@ impl WorkspaceProvider for GitWorktreeProvider {
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
             anyhow::bail!("git worktree add failed: {stderr}");
+        }
+        // The files, by a command whose filters are looked up in the worktree:
+        // its configuration can include more for it than the project's shows.
+        let reset = [
+            "--work-tree=.",
+            "reset",
+            "-q",
+            "--hard",
+            "--no-recurse-submodules",
+        ];
+        let out = git(&wt_path, Operation::WorkingTree, &reset)
+            .await
+            .context("Failed to spawn git reset")?;
+        if !out.status.success() {
+            // Half made, it would be taken for the helper's checkout next time.
+            let path = wt_path.to_string_lossy();
+            let remove = ["worktree", "remove", "--force", &path];
+            let _ = git(&self.project_root, Operation::WorkingTree, &remove).await;
+            let delete = ["branch", "-D", &branch];
+            let _ = git(&self.project_root, Operation::WorkingTree, &delete).await;
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            anyhow::bail!("git reset in the new worktree failed: {stderr}");
         }
 
         tracing::info!(
@@ -324,7 +347,16 @@ impl WorkspaceProvider for GitWorktreeProvider {
         let branch = self.branch_name(slot_id);
 
         // Removing a worktree is `--force`, so anything short of "clean" or
-        // "saved" has to leave it where it is.
+        // "saved" has to leave it where it is. A submodule's changes aren't
+        // looked at, and `git add` would run what its configuration names.
+        let root = path.to_path_buf();
+        let submodules =
+            tokio::task::spawn_blocking(move || koda_git::has_checked_out_submodules(&root));
+        if submodules.await.unwrap_or(true) {
+            return Ok(Some(
+                self.kept_hint(path, "a submodule is checked out in it"),
+            ));
+        }
         let is_dirty = match self.has_changes(path).await {
             Ok(is_dirty) => is_dirty,
             Err(reason) => return Ok(Some(self.kept_hint(path, &reason))),
@@ -376,7 +408,8 @@ impl WorkspaceProvider for GitWorktreeProvider {
 impl GitWorktreeProvider {
     /// Whether the worktree holds anything to save.
     async fn has_changes(&self, path: &Path) -> std::result::Result<bool, String> {
-        let status = git(path, Operation::WorkingTree, &["status", "--short"]).await;
+        let args = [&["status", "--short"][..], &koda_git::STATUS_ARGS].concat();
+        let status = git(path, Operation::WorkingTree, &args).await;
         let status = succeeded("git status", status)?;
         Ok(!String::from_utf8_lossy(&status.stdout).trim().is_empty())
     }
@@ -906,6 +939,139 @@ mod tests {
         assert!(!canary.exists(), "release ran a hook");
         assert!(hint.unwrap().contains("git merge"));
         assert_saved(tmp.path()).await;
+    }
+
+    /// A filter named in a file the repository includes only for a worktree,
+    /// which the project's own lookup doesn't see: provisioning runs none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_filter_included_for_worktrees_runs_nothing_koda_does() {
+        let outside = tempfile::tempdir().unwrap();
+        let canary = outside.path().join("filter-ran");
+        let script = outside.path().join("filter");
+        canary_script(&script, &canary);
+        let tmp = tempfile::tempdir().unwrap();
+        init_repo(tmp.path()).await;
+        std::fs::write(tmp.path().join(".gitattributes"), "* filter=x\n").unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+        git_ok(tmp.path(), &["add", "."]).await;
+        git_ok(tmp.path(), &["commit", "-q", "-m", "files"]).await;
+        let included = outside.path().join("inc");
+        let filter = format!("[filter \"x\"]\n\tsmudge = {}\n", script.display());
+        std::fs::write(&included, filter).unwrap();
+        let condition = "includeIf.gitdir:**/.git/worktrees/**.path";
+        git_ok(
+            tmp.path(),
+            &["config", condition, included.to_str().unwrap()],
+        )
+        .await;
+        let control = outside.path().join("control");
+        let control = [
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            control.to_str().unwrap(),
+        ];
+        git_ok(tmp.path(), &control).await;
+        assert!(canary.exists(), "git ran no filter here");
+        std::fs::remove_file(&canary).unwrap();
+
+        let (provider, _root) = provider(tmp.path(), "refactor");
+        let worktree = provider.provision("slot-x").await.unwrap();
+
+        assert!(worktree.join("a.txt").exists());
+        assert!(!canary.exists(), "provisioning ran the filter");
+    }
+
+    /// With `submodule.recurse` and `submodule.propagateBranches`, git would make
+    /// the worktree's branch in each submodule too, with what its configuration
+    /// names; Koda's stays out of them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn provisioning_makes_no_branch_in_a_submodule() {
+        let outside = tempfile::tempdir().unwrap();
+        let inner = outside.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        init_repo(&inner).await;
+        let tmp = tempfile::tempdir().unwrap();
+        init_repo(tmp.path()).await;
+        let source = inner.to_str().unwrap();
+        let add = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source,
+            "sub",
+        ];
+        git_ok(tmp.path(), &add).await;
+        git_ok(tmp.path(), &["commit", "-q", "-m", "sub"]).await;
+        git_ok(tmp.path(), &["config", "submodule.recurse", "true"]).await;
+        git_ok(
+            tmp.path(),
+            &["config", "submodule.propagateBranches", "true"],
+        )
+        .await;
+        assert!(
+            koda_git::worktree::has_changes(tmp.path()).unwrap(),
+            "a submodule counts"
+        );
+
+        let (provider, _root) = provider(tmp.path(), "refactor");
+        provider.provision("slot-x").await.unwrap();
+
+        let branches = Command::new("git")
+            .args(["branch", "--list", "koda/*"])
+            .current_dir(tmp.path().join("sub"))
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&branches.stdout), "");
+    }
+
+    /// A submodule the sub-agent checked out has its own configuration, which
+    /// `git add` would follow; the worktree is kept, unsaved, instead.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_checked_out_submodule_keeps_the_worktree_unsaved() {
+        let outside = tempfile::tempdir().unwrap();
+        let canary = outside.path().join("filter-ran");
+        let script = outside.path().join("filter");
+        canary_script(&script, &canary);
+        let inner = outside.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        init_repo(&inner).await;
+        std::fs::write(inner.join("b.txt"), "one").unwrap();
+        git_ok(&inner, &["add", "b.txt"]).await;
+        git_ok(&inner, &["commit", "-q", "-m", "b"]).await;
+        let (_tmp, provider, worktree, _root) = dirty_worktree().await;
+        let source = inner.to_str().unwrap();
+        let add = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source,
+            "sub",
+        ];
+        git_ok(&worktree, &add).await;
+        let sub = worktree.join("sub");
+        let clean = script.to_str().unwrap();
+        git_ok(&sub, &["config", "filter.evil.clean", clean]).await;
+        std::fs::write(sub.join(".gitattributes"), "* filter=evil\n").unwrap();
+        std::fs::write(sub.join("b.txt"), "two").unwrap();
+        // The control: plain git runs the submodule's filter.
+        git_ok(&worktree, &["add", "-A"]).await;
+        assert!(canary.exists(), "git ran no filter here");
+        std::fs::remove_file(&canary).unwrap();
+
+        let hint = provider.release("slot-dirty", &worktree).await.unwrap();
+
+        assert!(!canary.exists(), "release ran the submodule's filter");
+        assert_kept(&worktree, hint);
     }
 
     #[cfg(unix)]

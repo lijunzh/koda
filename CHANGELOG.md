@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- **Git that Koda runs for itself stays on this machine and out of submodules:** the thread's summary of the repository, `/diff`, `/review`, the diff to the remote and worktrees. In a partial clone, a diff or a new worktree that needs what isn't downloaded yet fails instead of fetching it: the thread's summary leaves it out, and `/diff` says so. A submodule shows only when its commit changed, not its uncommitted edits. A worktree with a submodule checked out, or a submodule's repository left in it by `git submodule deinit`, is kept when its thread is archived, as git keeps it (with other work there, discarding it deletes the submodule's repository too, which the refusal says), and a helper's is kept, unsaved, for you to look at. Folders in `PATH` and Koda's other settings for git that aren't absolute are left out, and `LD_LIBRARY_PATH` isn't passed on.
 - **A thread knows what its project is called,** so you can speak of the project by its name. The model was told it only in projects with instructions.
 
 ### Fixed
@@ -31,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - `dictation/*` turns speech into text on the shared server: the sound goes in as it is recorded, and `dictation/updated` has the words so far.
 - A prompt's text can say `dictated: true` when some of it was dictated. The model is told so with that message, and so is the one that reviews risky commands.
+- `thread/archive`'s refusal data says `submodule: true` when discarding would also delete a submodule's repository.
 
 ## [0.10.7] - 2026-12-28
 

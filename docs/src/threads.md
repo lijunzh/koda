@@ -41,7 +41,8 @@ shows the archived ones, and opening one there brings it back.
 - **An open thread is closed first,** and its running turn stopped.
 - **Its sub-agents' threads go with it.** A fork stays.
 - **Its own worktree is removed,** unless that would lose uncommitted changes or commits on no
-  branch: then Koda refuses and says so.
+  branch: then Koda refuses and says so. One with a submodule checked out is kept, as git keeps
+  it; `git worktree remove --force <path>` removes it, and the submodule's repository with it.
 
 `/resume delete <id>` deletes one of the project's threads for good. Bring an archived one back
 first.
@@ -55,7 +56,7 @@ your checkout and from other threads':
 - **What:** your project's last commit. Uncommitted changes stay in your checkout.
 - **No branch:** make one there before you commit: `git switch -c my-change`.
 - **Afterwards** it stays until you archive the thread, or remove it with `git worktree
-  remove <path>`.
+  remove <path>` (`--force` for one with a submodule, which deletes the submodule's repository).
 
 To go on with a conversation in a worktree, fork it there. Commit first what the copy should
 see:

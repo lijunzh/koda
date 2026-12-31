@@ -298,11 +298,23 @@ pub fn join_within(folder: &Path, within: &Path) -> PathBuf {
 /// (build output, `.env`) don't count, as Claude Code's desktop app doesn't
 /// count them before deleting a thread's worktree.
 pub fn has_changes(checkout: &Path) -> io::Result<bool> {
+    // A submodule's own changes aren't looked at, so one checked out counts.
+    Ok(changed_files(checkout)? || crate::has_checked_out_submodules(checkout))
+}
+
+/// Whether `checkout`'s own files changed, as [`has_changes`] counts them,
+/// leaving its submodules out.
+pub fn changed_files(checkout: &Path) -> io::Result<bool> {
     let status = stdout(
         checkout,
         // It reads the files, through the repository's own filters otherwise.
         Operation::WorkingTree,
-        ["status", "--porcelain", "--untracked-files=normal"],
+        [
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            crate::STATUS_ARGS[0],
+        ],
     )?;
     Ok(!status.is_empty())
 }
@@ -333,15 +345,26 @@ pub fn commits_on_no_branch(checkout: &Path) -> io::Result<u64> {
 }
 
 /// Remove `worktree`: its checkout, and git's record of it in the source
-/// repository. `force` discards what [`has_changes`] reports; without it,
-/// git refuses a checkout with changes. Neither looks at
+/// repository. `force` discards what [`has_changes`] reports; without it, a
+/// checkout with changes is refused. Neither looks at
 /// [`commits_on_no_branch`]: a caller that would keep them checks first.
+///
+/// The check is Koda's own: git's would run a status inside the checkout
+/// and its submodules, with filters their own configuration names.
 pub fn remove(worktree: &ManagedWorktree, force: bool) -> io::Result<()> {
-    let mut args = vec![OsStr::new("worktree"), OsStr::new("remove")];
-    if force {
-        args.push(OsStr::new("--force"));
+    // A checkout that is gone holds nothing; git drops its record.
+    if !force && worktree.root.exists() && has_changes(&worktree.root)? {
+        return Err(io::Error::other(format!(
+            "{} has changes, or a submodule checked out",
+            worktree.root.display()
+        )));
     }
-    args.push(worktree.root.as_os_str());
+    let args = [
+        OsStr::new("worktree"),
+        OsStr::new("remove"),
+        OsStr::new("--force"),
+        worktree.root.as_os_str(),
+    ];
     run(&worktree.source_root, Operation::WorkingTree, args)?;
     remove_empty_bucket(&worktree.root);
     Ok(())
