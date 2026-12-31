@@ -5,7 +5,8 @@ instructions they all get. Projects are in the [desktop app](./desktop-app.md).
 
 **To make one,** press **+** beside **Projects** in the sidebar. It has:
 
-- **A name, an icon and a color.**
+- **A name, an icon and a color.** Koda's model is told the name, so you can speak of the
+  project by it.
 - **Instructions:** what the project is for, and how to work. Koda gives them to every
   thread of the project, after your own instructions and beside the `AGENTS.md` of
   [the folder](./memory.md) the thread works in. Several projects can use one folder and
@@ -94,6 +95,6 @@ renames it.
 
 - **To reorder projects,** drag one to its new place. With the keys, click a project first:
   ⇧↑ and ⇧↓ move it, and ↑ and ↓ go to another, which Enter opens.
-- **New instructions** reach new threads at once, and one that is open when it is next
-  opened.
+- **New instructions and a new name** reach new threads at once, and one that is open when
+  it is next opened. So does a move to another project.
 - **Deleting a project** keeps its threads, listed by their folders again, and its files.
