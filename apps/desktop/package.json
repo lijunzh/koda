@@ -48,5 +48,10 @@
     "typescript": "7.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "@electron/asar": {
+      "glob": "^15.0.20"
+    }
   }
 }
