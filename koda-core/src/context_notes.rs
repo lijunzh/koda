@@ -54,6 +54,10 @@ const INSTRUCTIONS_OPEN: &str = "<system-reminder>\n## Project Memory (updated)\
 /// Opens every note about changed MCP servers.
 const MCP_OPEN: &str = "<system-reminder>\n## MCP servers (updated)\n";
 
+/// Opens a note about the user's message it is stored behind. A thread keeps such notes,
+/// so a Koda that no longer writes one, or doesn't yet, still sends it with its message.
+const MESSAGE_OPEN: &str = "<system-reminder>\nThis message ";
+
 /// The thread metadata that keeps what opened the first user message when
 /// the context window began.
 pub const INSTRUCTIONS_WINDOW: &str = "instructions_window";
@@ -126,6 +130,7 @@ pub fn is_note(text: &str) -> bool {
         OLDER_PLAN_ENDED,
         INSTRUCTIONS_OPEN,
         MCP_OPEN,
+        MESSAGE_OPEN,
     ]
     .iter()
     .any(|open| text.starts_with(open))
@@ -493,6 +498,9 @@ mod tests {
         assert!(is_note(PLAN_ENDED));
         assert!(is_note(&instructions_message(Some(BLOCK))));
         assert!(is_note(&instructions_message(None)));
+        let of_another = "<system-reminder>\nThis message was sung.\n</system-reminder>";
+        assert!(is_note(of_another));
+        assert!(!is_note("This message was sung."));
         // The instructions' own block and a user's prompt are not.
         assert!(!is_note(BLOCK));
         assert!(!is_note("Read-only thread, please"));
