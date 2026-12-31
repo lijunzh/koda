@@ -394,8 +394,9 @@ impl McpClient {
             Ok(Err(e)) => {
                 self.status = McpClientStatus::Failed;
                 self.stderr.settle().await;
-                // `/mcp` shows it, and an address may carry a key.
-                let why = without_url_secrets(&e.to_string());
+                // `/mcp` shows it, causes included, and an address may carry
+                // a key.
+                let why = without_url_secrets(&format!("{e:#}"));
                 tracing::warn!(
                     server = %self.name,
                     error = %why,

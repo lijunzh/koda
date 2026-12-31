@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Removing the first section of `config.toml` keeps the comment above it,** as with `koda mcp remove`. Only a comment directly above what is removed goes with it. Thanks to [jay23606](https://github.com/jay23606).
 - **`koda --oss` says so when `llama-server` stops while it starts,** as with a broken model file or too little memory, and shows the end of its log. It went on saying that the model was still loading. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **Koda names the folder it can't open.** `koda -C` with a folder that doesn't exist said only "No such file or directory", and in a folder that was deleted, such as an old worktree, Koda crashed. Thanks to [dinhkarate](https://github.com/dinhkarate).
+- **`/mcp` says why a server failed,** such as "No such file or directory" for a command that doesn't exist. The model and the error for a `required` server say it too. They said only that the server's process couldn't be started.
 - **Settings and the manual say to remove an old Koda from the Full Disk Access list first.** After an update that changes the program that reads Mail and Messages, Koda stays in the list and switched on, but macOS means the old program and refuses the new one. Switching it off and on doesn't help. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
 
 ### For programs that speak to `koda serve`

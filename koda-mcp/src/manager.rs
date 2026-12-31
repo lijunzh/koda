@@ -1219,6 +1219,34 @@ mod tests {
         );
     }
 
+    /// `/mcp`, the model and a required server's error say why a command
+    /// didn't start, not only that it didn't.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failure_is_told_with_its_cause() {
+        let folder = tempfile::tempdir().unwrap();
+        let missing = folder.path().join("no-such-server");
+        let mut manager = McpManager::new();
+        manager.set_folder(folder.path().to_path_buf());
+        let manager = std::sync::Arc::new(tokio::sync::RwLock::new(manager));
+        let mut config = dummy_config();
+        config.required = true;
+        if let McpTransport::Stdio { command, .. } = &mut config.transport {
+            *command = missing.to_str().unwrap().into();
+        }
+        McpManager::start_server(&manager, "gone".into(), config).await;
+        let failures = McpManager::required_failures(&manager).await;
+
+        let cause = std::fs::File::open(&missing).unwrap_err().to_string();
+        let why = format!("failed to spawn MCP server process: {cause}");
+        assert_eq!(failures, [format!("gone: {why}")]);
+        let manager = manager.read().await;
+        assert_eq!(manager.status_summary()[0].error, Some(why.clone()));
+        assert_eq!(
+            manager.why_not_connected("gone"),
+            format!("MCP server 'gone' isn't connected: {why}.")
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn call_tool_on_disconnected_server_returns_err() {
         let mgr = manager_with_mixed_clients();
