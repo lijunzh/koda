@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
+
 ## [0.10.8] - 2026-12-31
 
 ### Added
@@ -22,7 +26,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Replies that explain tool call tags keep their full text.** Koda could hide everything between `<tool_call>` and `</tool_call>` when a slash or a period followed the opening tag. Thanks to [SuNeK9](https://github.com/SuNeK9).
 - **`/resume` in the terminal takes a thread's name too,** as in `/resume budget`, and says so when no thread matches or when several have that name. With anything but an ID it did nothing. Thanks to [jay23606](https://github.com/jay23606).
 - **Removing the first section or setting of `config.toml` keeps the comment above it,** as with `koda mcp remove`. Only a comment directly above what is removed goes with it. Thanks to [jay23606](https://github.com/jay23606).
-- **Removing the last server of `config.toml` keeps the comment above its bare `[mcp_servers]` header,** instead of taking it with the empty section. Only a comment directly above the header goes with it.
 - **`koda --oss` says so when `llama-server` stops while it starts,** as with a broken model file or too little memory, and shows the end of its log. It went on saying that the model was still loading. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **Koda names the folder it can't open.** `koda -C` with a folder that doesn't exist said only "No such file or directory", and in a folder that was deleted, such as an old worktree, Koda crashed. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **The terminal shows a running command's output in its colours,** and only the last state of a progress line. It showed codes such as `[32m`, and `10%50%100%`, until the command ended. Thanks to [dinhkarate](https://github.com/dinhkarate).

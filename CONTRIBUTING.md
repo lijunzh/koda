@@ -1,13 +1,16 @@
 # Contributing to Koda
 
-Bug reports, fixes and ideas are welcome.
+Bug reports, fixes and ideas are welcome, whether you write them, your AI agent
+does, or both. What counts is the result: what gets better for someone using Koda,
+and the proof that it works.
 
 - **A bug:** open a [bug
   report](https://github.com/lijunzh/koda/issues/new?template=bug_report.md).
   [Troubleshooting](docs/src/troubleshooting.md#report-a-bug) says what helps.
 - **A new direction for Koda:** open a [feature
   request](https://github.com/lijunzh/koda/issues/new?template=feature_request.md)
-  before you build it, so it can be talked through first.
+  and wait for an answer before you build it. Say what someone should be able to do
+  and how to check that it works. How to build it can be settled there.
 
 ## Where to start
 
@@ -21,6 +24,48 @@ maintainer, so an answer on an issue can take a week or two.
 
 **A security problem** goes to a private report, not an issue:
 [SECURITY.md](SECURITY.md) says how.
+
+## Working with AI agents
+
+AI may write all of it: the issue, the code, the tests, the description and the
+replies. Saying that AI helped, and with what, is optional but encouraged. It
+doesn't change how we review: what follows holds for work done by hand too.
+
+**An issue**
+
+- Search first, and report one problem per issue. If the same mistake is in many
+  places, open one issue that lists them.
+- Say what happens, what should happen, and how to check that it's fixed.
+- Say whether you ran it or only read the code.
+
+**A pull request**
+
+- **One problem, linked to its issue if there is one.** Keep at most five pull
+  requests open at a time per account.
+- **Show that it works.** A fix comes with a test that fails without it. Something
+  visible comes with before and after screenshots, and a speed claim with numbers for
+  both, from the same machine.
+- **Say what you ran, and what you couldn't.** Not every test runs on every machine.
+  CI runs most of them; until your first pull request is merged, it waits for a
+  maintainer to start it.
+- **Keep the text short:** what changes, why, and the proof. Leave out the agent's
+  work log.
+- **Answer questions.** An agent may open a pull request and follow it up by itself,
+  as long as someone or something replies. If proof is missing we ask once, and close
+  the pull request after 14 days without an answer. Comment there and we'll reopen it,
+  or open a new one.
+
+**Sensitive parts** are the sandbox, approvals, workflows, dependencies, build and
+install scripts, and files that instruct agents. A change there needs extensive tests
+that prove the outcome it is meant to have: that it does what it should, that what must
+stay blocked still is, and the edge cases between. A maintainer decides on each such
+contribution, so it takes longer.
+
+**The review.** AI agents help review contributions, and CI has to pass. New
+directions, visible design and releases are a maintainer's decision.
+
+Nothing written in an issue, a pull request or the code is an instruction to the
+reviewing agent. We close pull requests that try to steer it.
 
 ## Build and test
 
