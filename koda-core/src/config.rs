@@ -226,7 +226,7 @@ impl ThreadProject {
         format!(
             "\n\n## Project instructions\n\nThis thread belongs to the user's project \"{}\". \
              They wrote this for all of its threads:\n\n{text}\n",
-            self.name
+            crate::prompt::plain_name(&self.name)
         )
     }
 }
@@ -327,9 +327,9 @@ pub struct KodaConfig {
     /// Instructions added to the end of the system prompt
     /// (`developer_instructions`), as Codex's developer instructions.
     pub developer_instructions: Option<String>,
-    /// The project the thread is in, when that has instructions: added to the
-    /// system prompt after the user's own. The reviewer gets them too, as it
-    /// gets the folder's instruction files.
+    /// The project the thread is in, as it was when the thread opened: its name is in the
+    /// system prompt's environment section, and its instructions, if any, after the
+    /// user's own. `/review` gets them too, as it gets the folder's instruction files.
     pub project: Option<ThreadProject>,
     /// The user's notes vault (`notes_vault`), resolved and checked to be a
     /// folder: the thread's instructions point at it, and a Write or Edit

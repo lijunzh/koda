@@ -96,5 +96,5 @@ renames it.
 - **To reorder projects,** drag one to its new place. With the keys, click a project first:
   ⇧↑ and ⇧↓ move it, and ↑ and ↓ go to another, which Enter opens.
 - **New instructions and a new name** reach new threads at once, and one that is open when
-  it is next opened.
+  it is next opened. So does a move to another project.
 - **Deleting a project** keeps its threads, listed by their folders again, and its files.
