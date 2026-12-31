@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Replies that explain tool call tags keep their full text.** Koda could hide everything between `<tool_call>` and `</tool_call>` when a slash or a period followed the opening tag.
 - **`/resume` in the terminal takes a thread's name too,** as in `/resume budget`, and says so when no thread matches or when several have that name. With anything but an ID it did nothing. Thanks to [jay23606](https://github.com/jay23606).
 - **Removing the first section of `config.toml` keeps the comment above it,** as with `koda mcp remove`. Only a comment directly above what is removed goes with it. Thanks to [jay23606](https://github.com/jay23606).
 - **`koda --oss` says so when `llama-server` stops while it starts,** as with a broken model file or too little memory, and shows the end of its log. It went on saying that the model was still loading. Thanks to [dinhkarate](https://github.com/dinhkarate).

@@ -92,6 +92,8 @@ Ollama for a model with vision. If yours doesn't say, set `model_input_modalitie
 ## What to expect
 
 - **Slower turns:** minutes where a hosted model takes seconds.
+- **Koda skips tool calls written as plain text.** A reply that explains how to use tags such as
+  `<tool_call>` and `<tool_use>` is shown in full.
 - **A reply that repeats itself is stopped,** and the model asked to go on. After five in a row
   the turn ends.
 - **A reply is cut at 32,768 tokens,** or at the context window if that is smaller, and the model
