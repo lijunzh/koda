@@ -1397,10 +1397,21 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
         }
         None => {
             let kept = comment_to_keep(doc.as_table(), &parts);
+            // A parent table the removal leaves empty goes too, with its
+            // header comment; keep the part of that comment that isn't about it.
+            let parents: Vec<(usize, (String, isize))> = (1..parts.len())
+                .rev()
+                .filter_map(|len| Some((len, comment_to_keep(doc.as_table(), &parts[..len])?)))
+                .collect();
             let setting = setting_comment_to_keep(doc.as_table(), &parts);
             remove(doc.as_table_mut(), &parts);
             if let Some((kept, removed)) = kept {
                 put_back(doc, &kept, removed);
+            }
+            for (len, (kept, removed)) in parents {
+                if !table_exists(doc.as_table(), &parts[..len]) {
+                    put_back(doc, &kept, removed);
+                }
             }
             if let Some(setting) = setting {
                 put_back_setting(doc, setting);
@@ -1439,6 +1450,17 @@ fn up_to_last_blank_line(prefix: &str) -> Option<&str> {
         }
     }
     prefix.get(..end?)
+}
+
+/// Whether a table is at `parts`.
+fn table_exists(table: &dyn TableLike, parts: &[&str]) -> bool {
+    match parts.split_first() {
+        None => true,
+        Some((first, rest)) => table
+            .get(first)
+            .and_then(Item::as_table_like)
+            .is_some_and(|inner| table_exists(inner, rest)),
+    }
 }
 
 /// The part of a removed setting's comment that stays in the file, and where

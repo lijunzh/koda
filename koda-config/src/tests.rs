@@ -189,6 +189,15 @@ fn removing_the_first_entry_keeps_the_comment_above_it() {
 }
 
 #[test]
+fn removing_the_last_server_keeps_the_comment_above_its_bare_parent_header() {
+    let (_dir, file) =
+        file_with("# Ask Ann.\n\n[mcp_servers]\n[mcp_servers.foo]\ncommand = \"foo\"\n");
+    file.edit(None, &[edit("mcp_servers.foo", JsonValue::Null)])
+        .unwrap();
+    assert_eq!(text(&file), "# Ask Ann.\n\n");
+}
+
+#[test]
 fn removing_the_first_setting_keeps_the_comment_above_it() {
     let (_dir, file) = file_with("# Ask Ann.\n\nmodel = \"a\"\nother = 1\n");
     file.edit(None, &[edit("model", JsonValue::Null)]).unwrap();
