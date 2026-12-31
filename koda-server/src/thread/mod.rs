@@ -399,7 +399,7 @@ pub(crate) async fn open(
     let (id, writer) =
         claim_thread(&db, resume, writer, &config, &project_root, &origin, alias).await?;
 
-    config.project = project_instructions(&db, &id).await?;
+    config.project = thread_project(&db, &id).await?;
 
     // Every thread's agent is the host's, as Codex's server builds each
     // thread's: a front end never hands it one. The prompt's quick reference
@@ -804,23 +804,21 @@ fn first_name(said: &str) -> String {
     }
 }
 
-/// The instructions of the project thread `id` is in, as they are now: read as
-/// the thread opens, as its folder's instruction files are.
-async fn project_instructions(
+/// The project thread `id` is in, as it is now: read as the thread opens, as its
+/// folder's instruction files are, so that the prompt stays the same while it is open.
+async fn thread_project(
     db: &Database,
     id: &str,
-) -> Result<Option<koda_core::config::ProjectInstructions>, ErrorObject> {
+) -> Result<Option<koda_core::config::ThreadProject>, ErrorObject> {
     let unread = |e| internal(format!("couldn't read the thread's project: {e:#}"));
     let thread = db.get_thread(id).await.map_err(unread)?;
     let Some(project) = thread.and_then(|thread| thread.project_id) else {
         return Ok(None);
     };
     let project = db.get_project(&project).await.map_err(unread)?;
-    Ok(project.and_then(|project| {
-        Some(koda_core::config::ProjectInstructions {
-            text: project.project.instructions?,
-            name: project.project.name,
-        })
+    Ok(project.map(|project| koda_core::config::ThreadProject {
+        name: project.project.name,
+        instructions: project.project.instructions,
     }))
 }
 

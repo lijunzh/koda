@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak, in English. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. It usually writes the names of your project and its files as they are spelled, but check them before you send. The model is told that a prompt was dictated, so that it can take a word that sounds like another for the one that fits; it can still guess wrong, and doesn't always say so. It needs an Apple Silicon Mac with macOS 13.3 or later, and `koda-dictation`, a program that now comes with Koda from Homebrew, in the release archive and inside the app. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
 
+### Changed
+
+- **A thread knows what its project is called,** so you can speak of the project by its name. The model was told it only in projects with instructions.
+
 ### Fixed
 
 - **`/resume` in the terminal takes a thread's name too,** as in `/resume budget`, and says so when no thread matches or when several have that name. With anything but an ID it did nothing. Thanks to [jay23606](https://github.com/jay23606).

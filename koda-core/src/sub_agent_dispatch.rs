@@ -532,6 +532,10 @@ pub(crate) async fn prepare(
         tool_definitions(&tools, &sub_config).await;
     let env = crate::prompt::EnvironmentInfo {
         project_root: effective_root_ref,
+        project_name: sub_config
+            .project
+            .as_ref()
+            .map(|project| project.name.as_str()),
         model: &sub_config.model,
         platform: std::env::consts::OS,
         koda_home: sub_config.koda_home.as_deref(),

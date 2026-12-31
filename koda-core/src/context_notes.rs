@@ -57,6 +57,10 @@ const INSTRUCTIONS_OPEN: &str = "<system-reminder>\n## Project Memory (updated)\
 /// Opens every note about changed MCP servers.
 const MCP_OPEN: &str = "<system-reminder>\n## MCP servers (updated)\n";
 
+/// Opens a note about the user's message it is stored behind. A thread keeps such notes,
+/// so a Koda that no longer writes one, or doesn't yet, still sends it with its message.
+const MESSAGE_OPEN: &str = "<system-reminder>\nThis message ";
+
 /// Goes with a message that was dictated, for the model alone. Without it a name that was
 /// written as another word, such as an abbreviation that sounds the same, is taken as
 /// written or asked about. That it needn't ask about words that make sense keeps it from
@@ -138,7 +142,7 @@ pub fn is_note(text: &str) -> bool {
         OLDER_PLAN_ENDED,
         INSTRUCTIONS_OPEN,
         MCP_OPEN,
-        DICTATED,
+        MESSAGE_OPEN,
     ]
     .iter()
     .any(|open| text.starts_with(open))
@@ -506,6 +510,10 @@ mod tests {
         assert!(is_note(PLAN_ENDED));
         assert!(is_note(&instructions_message(Some(BLOCK))));
         assert!(is_note(&instructions_message(None)));
+        assert!(is_note(DICTATED));
+        let of_another = "<system-reminder>\nThis message was sung.\n</system-reminder>";
+        assert!(is_note(of_another));
+        assert!(!is_note("This message was sung."));
         // The instructions' own block and a user's prompt are not.
         assert!(!is_note(BLOCK));
         assert!(!is_note("Read-only thread, please"));

@@ -3577,6 +3577,51 @@ async fn projects_change_in_the_order_asked() {
     koda.stop().await;
 }
 
+/// A thread is told what its project is called, also in one without instructions. The
+/// prompt stays as it is while the thread is open, which a prompt cache needs: a new
+/// name reaches it when it is next opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_knows_its_projects_name() {
+    let server = model(vec![text("ok"); 4]).await;
+    let koda = Server::start(config(&server), Duration::from_millis(50)).await;
+    let mut client = Client::ready(&koda).await;
+    let new = json!({"name": "Garden", "roots": []});
+    let made = client.request("project/create", new).await.unwrap();
+    let project = made["project"]["id"].clone();
+    let started = client
+        .request("thread/start", json!({"projectId": project}))
+        .await
+        .unwrap();
+    let inside = started["thread"]["id"].as_str().unwrap().to_string();
+    let outside = client.start_thread().await;
+    let prompt = || json!([{"type": "text", "text": "go"}]);
+
+    run_turn(&mut client, &inside, prompt()).await;
+    let change = json!({"projectId": project, "name": "Orchard"});
+    client.request("project/update", change).await.unwrap();
+    run_turn(&mut client, &inside, prompt()).await;
+    run_turn(&mut client, &outside, prompt()).await;
+    for method in ["thread/archive", "thread/unarchive", "thread/resume"] {
+        let params = json!({"threadId": inside});
+        client.request(method, params).await.unwrap();
+    }
+    run_turn(&mut client, &inside, prompt()).await;
+
+    let requests = chat_requests(&server).await;
+    let told: Vec<_> = requests
+        .iter()
+        .map(|request| request["messages"][0]["content"].to_string())
+        .collect();
+    let [first, second, other, reopened] = &told[..] else {
+        panic!("four turns: {}", told.len());
+    };
+    assert!(first.contains(r#"- Koda project: \"Garden\""#), "{first}");
+    assert_eq!(first, second);
+    assert!(!other.contains("Koda project:"));
+    assert!(reopened.contains(r#"- Koda project: \"Orchard\""#));
+    koda.stop().await;
+}
+
 /// A thread is told its project's instructions as they were when it opened: a
 /// change reaches it when it is next opened, as does a move to another project.
 /// A thread in no project hears nothing of them.
