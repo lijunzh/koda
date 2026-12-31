@@ -198,6 +198,47 @@ fn removing_the_last_server_keeps_the_comment_above_its_bare_parent_header() {
 }
 
 #[test]
+fn comments_kept_from_an_emptied_section_stay_in_their_order() {
+    for (before, after) in [
+        // The section's comment, then its last setting's.
+        (
+            "# Ask Ann.\n\n[mcp_servers]\n# Old gateway.\n\nfoo = { command = \"foo\" }\n",
+            "# Ask Ann.\n\n# Old gateway.\n\n",
+        ),
+        // Both go above the next section's own comment.
+        (
+            "# Ask Ann.\n\n[mcp_servers]\n# Old gateway.\n\n[mcp_servers.foo]\ncommand = \"foo\"\n\n# Look.\n[tui]\nx = 1\n",
+            "# Ask Ann.\n\n# Old gateway.\n\n# Look.\n[tui]\nx = 1\n",
+        ),
+        // Another server is left, so the section and its comment stay.
+        (
+            "# Ask Ann.\n\n[mcp_servers]\n[mcp_servers.foo]\ncommand = \"foo\"\n[mcp_servers.bar]\ncommand = \"bar\"\n",
+            "# Ask Ann.\n\n[mcp_servers]\n[mcp_servers.bar]\ncommand = \"bar\"\n",
+        ),
+        // Directly above the header, which is indented: it goes with it.
+        (
+            "# Servers.\n  [mcp_servers]\n  [mcp_servers.foo]\n  command = \"foo\"\n",
+            "",
+        ),
+    ] {
+        let (_dir, file) = file_with(before);
+        file.edit(None, &[edit("mcp_servers.foo", JsonValue::Null)])
+            .unwrap();
+        assert_eq!(text(&file), after, "{before:?}");
+    }
+
+    // The bare header stands below its server.
+    let (_dir, file) = file_with(
+        "# Foo.\n\n[mcp_servers.foo]\ncommand = \"foo\"\n\n# Servers.\n\n[mcp_servers]\n",
+    );
+    file.edit(None, &[edit("mcp_servers.foo", JsonValue::Null)])
+        .unwrap();
+    let left = text(&file);
+    let lines: Vec<&str> = left.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines, ["# Foo.", "# Servers."], "{left:?}");
+}
+
+#[test]
 fn removing_the_first_setting_keeps_the_comment_above_it() {
     let (_dir, file) = file_with("# Ask Ann.\n\nmodel = \"a\"\nother = 1\n");
     file.edit(None, &[edit("model", JsonValue::Null)]).unwrap();

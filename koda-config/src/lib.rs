@@ -1396,25 +1396,29 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
             replace(table, last, item);
         }
         None => {
-            let kept = comment_to_keep(doc.as_table(), &parts);
-            // A parent table the removal leaves empty goes too, with its
-            // header comment; keep the part of that comment that isn't about it.
-            let parents: Vec<(usize, (String, isize))> = (1..parts.len())
-                .rev()
+            // The section itself and its parents: one that the removal leaves
+            // empty goes too, with the comment above its header.
+            let sections: Vec<(usize, (String, isize))> = (1..=parts.len())
                 .filter_map(|len| Some((len, comment_to_keep(doc.as_table(), &parts[..len])?)))
                 .collect();
             let setting = setting_comment_to_keep(doc.as_table(), &parts);
             remove(doc.as_table_mut(), &parts);
-            if let Some((kept, removed)) = kept {
-                put_back(doc, &kept, removed);
+            let mut kept = Vec::new();
+            match setting {
+                Some(setting) if setting.next.is_some() => put_back_setting(doc, setting),
+                Some(setting) => kept.push((setting.kept, setting.position)),
+                None => {}
             }
-            for (len, (kept, removed)) in parents {
+            for (len, comment) in sections {
                 if !table_exists(doc.as_table(), &parts[..len]) {
-                    put_back(doc, &kept, removed);
+                    kept.push(comment);
                 }
             }
-            if let Some(setting) = setting {
-                put_back_setting(doc, setting);
+            // Each goes above the one before it, so the lowest in the file is
+            // first. A setting's comment is below its own section's.
+            kept.sort_by_key(|(_, position)| std::cmp::Reverse(*position));
+            for (comment, removed) in kept {
+                put_back(doc, &comment, removed);
             }
         }
     }
@@ -1439,13 +1443,14 @@ fn comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<(String, isi
 }
 
 /// The lines of `prefix` up to its last blank line: the part of the text above
-/// a key or table that is not directly about it.
+/// a key or table that is not directly about it. What follows the last line
+/// break is the key's or the header's own indentation, not a blank line.
 fn up_to_last_blank_line(prefix: &str) -> Option<&str> {
     let mut end = None;
     let mut offset = 0;
     for line in prefix.split_inclusive('\n') {
         offset += line.len();
-        if line.trim().is_empty() {
+        if line.ends_with('\n') && line.trim().is_empty() {
             end = Some(offset);
         }
     }
@@ -1514,18 +1519,12 @@ fn setting_comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<Sett
 }
 
 /// Put a removed setting's kept comment back, above the next setting in its
-/// table, or else where `put_back` puts it.
+/// table. Without one, `put_back` is the way.
 fn put_back_setting(doc: &mut DocumentMut, setting: SettingComment) {
     let SettingComment {
-        kept,
-        table,
-        next,
-        position,
+        kept, table, next, ..
     } = setting;
-    let Some(next) = next else {
-        return put_back(doc, &kept, position);
-    };
-    let Some((leaf, dotted)) = next.split_last() else {
+    let Some((leaf, dotted)) = next.as_deref().and_then(<[String]>::split_last) else {
         return;
     };
     let mut parent: &mut dyn TableLike = doc.as_table_mut();
