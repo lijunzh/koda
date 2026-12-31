@@ -6,9 +6,9 @@ import { type DownloadCard, gigabytes, type SpeechDownload } from './speechDownl
 /** What the server leaves free on the disk beside the model (`ROOM` in `koda-server/src/dictation/model.rs`). */
 const ROOM = 200 * 1024 * 1024;
 
-const STOPPED: Record<DictationModelError, (total: number) => string> = {
+const STOPPED: Record<DictationModelError, (missing: number) => string> = {
   connection: () => 'Check your internet connection.',
-  diskSpace: (total) => `Koda needs ${gigabytes(total + ROOM)} GB of free disk space.`,
+  diskSpace: (missing) => `Koda needs ${gigabytes(missing + ROOM)} GB of free disk space.`,
   damaged: () => 'The file arrived damaged.',
   storage: () => 'Koda couldn’t save the file.',
 };
@@ -21,7 +21,7 @@ const TITLES: Record<DownloadCard['is'], string> = {
 };
 
 /** For a screen reader. */
-export const announced = (card: DownloadCard): string => (card.is === 'stopped' ? `${TITLES.stopped}. ${STOPPED[card.error](card.total)}` : TITLES[card.is]);
+export const announced = (card: DownloadCard): string => (card.is === 'stopped' ? `${TITLES.stopped}. ${STOPPED[card.error](card.missing)}` : TITLES[card.is]);
 
 /** `onPressed`: one of its buttons was, which may be gone with that. */
 export function SpeechDownloadCard({ card, store, onPressed }: { card: DownloadCard; store: SpeechDownload; onPressed(): void }) {
@@ -47,7 +47,7 @@ export function SpeechDownloadCard({ card, store, onPressed }: { card: DownloadC
         return ['Click the microphone or press ⌘D.', <button onClick={store.close}>Dismiss</button>];
       case 'stopped':
         return [
-          STOPPED[card.error](card.total),
+          STOPPED[card.error](card.missing),
           <>
             {later}
             {go('Try again')}

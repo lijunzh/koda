@@ -100,13 +100,12 @@ impl Recognition {
         };
         let project = async {
             let (db, id) = (self.db.as_ref()?, params.project_id.as_ref()?);
-            Some(db.get_project(id).await.ok()??.project.name)
+            // Someone is about to speak.
+            let read = tokio::time::timeout(project::WAIT, db.get_project(id));
+            Some(read.await.ok()?.ok()??.project.name)
         };
-        let (mut names, project) = tokio::join!(of_folder, project);
-        if let Some(name) = project.filter(|name| !names.own.contains(name)) {
-            // Behind the folder's, before its parts'.
-            names.own.insert(names.own.len().min(1), name);
-        }
+        let (names, project) = tokio::join!(of_folder, project);
+        let names = names.of_project(project);
         if !self.speech()?.named(id, &names) {
             let why = "the dictation couldn't begin";
             return Err(ErrorObject::new(codes::INVALID_REQUEST, why));

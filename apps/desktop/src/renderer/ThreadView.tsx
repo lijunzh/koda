@@ -259,7 +259,7 @@ export function ThreadView({
     preview: listed?.preview || thread?.preview || prompted || '',
   });
   const folder = thread?.cwd ?? listed?.cwd ?? null;
-  const about = { folder, projectId: listed?.projectId ?? null };
+  const about = { folder, projectId: (listed ? listed.projectId : thread?.projectId) ?? null };
   // Everything the working tree changes, for Changes: an open thread in a
   // repository only (its `gitInfo` says so).
   const working = useWorkingTree(selected.id, Boolean(thread?.gitInfo) && !archived, transcript, diffs);

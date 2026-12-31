@@ -140,6 +140,8 @@ struct Part {
 #[derive(Debug)]
 struct Name {
     written: String,
+    /// How else the project spells it, which is right as it is, too.
+    also: Vec<String>,
     parts: Vec<Part>,
     general: bool,
 }
@@ -205,6 +207,26 @@ impl Names {
         }
         if !general {
             self.used.insert(all.clone());
+            // "Garden Planner" is ordinary speech, and is understood as it is said.
+            let speech = is_title(written) && parts.iter().all(|part| is_word(&part.letters));
+            // The folder `acme-web` and the project "Acme Web" are one name: the later
+            // spelling is written, but not in the place of the other.
+            let key = (all.clone(), String::new());
+            if ending.is_empty()
+                && let Some(same) = self.by_letters.get(&key)
+            {
+                let one = &mut self.list[same[0]];
+                let written = written.to_owned();
+                one.also.push(if speech {
+                    written
+                } else {
+                    std::mem::replace(&mut one.written, written)
+                });
+                return;
+            }
+            if ending.is_empty() && speech {
+                return;
+            }
         }
         let at = self.list.len();
         if parts.iter().any(|part| part.made_up) {
@@ -216,6 +238,7 @@ impl Names {
         same.push(at);
         self.list.push(Name {
             written: written.to_owned(),
+            also: Vec::new(),
             parts,
             general,
         });
@@ -280,7 +303,7 @@ impl Names {
             return (!ours && before != "Google").then_some(name);
         }
         // Its letters one by one: "K D A", and not the start of "K D A B".
-        let more = is_letter(before) || is_letter(bare(after));
+        let more = is_letter(before) || goes_on(after);
         if let Some(name) = self.by_letter(phrase).filter(|_| !more) {
             return Some(name);
         }
@@ -306,7 +329,8 @@ impl Names {
             };
             // Two that it may be, or one that it is already.
             let other = found.any(|other| other.written != name.written);
-            let meant = !other && name.written != phrase;
+            let right = name.written == phrase || name.also.iter().any(|also| also == phrase);
+            let meant = !other && !right;
             return meant.then_some(name.written.as_str());
         }
         None
@@ -319,11 +343,12 @@ impl Names {
         if letters.len() < 3 || !letters.iter().all(|one| is_letter(one)) {
             return None;
         }
-        let key = (letters.concat().to_ascii_lowercase(), String::new());
-        let [at] = self.by_letters.get(&key)?[..] else {
-            return None;
-        };
-        Some(self.list[at].written.as_str())
+        // Digits stay apart, as in "V 1.0"; and an "A P I" is one in any project.
+        let same = self
+            .by_letters
+            .get(&(self::letters(phrase), String::new()))?;
+        let name = &self.list[same[0]].written;
+        (!is_common(name)).then_some(name.as_str())
     }
 
     /// The names with this ending that have the letters and numbers of `said`.
@@ -421,6 +446,23 @@ fn is_letter(said: &str) -> bool {
     said.len() == 1 && said.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
+/// Whether letters said one by one go on with `after`: "B", "B.", "B/C".
+fn goes_on(after: &str) -> bool {
+    let mut letters = after.chars();
+    let one = letters
+        .next()
+        .is_some_and(|c| is_letter(c.encode_utf8(&mut [0; 4])));
+    one && !letters.next().is_some_and(char::is_alphanumeric)
+}
+
+/// Whether `name` is written as a title is: "Garden Planner".
+fn is_title(name: &str) -> bool {
+    name.split([' ', '-', '_']).all(|word| {
+        let mut letters = word.chars();
+        letters.next().is_some_and(char::is_uppercase) && letters.all(char::is_lowercase)
+    })
+}
+
 /// Whether a name may hold `c`, as far as it can be said.
 fn is_said(c: char) -> bool {
     c.is_ascii_alphanumeric() || " -_./".contains(c)
@@ -445,7 +487,10 @@ fn in_place_of(phrase: &str, name: &str) -> String {
     let mut letters = name.chars();
     match letters.next() {
         Some(first)
-            if name.chars().all(char::is_lowercase) && phrase.starts_with(char::is_uppercase) =>
+            if name.chars().all(char::is_lowercase)
+                && phrase.starts_with(char::is_uppercase)
+                // Not one said letter by letter.
+                && phrase.chars().nth(1).is_some_and(char::is_lowercase) =>
         {
             first.to_uppercase().chain(letters).collect()
         }
@@ -869,10 +914,59 @@ mod tests {
             ("Plan A B C and k d a", "Plan A B C and k d a"),
             ("Take U I or plan K", "Take U I or plan K"),
             ("K D A B, or X K D A", "K D A B, or X K D A"),
+            ("K D A B.C. or K D A B/C", "K D A B.C. or K D A B/C"),
         ] {
             assert_eq!(written(&own, &[], heard), right);
         }
         assert_eq!(written(&["shop"], &[], "Open K D A"), "Open K D A");
+        // As it is spelled, and neither a word of any project nor a number.
+        let own = ["shop", "kda", "api", "qx", "v10", "python-312"];
+        for (heard, right) in [
+            ("K D A is slow", "kda is slow"),
+            ("Call the A P I", "Call the A P I"),
+            ("Go from Q X on", "Go from Q X on"),
+            ("Upgrade to V 1.0", "Upgrade to V 1.0"),
+            ("Use Python 3.1.2", "Use Python 3.1.2"),
+        ] {
+            assert_eq!(written(&own, &[], heard), right);
+        }
+    }
+
+    #[test]
+    fn a_folder_and_a_project_that_are_called_the_same_are_one_name() {
+        for (own, heard, right) in [
+            // The folder's, the project's, and what is written.
+            (["acme-web", "Acme Web"], "Fix acme web", "Fix acme-web"),
+            (
+                ["acme-web", "Acme Web"],
+                "Is Acme Web up?",
+                "Is Acme Web up?",
+            ),
+            (["kda", "KDA"], "K D A, kda and Kda", "KDA, kda and KDA"),
+            (
+                ["koda", "Koda"],
+                "run koda serve in Koda",
+                "run koda serve in Koda",
+            ),
+            (["koda", "Koda"], "ask coda", "ask koda"),
+            (["Koda", "x"], "ask coda, then koda", "ask Koda, then koda"),
+            (["Sky Map", "sky-map"], "Fix the sky map", "Fix the sky-map"),
+        ] {
+            assert_eq!(written(&own, &[], heard), right);
+        }
+    }
+
+    #[test]
+    fn a_project_named_as_people_speak_changes_nothing() {
+        for (own, text) in [
+            ("Garden", "Water the garden, not the Garden"),
+            ("Weather", "Show the weather in Paris"),
+            ("Tax-Return", "Check my tax return"),
+        ] {
+            assert_eq!(written(&[own], &[], text), text);
+        }
+        // One that isn't is written.
+        assert_eq!(written(&["Zorbly Maps"], &[], "zorbly maps"), "Zorbly Maps");
     }
 
     #[test]
