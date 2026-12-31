@@ -499,7 +499,11 @@ async fn start_router(
                     router.tell_all(notice);
                 }
             };
-            Arc::new(crate::dictation::Recognition::new(&home, Box::new(tell)))
+            Arc::new(crate::dictation::Recognition::new(
+                &home,
+                launched.db.clone(),
+                Box::new(tell),
+            ))
         },
         unload_delay,
         approval_wait,
@@ -2906,6 +2910,7 @@ mod tests {
             config_file: koda_config::ConfigFile::new("/no/such/config.toml"),
             recognition: Arc::new(crate::dictation::Recognition::new(
                 Path::new("/no/such"),
+                None,
                 Box::new(|_| {}),
             )),
             unload_delay,

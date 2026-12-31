@@ -6,7 +6,7 @@ import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, MacApp, Ma
 import type { Attachment, FoundFile } from '../main/attachments';
 import type { NoteNames, Picture, OpenedFile } from '../main/files';
 import type { PullRequestAnswer } from '../main/pull-requests';
-import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
+import type { DictationAbout, DictationEvent, MicrophoneAccess } from '../main/dictation';
 import type { ServerStatus } from '../main/server';
 import type { BrowserState, Viewport } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
@@ -79,7 +79,7 @@ interface KodaBridge {
   dictationDownload(): Promise<void>;
   /** What came so far goes. */
   dictationCancelDownload(): Promise<void>;
-  dictationStart(id: number, folder: string | null): Promise<MicrophoneAccess>;
+  dictationStart(id: number, about: DictationAbout): Promise<MicrophoneAccess>;
   dictationAudio(id: number, pcm: ArrayBuffer): void;
   dictationFinish(id: number): Promise<void>;
   dictationCancel(id: number): Promise<void>;

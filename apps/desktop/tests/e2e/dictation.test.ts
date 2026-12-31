@@ -68,7 +68,7 @@ async function start(replies: Reply[], said: Said[] | null, from?: { url: string
   }, realpathSync(project));
   await page.getByRole('button', { name: 'New thread' }).click();
   /** What the recognizer was sent. */
-  const heard = (): Array<{ id: number; type: string; bytes?: number }> =>
+  const heard = (): Array<{ id: number; type: string; bytes?: number; names?: string[]; project?: string }> =>
     existsSync(heardIn) ? readFileSync(heardIn, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
   return { app, page, model, heard, home, notes: path.join(project, 'notes.txt') };
 }
@@ -112,6 +112,8 @@ describe.skipIf(!koda)('dictation', () => {
     const { box, microphone, row } = parts(page);
     const status = () => page.evaluate(async () => (await (window as unknown as { koda: { status(): Promise<{ state: string }> } }).koda.status()).state);
     await expect.poll(status, long).toBe('connected');
+    const offered = () => page.evaluate(async () => (await (window as unknown as { koda: { dictationState(): Promise<{ supported: boolean } | null> } }).koda.dictationState())?.supported);
+    await expect.poll(offered, long).toBe(false);
     await box.fill('typed');
     await page.keyboard.press('Meta+d');
     expect(await microphone.count()).toBe(0);
@@ -720,7 +722,7 @@ describe.skipIf(!koda)('dictation', () => {
   });
 
   it('waits with its thread while that opens, and takes the prompt back when more is said or typed', async () => {
-    const { app, page, home } = await start(
+    const { app, page, home, heard } = await start(
       [{ text: 'First answer.' }, { text: 'Side answer.' }],
       [
         { partials: [['and', 'more']], final: 'and more' },
@@ -770,6 +772,9 @@ describe.skipIf(!koda)('dictation', () => {
     expect(asked).toHaveLength(1);
     expect(asked[0][1].text).toContain('Open https://example.com.');
     expect(asked[0][1].typed).toBeUndefined();
+    // Each was about the thread's folder.
+    const starts = heard().filter((h) => h.type === 'start');
+    expect(starts.map((h) => h.names)).toEqual([['project'], ['project'], ['project']]);
   });
 
   it('goes on in a side chat that opens meanwhile, and ends when it is hidden', async () => {
@@ -970,5 +975,14 @@ describe.skipIf(!koda)('dictation', () => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('minimize'));
     await row.waitFor({ state: 'detached', ...long });
     expect(await box.inputValue()).toBe('So far.');
+  });
+
+  it('knows what the project is called on whose page it is', async () => {
+    const { app, page, heard } = await start([], [{ partials: [['So', 'far']], final: 'So far.' }]);
+    await app.evaluate(() => (globalThis as unknown as { kodaTestConnection: { request(method: string, params: unknown): Promise<unknown> } }).kodaTestConnection.request('project/create', { name: 'Rainy Days', roots: [] }));
+    await page.getByTestId('projects').locator('button.project', { hasText: 'Rainy Days' }).click();
+    await page.getByTestId('project-page').getByRole('button', { name: 'Dictate' }).click();
+    await page.getByTestId('dictated').getByText('far').waitFor(long);
+    expect(heard().find((h) => h.type === 'start')?.project).toBe('Rainy Days');
   });
 });

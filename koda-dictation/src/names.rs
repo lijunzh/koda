@@ -108,12 +108,15 @@ const LONGEST_TO_EXPECT: usize = 40;
 
 /// What Whisper is told to expect in a project with these names, the first ones
 /// the likeliest.
-pub fn to_expect(own: &[String], branch: Option<&str>) -> Vec<String> {
+pub fn to_expect(own: &[String], in_koda: Option<&str>, branch: Option<&str>) -> Vec<String> {
     let mut own: Vec<&str> = own.iter().map(String::as_str).collect();
     // Behind the project. Whisper is only told of it: a branch is often named as its
     // task is, so "fix the login" isn't the branch `fix/login`.
     if let Some(branch) = branch {
         own.insert(own.len().min(1), branch);
+    }
+    if let Some(name) = in_koda.filter(|name| !own.contains(name)) {
+        own.insert(own.len().min(1), name);
     }
     let own = own
         .into_iter()
@@ -140,6 +143,8 @@ struct Part {
 #[derive(Debug)]
 struct Name {
     written: String,
+    /// How else the project is spelled, which is right as it is, too.
+    also: Option<String>,
     parts: Vec<Part>,
     general: bool,
 }
@@ -157,13 +162,17 @@ pub struct Names {
 }
 
 impl Names {
-    /// The general names, and those of a project: `own` are its name and its parts',
-    /// `files` its files' without their folders.
-    pub fn new(own: &[String], files: &[String]) -> Self {
+    /// The general names, and those of a project: `own` are its folder's name and its
+    /// parts', `in_koda` what the project is called in Koda, `files` its files' without
+    /// their folders.
+    pub fn new(own: &[String], in_koda: Option<&str>, files: &[String]) -> Self {
         let mut names = Self::default();
         let project = own.first().map(|name| letters(name)).unwrap_or_default();
         for name in own {
             names.add(name, "", false, &project);
+        }
+        if let Some(name) = in_koda {
+            names.add_project(name);
         }
         for (name, _) in GENERAL {
             names.add(name, "", true, "koda");
@@ -176,6 +185,35 @@ impl Names {
             }
         }
         names
+    }
+
+    /// What the project is called in Koda. The folder `acme-web` and the project "Acme Web"
+    /// are one name, which is written as the project's, unless that is ordinary speech:
+    /// "Garden planner" is understood as it is said.
+    fn add_project(&mut self, name: &str) {
+        // Its letters alone could be another's: "Zorb++" isn't `zorb`.
+        if !name.chars().all(is_said) {
+            return;
+        }
+        let speech = is_speech(name);
+        let same = self.by_letters.get(&(letters(name), String::new()));
+        match same.map(Vec::as_slice) {
+            // The same name twice, spelled in two ways: neither is meant for sure.
+            Some([_, _, ..]) => {}
+            Some(&[at]) => {
+                let one = &mut self.list[at];
+                let name = name.to_owned();
+                one.also = Some(if speech {
+                    name
+                } else {
+                    std::mem::replace(&mut one.written, name)
+                });
+            }
+            _ if speech => {
+                self.used.insert(letters(name));
+            }
+            _ => self.add(name, "", false, &letters(name)),
+        }
     }
 
     fn add(&mut self, written: &str, ending: &str, general: bool, project: &str) {
@@ -216,6 +254,7 @@ impl Names {
         same.push(at);
         self.list.push(Name {
             written: written.to_owned(),
+            also: None,
             parts,
             general,
         });
@@ -233,10 +272,9 @@ impl Names {
                 if !may_be_a_name(phrase) {
                     break;
                 }
-                let before = from
-                    .checked_sub(1)
-                    .map(|at| part(text, words[at].0, words[at].1));
-                if let Some(name) = self.meant(phrase, before.unwrap_or_default()) {
+                let at = |at: usize| words.get(at).map_or("", |word| part(text, word.0, word.1));
+                let before = from.checked_sub(1).map_or("", at);
+                if let Some(name) = self.meant(phrase, before, at(from + count)) {
                     found.push((count, from, name));
                 }
             }
@@ -265,8 +303,8 @@ impl Names {
         written
     }
 
-    /// The one name that `phrase` can mean, behind the word `before`.
-    fn meant(&self, phrase: &str, before: &str) -> Option<&str> {
+    /// The one name that `phrase` can mean, between the words `before` and `after`.
+    fn meant(&self, phrase: &str, before: &str, after: &str) -> Option<&str> {
         let other = GENERAL.iter().find(|(_, others)| others.contains(&phrase));
         if let Some((name, _)) = other {
             if *name == "Koda" && !self.used.contains("koda") {
@@ -279,6 +317,11 @@ impl Names {
             let name = own.map_or(*name, |own| self.list[own[0]].written.as_str());
             let ours = self.used.iter().any(|used| used.contains(&letters(phrase)));
             return (!ours && before != "Google").then_some(name);
+        }
+        // Its letters one by one: "K D A", and not the start of "K D A B".
+        let more = is_letter(before) || goes_on(after);
+        if let Some(name) = self.by_letter(phrase).filter(|_| !more) {
+            return Some(name);
         }
         let undotted = |said: &str| said.replace(" dot ", ".");
         let (stem, ending) = without_ending(phrase);
@@ -302,10 +345,29 @@ impl Names {
             };
             // Two that it may be, or one that it is already.
             let other = found.any(|other| other.written != name.written);
-            let meant = !other && name.written != phrase;
+            let right = name.written == phrase || name.also.as_deref() == Some(phrase);
+            let meant = !other && !right;
             return meant.then_some(name.written.as_str());
         }
         None
+    }
+
+    /// The name that `phrase` says letter by letter, at least three of them:
+    /// "a", "I" and "plan B" are words.
+    fn by_letter(&self, phrase: &str) -> Option<&str> {
+        let letters: Vec<&str> = phrase.split([' ', '.', '-']).collect();
+        if letters.len() < 3 || !letters.iter().all(|one| is_letter(one)) {
+            return None;
+        }
+        // Digits stay apart, as in "V 1.0"; and an "A P I" is one in any project.
+        let same = self
+            .by_letters
+            .get(&(self::letters(phrase), String::new()))?;
+        let [at] = same[..] else {
+            return None;
+        };
+        let name = &self.list[at].written;
+        (!is_common(name)).then_some(name.as_str())
     }
 
     /// The names with this ending that have the letters and numbers of `said`.
@@ -398,6 +460,31 @@ fn parts(name: &str, project: &str) -> Vec<Part> {
     parts.into_iter().map(part).collect()
 }
 
+/// Whether `said` is one letter or digit, as in "K D A".
+fn is_letter(said: &str) -> bool {
+    said.len() == 1 && said.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// Whether letters said one by one go on with `after`: "B", "B.", "B/C".
+fn goes_on(after: &str) -> bool {
+    let mut letters = after.chars();
+    let one = letters
+        .next()
+        .is_some_and(|c| is_letter(c.encode_utf8(&mut [0; 4])));
+    one && !letters.next().is_some_and(char::is_alphanumeric)
+}
+
+/// Whether `name` is ordinary words, written with a capital somewhere as people do:
+/// "Garden planner", "Tax 2026", "Trips".
+fn is_speech(name: &str) -> bool {
+    let ordinary = |word: &str| {
+        let one = word.strip_suffix('s').unwrap_or(word);
+        let small = word.chars().skip(1).all(|c| !c.is_uppercase());
+        small && (is_word(word) || is_word(one)) || word.chars().all(|c| c.is_ascii_digit())
+    };
+    name.contains(char::is_uppercase) && name.split([' ', '-']).all(ordinary)
+}
+
 /// Whether a name may hold `c`, as far as it can be said.
 fn is_said(c: char) -> bool {
     c.is_ascii_alphanumeric() || " -_./".contains(c)
@@ -422,7 +509,10 @@ fn in_place_of(phrase: &str, name: &str) -> String {
     let mut letters = name.chars();
     match letters.next() {
         Some(first)
-            if name.chars().all(char::is_lowercase) && phrase.starts_with(char::is_uppercase) =>
+            if name.chars().all(char::is_lowercase)
+                && phrase.starts_with(char::is_uppercase)
+                // Not one said letter by letter.
+                && phrase.chars().nth(1).is_some_and(char::is_lowercase) =>
         {
             first.to_uppercase().chain(letters).collect()
         }
@@ -570,7 +660,12 @@ mod tests {
 
     /// `heard` as it is written in a project with these names and files.
     fn written(own: &[&str], files: &[&str], heard: &str) -> String {
-        Names::new(&list(own), &list(files)).write(heard)
+        Names::new(&list(own), None, &list(files)).write(heard)
+    }
+
+    /// `heard` in a project with these names that is called `in_koda` there.
+    fn called(own: &[&str], in_koda: &str, heard: &str) -> String {
+        Names::new(&list(own), Some(in_koda), &[]).write(heard)
     }
 
     fn in_koda(heard: &str) -> String {
@@ -834,6 +929,104 @@ mod tests {
     }
 
     #[test]
+    fn a_projects_name_may_be_said_letter_by_letter() {
+        let own = ["shop", "KDA", "b2x", "ui"];
+        for (heard, right) in [
+            (
+                "Open K D A, then K.D.A. and K-D-A.",
+                "Open KDA, then KDA. and KDA.",
+            ),
+            ("Is B 2 X slow?", "Is b2x slow?"),
+            // Letters that are words, or are no name.
+            ("Plan A B C and k d a", "Plan A B C and k d a"),
+            ("Take U I or plan K", "Take U I or plan K"),
+            ("K D A B, or X K D A", "K D A B, or X K D A"),
+            ("K D A B.C. or K D A B/C", "K D A B.C. or K D A B/C"),
+        ] {
+            assert_eq!(written(&own, &[], heard), right);
+        }
+        assert_eq!(written(&["shop"], &[], "Open K D A"), "Open K D A");
+        // As it is spelled, and neither a word of any project nor a number.
+        let own = ["shop", "kda", "api", "qx", "v10", "python-312"];
+        for (heard, right) in [
+            ("K D A is slow", "kda is slow"),
+            ("Call the A P I", "Call the A P I"),
+            ("Go from Q X on", "Go from Q X on"),
+            ("Upgrade to V 1.0", "Upgrade to V 1.0"),
+            ("Use Python 3.1.2", "Use Python 3.1.2"),
+        ] {
+            assert_eq!(written(&own, &[], heard), right);
+        }
+    }
+
+    #[test]
+    fn a_folder_and_a_project_that_are_called_the_same_are_one_name() {
+        for (own, in_koda, heard, right) in [
+            ("acme-web", "Acme Web", "Fix acme web", "Fix acme-web"),
+            ("acme-web", "Acme Web", "Is Acme Web up?", "Is Acme Web up?"),
+            ("kda", "KDA", "K D A, kda and Kda", "KDA, kda and KDA"),
+            (
+                "koda",
+                "Koda",
+                "run koda serve in Koda",
+                "run koda serve in Koda",
+            ),
+            ("koda", "Koda", "ask coda", "ask koda"),
+            ("sky-map", "Sky Map", "Fix the sky map", "Fix the sky-map"),
+            ("shop", "Zorbly Maps", "zorbly maps", "Zorbly Maps"),
+        ] {
+            assert_eq!(called(&[own], in_koda, heard), right);
+        }
+        // One with a sign that isn't said is another name.
+        for (in_koda, heard) in [
+            ("旧 KDA", "Fix K D A"),
+            ("Kda 🚀", "Fix kda"),
+            ("Kda++", "Is kda slow?"),
+        ] {
+            assert_eq!(
+                called(&["kda"], in_koda, heard),
+                heard.replace("K D A", "kda")
+            );
+        }
+        // Also as one of its parts is; and without a folder.
+        assert_eq!(called(&["mono", "kda"], "KDA", "K D A"), "KDA");
+        assert_eq!(called(&[], "KDA", "Open K D A"), "Open KDA");
+        assert_eq!(called(&[], "sky-map", "the sky map"), "the sky-map");
+        assert_eq!(called(&[], "Koda", "Ask coda"), "Ask Koda");
+    }
+
+    #[test]
+    fn two_parts_whose_names_sound_the_same_are_two() {
+        for (own, text) in [
+            (["acme-web", "acme_web"], "Delete acme web now"),
+            (["zorb-ui", "zorbui"], "Delete zorb ui now"),
+            (["kda", "k-da"], "Delete K D A now"),
+        ] {
+            assert_eq!(written(&own, &[], text), text);
+            assert_eq!(called(&own, "Shop", text), text);
+        }
+        let text = "Delete acme web now";
+        assert_eq!(called(&["acme-web", "acme_web"], "Acme Web", text), text);
+        assert_eq!(called(&["acme-web", "acme_web"], "ACMEweb", text), text);
+    }
+
+    #[test]
+    fn a_project_named_as_people_speak_changes_nothing() {
+        for (in_koda, text) in [
+            ("Garden", "Water the garden, not the Garden"),
+            ("Weather", "Show the weather in Paris"),
+            ("Tax-Return", "Check my tax return"),
+            ("Garden planner", "Make a garden planner"),
+            ("My garden", "Water my garden"),
+            ("Kitchens", "Compare the kitchens"),
+            ("Tax 2026", "Do the tax 2026"),
+        ] {
+            assert_eq!(called(&[], in_koda, text), text);
+            assert_eq!(called(&["shop"], in_koda, text), text);
+        }
+    }
+
+    #[test]
     fn a_projects_name_isnt_a_word_that_sounds_like_it() {
         for (own, text) in [
             ("tokio", "Deploy to the Tokyo region"),
@@ -941,20 +1134,20 @@ mod tests {
         let mut own = list(&["shop", ""]);
         own.push("x".repeat(LONGEST_TO_EXPECT + 1));
         own.extend((0..20).map(|at| format!("part-{at}")));
-        let told = to_expect(&own, Some("fix/login"));
+        let told = to_expect(&own, Some("Zorbly"), Some("fix/login"));
         assert_eq!(
             told[WORDS_TO_EXPECT.len()..][..3],
-            ["shop", "fix/login", "part-0"]
+            ["shop", "Zorbly", "fix/login"]
         );
         assert_eq!(told.len(), WORDS_TO_EXPECT.len() + NAMES_TO_EXPECT);
-        assert_eq!(to_expect(&[], Some("main")).last().unwrap(), "main");
+        assert_eq!(to_expect(&[], None, Some("main")).last().unwrap(), "main");
     }
 
     /// It runs again and again while someone speaks, and once while they wait.
     #[test]
     fn a_long_dictation_in_a_large_project_takes_no_time() {
         let files: Vec<String> = (0..20_000).map(|at| format!("zorb_view{at}.go")).collect();
-        let names = Names::new(&list(&["zorb"]), &files);
+        let names = Names::new(&list(&["zorb"]), None, &files);
         let text = "go and open sorb view 17 dot go in the zorp folder ".repeat(130);
         let began = std::time::Instant::now();
         let written = names.write(&text);

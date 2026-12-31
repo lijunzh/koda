@@ -225,8 +225,8 @@ contextBridge.exposeInMainWorld('koda', {
   dictationDownload: () => ipcRenderer.invoke('koda:dictationDownload'),
   /** What came so far goes. */
   dictationCancelDownload: () => ipcRenderer.invoke('koda:dictationCancelDownload'),
-  /** Begin dictation `id`, about what is in `folder`; resolves with whether the system lets the app use the microphone. */
-  dictationStart: (id: number, folder: string | null) => ipcRenderer.invoke('koda:dictationStart', id, folder),
+  /** Begin dictation `id`, about a folder and a project of Koda's; resolves with whether the system lets the app use the microphone. */
+  dictationStart: (id: number, about: { folder: string | null; projectId: string | null }) => ipcRenderer.invoke('koda:dictationStart', id, about),
   /** What the microphone heard next: 16 kHz, mono, 16-bit. */
   dictationAudio: (id: number, pcm: ArrayBuffer) => ipcRenderer.send('koda:dictationAudio', id, pcm),
   /** Everything was said: the final text comes to `onDictation`. */
