@@ -32,14 +32,14 @@ async function atServer(answers: Record<string, (params: Record<string, unknown>
 describe('dictation in the main process', () => {
   it('passes the sound on and the words back', async () => {
     const { dictation, asked, said } = await atServer();
-    expect(await dictation.start(1, '/code/weather')).toBe('granted');
+    expect(await dictation.start(1, { folder: '/code/weather', projectId: 'p1' })).toBe('granted');
     dictation.audio(1, sound());
     dictation.finish(1);
     // Said after the end: not part of it.
     dictation.audio(1, sound());
     const audio = Buffer.alloc(3200).toString('base64');
     expect(asked).toEqual([
-      ['start', { cwd: '/code/weather' }],
+      ['start', { cwd: '/code/weather', projectId: 'p1' }],
       ['appendAudio', { dictationId: 'd1', audio }],
       ['finish', { dictationId: 'd1' }],
     ]);

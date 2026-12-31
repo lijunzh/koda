@@ -399,7 +399,7 @@ pub(crate) async fn open(
     let (id, writer) =
         claim_thread(&db, resume, writer, &config, &project_root, &origin, alias).await?;
 
-    config.project = project_instructions(&db, &id).await?;
+    config.project = thread_project(&db, &id).await?;
 
     // Every thread's agent is the host's, as Codex's server builds each
     // thread's: a front end never hands it one. The prompt's quick reference
@@ -804,23 +804,21 @@ fn first_name(said: &str) -> String {
     }
 }
 
-/// The instructions of the project thread `id` is in, as they are now: read as
-/// the thread opens, as its folder's instruction files are.
-async fn project_instructions(
+/// The project thread `id` is in, as it is now: read as the thread opens, as its
+/// folder's instruction files are, so that the prompt stays the same while it is open.
+async fn thread_project(
     db: &Database,
     id: &str,
-) -> Result<Option<koda_core::config::ProjectInstructions>, ErrorObject> {
+) -> Result<Option<koda_core::config::ThreadProject>, ErrorObject> {
     let unread = |e| internal(format!("couldn't read the thread's project: {e:#}"));
     let thread = db.get_thread(id).await.map_err(unread)?;
     let Some(project) = thread.and_then(|thread| thread.project_id) else {
         return Ok(None);
     };
     let project = db.get_project(&project).await.map_err(unread)?;
-    Ok(project.and_then(|project| {
-        Some(koda_core::config::ProjectInstructions {
-            text: project.project.instructions?,
-            name: project.project.name,
-        })
+    Ok(project.map(|project| koda_core::config::ThreadProject {
+        name: project.project.name,
+        instructions: project.project.instructions,
     }))
 }
 
@@ -1867,17 +1865,17 @@ impl ThreadTask {
             use koda_state::thread_store::ThreadStore;
             self.thread.db.message_boundary(&thread_id).await.ok()
         };
-        if let Err(e) = self
-            .thread
-            .db
-            .insert_message(&thread_id, &Role::User, Some(&message), None, None, None)
-            .await
-        {
-            let _ = reply.send(Err(internal(format!(
-                "couldn't save your message, so it wasn't sent: {e:#}"
-            ))));
-            return Next::Idle;
-        }
+        let dictated = koda_protocol::turn::is_dictated(&input);
+        let saved = save_prompt(&self.thread.db, &thread_id, &message, images, dictated);
+        let images = match saved.await {
+            Ok(images) => images,
+            Err(e) => {
+                let _ = reply.send(Err(internal(format!(
+                    "couldn't save your message, so it wasn't sent: {e:#}"
+                ))));
+                return Next::Idle;
+            }
+        };
         // By its first words, or by a file it was sent with. A picture alone has
         // neither, and leaves the name to the next prompt.
         if !text.trim().is_empty() {
@@ -2265,6 +2263,44 @@ struct TurnLive<'a> {
     keep_running: bool,
 }
 
+/// Save a prompt, with a note behind it for the model when it was `dictated`. Returned are
+/// the images that the turn has still to put on it.
+///
+/// It puts them on the thread's last message of the user's. That is the note where there
+/// is one, so then they go on the prompt here.
+async fn save_prompt(
+    db: &Database,
+    thread_id: &str,
+    message: &str,
+    images: Option<Vec<ImageData>>,
+    dictated: bool,
+) -> anyhow::Result<Option<Vec<ImageData>>> {
+    use koda_state::thread_store::ThreadStore;
+    let prompt = db
+        .insert_message(thread_id, &Role::User, Some(message), None, None, None)
+        .await?;
+    if !dictated {
+        return Ok(images);
+    }
+    let note = async {
+        if let Some(images) = images.as_ref().filter(|images| !images.is_empty()) {
+            let images = serde_json::to_string(images)?;
+            db.set_message_images(thread_id, prompt, &images).await?;
+        }
+        let note = koda_core::context_notes::DICTATED;
+        db.insert_message(thread_id, &Role::User, Some(note), None, None, None)
+            .await
+    };
+    match note.await {
+        Ok(_) => Ok(None),
+        // Only a help: without it the message goes all the same.
+        Err(e) => {
+            tracing::warn!("couldn't note that a message was dictated: {e:#}");
+            Ok(images)
+        }
+    }
+}
+
 /// Let the second model know what the user said in `input`, with what the
 /// agent had written before it. Only text counts: a mentioned file or an image
 /// is something to read.
@@ -2479,13 +2515,16 @@ const PICKED_CHARS: usize = 300;
 /// which permits nothing. Only a short message with no typed text at all, an
 /// answer the agent offered, counts as picked by them.
 fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_review::Said> {
-    let mut texts: Vec<(&str, Source)> = Vec::new();
+    let mut texts: Vec<(&str, Source, bool)> = Vec::new();
     // Not the note of a held-back command they allowed, which holds the agent's
     // question. Their yes is for that command alone.
     for part in input {
         match part {
             UserInput::Text {
-                text, typed: true, ..
+                text,
+                typed: true,
+                dictated,
+                ..
             } => {
                 texts.extend(passed_on::pieces(text).iter().map(|piece| {
                     let own = if piece.own {
@@ -2493,23 +2532,23 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
                     } else {
                         Source::Passed
                     };
-                    (piece.text, own)
+                    (piece.text, own, *dictated)
                 }));
             }
-            UserInput::Text { text, .. }
+            UserInput::Text { text, dictated, .. }
                 if !text.starts_with(koda_core::auto_review::ALLOWED_ONCE) =>
             {
-                texts.push((text, Source::Sent));
+                texts.push((text, Source::Sent, *dictated));
             }
             _ => {}
         }
     }
-    texts.retain(|(text, _)| !text.trim().is_empty());
+    texts.retain(|(text, ..)| !text.trim().is_empty());
     // Also where all they typed is a quote: what stands beside it isn't an
     // answer they picked.
-    let any_typed = texts.iter().any(|(_, source)| *source != Source::Sent);
+    let any_typed = texts.iter().any(|(_, source, _)| *source != Source::Sent);
     let mut said = Vec::new();
-    for (text, source) in texts {
+    for (text, source, dictated) in texts {
         let passed_on = match source {
             Source::Typed => false,
             Source::Passed => true,
@@ -2537,6 +2576,7 @@ fn said_in(input: &[UserInput], mut before: String) -> Vec<koda_core::auto_revie
         said.push(koda_core::auto_review::Said {
             typed,
             scheduled: false,
+            dictated,
             cut: false,
             follows: typed && !said.is_empty(),
             used: Vec::new(),

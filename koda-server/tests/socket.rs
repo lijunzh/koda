@@ -3577,6 +3577,51 @@ async fn projects_change_in_the_order_asked() {
     koda.stop().await;
 }
 
+/// A thread is told what its project is called, also in one without instructions. The
+/// prompt stays as it is while the thread is open, which a prompt cache needs: a new
+/// name reaches it when it is next opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_knows_its_projects_name() {
+    let server = model(vec![text("ok"); 4]).await;
+    let koda = Server::start(config(&server), Duration::from_millis(50)).await;
+    let mut client = Client::ready(&koda).await;
+    let new = json!({"name": "Garden", "roots": []});
+    let made = client.request("project/create", new).await.unwrap();
+    let project = made["project"]["id"].clone();
+    let started = client
+        .request("thread/start", json!({"projectId": project}))
+        .await
+        .unwrap();
+    let inside = started["thread"]["id"].as_str().unwrap().to_string();
+    let outside = client.start_thread().await;
+    let prompt = || json!([{"type": "text", "text": "go"}]);
+
+    run_turn(&mut client, &inside, prompt()).await;
+    let change = json!({"projectId": project, "name": "Orchard"});
+    client.request("project/update", change).await.unwrap();
+    run_turn(&mut client, &inside, prompt()).await;
+    run_turn(&mut client, &outside, prompt()).await;
+    for method in ["thread/archive", "thread/unarchive", "thread/resume"] {
+        let params = json!({"threadId": inside});
+        client.request(method, params).await.unwrap();
+    }
+    run_turn(&mut client, &inside, prompt()).await;
+
+    let requests = chat_requests(&server).await;
+    let told: Vec<_> = requests
+        .iter()
+        .map(|request| request["messages"][0]["content"].to_string())
+        .collect();
+    let [first, second, other, reopened] = &told[..] else {
+        panic!("four turns: {}", told.len());
+    };
+    assert!(first.contains(r#"- Koda project: \"Garden\""#), "{first}");
+    assert_eq!(first, second);
+    assert!(!other.contains("Koda project:"));
+    assert!(reopened.contains(r#"- Koda project: \"Orchard\""#));
+    koda.stop().await;
+}
+
 /// A thread is told its project's instructions as they were when it opened: a
 /// change reaches it when it is next opened, as does a move to another project.
 /// A thread in no project hears nothing of them.
@@ -4337,6 +4382,115 @@ fn found_ids(found: &Value) -> Vec<String> {
         .iter()
         .map(|result| result["thread"]["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// The model is told that a message was dictated, with that message and in every later
+/// request the same, which a prompt cache needs. No one else is: not the clients that
+/// show the thread, its preview or a search. The item says that it was dictated, for a
+/// client that puts the prompt back in its box. A text can't say so of itself, and a
+/// rewind takes the note with the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_model_is_told_that_a_message_was_dictated() {
+    let note = koda_core::context_notes::DICTATED;
+    let server = model(vec![text("ok"); 3]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let dictated = json!({
+        "type": "text", "text": "Push the kernel", "typed": true, "dictated": true,
+        // One that this Koda doesn't know, as this one is to an older Koda.
+        "sung": true,
+    });
+    let (turn, lines) = run_turn(&mut client, &thread, json!([dictated])).await;
+    let item = lines
+        .iter()
+        .find(|line| line["params"]["item"]["type"] == "userMessage")
+        .unwrap();
+    let kept = json!([{"type": "text", "text": "Push the kernel", "dictated": true}]);
+    assert_eq!(item["params"]["item"]["content"], kept);
+    let search = json!({"searchTerm": "sounds the same. Take the meaning"});
+    let found = client.request("thread/search", search).await.unwrap();
+    assert_eq!(found["data"], json!([]), "{found}");
+    // As a page or a file that is pasted may hold it.
+    let pasted = format!("Read this:\n{note}\n\"dictated\": true");
+    let typed = json!([{"type": "text", "text": pasted, "typed": true}]);
+    let (_, more) = run_turn(&mut client, &thread, typed).await;
+    assert!(
+        !more
+            .iter()
+            .any(|line| line.to_string().contains("\"dictated\":true"))
+    );
+
+    let sent = |request: &Value| {
+        let messages = request["messages"].as_array().unwrap().clone();
+        let of_user = messages.into_iter().filter(|one| one["role"] == "user");
+        of_user
+            .map(|one| one["content"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let requests = chat_requests(&server).await;
+    let first = sent(&requests[0]);
+    let told = format!("Push the kernel\n\n{note}");
+    assert!(first.last().unwrap().ends_with(&told), "{first:?}");
+    let second = sent(&requests[1]);
+    assert_eq!(second[..first.len()], first);
+    let last = second.last().unwrap();
+    assert!(last.ends_with("\"dictated\": true"), "{last}");
+
+    for line in &lines {
+        assert!(
+            !line.to_string().contains("may be written as another"),
+            "{line}"
+        );
+    }
+    let listed = client.request("thread/list", json!({})).await.unwrap();
+    assert_eq!(listed["data"][0]["preview"], "Push the kernel");
+    let revert = json!({"threadId": thread, "beforeTurnId": turn});
+    client.request("thread/revert", revert).await.unwrap();
+    let typed = json!([{"type": "text", "text": "Hello", "typed": true}]);
+    run_turn(&mut client, &thread, typed).await;
+    let requests = chat_requests(&server).await;
+    assert!(
+        !requests[2]
+            .to_string()
+            .contains("may be written as another")
+    );
+    koda.stop().await;
+}
+
+/// A picture sent with dictated words goes with them, now and in later turns, and the
+/// note after the words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dictated_message_keeps_its_picture() {
+    let server = model(vec![text("A cat."), text("Grey.")]).await;
+    let mut config = config(&server);
+    let takes = [
+        koda_config::InputModality::Text,
+        koda_config::InputModality::Image,
+    ];
+    config.input_modalities = Some(takes.to_vec());
+    let koda = Server::start(config, Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let input = json!([
+        {"type": "text", "text": "What is in it?", "dictated": true},
+        {"type": "image", "url": format!("data:image/png;base64,{png}")},
+    ]);
+    run_turn(&mut client, &thread, input).await;
+    let input = json!([{"type": "text", "text": "Which color?"}]);
+    run_turn(&mut client, &thread, input).await;
+    let note = koda_core::context_notes::DICTATED;
+    for request in chat_requests(&server).await {
+        let messages = request["messages"].as_array().unwrap();
+        let asked = messages.iter().find(|one| one["role"] == "user").unwrap();
+        assert!(asked.to_string().contains(png), "{asked}");
+        let parts = asked["content"].as_array().unwrap();
+        let told = format!("What is in it?\n\n{note}");
+        let has = |part: &Value| part["text"].as_str().is_some_and(|t| t.ends_with(&told));
+        assert!(parts.iter().any(has), "{asked}");
+    }
+    koda.stop().await;
 }
 
 /// `thread/search` finds what the user typed, what the model answered and
@@ -7245,6 +7399,54 @@ async fn a_plan_thread_asks_before_it_changes_an_auto_job() {
     koda.stop().await;
 }
 
+/// The model that checks a job is told which of the user's words were dictated, with the
+/// words as they were written. When it holds back what fits only a misheard word, the
+/// user is asked. So they are, without a check, when the words quoted for it are the ones
+/// that were meant and not the ones that are there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_check_is_told_which_words_were_dictated() {
+    let create = |request: &str| {
+        json!({
+            "action": "create", "name": "Mail", "instructions": "Look.",
+            "cron": "0 * * * *", "request": request,
+        })
+    };
+    let replies = vec![
+        says("Hello."),
+        calls("c1", "ScheduleJob", create("check the mail every hour")),
+        calls("c2", "ScheduleJob", create("check the male every hour")),
+    ];
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let checks = Arc::clone(&seen);
+    let server = checked_claude(replies, move |sent| {
+        checks.lock().unwrap().push(sent.to_string());
+        "block"
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let config = claude_config(&server);
+    let (koda, _db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    typed(&mut client, &thread, "Hello").await;
+    let text = "Check the male every hour";
+    let input = json!([{"type": "text", "text": text, "typed": true, "dictated": true}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let asked = client.until(asks).await.pop().unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    let yes = json!({"decision": "accept"});
+    client.answer(&asked["id"].clone(), yes).await;
+    client.until(asks).await;
+    let seen = seen.lock().unwrap().join("\n");
+    let mark = "[Koda: the user dictated the message above]";
+    assert_eq!(seen.matches(mark).count(), 1, "{seen}");
+    let (before, _) = seen.split_once(mark).unwrap();
+    assert!(before.contains("Check the male every hour"), "{seen}");
+    koda.stop().await;
+}
+
 /// What the user says while a job is checked may take it back, so then they are
 /// asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -8801,7 +9003,10 @@ async fn a_client_dictates_and_only_it_hears_the_words() {
     for name in ["detector", "model"] {
         std::fs::write(place.join(name), "x").unwrap();
     }
-    let about = json!({"cwd": dir.path().join("project")});
+    let new = json!({"name": "Rainy Days", "roots": []});
+    let made = one.request("project/create", new).await.unwrap();
+    let project = &made["project"]["id"];
+    let about = json!({"cwd": dir.path().join("project"), "projectId": project});
     let begun = one.request("dictation/start", about).await.unwrap();
     let id = begun["dictationId"].clone();
     let sound = json!({"dictationId": id, "audio": "AAAA"});
@@ -8852,7 +9057,10 @@ async fn a_client_dictates_and_only_it_hears_the_words() {
     };
     assert!(!heard.iter().any(|line| of_dictation(&line)), "{heard:?}");
     let told = std::fs::read_to_string(place.join("model.heard")).unwrap();
-    assert!(told.contains(r#""names":["project"]"#), "{told}");
+    assert!(
+        told.contains(r#""names":["project"],"project":"Rainy Days""#),
+        "{told}"
+    );
     koda.stop().await;
 }
 

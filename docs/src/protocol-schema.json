@@ -1754,7 +1754,7 @@
           "description": "The model, which isn't part of Koda."
         },
         "supported": {
-          "description": "Whether this Koda can turn speech into text at all: it runs on an Apple\nSilicon Mac and came with the program for it.",
+          "description": "Whether this Koda can turn speech into text at all: it runs on an Apple\nSilicon Mac with macOS 13.3 or later and came with the program for it.",
           "type": "boolean"
         }
       },
@@ -1769,6 +1769,13 @@
       "properties": {
         "cwd": {
           "description": "The folder that is spoken about, whose project, branch and files may be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "description": "The project of Koda's that it is about, whose name may be said.",
           "type": [
             "string",
             "null"
@@ -9972,6 +9979,10 @@
         {
           "description": "Text the user sent.",
           "properties": {
+            "dictated": {
+              "description": "Whether some of it was dictated: the model is told with this message that a\nword may be written as another that sounds the same. Kept on the item, for a\nclient that puts the prompt back in its box.",
+              "type": "boolean"
+            },
             "text": {
               "description": "The text.",
               "type": "string"

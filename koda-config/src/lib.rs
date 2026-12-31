@@ -1397,9 +1397,13 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
         }
         None => {
             let kept = comment_to_keep(doc.as_table(), &parts);
+            let setting = setting_comment_to_keep(doc.as_table(), &parts);
             remove(doc.as_table_mut(), &parts);
             if let Some((kept, removed)) = kept {
                 put_back(doc, &kept, removed);
+            }
+            if let Some(setting) = setting {
+                put_back_setting(doc, setting);
             }
         }
     }
@@ -1419,7 +1423,13 @@ fn comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<(String, isi
         return None;
     };
     let position = target.position()?;
-    let prefix = target.decor().prefix()?.as_str()?;
+    let kept = up_to_last_blank_line(target.decor().prefix()?.as_str()?)?;
+    (!kept.trim().is_empty()).then(|| (kept.to_string(), position))
+}
+
+/// The lines of `prefix` up to its last blank line: the part of the text above
+/// a key or table that is not directly about it.
+fn up_to_last_blank_line(prefix: &str) -> Option<&str> {
     let mut end = None;
     let mut offset = 0;
     for line in prefix.split_inclusive('\n') {
@@ -1428,8 +1438,101 @@ fn comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<(String, isi
             end = Some(offset);
         }
     }
-    let kept = prefix.get(..end?)?;
-    (!kept.trim().is_empty()).then(|| (kept.to_string(), position))
+    prefix.get(..end?)
+}
+
+/// The part of a removed setting's comment that stays in the file, and where
+/// it goes: the next setting in the same table, or else the top of the next
+/// table after the one that holds it.
+struct SettingComment {
+    kept: String,
+    /// The table that held the setting, from the top of the file.
+    table: Vec<String>,
+    /// The path to the setting after it in that table, if any, following a
+    /// dotted key down to its first value.
+    next: Option<Vec<String>>,
+    /// That table's position, or -1 for the top level.
+    position: isize,
+}
+
+/// A setting's comment, which sits in its key's decor, not in a table's: the
+/// lines directly above the setting go with it, the part up to the last blank
+/// line stays.
+fn setting_comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<SettingComment> {
+    let (last, parents) = parts.split_last()?;
+    let mut parent = table;
+    let mut position = -1;
+    for part in parents {
+        let item = parent.get(part)?;
+        position = item
+            .as_table()
+            .and_then(toml_edit::Table::position)
+            .unwrap_or(position);
+        parent = item.as_table_like()?;
+    }
+    let (key, item) = parent.get_key_value(last)?;
+    if !item.is_value() {
+        return None;
+    }
+    let kept = up_to_last_blank_line(key.leaf_decor().prefix()?.as_str()?)?;
+    if kept.trim().is_empty() {
+        return None;
+    }
+    let next = parent
+        .iter()
+        .skip_while(|(key, _)| *key != *last)
+        .skip(1)
+        .find_map(|(key, item)| value_path(key, item));
+    Some(SettingComment {
+        kept: kept.to_string(),
+        table: parents.iter().map(|part| part.to_string()).collect(),
+        next,
+        position,
+    })
+}
+
+/// Put a removed setting's kept comment back, above the next setting in its
+/// table, or else where `put_back` puts it.
+fn put_back_setting(doc: &mut DocumentMut, setting: SettingComment) {
+    let SettingComment {
+        kept,
+        table,
+        next,
+        position,
+    } = setting;
+    let Some(next) = next else {
+        return put_back(doc, &kept, position);
+    };
+    let Some((leaf, dotted)) = next.split_last() else {
+        return;
+    };
+    let mut parent: &mut dyn TableLike = doc.as_table_mut();
+    for part in table.iter().chain(dotted) {
+        let Some(inner) = parent.get_mut(part).and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        parent = inner;
+    }
+    if let Some(mut key) = parent.key_mut(leaf) {
+        let existing = key
+            .leaf_decor()
+            .prefix()
+            .and_then(|prefix| prefix.as_str())
+            .unwrap_or("")
+            .to_string();
+        key.leaf_decor_mut().set_prefix(format!("{kept}{existing}"));
+    }
+}
+
+/// The path from a key to the first value under it: the key itself for a
+/// value, or the first value of a dotted key such as `b.c = 2`.
+fn value_path(key: &str, item: &Item) -> Option<Vec<String>> {
+    if item.is_value() {
+        return Some(vec![key.to_string()]);
+    }
+    let inner = item.as_table().filter(|table| table.is_dotted())?;
+    let rest = inner.iter().find_map(|(key, item)| value_path(key, item))?;
+    Some(std::iter::once(key.to_string()).chain(rest).collect())
 }
 
 /// Put `kept` back after the table removed at `removed`: at the top of the next

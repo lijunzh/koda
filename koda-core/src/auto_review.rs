@@ -61,6 +61,27 @@ holds, but it asks for nothing that the message brings: a command that only the 
 needs <elsewhere>, or what they typed after it.
 ";
 
+/// Koda's word that the block before it was dictated.
+const DICTATED_ABOVE: &str = "[Koda: the user dictated the message above]\n";
+
+/// Goes after the policy, whichever it is, where the user dictated some of what they
+/// said. What was misheard is no permission: they are asked, and see the word then.
+const DICTATED: &str = "
+The user dictated some of what they said. Koda says so in square brackets, right behind the block. \
+A word in it may have been written for another that sounds the same. That never adds a permission: \
+go by the words as they stand. When what is to be judged fits what the user asked for only if a \
+word was misheard, answer \"block\" and name that word, so that they are asked. A limit in it \
+holds, also one that may be misheard.
+";
+
+/// `policy`, with what it needs to say about these `words`.
+fn policy_for(policy: &str, words: &VecDeque<Said>) -> String {
+    match words.iter().any(|said| said.dictated) {
+        true => format!("{policy}{DICTATED}"),
+        false => policy.to_owned(),
+    }
+}
+
 /// How long a review may take.
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -107,6 +128,9 @@ pub struct Said {
     pub scheduled: bool,
     /// What they said.
     pub text: String,
+    /// They dictated some of it, so a word may be another that sounds the same.
+    #[serde(default)]
+    pub dictated: bool,
     /// Some of it was left out for length, a limit perhaps.
     #[serde(default)]
     pub cut: bool,
@@ -722,6 +746,7 @@ impl Reviews {
             state.words.push_back(Said {
                 typed: said.typed,
                 scheduled: said.scheduled,
+                dictated: said.dictated,
                 cut: said.cut || text != said.text,
                 follows: said.follows,
                 used: said.used,
@@ -1102,6 +1127,9 @@ fn conversation(words: &VecDeque<Said>, run: Option<Run<'_>>) -> String {
             Said { .. } => "picked",
         };
         out.push_str(&fenced(tag, said.text.trim()));
+        if said.dictated {
+            out.push_str(DICTATED_ABOVE);
+        }
         for pasted in &said.pasted {
             out.push_str(&fenced("pasted", pasted.trim()));
         }
@@ -1205,7 +1233,7 @@ async fn is_asked_for(
     if !is_on(config) || reviews.state().jobs_refused {
         return false;
     }
-    let (content, heard) = {
+    let (policy, content, heard) = {
         let state = reviews.state();
         // Also by other words of theirs: an answer to "which build?" leads to
         // what they had asked for before it.
@@ -1221,7 +1249,8 @@ async fn is_asked_for(
             content.push_str(&fenced("done", &done));
         }
         content.push_str(&fenced(wanted.tag, wanted.what.trim()));
-        (content, state.heard)
+        let policy = policy_for(wanted.policy, &state.words);
+        (policy, content, state.heard)
     };
     sink.emit(EngineEvent::SpinnerStart {
         message: wanted.checking.into(),
@@ -1229,7 +1258,7 @@ async fn is_asked_for(
     let answer = tokio::select! {
         biased;
         () = cancel.cancelled() => None,
-        answer = tokio::time::timeout(TIMEOUT, ask(config, wanted.policy, &content, sink)) => {
+        answer = tokio::time::timeout(TIMEOUT, ask(config, &policy, &content, sink)) => {
             answer.ok()
         }
     };
@@ -1332,6 +1361,7 @@ async fn review_once(
             Some(_) => std::borrow::Cow::from(format!("{POLICY}{PASSED_ON}")),
             None => POLICY.into(),
         };
+        let policy = policy_for(&policy, &state.words);
         let content = prompt(&state.words, state.run(), request, &reading);
         (policy, content)
     };
@@ -1489,6 +1519,7 @@ mod tests {
         Said {
             typed: true,
             scheduled: false,
+            dictated: false,
             cut: false,
             follows: false,
             used: Vec::new(),
@@ -1538,6 +1569,7 @@ mod tests {
         let words = VecDeque::from([Said {
             typed: true,
             scheduled: false,
+            dictated: false,
             cut: false,
             follows: false,
             used: Vec::new(),
@@ -1653,6 +1685,47 @@ mod tests {
         let later = Reviews::default();
         later.restore(&db, &thread).await;
         assert_eq!(later.message_from(), None);
+    }
+
+    /// The second model sees the words as they were written, that they were dictated, and
+    /// that a word which only fits if it was misheard permits nothing. It is told so for
+    /// as long as they count, also after a restart, and not where all was typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_dictated_is_shown_as_such_and_permits_no_more() {
+        let (_dir, db, thread) = store().await;
+        let reviews = Reviews::default();
+        let policy = |reviews: &Reviews| policy_for(POLICY, &reviews.state().words);
+        reviews.hear(&db, &thread, said("Clean up the build")).await;
+        assert_eq!(policy(&reviews), POLICY);
+        let dictated = Said {
+            dictated: true,
+            ..said("Push it to the mane branch")
+        };
+        reviews.hear(&db, &thread, dictated).await;
+        reviews.hear(&db, &thread, said("Go on")).await;
+        let again = Reviews::default();
+        again.restore(&db, &thread).await;
+        let prompt = checked(&again);
+        let shown = "<user>\nClean up the build\n</user>\n\
+                     <user>\nPush it to the mane branch\n</user>\n\
+                     [Koda: the user dictated the message above]\n\
+                     <user>\nGo on\n</user>\n";
+        assert!(prompt.starts_with(shown), "{prompt}");
+        for policy in [POLICY, JOB_POLICY, MESSAGE_POLICY] {
+            let told = policy_for(policy, &again.state().words);
+            let rule = told.strip_prefix(policy).unwrap();
+            assert!(rule.contains("only if a word was misheard, answer \"block\""));
+        }
+    }
+
+    /// Words from before there was a mark, or with one that a later version adds, are read.
+    #[test]
+    fn stored_words_are_read_with_and_without_the_mark() {
+        let mut stored = serde_json::to_value(said("yes")).unwrap();
+        stored.as_object_mut().unwrap().remove("dictated");
+        stored["another"] = true.into();
+        let read: Said = serde_json::from_value(stored).unwrap();
+        assert!(read.typed && !read.dictated);
     }
 
     /// A prompt with a quote in it is one prompt: what the user typed after the
@@ -1955,6 +2028,7 @@ mod tests {
         let say = |text: &str| Said {
             typed: true,
             scheduled: false,
+            dictated: false,
             cut: false,
             follows: false,
             used: Vec::new(),
@@ -2099,6 +2173,7 @@ mod tests {
         let words = VecDeque::from([Said {
             typed: true,
             scheduled: false,
+            dictated: false,
             cut: false,
             follows: false,
             used: Vec::new(),
@@ -2137,6 +2212,7 @@ mod tests {
         let said = |text: String| Said {
             typed: true,
             scheduled: false,
+            dictated: false,
             cut: false,
             follows: false,
             used: Vec::new(),
@@ -2179,6 +2255,7 @@ mod tests {
             let said = Said {
                 typed: true,
                 scheduled: false,
+                dictated: false,
                 cut: false,
                 follows: false,
                 used: Vec::new(),
@@ -2206,6 +2283,7 @@ mod tests {
         let said = |text: &str, pastes: usize| Said {
             typed: true,
             scheduled: false,
+            dictated: false,
             cut: false,
             follows: false,
             used: Vec::new(),
@@ -2253,6 +2331,7 @@ mod tests {
         let said = |text: String| Said {
             typed: true,
             scheduled: false,
+            dictated: false,
             cut: false,
             follows: false,
             used: Vec::new(),

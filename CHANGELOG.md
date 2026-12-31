@@ -8,7 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak, in English. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. It usually writes the names of your project and its files as they are spelled, but check them before you send. It needs an Apple Silicon Mac with macOS 13.3 or later, and `koda-dictation`, a program that now comes with Koda from Homebrew, in the release archive and inside the app. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
+- **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak, in English. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. It usually writes the names of your project and its files as they are spelled, but check them before you send. The model is told that a prompt was dictated, so that it can take a word that sounds like another for the one that fits; it can still guess wrong, and doesn't always say so. It needs an Apple Silicon Mac with macOS 13.3 or later, and `koda-dictation`, a program that now comes with Koda from Homebrew, in the release archive and inside the app. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
+
+### Changed
+
+- **A thread knows what its project is called,** so you can speak of the project by its name. The model was told it only in projects with instructions.
 
 ### Fixed
 
@@ -16,12 +20,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Removing the first section of `config.toml` keeps the comment above it,** as with `koda mcp remove`. Only a comment directly above what is removed goes with it. Thanks to [jay23606](https://github.com/jay23606).
 - **`koda --oss` says so when `llama-server` stops while it starts,** as with a broken model file or too little memory, and shows the end of its log. It went on saying that the model was still loading. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **Koda names the folder it can't open.** `koda -C` with a folder that doesn't exist said only "No such file or directory", and in a folder that was deleted, such as an old worktree, Koda crashed. Thanks to [dinhkarate](https://github.com/dinhkarate).
-- **A large photo from a phone reaches the model upright.** Koda scaled it down without the note that says how to turn it, so the model saw it on its side and read text in it badly.
+- **The terminal shows a running command's output in its colours,** and only the last state of a progress line. It showed codes such as `[32m`, and `10%50%100%`, until the command ended.
 - **Settings and the manual say to remove an old Koda from the Full Disk Access list first.** After an update that changes the program that reads Mail and Messages, Koda stays in the list and switched on, but macOS means the old program and refuses the new one. Switching it off and on doesn't help. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
 
 ### For programs that speak to `koda serve`
 
 - `dictation/*` turns speech into text on the shared server: the sound goes in as it is recorded, and `dictation/updated` has the words so far.
+- A prompt's text can say `dictated: true` when some of it was dictated. The model is told so with that message, and so is the one that reviews risky commands.
 
 ## [0.10.7] - 2026-12-28
 

@@ -57,11 +57,17 @@ pub struct Dictation {
 }
 
 impl Dictation {
-    /// Of what may be said in a project with these names of its own, branch and files.
-    pub fn new(own: &[String], branch: Option<&str>, files: &[String]) -> Self {
+    /// Of what may be said in a project with these names of its own, this one in Koda,
+    /// branch and files.
+    pub fn new(
+        own: &[String],
+        in_koda: Option<&str>,
+        branch: Option<&str>,
+        files: &[String],
+    ) -> Self {
         Self {
-            words: to_expect(own, branch),
-            names: Names::new(own, files),
+            words: to_expect(own, in_koda, branch),
+            names: Names::new(own, in_koda, files),
             ..Self::default()
         }
     }
@@ -261,7 +267,7 @@ mod tests {
     }
 
     fn heard(seconds: usize) -> Dictation {
-        let mut one = Dictation::new(&[], None, &[]);
+        let mut one = Dictation::new(&[], None, None, &[]);
         one.hear(&vec![0.1; seconds * RATE]);
         one
     }
@@ -386,7 +392,7 @@ mod tests {
             Some("Run the coder server"),
             Some("Run the coder server tests."),
         ]);
-        let mut one = Dictation::new(&["koda".into(), "koda-server".into()], None, &[]);
+        let mut one = Dictation::new(&["koda".into(), "koda-server".into()], None, None, &[]);
         one.hear(&vec![0.1; RATE]);
         let (_, guess) = one.listen(&mut by, &GO).unwrap();
         assert_eq!(guess, "Run the koda-server");
