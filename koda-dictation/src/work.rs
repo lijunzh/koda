@@ -152,13 +152,19 @@ fn take(open: &mut BTreeMap<u64, Open>, told: Told) {
         Told::Start {
             id,
             names,
+            project,
             branch,
             files,
         } => {
             open.insert(
                 id,
                 Open {
-                    dictation: Dictation::new(&names, branch.as_deref(), &files),
+                    dictation: Dictation::new(
+                        &names,
+                        project.as_deref(),
+                        branch.as_deref(),
+                        &files,
+                    ),
                     finished: false,
                 },
             );
@@ -358,6 +364,7 @@ mod tests {
             to.send(Told::Start {
                 id,
                 names: vec![format!("name {id}")],
+                project: None,
                 branch: None,
                 files: Vec::new(),
             })

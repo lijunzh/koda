@@ -11,7 +11,7 @@ export type DownloadCard =
   | { is: 'asking'; total: number }
   | { is: 'downloading'; downloaded: number; total: number }
   | { is: 'ready' }
-  | { is: 'stopped'; error: DictationModelError; total: number };
+  | { is: 'stopped'; error: DictationModelError; missing: number };
 
 export interface DownloadDeps {
   /** The model as the server last said it is. */
@@ -103,7 +103,7 @@ export class SpeechDownload {
     const { downloadedBytes: downloaded, totalBytes: total, error } = model;
     if (model.state === 'ready') return { is: 'ready' };
     if (model.state === 'downloading') return { is: 'downloading', downloaded, total };
-    return error ? { is: 'stopped', error, total } : { is: 'asking', total };
+    return error ? { is: 'stopped', error, missing: total - downloaded } : { is: 'asking', total };
   }
 }
 

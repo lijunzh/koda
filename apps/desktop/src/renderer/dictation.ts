@@ -9,7 +9,7 @@
 // when another thread is on screen by the time the last ones come.
 import { useSyncExternalStore } from 'react';
 import type { DictationResponse } from '../protocol/types.gen';
-import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
+import type { DictationAbout, DictationEvent, MicrophoneAccess } from '../main/dictation';
 import { draftOf, editDraft, onDropped } from './drafts';
 import { type HeardWith, type Microphone, type MicrophoneHeard, type MicrophoneProblem, microphoneProblem, openMicrophone } from './microphone';
 import { loadPrefs } from './prefs';
@@ -19,8 +19,8 @@ import { SpeechDownload } from './speechDownload';
 export interface DictationBox {
   /** The thread's id, or another name of its own. */
   key: string;
-  /** The folder that is spoken about, whose names the recognizer spells right. */
-  folder?: string | null;
+  /** What is spoken about, whose names the recognizer spells right. */
+  about?: DictationAbout;
   read(key: string): string;
   /** `said` was dictated: it is in `text`. */
   write(key: string, text: string, said: string): void;
@@ -68,7 +68,7 @@ const QUIET: readonly number[] = Array.from({ length: LEVELS }, () => 0);
 /** What dictation needs of the page and the main process. */
 export interface DictationDeps {
   open(heard: MicrophoneHeard): Promise<Microphone>;
-  start(id: number, folder: string | null): Promise<MicrophoneAccess>;
+  start(id: number, about: DictationAbout): Promise<MicrophoneAccess>;
   audio(id: number, pcm: ArrayBuffer): void;
   finish(id: number): Promise<void>;
   cancel(id: number): Promise<void>;
@@ -231,7 +231,7 @@ export class DictationStore {
   private async listen(session: Session): Promise<void> {
     let problem: DictationProblem | null = null;
     try {
-      if ((await this.deps.start(session.id, session.box.folder ?? null)) === 'blocked') problem = 'blocked';
+      if ((await this.deps.start(session.id, session.box.about ?? { folder: null, projectId: null })) === 'blocked') problem = 'blocked';
       else if (!session.over) {
         const microphone = await this.deps.open({
           sound: (pcm, peak) => {
@@ -423,9 +423,9 @@ export class DictationStore {
 }
 
 /** A thread's prompt box: its draft, whichever thread is on screen. */
-export const draftBox = (key: string, folder?: string | null): DictationBox => ({
+export const draftBox = (key: string, about?: DictationAbout): DictationBox => ({
   key,
-  folder,
+  about,
   read: (now) => draftOf(now).text,
   write: (now, text, said) => editDraft(now, (d) => ({ ...d, text, dictated: said ? [...d.dictated, said] : d.dictated })),
 });
