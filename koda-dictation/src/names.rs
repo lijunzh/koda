@@ -191,6 +191,10 @@ impl Names {
     /// are one name, which is written as the project's, unless that is ordinary speech:
     /// "Garden planner" is understood as it is said.
     fn add_project(&mut self, name: &str) {
+        // Its letters alone could be another's: "Zorb++" isn't `zorb`.
+        if !name.chars().all(is_said) {
+            return;
+        }
         let speech = is_speech(name);
         let same = self.by_letters.get(&(letters(name), String::new()));
         match same.map(Vec::as_slice) {
@@ -972,6 +976,17 @@ mod tests {
             ("shop", "Zorbly Maps", "zorbly maps", "Zorbly Maps"),
         ] {
             assert_eq!(called(&[own], in_koda, heard), right);
+        }
+        // One with a sign that isn't said is another name.
+        for (in_koda, heard) in [
+            ("旧 KDA", "Fix K D A"),
+            ("Kda 🚀", "Fix kda"),
+            ("Kda++", "Is kda slow?"),
+        ] {
+            assert_eq!(
+                called(&["kda"], in_koda, heard),
+                heard.replace("K D A", "kda")
+            );
         }
         // Also as one of its parts is; and without a folder.
         assert_eq!(called(&["mono", "kda"], "KDA", "K D A"), "KDA");
