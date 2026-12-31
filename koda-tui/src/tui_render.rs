@@ -1039,6 +1039,7 @@ impl TuiRenderer {
                 output,
                 detail,
                 changes,
+                mac_app_reading,
                 ..
             } => {
                 let mut call = self.calls.remove(id);
@@ -1100,7 +1101,9 @@ impl TuiRenderer {
                 if *status == ToolCallStatus::Cancelled {
                     return;
                 }
-                let output = output.as_deref().unwrap_or("");
+                // How much was read and where it went, not all of it.
+                let read = mac_app_reading.as_deref().map(protocol_text::mac_app_read);
+                let output = read.as_deref().or(output.as_deref()).unwrap_or("");
                 self.result(tool, call, output, failed, changes_shown, buffer);
             }
             _ => {}
@@ -1227,11 +1230,16 @@ impl TuiRenderer {
             call.stream_start.get_or_insert_with(|| buffer.next_seq());
         }
         for text in delta.strip_suffix('\n').unwrap_or(delta).split('\n') {
-            let line = Line::from(vec![
-                Span::styled(prefix, TOOL_PREFIX),
-                Span::styled(text.to_string(), style),
-            ]);
-            buffer.push_in(line, fold, item);
+            let mut spans = vec![Span::styled(prefix, TOOL_PREFIX)];
+            spans.extend(
+                parse_ansi_spans(last_state(text))
+                    .into_iter()
+                    .map(|mut span| {
+                        span.style = style.patch(span.style);
+                        span
+                    }),
+            );
+            buffer.push_in(Line::from(spans), fold, item);
         }
     }
 
@@ -1832,6 +1840,14 @@ pub(crate) fn tool_output_view(
     lines
 }
 
+/// What a terminal shows of a line that a `\r` rewrites, as a progress bar
+/// does: what was written last on it.
+fn last_state(line: &str) -> &str {
+    line.rsplit('\r')
+        .find(|part| !part.is_empty())
+        .unwrap_or("")
+}
+
 /// A command's output lines: `Exit code N` first when it failed, stderr in
 /// red, `(no output)` when it printed nothing.
 fn command_lines(
@@ -1918,6 +1934,7 @@ mod tests {
             receiver_thread_ids: Vec::new(),
             job_change: None,
             sent_message: None,
+            mac_app_reading: None,
         }
     }
 
@@ -1950,6 +1967,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         }
@@ -2190,6 +2208,31 @@ mod tests {
         assert_eq!(view[0].0.spans[1].style.fg, Some(Color::Red));
     }
 
+    #[test]
+    fn live_output_shows_its_colours_and_the_last_state_of_a_line() {
+        let mut renderer = TuiRenderer::new();
+        let mut buffer = ScrollBuffer::new(256);
+        let bash = call("b1", "Bash", json!({ "command": "make" }));
+        renderer.render(&started(bash), &mut buffer);
+        renderer.render(&output("b1", "\x1b[32mGREEN\x1b[0m plain\n"), &mut buffer);
+        renderer.render(&output("b1", "10%\r50%\r100%\n"), &mut buffer);
+        // The bar may go back to the start of the line after each state.
+        renderer.render(&output("b1", "1/2\r2/2\r\n"), &mut buffer);
+        renderer.render(&output("b1", "\n"), &mut buffer);
+        assert_eq!(
+            text(&buffer)[1..],
+            [
+                "  \u{2502} GREEN plain",
+                "  \u{2502} 100%",
+                "  \u{2502} 2/2",
+                "  \u{2502} ",
+            ]
+        );
+        let line = buffer.all_lines().nth(1).unwrap();
+        let green = line.spans.iter().find(|s| s.content == "GREEN").unwrap();
+        assert_eq!(green.style.fg, Some(Color::Green));
+    }
+
     /// Streamed output can't be folded as it arrives, so it's folded in place
     /// when the command ends.
     #[test]
@@ -2347,6 +2390,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             };
             renderer.render(&completed(done), &mut buffer);
             let added: Vec<String> = text(&buffer).split_off(before);
@@ -2427,6 +2471,7 @@ mod tests {
             receiver_thread_ids: Vec::new(),
             job_change: None,
             sent_message: None,
+            mac_app_reading: None,
         };
         renderer.render(&started(blocked.clone()), &mut buffer);
         renderer.render(&completed(blocked), &mut buffer);
@@ -2568,6 +2613,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         }
@@ -2934,6 +2980,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         };
@@ -3021,6 +3068,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             other => other,
         };
@@ -3058,6 +3106,7 @@ mod tests {
                     receiver_thread_ids: Vec::new(),
                     job_change: None,
                     sent_message: None,
+                    mac_app_reading: None,
                 },
                 other => other,
             };
@@ -3478,6 +3527,7 @@ mod tests {
             receiver_thread_ids: Vec::new(),
             job_change: None,
             sent_message: None,
+            mac_app_reading: None,
         };
         let mut failed = turn(vec![stored(refused, None)], TurnStatus::Failed, None);
         failed.error = Some(koda_client::protocol::turn::TurnError {

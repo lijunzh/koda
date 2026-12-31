@@ -62,8 +62,10 @@ pub mod tool_trait;
 pub use tool_trait::{DynTool, Tool, ToolExecCtx, boxed};
 /// Background sub-agents, as in Claude Code.
 pub mod bg_agents;
+pub mod calendar;
 /// File CRUD tools (`Read`, `Write`, `Edit`, `Delete`, `List`).
 pub mod file_tools;
+pub mod folder_request;
 pub mod fuzzy;
 /// Glob pattern search tool (`Glob`).
 pub mod glob_tool;
@@ -74,10 +76,12 @@ pub mod grep;
 pub mod jobs;
 /// The web addresses that open without asking.
 pub mod known_addresses;
+pub mod mail;
 /// Images sent from files: scaled and recompressed to the model's limits.
 pub mod media;
 /// `@` mentions, read under the Read tool's rules.
 pub mod mention;
+pub mod messages;
 /// `Monitor` and `TaskStop`, as in Claude Code.
 pub mod monitor;
 /// What Read returns for a Jupyter notebook.
@@ -121,6 +125,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::closed_folders::Reader;
 use crate::output_caps::OutputCaps;
 
 use crate::providers::ToolDefinition;
@@ -308,6 +313,8 @@ pub struct ToolRegistry {
 
     /// The scheduled jobs, for `ScheduleJob` ([`Self::set_job_keeper`]).
     job_keeper: std::sync::RwLock<Option<Arc<dyn jobs::JobKeeper>>>,
+    /// The Mac's own apps ([`Self::set_mac_apps`]).
+    mac_apps: std::sync::RwLock<Option<Arc<dyn crate::mac_apps::MacApps>>>,
     /// The way to the other threads, for the tools that write to them
     /// ([`Self::set_thread_post`]).
     thread_post: std::sync::RwLock<Option<Arc<dyn thread_messages::ThreadPost>>>,
@@ -386,6 +393,9 @@ pub struct ToolRegistry {
     /// ([`CallApproval`]). Set per turn by the thread, and from the
     /// parent's for a sub-agent.
     notes_vault: std::sync::RwLock<Option<PathBuf>>,
+    /// Which folders are closed to the thread, asked before each call; a
+    /// sub-agent has its parent's. `None` where nothing keeps such a list.
+    folder_access: std::sync::RwLock<Option<crate::closed_folders::SharedSource>>,
 }
 
 /// What the person allowed a call beyond what its mode lets through,
@@ -484,6 +494,7 @@ impl ToolRegistry {
             thread_id: std::sync::RwLock::new(None),
             thread_archive: std::sync::RwLock::new(None),
             job_keeper: std::sync::RwLock::new(None),
+            mac_apps: std::sync::RwLock::new(None),
             thread_post: std::sync::RwLock::new(None),
             outbox: Arc::default(),
             web_searcher: std::sync::RwLock::new(None),
@@ -512,6 +523,7 @@ impl ToolRegistry {
             takes_pdfs: std::sync::atomic::AtomicBool::new(false),
             socks5_port: std::sync::RwLock::new(None),
             notes_vault: std::sync::RwLock::new(None),
+            folder_access: std::sync::RwLock::new(None),
         }
     }
 
@@ -664,6 +676,20 @@ impl ToolRegistry {
     /// What keeps the scheduled jobs, where a scheduler runs.
     pub(crate) fn job_keeper(&self) -> Option<Arc<dyn jobs::JobKeeper>> {
         self.job_keeper.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Let the model read what the user turned on of the Mac's own apps, through
+    /// `apps`. Without them it isn't offered the tools of [`calendar`],
+    /// [`mail`] and [`messages`].
+    pub fn set_mac_apps(&self, apps: Arc<dyn crate::mac_apps::MacApps>) {
+        if let Ok(mut guard) = self.mac_apps.write() {
+            *guard = Some(apps);
+        }
+    }
+
+    /// The Mac's own apps, where there are any.
+    pub(crate) fn mac_apps(&self) -> Option<Arc<dyn crate::mac_apps::MacApps>> {
+        self.mac_apps.read().ok().and_then(|g| g.clone())
     }
 
     /// Let the model write to the user's other threads, through `post`. Without
@@ -820,6 +846,46 @@ impl ToolRegistry {
     pub fn set_notes_vault(&self, vault: Option<PathBuf>) {
         if let Ok(mut slot) = self.notes_vault.write() {
             *slot = vault;
+        }
+    }
+
+    /// Close folders to this thread as `source` says.
+    pub fn set_folder_access(&self, source: Option<crate::closed_folders::SharedSource>) {
+        if let Ok(mut slot) = self.folder_access.write() {
+            *slot = source;
+        }
+    }
+
+    /// What says which folders are closed, as last set.
+    pub fn folder_access(&self) -> Option<crate::closed_folders::SharedSource> {
+        self.folder_access.read().ok().and_then(|g| g.clone())
+    }
+
+    /// The same for a sub-agent of this thread.
+    pub fn folder_access_for_agent(&self) -> Option<crate::closed_folders::SharedSource> {
+        self.folder_access()
+            .map(crate::closed_folders::for_sub_agent)
+    }
+
+    /// What is closed to this thread now; `None` for nothing.
+    ///
+    /// # Errors
+    ///
+    /// It can't be told. Nothing may run then.
+    pub async fn closed_folders(&self) -> Result<Option<crate::closed_folders::Closed>> {
+        let source = self.folder_access();
+        crate::closed_folders::now(source.as_ref(), &self.project_root, self.koda_home()).await
+    }
+
+    /// Why the model may not use the file or folder that a call of a file tool
+    /// names: it is closed to this thread. `None` for any other call.
+    pub async fn refuses_path(&self, name: &str, args: &Value) -> Option<String> {
+        if !FILE_TOOLS.contains(&name) {
+            return None;
+        }
+        match self.closed_folders().await {
+            Ok(closed) => refused_by(&closed?, name, args, &self.project_root),
+            Err(e) => Some(format!("{e:#}")),
         }
     }
 
@@ -1118,6 +1184,35 @@ impl ToolRegistry {
             .map(|vault| crate::sandbox::with_writable_vault(policy, vault));
         let vault_in_policy = vault_policy.is_some();
         let policy = vault_policy.as_ref().unwrap_or(policy);
+        // Last, so that nothing above opens what is closed to the thread.
+        let closed = match self.closed_folders().await {
+            Ok(closed) => closed,
+            Err(e) => return Some(failed(&format!("Error: {e:#}"))),
+        };
+        if let Some(closed) = &closed
+            && let Some(refused) = refused_by(closed, name, args, &self.project_root)
+        {
+            return Some(failed(&format!("Error: {refused}")));
+        }
+        // Loaded as the thread opened, maybe through a link to such a folder.
+        if let Some(closed) = &closed
+            && name == "ActivateSkill"
+            && let Some(skill) = args["skill_name"].as_str()
+            && let Some(skill) = self.skill_registry.get(skill)
+            && let Some(file) = &skill.meta.path
+            && let Some(refused) = closed.refuses(&self.project_root, &file.to_string_lossy())
+        {
+            return Some(failed(&format!("Error: {refused}")));
+        }
+        let reader = match name {
+            "Bash" if shell::wants_outside_sandbox(args) => Reader::Outside,
+            _ if FILE_TOOLS.contains(&name) => Reader::Tool,
+            _ => Reader::Command,
+        };
+        let closing = closed
+            .as_ref()
+            .map(|closed| closed.close_in(policy, reader));
+        let policy = closing.as_ref().unwrap_or(policy);
         // Write and Edit write inside this call's sandbox, or, once
         // approved for a place it keeps out, in one widened for the
         // file ([`write_sandbox`]).
@@ -1126,6 +1221,7 @@ impl ToolRegistry {
             sandbox: &self.write_sandbox,
             project_root: &self.project_root,
             policy,
+            closed: closed.as_ref(),
             escalate: write_sandbox::write_escalates(
                 name,
                 args,
@@ -1325,6 +1421,35 @@ impl ToolRegistry {
             images: Vec::new(),
             exit_code: None,
         }
+    }
+}
+
+/// The tools whose call names a file or folder ([`path_arg`]).
+const FILE_TOOLS: [&str; 6] = ["Read", "Write", "Edit", "Grep", "Glob", "List"];
+
+/// Why what is `closed` keeps a file tool's call from running.
+fn refused_by(
+    closed: &crate::closed_folders::Closed,
+    name: &str,
+    args: &Value,
+    project_root: &Path,
+) -> Option<String> {
+    let path = path_arg(args).unwrap_or(".");
+    match name {
+        "Write" | "Edit" => closed.refuses_change(project_root, path),
+        _ if FILE_TOOLS.contains(&name) => closed.refuses(project_root, path),
+        _ => None,
+    }
+}
+
+/// A call that failed, with what the model reads.
+fn failed(output: &str) -> ToolResult {
+    ToolResult {
+        output: output.to_string(),
+        success: false,
+        full_output: None,
+        images: Vec::new(),
+        exit_code: None,
     }
 }
 

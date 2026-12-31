@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Weak;
 
+use koda_core::closed_folders::FolderRules;
 use koda_core::tools::thread_archive::{
     ArchivedRow, ArchivedThread, ArchivedTurn, MatchTier, Speaker, ThreadArchive, ThreadHit,
     ThreadHits, ThreadRead, ThreadReading, ThreadSearch,
@@ -42,6 +43,8 @@ pub(super) struct Reach {
     own: Option<String>,
     /// The names of the other projects that are closed, by id.
     closed: HashMap<String, String>,
+    /// The folders that are closed to it.
+    folders: FolderRules,
 }
 
 impl Reach {
@@ -54,6 +57,11 @@ impl Reach {
     /// Whether there is a project it can't read.
     pub(super) fn closes_any(&self) -> bool {
         self.closed.keys().any(|id| self.own.as_ref() != Some(id))
+    }
+
+    /// Whether every folder closed to it is closed to `other` too.
+    pub(super) fn has_as_much_closed(&self, other: &Self) -> bool {
+        other.folders.close_all_of(&self.folders)
     }
 
     /// `project`'s name, if it is another one and closed.
@@ -165,6 +173,7 @@ impl Host {
         let projects =
             projects.map_err(|e| anyhow::anyhow!("Couldn't read the projects: {e:#}"))?;
         Ok(Reach {
+            folders: self.folder_rules_in(project.as_deref()).await?,
             own: project,
             closed: projects
                 .into_iter()
@@ -363,7 +372,8 @@ impl Host {
             "Thread {id} is a sub-agent's, a `koda exec` run's or a temporary one, which \
              ReadThread doesn't read."
         );
-        if let Some(project) = self.reach_of(caller).await?.closed_by(&stored) {
+        let reach = self.reach_of(caller).await?;
+        if let Some(project) = reach.closed_by(&stored) {
             anyhow::bail!(
                 "Thread {id} is in the project {project:?}, which threads outside it can't read. \
                  Only the user can open it, in that project's settings."
@@ -582,7 +592,7 @@ pub(super) mod tests {
         }
 
         /// What the caller's model gets from a call of `tool`.
-        async fn call(&self, tool: &str, args: Value) -> ToolResult {
+        pub(crate) async fn call(&self, tool: &str, args: Value) -> ToolResult {
             let agent = self.host.agent(&self.caller).unwrap();
             agent
                 .tools
@@ -592,7 +602,7 @@ pub(super) mod tests {
 
         /// The ids of the threads a search from the caller returns, in
         /// order.
-        async fn found(&self, args: Value) -> Vec<String> {
+        pub(crate) async fn found(&self, args: Value) -> Vec<String> {
             let result = self.call("SearchThreads", args).await;
             assert!(result.success, "{}", result.output);
             result

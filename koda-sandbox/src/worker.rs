@@ -1,10 +1,12 @@
 //! The file worker: what `Write` and `Edit` write, it writes, inside the kernel
-//! sandbox.
+//! sandbox, and in a thread with closed folders it searches for `Grep`, `Glob`
+//! and `List`.
 //!
-//! It reads a [`Request`] from its stdin, writes with [`LocalFileSystem`] and
+//! It reads a [`Request`] from its stdin, does it with [`LocalFileSystem`] and
 //! answers with a [`Response`] on its stdout, until Koda closes the pipe.
 //! [`crate::worker_client::WorkerClient`] starts it and holds the other end.
-//! The kernel is what refuses a path outside the writable roots.
+//! The kernel is what refuses a path outside the writable roots, or in a closed
+//! folder.
 
 use crate::fs::{FileSystem, FsError, LocalFileSystem};
 use crate::ipc::{ErrorCode, Request, Response, read_message, write_message};
@@ -47,7 +49,17 @@ where
         };
 
         let resp = handle(&fs, req).await;
-        write_message(writer, &resp).await?;
+        match write_message(writer, &resp).await {
+            // Refused before any of it was written.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                let too_large = Response::Error {
+                    code: ErrorCode::Io,
+                    message: "that matches too much to give back; search for less".into(),
+                };
+                write_message(writer, &too_large).await?;
+            }
+            written => written?,
+        }
     }
 }
 
@@ -69,18 +81,37 @@ fn check_write_path(path: &Path) -> Result<(), FsError> {
 }
 
 async fn handle(fs: &LocalFileSystem, req: Request) -> Response {
-    let (path, content) = match req {
-        Request::Ping => return Response::Pong,
-        Request::Write { path, content } => (path, content),
+    let done = match req {
+        Request::Ping => Ok(Response::Pong),
+        Request::Write { path, content } => match check_write_path(&path) {
+            Ok(()) => fs
+                .write(&path, &content)
+                .await
+                .map(|bytes_written| Response::Write { bytes_written }),
+            Err(refused) => Err(refused),
+        },
+        Request::Glob { pattern, root } => fs
+            .glob(&pattern, &root)
+            .await
+            .map(|paths| Response::Paths { paths }),
+        Request::Grep {
+            pattern,
+            root,
+            include,
+        } => fs
+            .grep(&pattern, &root, include.as_deref())
+            .await
+            .map(|matches| Response::Matches { matches }),
+        Request::List {
+            path,
+            recursive,
+            most,
+        } => fs
+            .list(&path, recursive, most)
+            .await
+            .map(|entries| Response::Entries { entries }),
     };
-    let written = match check_write_path(&path) {
-        Ok(()) => fs.write(&path, &content).await,
-        Err(refused) => Err(refused),
-    };
-    match written {
-        Ok(bytes_written) => Response::Write { bytes_written },
-        Err(e) => fs_err_to_resp(e),
-    }
+    done.unwrap_or_else(fs_err_to_resp)
 }
 
 fn fs_err_to_resp(e: FsError) -> Response {
@@ -101,6 +132,7 @@ fn fs_err_to_resp(e: FsError) -> Response {
         }
         FsError::Io(e) => (ErrorCode::Io, e.to_string()),
         FsError::PolicyDenied { message } => (ErrorCode::PolicyDenied, message),
+        FsError::InvalidPattern { message } => (ErrorCode::InvalidPattern, message),
         other => (ErrorCode::Io, other.to_string()),
     };
     Response::Error { code, message }
@@ -225,6 +257,54 @@ mod tests {
         let resp: Response = read_message(&mut host).await.unwrap().unwrap();
         assert_eq!(resp, Response::Write { bytes_written: 7 });
         assert_eq!(std::fs::read(&path).unwrap(), b"written");
+    }
+
+    /// `Glob`, `Grep` and `List`, which the worker does in a thread with closed
+    /// folders; and a pattern that is none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn it_searches_and_lists() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(root.join("b.md"), "two\n").unwrap();
+        let (mut host, _join) = spawn_worker();
+        let glob = Request::Glob {
+            pattern: "*.txt".into(),
+            root: root.clone(),
+        };
+        let grep = |pattern: &str| Request::Grep {
+            pattern: pattern.into(),
+            root: root.clone(),
+            include: Some("*.txt".into()),
+        };
+        let list = Request::List {
+            path: root.clone(),
+            recursive: false,
+            most: 10,
+        };
+        let mut answers = Vec::new();
+        for request in [glob, grep("two"), list, grep("(")] {
+            write_message(&mut host, &request).await.unwrap();
+            let answer: Response = read_message(&mut host).await.unwrap().unwrap();
+            answers.push(answer);
+        }
+        let [found, matched, listed, refused] = answers.try_into().unwrap();
+        let a = root.join("a.txt");
+        let paths = vec![a.clone()];
+        assert_eq!(found, Response::Paths { paths });
+        let Response::Matches { matches } = matched else {
+            panic!("{matched:?}");
+        };
+        assert!(matches.len() == 1 && matches[0].path == a, "{matches:?}");
+        let Response::Entries { entries } = listed else {
+            panic!("{listed:?}");
+        };
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        let code = ErrorCode::InvalidPattern;
+        assert!(
+            matches!(&refused, Response::Error { code: found, .. } if *found == code),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

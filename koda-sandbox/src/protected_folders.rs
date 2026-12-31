@@ -42,6 +42,14 @@ pub fn linked_paths(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The links on the way to `path`, which is absolute.
+pub fn links_to(path: &Path) -> Vec<PathBuf> {
+    let root = Path::new("/");
+    let mut way = Way::from(root, path.strip_prefix(root).unwrap_or(path));
+    way.closed.retain(|path| path.is_symlink());
+    way.closed
+}
+
 /// The folders that hold a link on the way, or that one only passes through, as
 /// `x` in `../x/../shared`. Another folder in the place of one would lead
 /// elsewhere, and a shut one hides its link, so they stay as they are; what is

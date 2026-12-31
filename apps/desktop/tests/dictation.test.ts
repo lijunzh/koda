@@ -2,18 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MicrophoneAccess } from '../src/main/dictation';
 import { added, type DictationBox, type DictationDeps, DictationStore } from '../src/renderer/dictation';
-import { type MicrophoneHeard, microphoneProblem, openMicrophone } from '../src/renderer/microphone';
+import { chosenOf, type MicrophoneHeard, microphoneProblem, microphones, openMicrophone, plainName } from '../src/renderer/microphone';
 import { unseen } from '../src/renderer/comments';
 
 /** A store with a microphone and a recognizer the test plays. */
 function setUp(texts: Record<string, string> = {}, deps: Partial<DictationDeps> = {}) {
   const log: string[] = [];
+  const dictated: string[] = [];
   const microphones: Array<MicrophoneHeard & { closed: boolean }> = [];
   const store = new DictationStore({
     open: async (heard) => {
       const microphone = { ...heard, closed: false };
       microphones.push(microphone);
       return {
+        name: 'Webcam',
         close: async () => {
           microphone.closed = true;
         },
@@ -29,15 +31,18 @@ function setUp(texts: Record<string, string> = {}, deps: Partial<DictationDeps> 
     now: Date.now,
     ...deps,
   });
-  const box = (key: string): DictationBox => ({ key, read: (k) => texts[k] ?? '', write: (k, text) => void (texts[k] = text) });
-  return { store, texts, log, microphones, box };
+  const box = (key: string): DictationBox => ({ key, read: (k) => texts[k] ?? '', write: (k, text, said) => {
+    texts[k] = text;
+    if (said) dictated.push(said);
+  } });
+  return { store, texts, dictated, log, microphones, box };
 }
 
 const tick = () => vi.waitFor(() => Promise.resolve());
 
 describe('dictating', () => {
   it('shows the words as they come, and leaves the final ones in the box', async () => {
-    const { store, texts, log, microphones, box } = setUp({ a: 'Please ' });
+    const { store, texts, dictated, log, microphones, box } = setUp({ a: 'Please ' });
     const result = store.start(box('a'));
     expect(store.listening('a')).toEqual({ text: 'Please ', at: [7, 7], settled: '', guess: '', finishing: false });
     await vi.waitFor(() => expect(microphones).toHaveLength(1));
@@ -53,6 +58,7 @@ describe('dictating', () => {
     store.hear({ id: 1, type: 'final', text: 'open the file.' });
     expect(await result).toEqual({ words: 'open the file.', text: 'Please open the file.', cursor: 21, shown: true });
     expect(texts.a).toBe('Please open the file.');
+    expect(dictated).toEqual(['open the file.']);
     expect(store.listening('a')).toBeNull();
   });
 
@@ -279,6 +285,42 @@ describe('dictating', () => {
     expect(store.listening('a')).not.toBeNull();
   });
 
+  it('says that nothing was heard, until the box is typed in or another begins', async () => {
+    const { store, texts, microphones, box } = setUp({ a: 'mine' });
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    await tick();
+    void store.finish('a');
+    store.hear({ id: 1, type: 'final', text: ' ' });
+    expect(store.problem('a')).toBe('nothingHeard');
+    expect(texts.a).toBe('mine');
+    store.read('a');
+    expect(store.problem('a')).toBeNull();
+    // Ended by typing, nothing is amiss.
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(2));
+    await tick();
+    store.type('a', '!');
+    store.hear({ id: 2, type: 'final', text: '' });
+    expect(store.problem('a')).toBeNull();
+    expect(texts.a).toBe('mine!');
+  });
+
+  it('sends nothing when the recognizer fails after Enter: the words so far stay, with what was typed since', async () => {
+    const { store, texts, microphones, box } = setUp();
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    await tick();
+    store.hear({ id: 1, type: 'partial', settled: 'delete the', guess: 'old' });
+    const send = vi.fn();
+    store.finishWith('a', send);
+    store.type('a', 'next');
+    store.hear({ id: 1, type: 'error' });
+    await vi.waitFor(() => expect(texts.a).toBe('delete the old next'));
+    expect(send).not.toHaveBeenCalled();
+    expect(store.problem('a')).toBe('failed');
+  });
+
   it('keeps the words that showed when the recognizer gives up or the microphone goes', async () => {
     const { store, texts, microphones, box } = setUp();
     void store.start(box('a'));
@@ -289,15 +331,28 @@ describe('dictating', () => {
     expect(store.listening('a')?.finishing).toBe(true);
     store.hear({ id: 1, type: 'error' });
     expect(texts.a).toBe('so far');
+    expect(store.problem('a')).toBe('failed');
+  });
+
+  it('says nothing of silence when the box had something to send', async () => {
+    const { store, microphones, box } = setUp({ a: 'mine' });
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(microphones).toHaveLength(1));
+    await tick();
+    const send = vi.fn();
+    store.finishWith('a', send);
+    store.hear({ id: 1, type: 'final', text: '' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(store.problem('a')).toBeNull();
   });
 
   it('says why the microphone gave no sound, until the next try', async () => {
     const named = (name: string) => Object.assign(new Error(name), { name });
-    const cases: Array<[Partial<DictationDeps>, string | null]> = [
+    const cases: Array<[Partial<DictationDeps>, string]> = [
       [{ start: async (): Promise<MicrophoneAccess> => 'blocked' }, 'blocked'],
       [{ open: () => Promise.reject(named('NotAllowedError')) }, 'blocked'],
       [{ open: () => Promise.reject(named('NotFoundError')) }, 'missing'],
-      [{ open: () => Promise.reject(named('AbortError')) }, null],
+      [{ open: () => Promise.reject(named('AbortError')) }, 'failed'],
     ];
     for (const [deps, problem] of cases) {
       const { store, texts, box } = setUp({ a: 'mine' }, deps);
@@ -314,7 +369,7 @@ describe('dictating', () => {
   it('closes a microphone that opens after its dictation was over', async () => {
     let opened!: () => void;
     const closed = vi.fn(async () => {});
-    const { store, box } = setUp({}, { open: () => new Promise((resolve) => (opened = () => resolve({ close: closed }))) });
+    const { store, box } = setUp({}, { open: () => new Promise((resolve) => (opened = () => resolve({ name: 'Webcam', close: closed }))) });
     void store.start(box('a'));
     await vi.waitFor(() => expect(opened).toBeDefined());
     store.cancel('a');
@@ -338,7 +393,8 @@ describe('a dictation nobody ends', () => {
     expect(store.listening('a')?.finishing).toBe(false);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(store.listening('a')).toMatchObject({ settled: 'One.', finishing: true });
-    store.cancel('a');
+    store.hear({ id: 1, type: 'final', text: 'One.' });
+    expect(store.problem('a')).toBe('silence');
 
     void store.start(box('b'));
     for (let i = 0; i < 19; i++) {
@@ -348,7 +404,10 @@ describe('a dictation nobody ends', () => {
     expect(store.listening('b')?.finishing).toBe(false);
     await vi.advanceTimersByTimeAsync(31_000);
     expect(store.listening('b')?.finishing).toBe(true);
+    expect(store.problem('b')).toBe('limit');
+    // Esc takes that back too.
     store.cancel('b');
+    expect(store.problem('b')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 });
@@ -356,7 +415,7 @@ describe('a dictation nobody ends', () => {
 it('turns the microphone off when its sound cannot be read', async () => {
   const stopped = vi.fn();
   const closed = vi.fn(async () => {});
-  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopped }] }) } });
+  vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: async () => [{ kind: 'audioinput', deviceId: 'w', label: 'Webcam' }], getUserMedia: async () => ({ getTracks: () => [{ stop: stopped, addEventListener: () => {} }], getAudioTracks: () => [] }) } });
   vi.stubGlobal('AudioContext', class {
     audioWorklet = { addModule: () => Promise.reject(new Error('no worklet')) };
     close = closed;
@@ -368,6 +427,93 @@ it('turns the microphone off when its sound cannot be read', async () => {
   }
   expect(stopped).toHaveBeenCalledTimes(1);
   expect(closed).toHaveBeenCalledTimes(1);
+});
+
+/** The page's microphones as Chromium lists them, and what opening one was asked with. */
+function devices(...list: Array<[deviceId: string, label: string, groupId?: string]>) {
+  const asked: Array<string | undefined> = [];
+  let gone: string | undefined;
+  let named: typeof list | undefined;
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      enumerateDevices: async () => [...list.map(([deviceId, label, groupId = deviceId]) => ({ kind: 'audioinput', deviceId, label, groupId })), { kind: 'audiooutput', deviceId: 'x', label: 'Speakers', groupId: 'x' }],
+      getUserMedia: async ({ audio }: { audio: { deviceId?: { exact: string } } }) => {
+        const id = audio.deviceId?.exact;
+        asked.push(id);
+        list = named ?? list;
+        if (id && id === gone) throw Object.assign(new Error(), { name: 'OverconstrainedError' });
+        const track = { stop: () => {}, addEventListener: () => {}, label: 'Default' };
+        return { getTracks: () => [track], getAudioTracks: () => [track] };
+      },
+    },
+  });
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      audioWorklet = { addModule: async () => {} };
+      createMediaStreamSource = () => ({ connect: () => {} });
+    },
+  );
+  vi.stubGlobal(
+    'AudioWorkletNode',
+    class {
+      port = {};
+    },
+  );
+  return { asked, unplug: (id: string) => void (gone = id), name: (...then: typeof list) => void (named = then) };
+}
+
+describe('which microphone', () => {
+  const heard = { sound: () => {}, lost: () => {} };
+  const webcam = { id: 'w', name: 'Webcam' };
+  const headset = { id: 'h', name: 'Headset' };
+  afterEach(() => void vi.unstubAllGlobals());
+
+  it('is named without what Chromium adds', () => {
+    for (const [label, name] of [
+      ['Webcam (046d:0825)', 'Webcam'],
+      ['MacBook Pro Microphone (Built-in)', 'MacBook Pro Microphone'],
+      ['Desk Mic (Virtual)', 'Desk Mic'],
+      ['Studio Mic (left)', 'Studio Mic (left)'],
+    ]) {
+      expect(plainName(label)).toBe(name);
+    }
+  });
+
+  it('lists each once, and says which one is the system’s', async () => {
+    devices(['default', 'Default - Webcam (046d:0825)', 'g'], ['h', 'Headset'], ['w', 'Webcam (046d:0825)', 'g']);
+    expect(await microphones()).toEqual({ system: 'Webcam', named: [headset, webcam] });
+    // Before the user has allowed it they have no names.
+    devices(['', '']);
+    expect(await microphones()).toEqual({ system: null, named: [] });
+    expect(chosenOf([webcam], { id: 'an older id', name: 'Webcam' })).toBe(webcam);
+    expect(chosenOf([webcam], headset)).toBeUndefined();
+  });
+
+  it('is the chosen one, or the system’s with word that the chosen one is missing', async () => {
+    const { asked, unplug } = devices(['default', 'Default - Webcam', 'g'], ['h', 'Headset'], ['w', 'Webcam', 'g']);
+    expect(await openMicrophone(heard)).toMatchObject({ name: 'Webcam' });
+    expect(await openMicrophone(heard, headset)).toMatchObject({ name: 'Headset' });
+    expect(await openMicrophone(heard, { id: 'z', name: 'iPhone Microphone' })).toMatchObject({ name: 'Webcam', missing: 'iPhone Microphone' });
+    expect(asked).toEqual([undefined, 'h', undefined]);
+    // Listed, and gone as it is opened.
+    unplug('h');
+    expect(await openMicrophone(heard, headset)).toMatchObject({ name: 'Webcam', missing: 'Headset' });
+    expect(asked.slice(3)).toEqual(['h', undefined]);
+  });
+
+  it('has its name also when the page may only know it once one was open', async () => {
+    const { asked, name } = devices(['default', ''], ['h', '']);
+    name(['default', 'Default - Webcam', 'g'], ['h', 'Headset'], ['w', 'Webcam', 'g']);
+    expect(await openMicrophone(heard, headset)).toEqual({ name: 'Headset', close: expect.any(Function) });
+    expect(asked).toEqual([undefined, 'h']);
+  });
+
+  it('is shown while it listens', async () => {
+    const { store, box } = setUp({}, { open: async () => ({ name: 'Webcam', missing: 'Headset', close: async () => {} }) });
+    void store.start(box('a'));
+    await vi.waitFor(() => expect(store.listening('a')?.microphone).toEqual({ name: 'Webcam', missing: 'Headset' }));
+  });
 });
 
 it('leaves the mark for typed text off words nobody saw, and the other parts as they are', () => {

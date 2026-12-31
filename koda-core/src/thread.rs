@@ -311,6 +311,17 @@ pub struct CarriedAgent {
     pub mode: TrustMode,
 }
 
+/// Closes what is open for the turn alone, when dropped.
+struct OpenForTheTurn(Option<crate::closed_folders::SharedSource>);
+
+impl Drop for OpenForTheTurn {
+    fn drop(&mut self) {
+        if let Some(source) = &self.0 {
+            source.opened().end_turn();
+        }
+    }
+}
+
 impl KodaThread {
     /// Continue background `agent` of this thread, which an earlier
     /// process ran until it stopped (a server making way for an update), in
@@ -706,20 +717,44 @@ impl KodaThread {
             "{base_prompt}{}{}",
             parts.mcp_instructions, parts.deferred_note
         );
-        let tool_defs = self.agent.turn_tool_defs(config, mcp.tool_defs);
+        let mut tool_defs = self.agent.turn_tool_defs(config, mcp.tool_defs);
         // `memory::load_in` re-reads only files whose mtime or size changed.
         // The global file is in the thread's folder (`koda_home`), as the
         // agent's startup copy was read.
         let koda_home = config.koda_home.as_deref();
-        let memory = match crate::memory::load_in(&self.agent.project_root, koda_home) {
+        // Without those in a folder that is closed to the thread; none at all
+        // when that can't be told.
+        let closed = self.agent.tools.closed_folders().await;
+        // Only where there is something to ask for.
+        let can_be_asked = |closed: &crate::closed_folders::Closed| closed.can_be_asked();
+        if !matches!(&closed, Ok(Some(closed)) if can_be_asked(closed)) {
+            tool_defs.retain(|tool| tool.name != crate::tools::folder_request::NAME);
+        }
+        let on = match self.agent.tools.mac_apps() {
+            Some(apps) => apps
+                .readable(crate::mac_apps::place(config))
+                .await
+                .unwrap_or_default(),
+            None => Default::default(),
+        };
+        let is_on = |app| on.scope(app).is_some();
+        tool_defs.retain(|tool| crate::mac_apps::app_of(&tool.name).is_none_or(is_on));
+        let open = |path: &std::path::Path| {
+            closed
+                .as_ref()
+                .is_ok_and(|closed| crate::closed_folders::opens(closed)(path))
+        };
+        let memory = match crate::memory::load_open(&self.agent.project_root, koda_home, &open) {
             Ok(memory) => memory,
-            Err(e) => {
+            Err(e) if matches!(closed, Ok(None)) => {
                 tracing::warn!("Couldn't reload project memory, using the startup copy: {e:#}");
                 self.agent.semantic_memory.clone()
             }
+            Err(_) => Default::default(),
         };
         parts.memory_files = crate::memory::loaded_files_in(&self.agent.project_root, koda_home)
             .into_iter()
+            .filter(|(path, _)| open(path))
             .map(|(path, chars)| (path.display().to_string(), chars))
             .collect();
         // The instructions' block and the notes vault's. The first user
@@ -759,7 +794,10 @@ impl KodaThread {
         config: &KodaConfig,
     ) -> Result<koda_protocol::context::ContextBreakdown> {
         let request = self.turn_request(config, false).await;
-        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let git_line = self
+            .git_snapshot
+            .open_line(&self.agent.project_root, &self.agent.tools)
+            .await;
         let system_prompt = format!("{}{git_line}", request.system_prompt);
         let history = self.db.load_context(&self.id).await?;
         let system = providers::ChatMessage::text("system", &system_prompt);
@@ -797,6 +835,8 @@ impl KodaThread {
         sink.emit(crate::engine::EngineEvent::TurnStart {
             turn_id: turn_id.clone(),
         });
+        // What the user opens for a turn closes with it, however it ends.
+        let _open_for_the_turn = OpenForTheTurn(self.agent.tools.folder_access());
         // "Run the reviewer again, I fixed it" is a new question: what a
         // sub-agent answered before this turn may be about files as they were.
         self.sub_agent_cache.invalidate();
@@ -981,7 +1021,10 @@ impl KodaThread {
         // automatic compactions do. A compaction turn records that context
         // too, as Codex's does.
         let request = self.turn_request(config, false).await;
-        let git_line = self.git_snapshot.line(&self.agent.project_root);
+        let git_line = self
+            .git_snapshot
+            .open_line(&self.agent.project_root, &self.agent.tools)
+            .await;
         let system =
             providers::ChatMessage::text("system", &format!("{}{git_line}", request.system_prompt));
         crate::turn_context::context_item(

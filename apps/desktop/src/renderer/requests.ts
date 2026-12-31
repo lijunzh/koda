@@ -6,6 +6,9 @@
 import type {
   LoopCapParams,
   McpServerElicitationRequestParams,
+  FolderAccessRequest,
+  MacAppReading,
+  MacAppsRequest,
   ThreadMessageRequest,
   ToolCallApprovalParams,
   ToolCallApprovalResponse,
@@ -106,7 +109,7 @@ const COMPANIES: Record<string, string> = {
   groq: 'Groq',
   mistral: 'Mistral',
   deepseek: 'DeepSeek',
-  xai: 'xAI',
+  grok: 'xAI',
 };
 
 /**
@@ -129,6 +132,141 @@ export function messageQuestion(message: ThreadMessageRequest, model: string): {
   const where = `${thread}, on ${model} (${runs}), in ${message.mode === 'plan' ? 'Plan' : 'Auto'}`;
   const reader = message.toOtherProject && project ? project : 'That thread';
   return { question, where, stays: `The rest of this conversation. ${reader} ${message.canReadSender ? 'can open it' : 'can’t open it'}.` };
+}
+
+/**
+ * What a closed file or folder asks (`folderAccess`): the question, what reads it
+ * (`model`, as the model menu calls it), and the answers, each with how long it
+ * lasts.
+ */
+export function folderQuestion(request: FolderAccessRequest, model: string): { question: string; goes: string; answers: FolderAnswer[] } {
+  const count = request.paths.length;
+  const what = count > 1 ? `${count} closed files` : request.paths[0]?.kind === 'folder' ? 'a closed folder' : 'a closed file';
+  const them = count > 1 ? 'them' : 'it';
+  const company = COMPANIES[request.modelProvider] ?? request.modelProvider;
+  return {
+    question: `Let this thread read ${what}?`,
+    goes: `Goes to ${model}, ${request.localModel ? 'a local model' : `on ${company}’s servers`}`,
+    answers: [
+      { label: `Open ${them} once`, lasts: 'until this answer is done', decision: 'accept' },
+      { label: `Open ${them} for this thread`, lasts: 'until you close it', decision: 'acceptForSession' },
+      { label: `Keep ${them} closed`, lasts: null, decision: 'decline' },
+    ],
+  };
+}
+
+export interface FolderAnswer {
+  label: string;
+  /** How long it stays open. */
+  lasts: string | null;
+  decision: 'accept' | 'acceptForSession' | 'decline';
+}
+
+/** `names` as a person lists them: `Family, Home and Work`. */
+function together(names: readonly string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** What the Mac's apps are called. */
+const APPS: Record<MacAppsRequest['app'], string> = { calendar: 'Calendar', mail: 'Mail', messages: 'Messages' };
+
+/** Who gets the text, by its host where that isn't the provider's own; null if it stays with the user. */
+const wentTo = ({ place, host, modelProvider }: Pick<MacAppsRequest, 'place' | 'host' | 'modelProvider'>) =>
+  place === 'provider' ? (host ?? COMPANIES[modelProvider] ?? modelProvider) : null;
+
+/**
+ * What a thread's first read of one of the Mac's own apps asks (`macApps`): the
+ * question, where the text goes, the answers, and what is behind Details (`model`, as
+ * the model menu calls it). `leaves` is the company it goes to, if any.
+ */
+export function macAppsQuestion(request: MacAppsRequest, model: string): { question: string; leaves: string | null; goes: string; answers: MacAppsAnswer[]; details: { about: string; text: string }[] } {
+  const leaves = wentTo(request);
+  const app = APPS[request.app];
+  const parts = request.app === 'calendar' ? 'calendar' : 'mail account';
+  const what = request.names.length ? `the ${parts}${request.names.length === 1 ? '' : 's'} ${together(request.names)}` : 'all your conversations';
+  const only = request.app === 'calendar' ? 'Koda can’t change anything.' : 'Koda can’t send or change anything.';
+  const here = request.place === 'network' ? 'in your network' : 'on this Mac';
+  return {
+    question: `Let Koda read your ${app.toLowerCase()}?`,
+    leaves,
+    goes: leaves ? `Sent to ${leaves}` : `Stays ${here}`,
+    answers: [
+      { say: 'Allow in', mark: 'this thread', description: 'Other threads ask you first', decision: 'acceptForSession' },
+      { say: 'Allow in', mark: 'all threads', description: `Koda doesn’t ask about ${app} again${leaves ? '' : ', also on a remote model'}`, decision: 'acceptAlways' },
+      { mark: 'Don’t allow', then: 'in any thread', description: `Turns ${app} off. Turn it back on in Settings > Mac apps`, decision: 'declineAlways' },
+    ],
+    details: [
+      { about: 'What it can read:', text: `${what}. ${only}` },
+      {
+        about: 'Where it goes:',
+        text: leaves
+          ? `this thread runs on ${model}, so what Koda reads goes to ${leaves}, like the rest of the thread. Other threads can read it here too.`
+          : `this thread’s model, ${model}, runs ${here}. If you switch the thread to a remote model, or a thread on one reads this thread, what was read goes there too.`,
+      },
+    ],
+  };
+}
+
+/** An answer: `Allow in` **this thread**, with what tells it from the others marked. */
+export interface MacAppsAnswer {
+  say?: string;
+  mark: string;
+  then?: string;
+  description: string;
+  decision: 'acceptForSession' | 'acceptAlways' | 'declineAlways';
+}
+
+/** The days a read looked at: `Monday to Sunday` within a week, else their dates. */
+function days(from: string, to: string): string {
+  const [first, last] = [new Date(`${from}T12:00`), new Date(`${to}T12:00`)];
+  // Rounded: a day is an hour shorter or longer where the clocks change.
+  const near = Math.round((last.getTime() - first.getTime()) / (24 * 60 * 60 * 1000)) < 7;
+  const year = first.getFullYear() === last.getFullYear() ? undefined : 'numeric';
+  const day = (date: Date) => date.toLocaleDateString('en-US', near ? { weekday: 'long' } : { month: 'long', day: 'numeric', year });
+  return from === to ? day(first) : `${day(first)} to ${day(last)}`;
+}
+
+/** What is counted of each. */
+const UNITS: Record<MacAppReading['app'], string> = { calendar: 'event', mail: 'email', messages: 'conversation' };
+
+/** A line on what was read from one of the Mac's apps: from where, how much, and who got it, if anyone. */
+export interface ReadingLine {
+  app: MacAppReading['app'];
+  name: string;
+  what: string;
+  count: string;
+  wentTo: string | null;
+}
+
+/**
+ * What a row of work read from the Mac's apps, a line each. The emails read whole go
+ * in the line of the search that found them, as a person thinks of one look at their mail.
+ */
+export function readingLines(readings: readonly MacAppReading[]): ReadingLine[] {
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const lines: ReadingLine[] = [];
+  let search = null as { line: ReadingLine; found: number; read: number; names: string } | null;
+  for (const reading of readings) {
+    const { app, from, to, unanswered, unread, found } = reading;
+    const names = together(reading.names);
+    const went = wentTo(reading);
+    if (app === 'mail' && found == null && search?.names === names && search.line.wentTo === went) {
+      search.read += reading.count;
+      search.line.count = `${search.found} found, ${search.read} read`;
+      continue;
+    }
+    const whom = app !== 'messages' ? null : reading.with ? `with “${reading.with}”` : 'all conversations';
+    const what = [names || whom, from && to ? days(from, to) : null, reading.search ? `“${reading.search}”` : null, unanswered ? 'not answered' : null, unread ? 'unread' : null].filter(Boolean).join(', ');
+    const line: ReadingLine = { app, name: APPS[app], what, count: found != null ? `${found} found` : count(reading.count, UNITS[app]), wentTo: went };
+    lines.push(line);
+    if (app === 'mail') search = found != null ? { line, found, read: 0, names } : null;
+  }
+  return lines;
+}
+
+/** Whether only the user answers `request`, with nothing that covers the next one: a message to another thread, or something private. */
+export function answeredByUserOnly(request: Pending | undefined): boolean {
+  return request?.method === 'item/toolCall/requestApproval' && (request.params.threadMessage != null || request.params.folderAccess != null || request.params.macApps != null);
 }
 
 /** An answer to an approval: what it is, and what it does. Names stand in backticks. */

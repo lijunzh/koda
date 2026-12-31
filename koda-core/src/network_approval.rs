@@ -4,7 +4,7 @@
 //! A sandboxed command reaches the network only through the thread's
 //! proxies. A host on the allow-list goes through; for any other, the proxy
 //! asks here, and this asks the person through the thread's
-//! [`Approver`](crate::approval_flow::Approver), with the host (Codex's `networkApprovalContext`). As in
+//! [`Approver`], with the host (Codex's `networkApprovalContext`). As in
 //! Codex:
 //!
 //! - **"Yes"** lets this connection through. The next one asks again.
@@ -28,7 +28,7 @@
 //!
 //! - **"Don't ask again"** (Codex's network policy amendment): the host
 //!   saves to `[sandbox.network.domains]`, read by threads that start
-//!   later, and [`remember_hosts`](crate::network_approval::remember_hosts) gives it to every thread running in this
+//!   later, and [`remember_hosts`] gives it to every thread running in this
 //!   process at once, as Codex adds it to the running proxy
 //!   (`apply_network_rule_and_persist`). Allowed for every port; refused
 //!   without asking.

@@ -1,9 +1,12 @@
 // Typed access to the preload bridge: method names and shapes come from the
 // types generated from Koda's protocol schema.
-import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
+import type { DictationResponse, FolderAccess } from '../protocol/types.gen';
+import type { PrivateFolder, ProjectFolders } from '../main/private-folders';
+import type { GitDiffToRemoteResponse, Job, JobRunsWith, JobSchedule, MacApp, MacAppsResponse, Methods, Project, ServerRequests, Thread, ThreadForkResponse } from '../protocol/types.gen';
 import type { Attachment, FoundFile } from '../main/attachments';
+import type { NoteNames, Picture, OpenedFile } from '../main/files';
 import type { PullRequestAnswer } from '../main/pull-requests';
-import type { DictationEvent, MicrophoneAccess } from '../main/dictation';
+import type { DictationAbout, DictationEvent, MicrophoneAccess } from '../main/dictation';
 import type { ServerStatus } from '../main/server';
 import type { BrowserState, Viewport } from '../main/browser';
 import type { KeepCookies } from '../main/browser-storage';
@@ -69,12 +72,19 @@ interface KodaBridge {
   respond(id: number | string, result: unknown): Promise<void>;
   onMessages(listener: (batch: RpcMessage[]) => void): () => void;
   pickFolder(): Promise<string | null>;
-  /** Whether speech can be turned into text here. */
-  dictationAvailable(): Promise<boolean>;
-  dictationStart(id: number): Promise<MicrophoneAccess>;
+  /** Whether speech can be turned into text here, and its model; null while that isn't known. */
+  dictationState(): Promise<DictationResponse | null>;
+  onDictationState(listener: (state: DictationResponse) => void): () => void;
+  /** Download the model for it, or go on with that; `onDictationState` says how far it is. */
+  dictationDownload(): Promise<void>;
+  /** What came so far goes. */
+  dictationCancelDownload(): Promise<void>;
+  dictationStart(id: number, about: DictationAbout): Promise<MicrophoneAccess>;
   dictationAudio(id: number, pcm: ArrayBuffer): void;
   dictationFinish(id: number): Promise<void>;
   dictationCancel(id: number): Promise<void>;
+  /** The window was closed or minimized, and the app goes on without it. */
+  onOutOfSight(listener: () => void): () => void;
   onDictation(listener: (event: DictationEvent) => void): () => void;
   /** Open the system's settings where the microphone is allowed. */
   microphoneSettings(): Promise<void>;
@@ -112,10 +122,14 @@ interface KodaBridge {
   browserRemoveImported(id: string, site: string): Promise<Array<{ site: string; at: string }>>;
   onBrowserState(listener: (state: BrowserState) => void): () => void;
   filesList(target: { threadId: string; dir: string }): Promise<Array<{ name: string; path: string; kind: 'dir' | 'file' }>>;
+  fileExists(target: { threadId: string; path: string }): Promise<boolean>;
+  picture(target: { threadId: string; path: string }): Promise<Picture>;
+  openOutside(target: { threadId: string; path: string }): Promise<'opened' | 'shown'>;
+  noteNames(target: { threadId: string; path: string }): Promise<NoteNames>;
   fileRead(target: {
     threadId: string;
     path: string;
-  }): Promise<{ path: string; text: string; readOnly: 'binary' | 'tooLarge' | null }>;
+  }): Promise<OpenedFile>;
   /** Save a file; with `base`, only while the file on disk still has it: false, nothing written, if not. */
   fileWrite(target: { threadId: string; path: string; text: string; base?: string }): Promise<boolean>;
   /** The instruction file Koda reads in the thread's folder, or the user's own; `text` null when there is none. */
@@ -160,6 +174,17 @@ interface KodaBridge {
   setAutoCompactLimit(tokens: number | null): Promise<number | null>;
   networkHosts(): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
   removeNetworkHost(host: string): Promise<Array<{ host: string; permission: 'allow' | 'deny' }>>;
+  privateFolders(): Promise<PrivateFolder[]>;
+  addPrivateFolder(): Promise<PrivateFolder[]>;
+  setPrivateFolder(change: { path: string; access: FolderAccess | null }): Promise<PrivateFolder[]>;
+  macApps(): Promise<MacAppsResponse>;
+  setMacAppOn(change: { app: MacApp; on: boolean }): Promise<MacAppsResponse>;
+  chooseMacAppPart(change: { app: MacApp; id: string; name: string; more: string; chosen: boolean }): Promise<MacAppsResponse>;
+  setMacAppsAsk(ask: boolean): Promise<MacAppsResponse>;
+  openMacAppPrivacy(app: MacApp): Promise<void>;
+  projectFolders(projectId: string): Promise<ProjectFolders>;
+  addProjectFolder(projectId: string): Promise<ProjectFolders>;
+  setProjectFolder(change: { projectId: string; path: string; access: FolderAccess }): Promise<ProjectFolders>;
   autoReview(): Promise<boolean>;
   setAutoReview(on: boolean): Promise<boolean>;
   allowedCommands(): Promise<Array<{ repository: string; command: string }>>;

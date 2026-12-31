@@ -272,6 +272,16 @@ pub(crate) async fn handle_ask_user(
     }
 }
 
+/// What a call asks about that a client may lay out itself, besides a command.
+pub(crate) enum About {
+    /// A message to another thread.
+    Message(koda_protocol::message::ThreadMessageRequest),
+    /// Closed files or a folder to open.
+    Folders(koda_protocol::folders::FolderAccessRequest),
+    /// The Mac's own apps to read.
+    MacApps(koda_protocol::mac_apps::MacAppsRequest),
+}
+
 /// Emit an `ApprovalRequest` and wait for the user's decision.
 ///
 /// `allow_for_session` says whether the user may answer "for this thread".
@@ -285,20 +295,29 @@ pub(crate) async fn request_approval(
     tool_name: &str,
     detail: &str,
     command: Option<crate::tools::ApprovalCommand>,
-    message: Option<koda_protocol::message::ThreadMessageRequest>,
+    about: Option<About>,
     preview: Option<crate::preview::DiffPreview>,
     effect: crate::tools::ToolEffect,
     allow_for_session: bool,
     grant_root: Option<std::path::PathBuf>,
 ) -> Option<ApprovalDecision> {
     let approval_id = uuid::Uuid::new_v4().to_string();
+    let (mut message, mut folders, mut mac_apps) = (None, None, None);
+    match about {
+        Some(About::Message(about)) => message = Some(Box::new(about)),
+        Some(About::Folders(about)) => folders = Some(Box::new(about)),
+        Some(About::MacApps(about)) => mac_apps = Some(Box::new(about)),
+        None => {}
+    }
     sink.emit(EngineEvent::ApprovalRequest {
         id: approval_id.clone(),
         tool_call_id: tool_call_id.to_string(),
         tool_name: tool_name.to_string(),
         detail: detail.to_string(),
         command: command.map(Box::new),
-        message: message.map(Box::new),
+        message,
+        folders,
+        mac_apps,
         preview,
         effect,
         allow_for_session,

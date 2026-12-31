@@ -222,6 +222,7 @@ impl JobKeeper for HostJobs {
         let host = self.host()?;
         let db = &host.context.db;
         let job = crate::jobs::read(db, id).await.map_err(told)?.job;
+        host.may_change(&self.thread_id, &job).await?;
         let params = update_of(ask, id)?;
         crate::jobs::check_update(db, params.clone())
             .await
@@ -340,6 +341,7 @@ impl Host {
         let id = needed(ask.job.clone(), "job", "every action on a job")?;
         let before = crate::jobs::read(&self.context.db, &id).await;
         let before = before.map_err(told)?.job;
+        self.may_change(&thread_id, &before).await?;
         let mut params = update_of(&ask, &id)?;
         match ask.action {
             JobAction::Run => {
@@ -376,7 +378,7 @@ impl Host {
         Ok((told, Some(change.into())))
     }
 
-    async fn jobs_in_words(&self, thread_id: &str) -> Result<String, String> {
+    pub(super) async fn jobs_in_words(&self, thread_id: &str) -> Result<String, String> {
         let jobs = crate::jobs::list(&self.context.db).await.map_err(told)?;
         let now = moment(Timestamp::now().as_second(), &TimeZone::system());
         if jobs.data.is_empty() {
@@ -404,6 +406,29 @@ impl Host {
             });
         }
         Ok(said)
+    }
+
+    /// Refuse thread `thread_id` what it asks of `job` when folders that are closed
+    /// to the thread are open to the job's runs, which would read them for it.
+    pub(super) async fn may_change(&self, thread_id: &str, job: &Job) -> Result<(), String> {
+        let unread = |e: anyhow::Error| format!("couldn't read the job's thread: {e:#}");
+        let reach = self.reach_of(thread_id).await.map_err(unread)?;
+        let works_in = match &job.thread_id {
+            Some(id) => self.context.db.get_thread(id).await.map_err(unread)?,
+            None => None,
+        };
+        let made_in = self.thread_of_job(job).await?;
+        for other in [made_in, works_in].into_iter().flatten() {
+            let theirs = self.reach_from(other.project_id).await.map_err(unread)?;
+            if !reach.has_as_much_closed(&theirs) {
+                return Err(format!(
+                    "{:?} belongs to a project that opens folders which are closed to this thread, \
+                     so only the user can do that",
+                    job.name
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The thread that `job` was made in, if it was made in one that is still

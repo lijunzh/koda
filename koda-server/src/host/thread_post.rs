@@ -255,7 +255,7 @@ impl HostPost {
         message.from_thread_name = told_name(&own);
         let from = project(own.project_id.as_deref());
         message.from_project_name = from.map(|p| p.project.name.clone());
-        let reach = host.reach_from(to).await.map_err(|e| e.to_string())?;
+        let reach = host.reach_from(to).await.map_err(|e| format!("{e:#}"))?;
         message.can_read_sender = reach.closed_project(own.project_id.as_deref()).is_none();
         Ok(message)
     }

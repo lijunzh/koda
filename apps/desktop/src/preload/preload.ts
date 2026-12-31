@@ -116,6 +116,14 @@ contextBridge.exposeInMainWorld('koda', {
   },
   /** A folder's entries in the thread's folder (`dir` relative to it). */
   filesList: (target: { threadId: string; dir: string }) => ipcRenderer.invoke('koda:filesList', target),
+  /** Whether a path is a file in the thread's folder. */
+  fileExists: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:fileExists', target),
+  /** Which state of a picture in the thread's folder there is to draw. */
+  picture: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:picture', target),
+  /** Open a file of the thread's folder in its own app, or show it in Finder. */
+  openOutside: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:openOutside', target),
+  /** The files that links in the note at `path` can name. */
+  noteNames: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:noteNames', target),
   /** A file in the thread's folder, as text when it is. */
   fileRead: (target: { threadId: string; path: string }) => ipcRenderer.invoke('koda:fileRead', target),
   /** Save a file in the thread's folder; with `base`, only while the file still has it (false if not). */
@@ -169,6 +177,21 @@ contextBridge.exposeInMainWorld('koda', {
   networkHosts: () => ipcRenderer.invoke('koda:networkHosts'),
   /** Forget a host; resolves with the hosts left. */
   removeNetworkHost: (host: string) => ipcRenderer.invoke('koda:removeNetworkHost', host),
+  /** The folders closed to every thread (config.toml's `[folder_access]`); add one, picked in the system's dialog; change one, or with null stop closing it, once the user confirms. Each resolves with the list now. */
+  privateFolders: () => ipcRenderer.invoke('koda:privateFolders'),
+  addPrivateFolder: () => ipcRenderer.invoke('koda:addPrivateFolder'),
+  setPrivateFolder: (change: { path: string; access: string | null }) => ipcRenderer.invoke('koda:setPrivateFolder', change),
+  /** What threads may read of the Mac's own apps (config.toml's `[mac_apps]`). Turning Calendar on has macOS ask, the first time; Mail needs Full Disk Access. Each resolves with how things stand now. */
+  macApps: () => ipcRenderer.invoke('koda:macApps'),
+  setMacAppOn: (change: { app: string; on: boolean }) => ipcRenderer.invoke('koda:setMacAppOn', change),
+  chooseMacAppPart: (change: { app: string; id: string; name: string; more: string; chosen: boolean }) => ipcRenderer.invoke('koda:chooseMacAppPart', change),
+  setMacAppsAsk: (ask: boolean) => ipcRenderer.invoke('koda:setMacAppsAsk', ask),
+  /** Show the page of System Settings that says which programs may read an app's data. */
+  openMacAppPrivacy: (app: string) => ipcRenderer.invoke('koda:openMacAppPrivacy', app),
+  /** The same for one project's threads: what it opens of them, and closes more. */
+  projectFolders: (projectId: string) => ipcRenderer.invoke('koda:projectFolders', projectId),
+  addProjectFolder: (projectId: string) => ipcRenderer.invoke('koda:addProjectFolder', projectId),
+  setProjectFolder: (change: { projectId: string; path: string; access: string }) => ipcRenderer.invoke('koda:setProjectFolder', change),
   // Whether a second model answers approvals about commands in Auto.
   autoReview: () => ipcRenderer.invoke('koda:autoReview'),
   setAutoReview: (on: boolean) => ipcRenderer.invoke('koda:setAutoReview', on),
@@ -191,15 +214,30 @@ contextBridge.exposeInMainWorld('koda', {
     ipcRenderer.invoke('koda:openTerminal', target),
   /** What Settings says the main process should do: send notifications, keep the computer awake. */
   setAppPrefs: (prefs: { notifications: boolean; keepAwake: boolean }) => ipcRenderer.invoke('koda:setAppPrefs', prefs),
-  /** Whether speech can be turned into text here: the prompt boxes then have a microphone (`main/dictation.ts`). */
-  dictationAvailable: () => ipcRenderer.invoke('koda:dictationAvailable'),
-  /** Begin dictation `id`; resolves with whether the system lets the app use the microphone. */
-  dictationStart: (id: number) => ipcRenderer.invoke('koda:dictationStart', id),
+  /** Whether speech can be turned into text here, and its model; null while that isn't known (`main/dictation.ts`). */
+  dictationState: () => ipcRenderer.invoke('koda:dictationState'),
+  onDictationState: (listener: (state: unknown) => void) => {
+    const handler = (_: unknown, state: unknown) => listener(state);
+    ipcRenderer.on('koda:dictationState', handler);
+    return () => ipcRenderer.removeListener('koda:dictationState', handler);
+  },
+  /** Download the model for it, or go on with that; `onDictationState` says how far it is. */
+  dictationDownload: () => ipcRenderer.invoke('koda:dictationDownload'),
+  /** What came so far goes. */
+  dictationCancelDownload: () => ipcRenderer.invoke('koda:dictationCancelDownload'),
+  /** Begin dictation `id`, about a folder and a project of Koda's; resolves with whether the system lets the app use the microphone. */
+  dictationStart: (id: number, about: { folder: string | null; projectId: string | null }) => ipcRenderer.invoke('koda:dictationStart', id, about),
   /** What the microphone heard next: 16 kHz, mono, 16-bit. */
   dictationAudio: (id: number, pcm: ArrayBuffer) => ipcRenderer.send('koda:dictationAudio', id, pcm),
   /** Everything was said: the final text comes to `onDictation`. */
   dictationFinish: (id: number) => ipcRenderer.invoke('koda:dictationFinish', id),
   dictationCancel: (id: number) => ipcRenderer.invoke('koda:dictationCancel', id),
+  /** Called when the window was closed, and the app goes on, or minimized. */
+  onOutOfSight: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('koda:outOfSight', handler);
+    return () => ipcRenderer.removeListener('koda:outOfSight', handler);
+  },
   /** Called with what the recognizer said. Returns a function that stops it. */
   onDictation: (listener: (event: unknown) => void) => {
     const handler = (_event: IpcRendererEvent, event: unknown) => listener(event);

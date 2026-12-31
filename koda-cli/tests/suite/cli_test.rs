@@ -151,6 +151,35 @@ fn the_removed_server_command_says_so() {
     }
 }
 
+/// A prompt given before `exec` is refused with exit code 2, as `serve` and
+/// `mcp` refuse it, instead of being dropped without a word.
+#[test]
+fn test_cli_refuses_prompt_before_exec() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for args in [
+        &["exec", "other"][..],
+        &["exec", "resume", "00000000-0000-0000-0000-000000000000"],
+        &["exec", "fork", "00000000-0000-0000-0000-000000000000"],
+    ] {
+        let output = Command::new(koda_bin())
+            .args(["fix it"])
+            .args(args)
+            .args(["--base-url", "http://127.0.0.1:9", "--project-root"])
+            .arg(&project)
+            .env("HOME", tmp.path())
+            .output()
+            .expect("Failed to run koda");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("doesn't take a prompt"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
 /// A bad context-window pin is an error at parse time, never a silent
 /// fall-back to the server's answer or the table.
 #[test]
@@ -325,4 +354,50 @@ fn short_flags_for_the_model_and_the_directory() {
         help.contains("--project-root"),
         "the old name is listed: {help}"
     );
+}
+
+/// `-C` with a folder that isn't there: the error names it.
+#[test]
+fn a_folder_that_does_not_exist_is_named() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("missing");
+    let output = Command::new(koda_bin())
+        .args(["exec", "hi", "-C"])
+        .arg(&missing)
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("failed to run koda");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let want = format!("can't open the folder {}", missing.display());
+    assert!(stderr.contains(&want), "{stderr}");
+}
+
+/// Started in a folder that was deleted, such as an old worktree, Koda stops
+/// with an error that names the folder. It panicked.
+#[test]
+fn a_deleted_working_folder_is_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    let gone = home.path().join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let output = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"cd "$1" && rmdir "$1" && export PWD && exec "$2" exec hi"#,
+        ])
+        .arg("sh")
+        .arg(&gone)
+        .arg(koda_bin())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path().join(".config"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("failed to run koda");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let want = format!("can't open the current folder, {}", gone.display());
+    assert!(stderr.contains(&want), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }

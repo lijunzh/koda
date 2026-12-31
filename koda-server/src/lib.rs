@@ -29,6 +29,7 @@ mod command_exec;
 mod config_file;
 #[cfg(unix)]
 mod courier;
+mod dictation;
 pub mod events;
 /// `feedback/save`: a report ZIP, as Codex writes one.
 pub mod feedback;
@@ -41,6 +42,7 @@ mod host;
 pub mod in_process;
 mod jobs;
 mod live_turn;
+mod mac_apps;
 mod mcp;
 mod projects;
 #[cfg(unix)]

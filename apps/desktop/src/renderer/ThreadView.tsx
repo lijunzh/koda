@@ -3,7 +3,8 @@ import type { HeldBackCommand, Thread } from '../protocol/types.gen';
 import type { Place, Selected } from './App';
 import { call } from './bridge';
 import { type Comment, commentInput, placed, promptParts, textIn } from './comments';
-import { editDraft, takeComments } from './drafts';
+import { marked } from './dictatedText';
+import { draftOf, editDraft, takeComments } from './drafts';
 import { withDropped } from './steers';
 import { appAction } from './appActions';
 import { resume } from './resume';
@@ -21,7 +22,7 @@ import { NextStepBox } from './NextStep';
 import { PlanPanel } from './Plan';
 import { PlanPane } from './PlanPane';
 import { HeldBack, Requests } from './RequestCards';
-import { asksBeforeCall, type Pending } from './requests';
+import { answeredByUserOnly, asksBeforeCall, type Pending } from './requests';
 import { environmentRows } from './environment';
 import { ChevronDownIcon, CloseIcon, FolderIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel, type Walk } from './ReviewPanel';
@@ -58,6 +59,7 @@ import {
   type View,
   VIEWS,
   typedPrompt,
+  dictatedOf,
 } from './transcript';
 import { useWorkingTree } from './workingTree';
 
@@ -135,7 +137,7 @@ export function ThreadView({
   // in the TUI: a prompt picked goes back only to an empty box.
   const closeRewind = useCallback(() => setRewinding(0), []);
   // A prompt that goes back into the box, as after a rewind.
-  const [refill, setRefill] = useState<{ text: string; at: number } | null>(null);
+  const [refill, setRefill] = useState<{ text: string; dictated: string[]; at: number } | null>(null);
   // The MCP servers dialog (`/mcp`), with every server's details open for `/mcp verbose`.
   const [mcpOpen, setMcpOpen] = useState<{ verbose?: boolean; server?: string } | null>(null);
   // What fills the context window, over the prompt box (`/context`, or a click on the meter).
@@ -144,12 +146,12 @@ export function ThreadView({
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   // A file the Files pane is asked to open, as the instruction file.
-  const [filesOpen, setFilesOpen] = useState<{ path: string; at: number } | null>(null);
+  const [filesOpen, setFilesOpen] = useState<{ path: string; heading?: string | null; at: number } | null>(null);
   /** Take `turn` and every later one out of the history, and put its prompt back in the box, as the TUI does. */
   const rewind = (turn: TurnView) =>
     call('thread/revert', { threadId: selected.id, beforeTurnId: turn.id }).then(() => {
       const prompt = typedPrompt(turn);
-      if (prompt) setRefill({ text: prompt, at: Date.now() });
+      if (prompt) setRefill({ text: prompt, dictated: dictatedOf(turn), at: Date.now() });
     });
   // The side panel: whether it shows, whether it has the thread's width
   // (Expand), and the panes open in it. The thread's, kept while another
@@ -189,10 +191,10 @@ export function ThreadView({
   const view$ = useRef<HTMLElement>(null);
   // The side chat's tab, opened and in front, and the chat started (with a
   // question, asked): Cmd+;, the "+", or `/btw` and `/side` in the prompt box.
-  const openSideChat = (question?: string) => {
+  const openSideChat = (question?: string, dictated?: string[]) => {
     setSideState((state) => withPane(state, 'side'));
     setSideShown(true);
-    sideChat.start(question);
+    sideChat.start(question, dictated);
   };
   const openPane = (kind: PaneKind) => (kind === 'side' ? openSideChat() : setSide((state) => withPane(state, kind)));
   const opener = useRef(openSideChat);
@@ -259,6 +261,7 @@ export function ThreadView({
     preview: listed?.preview || thread?.preview || prompted || '',
   });
   const folder = thread?.cwd ?? listed?.cwd ?? null;
+  const about = { folder, projectId: (listed ? listed.projectId : thread?.projectId) ?? null };
   // Everything the working tree changes, for Changes: an open thread in a
   // repository only (its `gitInfo` says so).
   const working = useWorkingTree(selected.id, Boolean(thread?.gitInfo) && !archived, transcript, diffs);
@@ -357,14 +360,19 @@ export function ThreadView({
     };
   }, [selected.id, opened, running?.id, instructionsSaved]);
   const instructionFile = foundFile === undefined ? folderInstructionFile(thread?.instructionSources, folder) : foundFile;
-  const openInFiles = useCallback((file: string) => {
-    setFilesOpen({ path: file, at: Date.now() });
+  const openInFiles = useCallback((file: string, heading?: string | null) => {
+    setFilesOpen({ path: file, heading, at: Date.now() });
     setSideState((state) => withPane(state, 'files'));
     setSideShown(true);
   }, [setSideState, setSideShown]);
   // A file path clicked in the conversation opens in Files, as in Claude
   // Code's desktop app.
-  const openFile = useMemo(() => ({ open: openInFiles, folder }), [openInFiles, folder]);
+  const openFile = useMemo(
+    () => ({ open: openInFiles, folder, exists: (path: string) => window.koda.fileExists({ threadId: selected.id, path }) }),
+    // Asked again once a turn ends: a file named before it was made is there then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [openInFiles, folder, selected.id, running?.id],
+  );
   /** Files, where it is: it opens the file of the comment being edited itself. */
   const showCommented = () => {
     const popped = poppedWindow(selected.id, 'files');
@@ -519,22 +527,23 @@ export function ThreadView({
     );
 
   /** Start a turn with the words that followed `/plan`, once in Plan mode, the comments that wait ahead of them. */
-  const startPlan = async (words: string, comments: Comment[]) => {
+  const startPlan = async (words: string, comments: Comment[], dictated: string[]) => {
     const id = selected.id;
     await window.koda.setMode(id, 'plan');
     if (!words) return;
     const said = commentInput(await placed(comments, (file) => fileText(id, file)));
-    await call('turn/start', { threadId: id, input: [...said, ...promptParts(words)] });
+    await call('turn/start', { threadId: id, input: [...said, ...marked(promptParts(words), dictated)] });
   };
   const planWith = async (words: string) => {
     const id = selected.id;
     // Those there are as the command is sent, not one begun since.
     const comments = words ? takeComments(id) : [];
+    const { dictated } = draftOf(id);
     try {
-      await startPlan(words, comments);
+      await startPlan(words, comments, dictated);
     } catch (e) {
       // All back in the box, the command to try again.
-      if (words) editDraft(id, (d) => ({ ...d, text: withDropped([`/plan ${words}`], d.text), comments: [...comments, ...d.comments] }));
+      if (words) editDraft(id, (d) => ({ ...d, text: withDropped([`/plan ${words}`], d.text), dictated: [...dictated, ...d.dictated], comments: [...comments, ...d.comments] }));
       throw e;
     }
   };
@@ -543,11 +552,11 @@ export function ThreadView({
    * was queued with. Resolves once its own turn has started; rejects with why
    * it couldn't.
    */
-  const runQueued = async (command: Command, args: string, comments: Comment[]): Promise<void> => {
+  const runQueued = async (command: Command, args: string, comments: Comment[], dictated: string[]): Promise<void> => {
     const id = selected.id;
     if (command.name === 'compact') await call('thread/compact/start', { threadId: id });
     else if (command.name === 'review') await window.koda.startReview(id, args);
-    else if (command.name === 'plan') await startPlan(args, comments);
+    else if (command.name === 'plan') await startPlan(args, comments, dictated);
     else if (command.name === 'diff') await startCommitMessage();
     else if (instructionFile) throw new Error(`${instructionFile} already exists; /init leaves it as it is.`);
     else await startInit();
@@ -563,7 +572,7 @@ export function ThreadView({
     switch (command.name) {
       case 'side':
         // As Claude Code's `/btw` and Codex's `/side`: with a question, it is asked there.
-        openSideChat(args || undefined);
+        openSideChat(args || undefined, draftOf(id).dictated);
         return null;
       case 'model':
         // `/model <name>`, as Claude Code's: that model for the thread, and
@@ -867,10 +876,11 @@ export function ThreadView({
               ready={Boolean(thread)}
               failed={Boolean(selected.error) && !thread}
               waiting={requests[0]?.method ?? null}
-              messageWaits={requests[0]?.method === 'item/toolCall/requestApproval' && requests[0].params.threadMessage != null}
+              messageWaits={answeredByUserOnly(requests[0])}
               beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
               cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
               folder={folder}
+              about={about}
               commands={COMMANDS}
               onCommand={runCommand}
               onQueuedCommand={runQueued}
@@ -947,7 +957,7 @@ export function ThreadView({
               ) : kind === 'terminal' ? (
                 <TerminalPane key={selected.id} threadId={selected.id} onActions={terminalActions} />
               ) : kind === 'side' ? (
-                <SideChatPane chat={sideChat} view={view} requests={sideRequests} onAnswer={onAnswer} />
+                <SideChatPane chat={sideChat} view={view} requests={sideRequests} onAnswer={onAnswer} about={about} />
               ) : kind === 'changes' ? (
                 <ReviewPanel
                   key={selected.id}

@@ -73,9 +73,11 @@ it.
 | Section | What it sets |
 |---|---|
 | Appearance | The theme and the transcript's width |
-| Conversation | The view a conversation opens in, and [suggested prompts](./desktop-conversation.md#a-suggested-prompt) |
+| Conversation | The view a conversation opens in, [suggested prompts](./desktop-conversation.md#a-suggested-prompt), and the microphone for [dictation](./desktop-conversation.md#dictating-a-prompt) |
 | Notes | Your [notes vault](./approval.md#the-notes-vault) |
 | Permissions | The commands that may [leave the sandbox without asking](./approval.md#not-being-asked-again), by repository, and the hosts that commands may or may not reach for good. **Remove** makes Koda ask again: about a command at once, about a host in new threads |
+| Private folders | The folders and files [closed to every thread](./private-folders.md) |
+| Mac apps | Whether threads may read [the Mac's calendar, mail and messages](./mac-apps.md), and which calendars and accounts |
 | API keys | A key for each provider, and Brave Search for `WebSearch`. A saved key is never shown again |
 | Browser | What the [Browser](./desktop-conversation.md#the-panes) keeps, and importing cookies |
 | Desktop app | Notifications, keeping the computer awake, and the versions |
@@ -97,6 +99,7 @@ threads, in the TUI too. The rest of Koda's settings are in
 | Enter | Send, or add to the running turn |
 | Shift Enter | A new line in the prompt |
 | Esc | Stop the turn; close a menu |
+| ⌘D | Dictate, or stop dictating |
 | ⌘⇧I | The model menu |
 | ⌘⇧M | The mode menu |
 | Ctrl O | Cycle Normal, Thinking, Verbose |
@@ -107,7 +110,7 @@ threads, in the TUI too. The rest of Koda's settings are in
 | ⇧⌘F | Open Files |
 | ⌘J | Open the Terminal |
 | ⌘; | Open a side chat |
-| ⌘F | Find in the conversation; in a side pane (Changes, Terminal), find there |
+| ⌘F | Find in the conversation; in a side pane (Changes, Files, Terminal), find there |
 | ⇧⌘Y | Show or hide the Changes pane's file list |
 | ↑ ↓ | Go through the projects, from one in the sidebar |
 | ⇧↑ ⇧↓ | Move that project up or down |

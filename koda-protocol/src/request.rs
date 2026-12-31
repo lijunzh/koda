@@ -266,6 +266,52 @@ client_requests! {
         params: crate::config::WebSearchApiKeyRemoveParams,
         response: crate::config::WebSearchApiKeyResponse,
     },
+    /// Which of the Mac's own apps threads may read, and whether macOS lets Koda.
+    MacAppsRead => "macApps/read" {
+        params: crate::mac_apps::MacAppsReadParams,
+        response: crate::mac_apps::MacAppsResponse,
+    },
+    /// Have macOS ask the user whether Koda may read one of them.
+    MacAppsAccessRequest => "macApps/access/request" {
+        params: crate::mac_apps::MacAppsAccessRequestParams,
+        response: crate::mac_apps::MacAppsResponse,
+    },
+    /// Whether speech can be turned into text here, and its model.
+    DictationRead => "dictation/read" {
+        params: crate::dictation::DictationReadParams,
+        response: crate::dictation::DictationResponse,
+    },
+    /// Download the model, which is gigabytes: `dictation/model/updated` says how
+    /// far it is. Answered at once.
+    DictationModelDownload => "dictation/model/download" {
+        params: crate::dictation::DictationModelDownloadParams,
+        response: crate::dictation::DictationResponse,
+    },
+    /// Stop that and remove what came.
+    DictationModelCancel => "dictation/model/cancel" {
+        params: crate::dictation::DictationModelCancelParams,
+        response: crate::dictation::DictationResponse,
+    },
+    /// Begin a dictation: speech, turned into text on this computer.
+    DictationStart => "dictation/start" {
+        params: crate::dictation::DictationStartParams,
+        response: crate::dictation::DictationStartResponse,
+    },
+    /// What was heard next in it.
+    DictationAppendAudio => "dictation/appendAudio" {
+        params: crate::dictation::DictationAppendAudioParams,
+        response: crate::dictation::DictationEmptyResponse,
+    },
+    /// Everything was said: `dictation/completed` follows, with all of the text.
+    DictationFinish => "dictation/finish" {
+        params: crate::dictation::DictationFinishParams,
+        response: crate::dictation::DictationEmptyResponse,
+    },
+    /// Forget a dictation.
+    DictationCancel => "dictation/cancel" {
+        params: crate::dictation::DictationCancelParams,
+        response: crate::dictation::DictationEmptyResponse,
+    },
     /// The models a provider offers.
     ModelList => "model/list" {
         params: crate::model::ModelListParams,

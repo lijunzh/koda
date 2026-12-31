@@ -3,6 +3,8 @@
 // which the stylesheet reads; notifications and keeping the computer awake
 // are the main process's to act on, and are sent to it.
 
+import type { ChosenMicrophone } from './microphone';
+
 export type Theme = 'system' | 'light' | 'dark';
 export type Width = 'narrow' | 'wide';
 
@@ -19,9 +21,11 @@ export interface Prefs {
   keepAwake: boolean;
   /** Whether the thread list shows (Cmd+B); kept as the user left it. */
   sidebar: boolean;
+  /** The microphone to dictate with; null for the system's. */
+  microphone: ChosenMicrophone | null;
 }
 
-export const DEFAULT_PREFS: Prefs = { theme: 'system', width: 'narrow', view: 'normal', notifications: true, keepAwake: false, sidebar: true };
+export const DEFAULT_PREFS: Prefs = { theme: 'system', width: 'narrow', view: 'normal', notifications: true, keepAwake: false, sidebar: true, microphone: null };
 const KEY = 'koda.prefs';
 
 /** The stored settings; anything missing or unreadable is the default. */
@@ -35,6 +39,7 @@ export function loadPrefs(storage: Pick<Storage, 'getItem'>): Prefs {
       notifications: stored.notifications !== false,
       keepAwake: stored.keepAwake === true,
       sidebar: stored.sidebar !== false,
+      microphone: typeof stored.microphone?.id === 'string' && typeof stored.microphone.name === 'string' ? { id: stored.microphone.id, name: stored.microphone.name } : null,
     };
   } catch {
     return DEFAULT_PREFS;

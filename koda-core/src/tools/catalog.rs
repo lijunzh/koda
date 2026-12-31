@@ -60,9 +60,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use super::{
-    DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, file_tools, glob_tool, goal,
-    grep, jobs, monitor, recall, shell, skill_tools, spawn_agent, thread_archive, thread_messages,
-    todo, web_fetch, web_search, wrap_up, write_stdin,
+    DynTool, Tool, ToolEffect, agent, ask_user, bg_agents, boxed, calendar, file_tools,
+    folder_request, glob_tool, goal, grep, jobs, mail, messages, monitor, recall, shell,
+    skill_tools, spawn_agent, thread_archive, thread_messages, todo, web_fetch, web_search,
+    wrap_up, write_stdin,
 };
 
 /// The read-only metadata side of [`crate::tools::ToolRegistry`].
@@ -195,6 +196,16 @@ impl ToolCatalog {
         for def in thread_archive::definitions() {
             definitions.insert(def.name.clone(), def);
         }
+        let folder_request = folder_request::RequestFolderAccessTool.definition();
+        definitions.insert(folder_request.name.clone(), folder_request);
+        for def in [
+            calendar::ReadCalendarTool.definition(),
+            mail::SearchMailTool.definition(),
+            mail::ReadMailTool.definition(),
+            messages::ReadMessagesTool.definition(),
+        ] {
+            definitions.insert(def.name.clone(), def);
+        }
         let schedule_job = jobs::ScheduleJobTool.definition();
         definitions.insert(schedule_job.name.clone(), schedule_job);
         // Writing to other threads.
@@ -251,6 +262,11 @@ impl ToolCatalog {
             boxed(thread_archive::SearchThreadsTool),
             boxed(thread_archive::ReadThreadTool),
             boxed(jobs::ScheduleJobTool),
+            boxed(folder_request::RequestFolderAccessTool),
+            boxed(calendar::ReadCalendarTool),
+            boxed(mail::SearchMailTool),
+            boxed(mail::ReadMailTool),
+            boxed(messages::ReadMessagesTool),
             boxed(thread_messages::ListProjectsTool),
             boxed(thread_messages::StartThreadTool),
             boxed(thread_messages::MessageThreadTool),
@@ -832,6 +848,11 @@ mod tests {
             "SearchThreads",
             "ReadThread",
             "ScheduleJob",
+            "RequestFolderAccess",
+            "ReadCalendar",
+            "SearchMail",
+            "ReadMail",
+            "ReadMessages",
             "ListProjects",
             "StartThread",
             "MessageThread",

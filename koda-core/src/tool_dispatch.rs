@@ -36,7 +36,7 @@ use crate::inference_helpers::finish_unless_cancelled;
 use crate::preview;
 use crate::providers::ToolCall;
 use crate::sub_agent_dispatch;
-use crate::tools::{self, thread_messages};
+use crate::tools::{self, calendar, folder_request, mail, messages, thread_messages};
 use crate::trust::{self, ToolApproval, TrustMode};
 use crate::turn_context::{ToolExecutionContext, TurnContext};
 use koda_state::db::Role;
@@ -156,7 +156,8 @@ fn truncate_for_history(output: &str, max_chars: usize) -> String {
 /// `request_user_input`, `apply_patch` and such an MCP call take the reply's tool
 /// lock exclusively, while commands and reads share it.
 pub(crate) fn runs_alone(name: &str, catalog: &tools::ToolCatalog) -> bool {
-    matches!(name, "AskUser" | "Write" | "Edit")
+    matches!(name, "AskUser" | "Write" | "Edit" | folder_request::NAME)
+        || crate::mac_apps::app_of(name).is_some()
         || (crate::mcp::is_mcp_tool_name(name)
             && catalog.is_mutating_call(name, &serde_json::Value::Null))
 }
@@ -191,8 +192,8 @@ const SUB_AGENT_CANT_ASK: &str = "AskUser is not available inside a sub-agent. S
 pub(crate) fn handled_by_dispatch(name: &str) -> bool {
     matches!(
         name,
-        "InvokeAgent" | "SpawnAgent" | "SendMessage" | "AskUser"
-    )
+        "InvokeAgent" | "SpawnAgent" | "SendMessage" | "AskUser" | folder_request::NAME
+    ) || crate::mac_apps::app_of(name).is_some()
 }
 
 /// Whether a request offered the tool `name`.
@@ -921,6 +922,12 @@ async fn admit(
     if let ControlFlow::Break(exit) = answer_ask_user(call, cmd_rx).await? {
         return Ok(ControlFlow::Break(exit));
     }
+    if let ControlFlow::Break(exit) = answer_folder_request(call, cmd_rx).await? {
+        return Ok(ControlFlow::Break(exit));
+    }
+    if let ControlFlow::Break(exit) = read_mac_app(call, cmd_rx).await? {
+        return Ok(ControlFlow::Break(exit));
+    }
     if let ControlFlow::Break(exit) = validate_call(call).await? {
         return Ok(ControlFlow::Break(exit));
     }
@@ -1208,6 +1215,346 @@ async fn answer_ask_user(
     Ok(ControlFlow::Continue(()))
 }
 
+/// `RequestFolderAccess`: ask the person, and open what they say yes to. Nobody and
+/// nothing answers in their place, in any mode. Continues for any other tool.
+async fn answer_folder_request(
+    call: &Call<'_, '_>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit>> {
+    let Call { tc, args, ctx, .. } = call;
+    if tc.function_name != folder_request::NAME {
+        return Ok(ControlFlow::Continue(()));
+    }
+    let skip = Ok(ControlFlow::Break(Exit::Skip));
+    let source = ctx.tools.folder_access();
+    let attended = ctx.tools.asking_agent().is_none()
+        && ctx.sink.can_ask()
+        && !ctx.tools.reviews().unattended();
+    let Some(source) = source.filter(|_| attended) else {
+        record_unrun_call(tc, folder_request::NOBODY, ToolOutcome::Declined, ctx).await?;
+        return skip;
+    };
+    let closed = ctx.tools.closed_folders().await;
+    let asked = closed
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|closed| folder_request::parse(args, closed.as_ref(), ctx.project_root));
+    let (asked, reason) = match asked {
+        Ok(asked) => asked,
+        Err(why) => {
+            record_tool_result(tc, &why, false, None, &[], Ran::default(), ctx).await?;
+            return skip;
+        }
+    };
+    let request = folder_request::request(&asked, reason, ctx.config);
+    let question = folder_request::in_words(&request);
+    let decision = request_approval(
+        ctx.sink,
+        cmd_rx,
+        &ctx.cancel,
+        &tc.id,
+        &tc.function_name,
+        &question,
+        None,
+        Some(crate::approval_flow::About::Folders(request)),
+        None,
+        tools::ToolEffect::ReadOnly,
+        true,
+        None,
+    );
+    let once = match decision.await {
+        Some(ApprovalDecision::Approve) => true,
+        Some(ApprovalDecision::ApproveForSession) => false,
+        Some(ApprovalDecision::Cancel) | None => return Ok(ControlFlow::Break(Exit::Stopped)),
+        Some(ApprovalDecision::RejectAuto { .. }) => {
+            record_unrun_call(tc, folder_request::NOBODY, ToolOutcome::Declined, ctx).await?;
+            return skip;
+        }
+        Some(ApprovalDecision::RejectWithFeedback { feedback }) => {
+            let no = format!("The user keeps it closed, and says: {feedback}");
+            hear(ctx, true, format!("No. {feedback}"), question).await;
+            record_unrun_call(tc, &no, ToolOutcome::Declined, ctx).await?;
+            return skip;
+        }
+        // Any other answer isn't one to this question.
+        Some(_) => {
+            hear(ctx, true, "No, keep it closed.".into(), question).await;
+            let no = "The user keeps it closed. Go on without it, and don't ask for it again.";
+            record_unrun_call(tc, no, ToolOutcome::Declined, ctx).await?;
+            return skip;
+        }
+    };
+    tracing::info!(
+        "the user opened to thread {}, once: {once}: {asked:?}",
+        ctx.thread_id
+    );
+    // Opened here and not on the other thread, which a stopped turn doesn't wait for.
+    let looked = asked.clone();
+    let look = move || {
+        let opening = |one| crate::closed_folders::Opening::of(one, once);
+        looked.iter().map(opening).collect()
+    };
+    let openings = tokio::task::spawn_blocking(look).await?;
+    source.opened().open(openings);
+    let closed = ctx.tools.closed_folders().await;
+    let told = match closed {
+        Ok(closed) => {
+            let told = move || folder_request::opened(&asked, once, closed.as_ref());
+            tokio::task::spawn_blocking(told).await?
+        }
+        Err(e) => format!("{e:#}"),
+    };
+    record_unrun_call(tc, &told, ToolOutcome::Success, ctx).await?;
+    skip
+}
+
+/// What a call wants of the Mac's own apps.
+enum Wanted {
+    Events(calendar::Ask),
+    Emails(mail::Search),
+    Whole(Vec<i64>, String),
+    Conversations(messages::Ask),
+}
+
+impl Wanted {
+    fn of(name: &str, args: &serde_json::Value) -> Result<Self, String> {
+        match name {
+            mail::SEARCH => mail::parse_search(args).map(Self::Emails),
+            mail::READ => mail::parse_read(args).map(|(ids, why)| Self::Whole(ids, why)),
+            messages::NAME => messages::parse(args).map(Self::Conversations),
+            _ => calendar::parse(args).map(Self::Events),
+        }
+    }
+
+    fn reason(&self) -> &str {
+        match self {
+            Self::Events(ask) => &ask.reason,
+            Self::Emails(ask) => &ask.reason,
+            Self::Whole(_, reason) => reason,
+            Self::Conversations(ask) => &ask.reason,
+        }
+    }
+}
+
+/// `ReadCalendar`, `SearchMail`, `ReadMail` and `ReadMessages`: ask the person, if this thread
+/// hasn't their yes, and read. Nobody and nothing answers in their place, in any
+/// mode. Continues for any other tool.
+async fn read_mac_app(
+    call: &Call<'_, '_>,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit>> {
+    let Call { tc, args, ctx, .. } = call;
+    let Some(app) = crate::mac_apps::app_of(&tc.function_name) else {
+        return Ok(ControlFlow::Continue(()));
+    };
+    let skip = Ok(ControlFlow::Break(Exit::Skip));
+    let place = crate::mac_apps::place(ctx.config);
+    let found = async {
+        let wanted = Wanted::of(&tc.function_name, args)?;
+        let off = match app {
+            koda_protocol::mac_apps::MacApp::Calendar => calendar::OFF,
+            koda_protocol::mac_apps::MacApp::Mail => mail::OFF,
+            koda_protocol::mac_apps::MacApp::Messages => messages::OFF,
+        };
+        let apps = ctx.tools.mac_apps().ok_or(off)?;
+        let readable = apps.readable(place).await?;
+        let scope = readable.scope(app).ok_or(off)?.clone();
+        Ok::<_, String>((wanted, apps, readable, scope))
+    };
+    let (wanted, apps, readable, scope) = match found.await {
+        Ok(found) => found,
+        Err(why) => {
+            record_tool_result(tc, &why, false, None, &[], Ran::default(), ctx).await?;
+            return skip;
+        }
+    };
+    let attended = ctx.tools.asking_agent().is_none()
+        && ctx.sink.can_ask()
+        && !ctx.tools.reviews().unattended();
+    if scope.ask {
+        if !attended {
+            record_unrun_call(tc, calendar::NOBODY, ToolOutcome::Declined, ctx).await?;
+            return skip;
+        }
+        let every_thread =
+            match ask_for_mac_app(call, &*apps, &scope, wanted.reason(), cmd_rx).await? {
+                ControlFlow::Continue(every_thread) => every_thread,
+                ControlFlow::Break(exit) => return Ok(ControlFlow::Break(exit)),
+            };
+        if let Some(every_thread) = every_thread {
+            // The yes holds for this call all the same.
+            if let Err(why) = apps.allow(app, place, every_thread).await {
+                ctx.sink.emit(EngineEvent::Warn {
+                    message: format!("Your answer wasn't kept, so Koda will ask again: {why}"),
+                });
+            }
+        }
+    }
+    let started = std::time::Instant::now();
+    let read = read_wanted(ctx, &*apps, &readable, wanted, attended);
+    let Some(read) = finish_unless_cancelled(read, &ctx.cancel).await else {
+        return Ok(ControlFlow::Break(Exit::Stopped));
+    };
+    let ran = Ran {
+        exit_code: None,
+        duration_ms: Some(started.elapsed().as_millis() as u64),
+    };
+    match read {
+        Ok((told, reading)) => {
+            ctx.sink.emit(EngineEvent::MacAppRead {
+                id: tc.id.clone(),
+                reading: Box::new(reading),
+            });
+            record_tool_result(tc, &told, true, None, &[], ran, ctx).await?;
+        }
+        Err(why) => record_tool_result(tc, &why, false, None, &[], ran, ctx).await?,
+    }
+    skip
+}
+
+/// The question whether this thread may read one of the Mac's own apps: on a yes, whether
+/// it is for every thread, or `None` for one that is for this call alone.
+async fn ask_for_mac_app(
+    call: &Call<'_, '_>,
+    apps: &dyn crate::mac_apps::MacApps,
+    scope: &crate::mac_apps::MacAppScope,
+    reason: &str,
+    cmd_rx: &mut CommandInbox<'_>,
+) -> Result<ControlFlow<Exit, Option<bool>>> {
+    let Call { tc, ctx, .. } = call;
+    let request = crate::mac_apps::request(scope, reason.to_string(), ctx.config);
+    let question = crate::mac_apps::in_words(&request);
+    let decision = request_approval(
+        ctx.sink,
+        cmd_rx,
+        &ctx.cancel,
+        &tc.id,
+        &tc.function_name,
+        &question,
+        None,
+        Some(crate::approval_flow::About::MacApps(request)),
+        None,
+        tools::ToolEffect::ReadOnly,
+        true,
+        None,
+    );
+    let no = match decision.await {
+        // This one call.
+        Some(ApprovalDecision::Approve) => return Ok(ControlFlow::Continue(None)),
+        Some(ApprovalDecision::ApproveForSession) => return Ok(ControlFlow::Continue(Some(false))),
+        Some(ApprovalDecision::ApproveAlways) => return Ok(ControlFlow::Continue(Some(true))),
+        Some(ApprovalDecision::Cancel) | None => return Ok(ControlFlow::Break(Exit::Stopped)),
+        Some(ApprovalDecision::RejectAuto { .. }) => calendar::NOBODY.to_string(),
+        Some(ApprovalDecision::RejectAlways) => {
+            hear(ctx, true, "No, in no thread.".into(), question).await;
+            match apps.turn_off(scope.app).await {
+                Ok(()) => calendar::TURNED_OFF.to_string(),
+                Err(why) => {
+                    ctx.sink.emit(EngineEvent::Warn {
+                        message: format!(
+                            "It couldn't be turned off, so Koda will ask again: {why}. You can \
+                             turn it off under Settings > Mac apps"
+                        ),
+                    });
+                    calendar::NO.to_string()
+                }
+            }
+        }
+        Some(ApprovalDecision::RejectWithFeedback { feedback }) => {
+            hear(ctx, true, format!("No. {feedback}"), question).await;
+            format!("The user said no, and says: {feedback}")
+        }
+        // Any other answer isn't one to this question.
+        Some(_) => {
+            hear(ctx, true, "No.".into(), question).await;
+            calendar::NO.to_string()
+        }
+    };
+    record_unrun_call(tc, &no, ToolOutcome::Declined, ctx).await?;
+    Ok(ControlFlow::Break(Exit::Skip))
+}
+
+/// What the model reads of what was `wanted`, and what the user is told of it.
+async fn read_wanted(
+    ctx: &TurnContext<'_>,
+    apps: &dyn crate::mac_apps::MacApps,
+    readable: &crate::mac_apps::Readable,
+    wanted: Wanted,
+    attended: bool,
+) -> Result<(String, koda_protocol::mac_apps::MacAppReading), String> {
+    use koda_protocol::mac_apps::{MacApp, MacAppReading};
+    let room = ctx.tools.caps.tool_result_chars;
+    let reading = |app, names| MacAppReading {
+        app,
+        names,
+        count: 0,
+        found: None,
+        unanswered: false,
+        unread: false,
+        with: None,
+        search: None,
+        from: None,
+        to: None,
+        model_provider: ctx.config.provider_type.to_string(),
+        place: crate::mac_apps::place(ctx.config),
+        host: crate::mac_apps::other_host(ctx.config),
+    };
+    match wanted {
+        Wanted::Events(ask) => {
+            let read = apps.events(readable, &ask.from, &ask.to, attended);
+            let mut read = read.await?;
+            read.events = calendar::matching(read.events, ask.search.as_deref());
+            let (told, count) = calendar::told(&ask, &read, room);
+            let reading = MacAppReading {
+                count,
+                search: ask.search,
+                from: Some(ask.from),
+                to: Some(ask.to),
+                ..reading(MacApp::Calendar, read.names)
+            };
+            Ok((told, reading))
+        }
+        Wanted::Emails(ask) => {
+            let ask = ask.sought;
+            let read = apps.mail(readable, &ask).await?;
+            let (told, _) = mail::told_found(&ask, &read, room);
+            let reading = MacAppReading {
+                found: Some(read.total),
+                search: ask.search,
+                unanswered: ask.unanswered,
+                unread: ask.unread,
+                from: Some(ask.from),
+                to: Some(ask.to),
+                ..reading(MacApp::Mail, read.names)
+            };
+            Ok((told, reading))
+        }
+        Wanted::Conversations(ask) => {
+            let mut read = apps.messages(readable, &ask.from, &ask.to).await?;
+            read.conversations = messages::matching(read.conversations, &ask);
+            let (told, count) = messages::told(&ask, &read, room);
+            let reading = MacAppReading {
+                count,
+                with: ask.with,
+                unanswered: ask.unanswered,
+                unread: ask.unread,
+                from: Some(ask.from),
+                to: Some(ask.to),
+                ..reading(MacApp::Messages, Vec::new())
+            };
+            Ok((told, reading))
+        }
+        Wanted::Whole(ids, _) => {
+            let (emails, names) = apps.mail_texts(readable, &ids).await?;
+            let (told, count) = mail::told_whole(&ids, &emails, room);
+            let reading = MacAppReading {
+                count,
+                ..reading(MacApp::Mail, names)
+            };
+            Ok((told, reading))
+        }
+    }
+}
+
 /// Pre-flight validation: catch errors before bothering the user
 /// with an approval prompt that will inevitably fail. A stop ends it: it reads
 /// the file to edit, which may not answer.
@@ -1252,6 +1599,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
     let said = crate::auto_review::Said {
         typed,
         scheduled: false,
+        dictated: false,
         cut: false,
         follows: false,
         used: Vec::new(),
@@ -1445,7 +1793,12 @@ async fn confirm_call(
                 ctx.thread_allows.insert(keys);
             }
         }
-        Some(ApprovalDecision::Reject) => {
+        // Only a question about the Mac's apps has that answer.
+        Some(
+            ApprovalDecision::Reject
+            | ApprovalDecision::ApproveAlways
+            | ApprovalDecision::RejectAlways,
+        ) => {
             refused(call, None).await;
             record_unrun_call(tc, "User rejected this action.", ToolOutcome::Declined, ctx).await?;
             return Ok(ControlFlow::Break(Exit::Skip));
@@ -1550,7 +1903,7 @@ async fn ask_decision(
             &tc.function_name,
             &detail,
             command,
-            message,
+            message.map(crate::approval_flow::About::Message),
             diff_preview.clone(),
             effect,
             allow_for_session,

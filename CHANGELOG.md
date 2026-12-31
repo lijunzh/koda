@@ -8,11 +8,154 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak, in English. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. It usually writes the names of your project and its files as they are spelled, but check them before you send. The model is told that a prompt was dictated, so that it can take a word that sounds like another for the one that fits; it can still guess wrong, and doesn't always say so. It needs an Apple Silicon Mac with macOS 13.3 or later, and `koda-dictation`, a program that now comes with Koda from Homebrew, in the release archive and inside the app. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
+
+### Changed
+
+- **A thread knows what its project is called,** so you can speak of the project by its name. The model was told it only in projects with instructions.
+
+### Fixed
+
+- **Replies that explain tool call tags keep their full text.** Koda could hide everything between `<tool_call>` and `</tool_call>` when a slash or a period followed the opening tag.
+- **`/resume` in the terminal takes a thread's name too,** as in `/resume budget`, and says so when no thread matches or when several have that name. With anything but an ID it did nothing. Thanks to [jay23606](https://github.com/jay23606).
+- **Removing the first section of `config.toml` keeps the comment above it,** as with `koda mcp remove`. Only a comment directly above what is removed goes with it. Thanks to [jay23606](https://github.com/jay23606).
+- **`koda --oss` says so when `llama-server` stops while it starts,** as with a broken model file or too little memory, and shows the end of its log. It went on saying that the model was still loading. Thanks to [dinhkarate](https://github.com/dinhkarate).
+- **Koda names the folder it can't open.** `koda -C` with a folder that doesn't exist said only "No such file or directory", and in a folder that was deleted, such as an old worktree, Koda crashed. Thanks to [dinhkarate](https://github.com/dinhkarate).
+- **The terminal shows a running command's output in its colours,** and only the last state of a progress line. It showed codes such as `[32m`, and `10%50%100%`, until the command ended.
+- **Settings and the manual say to remove an old Koda from the Full Disk Access list first.** After an update that changes the program that reads Mail and Messages, Koda stays in the list and switched on, but macOS means the old program and refuses the new one. Switching it off and on doesn't help. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
+
+### For programs that speak to `koda serve`
+
+- `dictation/*` turns speech into text on the shared server: the sound goes in as it is recorded, and `dictation/updated` has the words so far.
+- A prompt's text can say `dictated: true` when some of it was dictated. The model is told so with that message, and so is the one that reviews risky commands.
+
+## [0.10.7] - 2026-12-28
+
+### Added
+
+- **Koda can look for unread emails and messages.** Ask for unread ones, and it finds what you haven't opened on the days you name, by the marks of Mail and Messages. A thread couldn't tell an unread message from a read one.
+- **Open… beside Mail and Messages also shows Koda in a Finder window,** to drag into macOS's Full Disk Access list. Newer versions of macOS don't list it by themselves.
+- **Koda sees who reacted to a message, and with what.** It told a thread only of your own reactions.
+
+### Changed
+
+- **Koda asks about one of the Mac's apps at a time, with answers that are easier to tell apart:** **Allow in this thread**, **Allow in all threads** and **Don't allow in any thread**, which turns the app off. **Not now** is a no for this time. A question about your messages no longer covers your calendar and mail, and what most people don't need to read is behind **Details**.
+
+### Fixed
+
+- **The manual says how to give Koda Full Disk Access where macOS doesn't list it,** as on macOS 27.3.1, and so does the model when it can't read Mail or Messages. Koda has to be added to the list by hand there. See [Full Disk Access](https://lijunzh.github.io/koda/mac-apps.html#full-disk-access).
+- **Koda has the app's icon in System Settings,** without a gray plate around it, for the program that reads Calendar, Mail and Messages. macOS takes the changed program for a new one: after this update, open **Settings > Mac apps** and allow Calendar again, and for Mail and Messages take Koda out of the Full Disk Access list and add it again.
+
+### For programs that speak to `koda serve`
+
+- A request to read the Mac's apps is about one: `macApps` has `app` and `names` in place of `apps`. It can be answered with `declineAlways`. In `macApps/read`, each app has its own `ask` (`mac_apps.<app>.ask` in the config), and `reader` says where the program is that reads them. `macAppReading` has `unread`.
+
+## [0.10.6] - 2026-12-28
+
+### Added
+
+- **Koda can read the Mac's Messages.** Under **Settings > Mac apps**, with the same Full Disk Access as Mail and in the same question. Koda sees who wrote what and which conversations wait for your answer. It can't write or send a message.
+- **Koda can read the Mac's Mail.** Under **Settings > Mac apps** you turn it on and pick the accounts; macOS wants Full Disk Access for it. Koda finds emails by day, sender and subject, says which you haven't answered, and reads the ones it needs. One question in each thread covers the calendar and the mail. Koda can't write, send or change an email. See [The Mac's calendar, mail and messages](https://lijunzh.github.io/koda/mac-apps.html#what-it-finds-in-mail).
+- **Koda can read the Mac's calendar.** Turn it on in the desktop app under **Settings > Mac apps** and pick the calendars. A thread asks once before it first reads, and says which provider gets the text; only you can answer. A reply links each event to Calendar. Koda can't add or change events. See [The Mac's calendar, mail and messages](https://lijunzh.github.io/koda/mac-apps.html).
+
+### Fixed
+
+- **`koda exec -o FILE` exits with 1 when it can't write the file,** and with `--json` the last line says `"success":false` with the reason. It exited with 0, so a script went on without the file. Thanks to [FUTURITY-TECHNOLOGY-DIGITAL](https://github.com/FUTURITY-TECHNOLOGY-DIGITAL).
+- **`WebFetch` asks the site again after an HTTP error,** such as a 503 or a 404. Koda kept the error for 15 minutes, in every thread, so trying again got the old answer. Thanks to [arthurMPBBY](https://github.com/arthurMPBBY).
+- **Koda starts when its config folder's path has a `%` or a `?`,** as in `/tmp/c%20d`. The path was read as part of a URL, so the database couldn't be opened. Thanks to [fournarin](https://github.com/fournarin).
+- **The terminal's `@` list goes on into a folder with a space in its name,** and Tab does too. It showed nothing after the folder was picked. Thanks to [jay23606](https://github.com/jay23606).
+
+### Changed
+
+- **Building Koda needs Rust 1.101.0** (`rust-version`), up from 1.100.1.
+
+### For programs that speak to `koda serve`
+
+- New are `macApps/read` and `macApps/access/request`, and `mac_apps` in `config/batchWrite`. `item/toolCall/requestApproval` has `macApps` for a request to read them, and can be answered with `acceptAlways`. A `toolCall` item has `macAppReading`, with how much was read.
+
+## [0.10.5] - 2026-12-28
+
+### Added
+
+- **Contents and find in long notes.** In the desktop app's Files, marks at a Markdown page's left edge show where you are and open into the list of its headings. **⌘F** finds words in the page, its source or any other text file.
+- **Highlights, comments and line breaks in notes.** For a note in an Obsidian vault, the desktop app marks `==words==`, leaves out `%%comments%%` and ends a line where the file does, unless the vault has **Strict line breaks** on. `<br>` breaks the line in any Markdown file.
+
+### Changed
+
+- **A private folder closes the folder, not everything that knows of it,** as in Codex. With one on the list:
+  - git is open in its repository, whose history has old versions of what is in the folder. It can't change the private files, and on Linux it can only read: no commit or fetch;
+  - threads can search and read your other threads again, as far as their projects allow, also those that could read the folder;
+  - a command that you let out of the sandbox can use Docker, `gpg` and other programs' sockets, and Docker can read the folder for it;
+  - the prompts you typed and other worktrees are open again.
+
+  What is in the folder is as closed as before, also to a command you approve, and so are Koda's saved keys and its settings. On macOS a command that knows a private file's name can learn its size, dates and permissions, which git needs. If you count on what is open now, list it too, such as the repository's `.git`. The manual says [what a private folder doesn't protect](https://lijunzh.github.io/koda/private-folders.html#what-it-doesnt-protect).
+
+### Fixed
+
+- **`Grep`, `Glob` and `List` leave out the files in Koda's own folder that `Read` refuses.** An agent has these tools if it names them and has no `Bash`, a thread with `shell_search = false`.
+- **A linked `AGENTS.md` is read where it leads to instructions,** such as a file that several projects share or `~/.claude/CLAUDE.md`. One that leads into a program's own data is left out.
+- **`koda-logs --since` no longer panics on a unit such as `µ`.** It reports the invalid duration and shows the accepted formats. Thanks to [33GRIM33](https://github.com/33GRIM33).
+- **Terminal message previews now show `…` only when shortened.** A short message in Chinese could end with `…` even when the preview showed every character. Thanks to [33GRIM33](https://github.com/33GRIM33).
+- **An edit keeps a file's Windows line endings,** also where it puts several lines in place of one. The new lines ended in `\n`, so the file had both kinds. Thanks to [dinhkarate](https://github.com/dinhkarate) and [33GRIM33](https://github.com/33GRIM33).
+- **`koda exec` refuses a prompt given before it,** as in `koda "fix it" exec "other"`, and so do `exec resume` and `exec fork`. The first prompt was dropped without a word. Thanks to [jay23606](https://github.com/jay23606).
+- **A file that changes on disk no longer ends up selected as a whole.** With text selected in the desktop app's Files, it did, and the next key would have replaced all of it.
+- **Find in the conversation finds words that are partly bold, a link or code,** and with two threads side by side each keeps its own marks.
+- **A picture moved to another folder while its note is open shows again,** and a note that names a missing file no longer asks Koda's server for every folder of the vault again and again.
+- **More ways of writing a destructive command are seen as destructive in Auto:** a script piped into a shell named by its path, or into one with `-s` and arguments after it, as in `curl … | /bin/bash -s -- --yes`; a variable set before the command inside `if`, `while` or `for`, as in `then FOO=1 rm -rf build`; `time` before a group in brackets; and a write to a device spelled `>|` or with its name in quotes. They ran without the second model's check.
+- **An empty `NO_PROXY` counts as not set,** so the hosts in `no_proxy` are still reached without the proxy. Thanks to [jay23606](https://github.com/jay23606).
+- **All tools of an MCP server that lists them in pages are there.** Koda read only the first page. Thanks to [dinhkarate](https://github.com/dinhkarate).
+- **A file with a space in its name, picked from the terminal's `@` list or completed with Tab, is attached.** Its path goes into the message in quotes, as in `@"my notes.md"`. Only the part before the space was looked for. Thanks to [arthurMPBBY](https://github.com/arthurMPBBY).
+
+### For programs that speak to `koda serve`
+
+- `ThreadMessageRequest` in `item/toolCall/requestApproval` no longer has `fromOpenFolders`.
+
+## [0.10.4] - 2026-12-27
+
+### Added
+
+- **Private folders in the desktop app's settings.** **Settings > Private folders** lists what is closed to every thread, and a project's settings what its own threads may read of it.
+- **A thread can ask you to open one closed file or folder.** With [private folders](https://lijunzh.github.io/koda/private-folders.html#opening-one-thing-to-one-thread), the model names what it needs and why, and you open it once, open it for that thread, or keep it closed. Only you can answer, in Auto too. It is read-only.
+- **Pictures and files in notes.** The desktop app draws a picture from the thread's folder where a Markdown file has it, larger on a click, and shows one picked in the file tree. A PDF, a Word, Excel or PowerPoint file, or a video is a card that opens it in its own app. A picture on the web isn't loaded; it is a link.
+
+### Security
+
+- **Did you use Koda 0.10.2 or older on a Mac?** A command in the sandbox could copy Koda's own folder there, with saved API keys, MCP sign-ins and your threads. 0.10.3 closed that, and its notes didn't say so. No use of it is known. To be safe, renew the API keys you saved with `/key` or in **Settings > API keys**, and sign in to your MCP servers again.
+
+### Fixed
+
+- **Deleting a thread erases its text from Koda's database,** with what threads deleted before left there. It no longer came up anywhere, but parts of it stayed in the files until something else was written over them. Scraps can stay in a database of more than 128 MB, or with little free disk space. What a scheduled job's run found is kept, as is what you typed, for `↑`; the log keeps its lines for up to ten days, as before.
+- **The desktop app says when a message to another thread may quote a private folder** that is closed to that thread, as the terminal does.
+
+### For programs that speak to `koda serve`
+
+- `item/toolCall/requestApproval` has `folderAccess` for a request to open something private, and `config/batchWrite` takes `folder_access`, whole.
+
+## [0.10.3] - 2026-12-27
+
+### Added
+
+- **Private folders.** List a folder under `[folder_access]` in `config.toml`, and no thread can read or change what is in it: not with a file tool, a command in the sandbox or out of it, git, a sub-agent or a scheduled job. A project can open it for its own threads (`folderAccess` in `project/create` and `project/update`; the app has no switch for it yet), and other threads then can't read those. MCP servers aren't held to it. See [Private folders](https://lijunzh.github.io/koda/private-folders.html).
+- **Read Markdown files as pages in the desktop app.** Files opens one rendered, and **Source** shows it as it is written. Obsidian's links between notes work, with Back and Forward, and so do its callouts and properties. See [Reading notes](https://lijunzh.github.io/koda/desktop-conversation.html#reading-notes).
+
+### Fixed
+
+- **A command in the sandbox on macOS can't copy Koda's own folder,** with saved API keys, MCP sign-ins and your threads. By copying a folder above it as a whole, it got around the rule that closes it.
+- **Memories from past threads, which are off by default, leave out projects that you didn't open to the others.** Their threads were summarized with the rest.
+- **A file with a space in its path opens from a reply in the desktop app.** Koda named it, and a click did nothing. A link to a heading of a file opens there.
+- **Files keeps what you type while another file is opening.** With a slow disk it was dropped, or saved without looking whether the file had changed.
+
+## [0.10.2] - 2026-12-27
+
+### Added
+
 - **Projects in the desktop app.** A project keeps threads that belong together, with a folder they start in and instructions they all get. Its page starts threads and lists them by what they need: those that wait for you first, each with a line on what it asks, does or did. A number in the sidebar says how many wait. See [Projects](https://lijunzh.github.io/koda/projects.html).
 
 - **A project's threads are read only from inside it.** Koda can search and read your other threads; those in a project are now left out of that for threads in another project or in none. **Let other projects read this one** in the project's settings opens it.
 
 - **Pass something on to another thread or project.** Ask for it ("pass this on to the weather app"), and Koda starts a thread there, or writes to one you name, with a short text, your own words and the paths of files with the details. To another project it asks every time, in Auto too, and shows all that goes; you can change the text first. See [Messages between threads](https://lijunzh.github.io/koda/projects.html#messages-between-threads).
+
+- **For programs that speak to `koda serve`:** the `project/*` methods, `thread/metadata/update` to move a thread between projects, `projectId` on `thread/start` and `thread/list`, and `thread/summary/updated`, a thread in one line.
 
 ### Fixed
 
@@ -31,7 +174,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **The Browser pane asks "Leave site?"** where a page wants to be asked. The address bar and Back did nothing.
 - **The desktop app says when a model, an effort or "Approve for me" picked for new threads couldn't be saved.**
 - **A comment on a very long passage keeps its line numbers** over a restart of the app when the file changes above it.
-- **The desktop app no longer says "inside the sandbox" where Koda has none.** Terminal asks before it opens a shell there.
+- **Koda no longer says "inside the sandbox" where it has none.** In the desktop app, Terminal asks before it opens a shell there.
+- **Commands can always write to `/dev/null`,** also where a protected file such as `~/.gitconfig` is a link to it.
 - **`koda exec fork <id> --worktree` starts no background server.** One stayed for ten minutes.
 - **`koda exec` refuses a `/goal` with `--image` or `--output-schema`.** The image was dropped without a word, and the schema failed the run at its end.
 - **The start of an archived thread's ID names `koda unarchive`,** and one that isn't found says that only this folder's threads were searched.

@@ -369,7 +369,7 @@ const CONNECT_TIMEOUT_SECS: u64 = 30;
 fn unproxied() -> String {
     let named = ["NO_PROXY", "no_proxy"]
         .into_iter()
-        .find_map(koda_config::runtime_env::get)
+        .find_map(|name| koda_config::runtime_env::get(name).filter(|value| !value.is_empty()))
         .unwrap_or_default();
     format!("localhost,127.0.0.1,::1,{named}")
 }
@@ -656,8 +656,8 @@ impl ModelSettings {
     /// Build settings with no output limit set: the provider applies its
     /// own (the Models API's for a Claude model, else 16,384) unless the
     /// agent or the config sets one.
-    pub fn defaults_for(model: &str, _provider: &ProviderType) -> Self {
-        let max_context_tokens = crate::model_context::context_window_for_model(model);
+    pub fn defaults_for(model: &str, provider: &ProviderType) -> Self {
+        let max_context_tokens = crate::model_context::context_window_at(model, *provider);
         Self {
             model: model.to_string(),
             max_tokens: None,

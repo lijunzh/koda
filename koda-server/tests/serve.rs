@@ -498,6 +498,31 @@ async fn a_prompt_while_busy_is_refused_and_a_steer_is_taken() {
     wire.finish().await;
 }
 
+/// Steering text that was dictated tells the model so, and text that was typed doesn't.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dictated_steer_tells_the_model_so() {
+    for dictated in [true, false] {
+        let server = model(vec![write_file("call_1", "a.txt"), text("Done.")]).await;
+        let mut wire = Wire::open(config(&server)).await;
+        let turn = wire.turn("Write a file").await;
+        let id = wire.approval().await;
+        let input = json!([{"type": "text", "text": "And push the kernel", "dictated": dictated}]);
+        let steer =
+            json!({"threadId": wire.thread.clone(), "expectedTurnId": turn, "input": input});
+        wire.call("turn/steer", steer).await.unwrap();
+        wire.answer(&id, json!({"decision": "accept"})).await;
+        wire.until_method("turn/completed").await;
+        let requests = chat_requests(&server).await;
+        let messages = requests.last().unwrap()["messages"].as_array().unwrap();
+        let steered = messages.last().unwrap()["content"].as_str().unwrap();
+        let note = koda_core::context_notes::DICTATED;
+        let told = format!("And push the kernel\n\n{note}");
+        assert_eq!(steered.ends_with(&told), dictated, "{steered}");
+        assert_eq!(steered.contains(note), dictated, "{steered}");
+        wire.finish().await;
+    }
+}
+
 /// Bad lines, unknown methods and requests before `initialize` fail
 /// explicitly, and the connection carries on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1594,7 +1619,8 @@ type Replies = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Respon
 /// A thread's model reaches what another thread said: it is offered
 /// `SearchThreads` and `ReadThread`; a search returns the other
 /// thread's match as external content and never its own thread's, which
-/// says the term too; and a read at the match's turn returns that turn.
+/// says the term too; and a read at the match's turn returns that turn. That
+/// the prompt there was dictated is for that thread's model alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_finds_and_reads_what_another_thread_said() {
     let (server, replies) = fed_model().await;
@@ -1602,7 +1628,10 @@ async fn a_model_finds_and_reads_what_another_thread_said() {
     let mut wire = Wire::open(config(&server)).await;
     let first = wire.thread.clone();
     feed(text("The okapi lives in the Ituri forest."));
-    let said_in = wire.turn("Where does the okapi live?").await;
+    let input = json!([{"type": "text", "text": "Where does the okapi live?", "dictated": true}]);
+    let asked = json!({"threadId": first, "input": input});
+    let asked = wire.call("turn/start", asked).await.unwrap();
+    let said_in = asked["turn"]["id"].as_str().unwrap().to_string();
     wire.until_method("turn/completed").await;
 
     let started = wire.call("thread/start", json!({})).await.unwrap();
@@ -1621,6 +1650,9 @@ async fn a_model_finds_and_reads_what_another_thread_said() {
 
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 4, "one turn, then a turn of three calls");
+    let note = koda_core::context_notes::DICTATED.lines().nth(1).unwrap();
+    assert!(requests[0].to_string().contains(note));
+    assert!(!requests[3].to_string().contains(note));
     let offered: Vec<&str> = requests[1]["tools"]
         .as_array()
         .unwrap()

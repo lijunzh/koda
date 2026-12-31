@@ -1,18 +1,19 @@
 //! Images Koda sends the model from files: what Read returns for an image,
 //! and what an `@` mention of one sends. As Claude Code's Read, a large
 //! image is scaled down and recompressed to fit the model's limits, and a
-//! file over [`MAX_IMAGE_FILE_BYTES`](crate::tools::media::MAX_IMAGE_FILE_BYTES) is refused.
+//! file over [`MAX_IMAGE_FILE_BYTES`] is refused.
 //!
-//! The limits are Anthropic's: images are best at most [`MAX_EDGE`](crate::tools::media::MAX_EDGE) pixels
+//! The limits are Anthropic's: images are best at most [`MAX_EDGE`] pixels
 //! on the long edge (larger ones it scales down itself, so the extra pixels
-//! only cost upload), and at most 5 MB each, which [`MAX_IMAGE_BYTES`](crate::tools::media::MAX_IMAGE_BYTES) keeps
+//! only cost upload), and at most 5 MB each, which [`MAX_IMAGE_BYTES`] keeps
 //! under once base64-encoded.
 
 use std::io::Cursor;
 
 use anyhow::Context as _;
 use base64::Engine;
-use image::{GenericImageView, ImageFormat, ImageReader};
+use image::metadata::Orientation;
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader};
 
 use crate::providers::ImageData;
 
@@ -38,7 +39,8 @@ pub struct PreparedImage {
 
 /// `bytes` (an image of `media_type`) as sent: unchanged when it is within
 /// the limits, else scaled to [`MAX_EDGE`] and recompressed, as PNG or, if
-/// that is still too large, JPEG.
+/// that is still too large, JPEG. A photo with a note that says how to turn
+/// it, as a phone's has, is turned first: the new file has no such note.
 pub fn prepare_image(bytes: Vec<u8>, media_type: &str) -> anyhow::Result<PreparedImage> {
     let reader = ImageReader::new(Cursor::new(&bytes)).with_guessed_format()?;
     let (width, height) = reader.into_dimensions()?;
@@ -48,7 +50,14 @@ pub fn prepare_image(bytes: Vec<u8>, media_type: &str) -> anyhow::Result<Prepare
             description: format!("{width}×{height}"),
         });
     }
-    let decoded = image::load_from_memory(&bytes)?;
+    let mut decoder = ImageReader::new(Cursor::new(&bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    // A note that can't be read is no reason to refuse the photo.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    let (width, height) = decoded.dimensions();
     let scaled = if width.max(height) > MAX_EDGE {
         decoded.resize(MAX_EDGE, MAX_EDGE, image::imageops::FilterType::Triangle)
     } else {
@@ -155,6 +164,56 @@ mod tests {
         assert_eq!(sent_dimensions(&prepared), (MAX_EDGE, 980));
         assert_eq!(prepared.description, "1568×980, scaled from 3136×1960");
         assert_eq!(prepared.image.media_type, "image/png");
+    }
+
+    /// A photo as a phone stores it: `width`×`height`, left half red and right
+    /// half blue, with `orientation` in its EXIF data.
+    fn photo(width: u32, height: u32, orientation: u8) -> Vec<u8> {
+        let image = image::RgbImage::from_fn(width, height, |x, _| {
+            if x < width / 2 {
+                image::Rgb([220, 20, 20])
+            } else {
+                image::Rgb([20, 20, 220])
+            }
+        });
+        // A big-endian TIFF with one entry: Orientation (0x0112), one SHORT.
+        let exif = [
+            b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".as_slice(),
+            &[orientation],
+            &[0; 6],
+        ]
+        .concat();
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut out);
+        image::ImageEncoder::set_exif_metadata(&mut encoder, exif).unwrap();
+        image.write_with_encoder(encoder).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_large_photo_is_turned_upright() {
+        // 6: turn it by 90° clockwise, so its left half ends up on top.
+        let prepared = prepare_image(photo(1960, 1225, 6), "image/jpeg").unwrap();
+        assert_eq!(prepared.description, "980×1568, scaled from 1225×1960");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&prepared.image.base64)
+            .unwrap();
+        let sent = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(sent.dimensions(), (980, MAX_EDGE));
+        let (top, bottom) = (sent.get_pixel(490, 100), sent.get_pixel(490, 1468));
+        assert!(top[0] > 180 && top[2] < 60, "{top:?}");
+        assert!(bottom[2] > 180 && bottom[0] < 60, "{bottom:?}");
+
+        // 1: upright as it is.
+        let prepared = prepare_image(photo(1960, 1225, 1), "image/jpeg").unwrap();
+        assert_eq!(prepared.description, "1568×980, scaled from 1960×1225");
+    }
+
+    #[test]
+    fn a_small_photo_keeps_its_note() {
+        let bytes = photo(40, 30, 6);
+        let prepared = prepare_image(bytes.clone(), "image/jpeg").unwrap();
+        assert_eq!(prepared.image.base64, encoded("", &bytes).base64);
     }
 
     #[test]

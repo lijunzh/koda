@@ -208,6 +208,13 @@ server_notifications! {
     /// the turns running in it finish. Sent to every client; one of the
     /// server's version asks its user to start it again.
     ServeUpdating => "serve/updating" (crate::serve::ServeUpdatingNotification),
+    /// The download of the model for speech recognition: how far it is, or how it
+    /// ended.
+    DictationModelUpdated => "dictation/model/updated" (crate::dictation::DictationModelUpdatedNotification),
+    /// The words of a dictation so far.
+    DictationUpdated => "dictation/updated" (crate::dictation::DictationUpdatedNotification),
+    /// A dictation is over, with all of its text.
+    DictationCompleted => "dictation/completed" (crate::dictation::DictationCompletedNotification),
     /// `koda exec`'s last line: the run as a whole.
     ExecSummary => "exec/summary" (ExecSummary),
 }
@@ -408,6 +415,7 @@ mod tests {
                 receiver_thread_ids: Vec::new(),
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
             },
             started_at_ms: 1_700_000_000_000,
         });

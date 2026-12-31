@@ -5,7 +5,8 @@ instructions they all get. Projects are in the [desktop app](./desktop-app.md).
 
 **To make one,** press **+** beside **Projects** in the sidebar. It has:
 
-- **A name, an icon and a color.**
+- **A name, an icon and a color.** Koda's model is told the name, so you can speak of the
+  project by it.
 - **Instructions:** what the project is for, and how to work. Koda gives them to every
   thread of the project, after your own instructions and beside the `AGENTS.md` of
   [the folder](./memory.md) the thread works in. Several projects can use one folder and
@@ -54,8 +55,10 @@ the conversation stays, and so does everything you allowed in it.
 - **To another project, Koda asks you every time,** in Auto too. The question shows all that
   goes, where, and which model reads it there. You can change the text and take your own
   words out before you send it.
-- **Within a project** a message goes at once when you asked for it, and Koda asks you when
-  that isn't clear. Threads without a project count as one here.
+- **Within a project** a message goes at once when you asked for it, on a Claude model over
+  Anthropic's API: the [second model](./approval.md) checks that your words do ask for it.
+  Koda asks you when they don't, whenever there is no second model, and when a thread in Plan
+  writes to one in Auto. Threads without a project count as one here.
 - **A text with `[confidential]` in it isn't sent.** Put that beside something that mustn't
   leave its thread.
 
@@ -78,6 +81,9 @@ Koda can [search and read your other threads](./tools.md#other-threads). A proje
 threads are kept out of that: only the threads of the same project can read them. Threads
 without a project can be read from every thread, and can't read a project's.
 
+Which of your [private folders](./private-folders.md) its threads may open is in its settings, too.
+A thread that opened one can quote it, so leave such a project closed to the others.
+
 To open a project to all other threads, turn on **Let other projects read this one** in its
 settings. Only you can; the model can't. Turned off again, it is closed at once, but what a
 thread has read stays in that thread.
@@ -89,6 +95,6 @@ renames it.
 
 - **To reorder projects,** drag one to its new place. With the keys, click a project first:
   ⇧↑ and ⇧↓ move it, and ↑ and ↓ go to another, which Enter opens.
-- **New instructions** reach new threads at once, and one that is open when it is next
-  opened.
+- **New instructions and a new name** reach new threads at once, and one that is open when
+  it is next opened. So does a move to another project.
 - **Deleting a project** keeps its threads, listed by their folders again, and its files.

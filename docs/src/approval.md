@@ -16,7 +16,9 @@ that is running keeps the mode it started in; `Esc` stops it.
 
 | What the model wants to do | Auto | Plan |
 |------|------|------|
-| Read a file, anywhere on the machine but Koda's own keys and sign-ins | runs | runs |
+| Read a file, anywhere on the machine but Koda's own keys and sign-ins and your [private folders](./private-folders.md) | runs | runs |
+| Read something in a [private folder](./private-folders.md#opening-one-thing-to-one-thread) marked `"ask"` | **asks** | **asks** |
+| Read [the Mac's calendar, mail and messages](./mac-apps.md), if you turned that on | **asks**, once in a thread for each | **asks**, once in a thread for each |
 | Edit a file in the project or a temporary folder | runs | refused |
 | Run a command inside the sandbox | runs | runs, read-only and offline |
 | A **destructive** command | **a second model checks it** | refused |
@@ -68,7 +70,8 @@ lose work, before it runs. It decides whether the command does what you asked fo
   from isn't offered: it goes on without, or reports it.
 - **If the check fails** or takes longer than 15 seconds, the command is held back too.
 - **It checks [scheduled jobs](./scheduled-jobs.md#what-a-run-may-do) as well:** Koda makes
-  or changes one without asking only if your words ask for it.
+  or changes one without asking only if your words ask for it. So it is with a
+  [message to another thread](./projects.md#messages-between-threads) of the same project.
 - **After 3 commands held back in a row,** or 20 in a thread, you are asked about the next
   one yourself.
 
@@ -87,7 +90,7 @@ does either always asks you. What a script does inside, Koda can't read; there t
 model decides.
 
 **It can be wrong.** What it lets through runs with your full access, as after a yes of
-yours.
+yours, but that it can't open your [private folders](./private-folders.md) itself.
 
 **It costs money:** one short request to Claude Sonnet for each check, about a cent, or up to
 three in a very long thread, on the same key as the thread. With a `base_url` of your own

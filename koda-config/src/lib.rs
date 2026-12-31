@@ -301,6 +301,13 @@ pub struct ConfigToml {
     /// What sandboxed commands may do beyond Koda's defaults.
     #[serde(default, skip_serializing_if = "SandboxToml::is_empty")]
     pub sandbox: SandboxToml,
+    /// `[folder_access]`: private folders and files by their path (`~/` is the
+    /// home folder), closed to every thread whose project doesn't open them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_access: BTreeMap<String, FolderAccess>,
+    /// `[mac_apps]`: which of the Mac's own apps threads may read.
+    #[serde(default, skip_serializing_if = "MacAppsToml::is_empty")]
+    pub mac_apps: MacAppsToml,
     /// A folder for a log file, `koda.log`, as Codex's `log_dir`: set, Koda
     /// also writes its log there, at `RUST_LOG`'s level. `~/` is the home
     /// folder; a relative path is under Koda's config folder. Unset, the
@@ -695,6 +702,133 @@ pub enum DomainPermission {
 }
 
 impl SandboxToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// What threads may do with a folder (`[folder_access]`, and a project's own
+/// list): `"open"`, `"ask"` or `"deny"`. Later ones are stricter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderAccess {
+    /// As any folder: for one inside a closed folder, or in a project that
+    /// works with one that is closed to the others.
+    Open,
+    /// Closed, but a project can open it.
+    Ask,
+    /// Closed for good: no project opens it, and nobody is asked.
+    Deny,
+}
+
+/// `[mac_apps]`: which of the Mac's own apps threads may read, never write.
+/// Nothing when unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacAppsToml {
+    /// Whether a thread asks before it first reads one of them, for each by itself. On
+    /// when unset; an app's own `ask` goes before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+    /// `[mac_apps.calendar]`: Calendar.
+    #[serde(default, skip_serializing_if = "CalendarToml::is_empty")]
+    pub calendar: CalendarToml,
+    /// `[mac_apps.mail]`: Mail.
+    #[serde(default, skip_serializing_if = "MailToml::is_empty")]
+    pub mail: MailToml,
+    /// `[mac_apps.messages]`: Messages.
+    #[serde(default, skip_serializing_if = "MessagesToml::is_empty")]
+    pub messages: MessagesToml,
+}
+
+/// `[mac_apps.messages]`: Messages, with all its conversations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagesToml {
+    /// Whether threads may read it. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Whether a thread asks before it first reads it, where that isn't as `[mac_apps]`
+    /// says: off once the user allowed it in all threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+}
+
+impl MessagesToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+/// `[mac_apps.mail]`: Mail, and which of its accounts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailToml {
+    /// Whether threads may read it. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Whether a thread asks before it first reads it, where that isn't as `[mac_apps]`
+    /// says: off once the user allowed it in all threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+    /// The accounts they may read; the others stay out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<MailAccountToml>,
+}
+
+/// An account in Mail as the user picked it. Its id finds it; without one, its
+/// name and address do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailAccountToml {
+    /// The Mac's own name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// The address it is for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+}
+
+/// `[mac_apps.calendar]`: Calendar, and which of its calendars.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarToml {
+    /// Whether threads may read it. Off when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Whether a thread asks before it first reads it, where that isn't as `[mac_apps]`
+    /// says: off once the user allowed it in all threads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<bool>,
+    /// The calendars they may read; the others stay out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calendars: Vec<CalendarNameToml>,
+}
+
+/// A calendar as the user picked it. Its id finds it; without one, its name and
+/// account do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarNameToml {
+    /// The Mac's own name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// The account it is in, such as `iCloud`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+}
+
+impl MacAppsToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+impl MailToml {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+impl CalendarToml {
     fn is_empty(&self) -> bool {
         self == &Self::default()
     }
@@ -1262,10 +1396,198 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
             replace(table, last, item);
         }
         None => {
+            let kept = comment_to_keep(doc.as_table(), &parts);
+            let setting = setting_comment_to_keep(doc.as_table(), &parts);
             remove(doc.as_table_mut(), &parts);
+            if let Some((kept, removed)) = kept {
+                put_back(doc, &kept, removed);
+            }
+            if let Some(setting) = setting {
+                put_back_setting(doc, setting);
+            }
         }
     }
     Ok(())
+}
+
+/// The part of a removed table's header comment that stays in the file, and
+/// the table's position: the lines up to its last blank line. A comment
+/// directly above the table goes with it.
+fn comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<(String, isize)> {
+    let (last, parents) = parts.split_last()?;
+    let mut parent = table;
+    for part in parents {
+        parent = parent.get(part)?.as_table_like()?;
+    }
+    let Item::Table(target) = parent.get(last)? else {
+        return None;
+    };
+    let position = target.position()?;
+    let kept = up_to_last_blank_line(target.decor().prefix()?.as_str()?)?;
+    (!kept.trim().is_empty()).then(|| (kept.to_string(), position))
+}
+
+/// The lines of `prefix` up to its last blank line: the part of the text above
+/// a key or table that is not directly about it.
+fn up_to_last_blank_line(prefix: &str) -> Option<&str> {
+    let mut end = None;
+    let mut offset = 0;
+    for line in prefix.split_inclusive('\n') {
+        offset += line.len();
+        if line.trim().is_empty() {
+            end = Some(offset);
+        }
+    }
+    prefix.get(..end?)
+}
+
+/// The part of a removed setting's comment that stays in the file, and where
+/// it goes: the next setting in the same table, or else the top of the next
+/// table after the one that holds it.
+struct SettingComment {
+    kept: String,
+    /// The table that held the setting, from the top of the file.
+    table: Vec<String>,
+    /// The path to the setting after it in that table, if any, following a
+    /// dotted key down to its first value.
+    next: Option<Vec<String>>,
+    /// That table's position, or -1 for the top level.
+    position: isize,
+}
+
+/// A setting's comment, which sits in its key's decor, not in a table's: the
+/// lines directly above the setting go with it, the part up to the last blank
+/// line stays.
+fn setting_comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<SettingComment> {
+    let (last, parents) = parts.split_last()?;
+    let mut parent = table;
+    let mut position = -1;
+    for part in parents {
+        let item = parent.get(part)?;
+        position = item
+            .as_table()
+            .and_then(toml_edit::Table::position)
+            .unwrap_or(position);
+        parent = item.as_table_like()?;
+    }
+    let (key, item) = parent.get_key_value(last)?;
+    if !item.is_value() {
+        return None;
+    }
+    let kept = up_to_last_blank_line(key.leaf_decor().prefix()?.as_str()?)?;
+    if kept.trim().is_empty() {
+        return None;
+    }
+    let next = parent
+        .iter()
+        .skip_while(|(key, _)| *key != *last)
+        .skip(1)
+        .find_map(|(key, item)| value_path(key, item));
+    Some(SettingComment {
+        kept: kept.to_string(),
+        table: parents.iter().map(|part| part.to_string()).collect(),
+        next,
+        position,
+    })
+}
+
+/// Put a removed setting's kept comment back, above the next setting in its
+/// table, or else where `put_back` puts it.
+fn put_back_setting(doc: &mut DocumentMut, setting: SettingComment) {
+    let SettingComment {
+        kept,
+        table,
+        next,
+        position,
+    } = setting;
+    let Some(next) = next else {
+        return put_back(doc, &kept, position);
+    };
+    let Some((leaf, dotted)) = next.split_last() else {
+        return;
+    };
+    let mut parent: &mut dyn TableLike = doc.as_table_mut();
+    for part in table.iter().chain(dotted) {
+        let Some(inner) = parent.get_mut(part).and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        parent = inner;
+    }
+    if let Some(mut key) = parent.key_mut(leaf) {
+        let existing = key
+            .leaf_decor()
+            .prefix()
+            .and_then(|prefix| prefix.as_str())
+            .unwrap_or("")
+            .to_string();
+        key.leaf_decor_mut().set_prefix(format!("{kept}{existing}"));
+    }
+}
+
+/// The path from a key to the first value under it: the key itself for a
+/// value, or the first value of a dotted key such as `b.c = 2`.
+fn value_path(key: &str, item: &Item) -> Option<Vec<String>> {
+    if item.is_value() {
+        return Some(vec![key.to_string()]);
+    }
+    let inner = item.as_table().filter(|table| table.is_dotted())?;
+    let rest = inner.iter().find_map(|(key, item)| value_path(key, item))?;
+    Some(std::iter::once(key.to_string()).chain(rest).collect())
+}
+
+/// Put `kept` back after the table removed at `removed`: at the top of the next
+/// table in the file, or at the end of the file if there is none.
+fn put_back(doc: &mut DocumentMut, kept: &str, removed: isize) {
+    match next_table(doc.as_table(), removed).and_then(|(_, path)| table_mut(doc, &path)) {
+        Some(table) => {
+            let existing = table
+                .decor()
+                .prefix()
+                .and_then(|prefix| prefix.as_str())
+                .unwrap_or("")
+                .trim_start_matches(['\n', '\r'])
+                .to_string();
+            table.decor_mut().set_prefix(format!("{kept}{existing}"));
+        }
+        None => {
+            let rest = doc.trailing().as_str().unwrap_or("").to_string();
+            doc.set_trailing(format!("{kept}{rest}"));
+        }
+    }
+}
+
+/// The table with the lowest position after `after`, and its path from the top.
+fn next_table(table: &dyn TableLike, after: isize) -> Option<(isize, Vec<String>)> {
+    let mut best: Option<(isize, Vec<String>)> = None;
+    for (key, item) in table.iter() {
+        let own = item
+            .as_table()
+            .and_then(toml_edit::Table::position)
+            .filter(|position| *position > after)
+            .map(|position| (position, vec![key.to_string()]));
+        let nested = item
+            .as_table_like()
+            .and_then(|inner| next_table(inner, after))
+            .map(|(position, mut path)| {
+                path.insert(0, key.to_string());
+                (position, path)
+            });
+        for candidate in own.into_iter().chain(nested) {
+            if best.as_ref().is_none_or(|b| candidate.0 < b.0) {
+                best = Some(candidate);
+            }
+        }
+    }
+    best
+}
+
+fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut toml_edit::Table> {
+    let (last, parents) = path.split_last()?;
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    for part in parents {
+        table = table.get_mut(part)?.as_table_like_mut()?;
+    }
+    table.get_mut(last)?.as_table_mut()
 }
 
 /// Set `key` to `item`, keeping what a person wrote around the old one: a

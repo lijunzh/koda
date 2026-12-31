@@ -18,6 +18,7 @@ members = [
     "koda-command",
     "koda-mcp",
     "koda-search",
+    "koda-dictation",
 ]
 resolver = "3"
 default-members = ["koda-cli"]
@@ -25,12 +26,12 @@ default-members = ["koda-cli"]
 [workspace.package]
 # The version of every published crate. A release bumps it here and in the
 # exact pins of the Koda crates below, all in this file.
-version = "0.10.1"
+version = "0.10.7"
 edition = "2024"
 # The MSRV equals the pinned toolchain in rust-toolchain.toml and moves
 # with it. Koda is built and tested on that one version, so there is no
 # separate, lower floor. Bump this together with the pin.
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "MIT"
 repository = "https://github.com/lijunzh/koda"
 homepage = "https://lijunzh.github.io/koda"
@@ -42,23 +43,23 @@ authors = ["Lijun Zhu"]
 # that it's premature DRY (YAGNI).
 [workspace.dependencies]
 # Koda's own crates, pinned exactly, so every koda-cli builds against the
-# crates it shipped with, whatever later 0.7.x versions exist.
-koda-config = { path = "koda-config", version = "=0.10.1" }
-koda-protocol = { path = "koda-protocol", version = "=0.10.1" }
-koda-state = { path = "koda-state", version = "=0.10.1" }
-koda-providers = { path = "koda-providers", version = "=0.10.1" }
-koda-skills = { path = "koda-skills", version = "=0.10.1" }
-koda-memory = { path = "koda-memory", version = "=0.10.1" }
-koda-command = { path = "koda-command", version = "=0.10.1" }
-koda-mcp = { path = "koda-mcp", version = "=0.10.1" }
-koda-sandbox = { path = "koda-sandbox", version = "=0.10.1" }
-koda-core = { path = "koda-core", version = "=0.10.1" }
-koda-server = { path = "koda-server", version = "=0.10.1" }
-koda-client = { path = "koda-client", version = "=0.10.1" }
-koda-tui = { path = "koda-tui", version = "=0.10.1" }
-koda-oss = { path = "koda-oss", version = "=0.10.1" }
-koda-git = { path = "koda-git", version = "=0.10.1" }
-koda-search = { path = "koda-search", version = "=0.10.1" }
+# crates it shipped with, whatever later versions exist.
+koda-config = { path = "koda-config", version = "=0.10.7" }
+koda-protocol = { path = "koda-protocol", version = "=0.10.7" }
+koda-state = { path = "koda-state", version = "=0.10.7" }
+koda-providers = { path = "koda-providers", version = "=0.10.7" }
+koda-skills = { path = "koda-skills", version = "=0.10.7" }
+koda-memory = { path = "koda-memory", version = "=0.10.7" }
+koda-command = { path = "koda-command", version = "=0.10.7" }
+koda-mcp = { path = "koda-mcp", version = "=0.10.7" }
+koda-sandbox = { path = "koda-sandbox", version = "=0.10.7" }
+koda-core = { path = "koda-core", version = "=0.10.7" }
+koda-server = { path = "koda-server", version = "=0.10.7" }
+koda-client = { path = "koda-client", version = "=0.10.7" }
+koda-tui = { path = "koda-tui", version = "=0.10.7" }
+koda-oss = { path = "koda-oss", version = "=0.10.7" }
+koda-git = { path = "koda-git", version = "=0.10.7" }
+koda-search = { path = "koda-search", version = "=0.10.7" }
 base64 = "0.23"
 anyhow = "1"
 async-trait = "0.1"
@@ -80,7 +81,7 @@ regex = "1"
 reqwest = { version = "0.13", features = ["json", "stream"] }
 schemars = "1"
 # JSON Schema validation for `--output-schema`, without remote `$ref` fetching.
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 shlex = "2"
 time = "0.3"
 jiff = "1.1"

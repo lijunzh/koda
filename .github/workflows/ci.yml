@@ -154,7 +154,7 @@ jobs:
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
           components: clippy
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: clippy-Linux
@@ -186,7 +186,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: check-Linux
@@ -216,7 +216,12 @@ jobs:
       # unstarted after 15 minutes (0.7.2, 2026-11-16). The PR already tested
       # the merged code on macOS; the nightly run checks main there and
       # saves the macOS cache that PRs restore.
-        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest"]') }}
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-26"]') }}
+    env:
+      # On macOS, the program that reads the Mac's apps comes out as in a release,
+      # with the Xcode that macos-26 has for it (koda-server/build.rs).
+      KODA_REQUIRE_MAC_READER: '1'
+      KODA_RELEASE_MAC_READER: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -234,7 +239,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: ci-${{ runner.os }}
@@ -292,6 +297,10 @@ jobs:
           # (`koda_sandbox::skip_test`): a skipped test passes and checks
           # nothing, which the guards below can't tell from a real pass.
           KODA_REQUIRE_SANDBOX: "1"
+      # As a release builds it, which would otherwise fail there first.
+      - name: Build koda-dictation for every Apple Silicon Mac
+        if: steps.scope.outputs.run == 'true' && runner.os == 'macOS'
+        run: scripts/build_dictation.sh
       - name: Doc tests
         if: steps.scope.outputs.run == 'true'
         # nextest doesn't run doc tests.
@@ -335,7 +344,7 @@ jobs:
       # silently exclude any of these and we'd only learn from a CVE.
       #
       # Cross-platform: every test below runs on both ubuntu-latest
-      # and macos-latest. Linux-only or macos-only tests stay out of
+      # and macos-26. Linux-only or macos-only tests stay out of
       # this list (the bwrap step above handles Linux-only).
       - name: Assert security-boundary tests ran (#1265 item 8b)
         if: steps.scope.outputs.run == 'true'
@@ -419,7 +428,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           shared-key: doc  # stable across branches & workflow edits
@@ -601,7 +610,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         with:
           toolchain: ${{ steps.pin.outputs.channel }} # rust-toolchain.toml (pin guarded in ci.yml)
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2.8.1
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2.8.1
         if: steps.scope.outputs.run == 'true'
         with:
           # The Linux test job's cache, which holds this debug build; that

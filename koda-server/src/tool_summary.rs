@@ -186,6 +186,16 @@ impl ToolCallSummary {
             "StartThread" | "MessageThread" => ToolCallKind::Generic {
                 value: first_string(args, &["title", "thread"]),
             },
+            // The days it looks at.
+            "ReadCalendar" | "SearchMail" | "ReadMessages" => ToolCallKind::Generic {
+                value: Some(
+                    [first_string(args, &["from"]), first_string(args, &["to"])]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" to "),
+                ),
+            },
             // `create "Check my pull requests"`: a job is meant by its id
             // otherwise.
             "ScheduleJob" => {

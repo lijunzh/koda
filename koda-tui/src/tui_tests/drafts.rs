@@ -298,3 +298,66 @@ async fn a_refused_message_stays_in_the_box() {
     })
     .await;
 }
+
+/// A file whose name has a space, picked from the `@` list, is attached: its
+/// path goes in quoted, or it would end at the space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_picked_file_with_a_space_in_its_name_is_attached() {
+    let tui = TestTui::start(vec![text("All done.")]).await;
+    let project = tui.driver.project.path();
+    std::fs::write(project.join("my notes.md"), "PAPAYA-42\n").unwrap();
+    tui.run(async |driver: Driver| {
+        driver.type_keys("why @my no");
+        driver.wait_for_screen("my notes.md").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("why @\"my notes.md\"").await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(1).await;
+        assert!(sent.contains("PAPAYA-42"), "{sent}");
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
+
+/// A folder with a space in its name, picked from the `@` list, is listed
+/// into: typing on after its closing quote finds the files in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_folder_with_a_space_in_its_name_is_listed_into() {
+    let tui = TestTui::start(vec![text("All done.")]).await;
+    let project = tui.driver.project.path();
+    std::fs::create_dir(project.join("my dir")).unwrap();
+    std::fs::write(project.join("my dir/notes.md"), "PAPAYA-42\n").unwrap();
+    tui.run(async |driver: Driver| {
+        driver.type_keys("why @my di");
+        // The search may list `my dir/notes.md` first: Enter takes the row
+        // that is selected.
+        driver
+            .wait_for_screen_that(
+                |screen| {
+                    screen.lines().any(|row| {
+                        row.trim_start().starts_with("› my dir/") && !row.contains("notes.md")
+                    })
+                },
+                "select the folder",
+            )
+            .await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("why @\"my dir/\"").await;
+        driver.type_keys("no");
+        driver.wait_for_screen("why @\"my dir/\"no").await;
+        driver.wait_for_screen("my dir/notes.md").await;
+        driver.press(KeyCode::Enter);
+        driver.wait_for_screen("why @\"my dir/notes.md\"").await;
+        driver.press(KeyCode::Enter);
+        let sent = driver.model_call(1).await;
+        assert!(sent.contains("PAPAYA-42"), "{sent}");
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}

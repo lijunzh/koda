@@ -142,11 +142,16 @@ describe('Connection', () => {
     const { conn, asked } = connection([{ status: 'alreadyRunning', socketPath: server.socket }]);
     const seen: unknown[] = [];
     conn.on('messages', (batch: unknown[]) => seen.push(...batch));
+    let closed = 0;
+    conn.on('closed', () => (closed += 1));
     await conn.open();
     server.broadcast({ jsonrpc: '2.0', method: 'serve/updating', params: { version: '0.9.0', working: 0 } });
     await until(() => conn.status.state === 'updated');
     expect(seen).toHaveLength(1);
+    // It still answers until it stops, which is said too.
+    expect(closed).toBe(0);
     server.stop();
+    await until(() => closed === 1);
     await new Promise((r) => setTimeout(r, 50));
     expect(conn.status.state).toBe('updated');
     expect(asked).toHaveLength(1);

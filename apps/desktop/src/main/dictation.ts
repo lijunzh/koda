@@ -1,166 +1,205 @@
-// Speech to text for the prompt box, on this computer. The page records and
-// sends the sound here; this process passes it to a recognizer and sends its
-// words back. A recognizer is a small program of its own, so one that crashes
-// ends a dictation and nothing else, and a different one is a different
-// program. It is started with the first dictation and kept, so the next one
-// starts at once; it reads and writes one JSON object per line and ends when
-// its stdin closes, so it can't outlive the app.
-//
-//   to it:   {"id":1,"type":"start","language":"en","words":["Koda"]}
-//            {"id":1,"type":"audio","pcm":"<base64: 16 kHz, mono, 16-bit>"}
-//            {"id":1,"type":"finish"}   or   {"id":1,"type":"cancel"}
-//   from it: {"id":1,"type":"partial","settled":"Open the","guess":"file"}
-//            {"id":1,"type":"final","text":"Open the file."}
-//            {"id":1,"type":"error"}
+// Speech to text for the prompt box. The page records and sends the sound
+// here; Koda's server, on this computer, turns it into words
+// (`dictation/start` and what follows it), and they go back to the page. The
+// server's messages belong to the connection that dictates, this one, so the
+// page's dictations are its own by a number each.
 //
 // What is said stays in memory: neither the sound nor the text is written to
-// a file or a log, and nor is what a broken line from the program held.
-import { type ChildProcess, spawn } from 'node:child_process';
+// a file or a log.
+import type { DictationResponse, DictationStartResponse } from '../protocol/types.gen';
 
-/** What a recognizer says about dictation `id`. After `final` or `error` it says no more. */
+/** What becomes of dictation `id`. After `final` or `error` nothing more. */
 export type DictationEvent =
   | { id: number; type: 'partial'; settled: string; guess: string }
   | { id: number; type: 'final'; text: string }
   | { id: number; type: 'error' };
 
+/** What a dictation is about, whose names may be said. */
+export interface DictationAbout {
+  folder: string | null;
+  /** Koda's project. */
+  projectId: string | null;
+}
+
 /** Whether the app may use the microphone, as the system has it. */
 export type MicrophoneAccess = 'granted' | 'blocked';
 
 export interface DictationDeps {
-  /** The recognizer's program; null while there is none, and dictation isn't offered. */
-  program: string | null;
-  env: NodeJS.ProcessEnv;
-  /** Send the page what the recognizer said. */
+  request(method: string, params: unknown): Promise<unknown>;
+  /** Tell the page what became of a dictation. */
   send(event: DictationEvent): void;
+  /** Tell the page whether dictation is there, and how its model's download is. */
+  tell(state: DictationResponse): void;
   /** Ask the system for the microphone, if it hasn't been. */
   microphone(): Promise<MicrophoneAccess>;
-  /** How long the last words may take, once everything was said. */
-  finalWithinMs?: number;
 }
 
 /** More than the page sends at once, a tenth of a second at a time. */
 const MAX_AUDIO_BYTES = 64 * 1024;
-/** A line longer than any the recognizer has a reason to write. */
-const MAX_LINE = 1024 * 1024;
+
+/** A dictation of the page's: the server's id for it, once it has one. */
+interface Open {
+  server: string | null;
+  finished: boolean;
+}
 
 export class Dictation {
-  private program: ChildProcess | null = null;
-  /** The dictations under way, each with the wait for its last words. */
-  private readonly open = new Map<number, NodeJS.Timeout | null>();
+  private readonly open = new Map<number, Open>();
+  /** What the server said of a dictation before it said its id: the last words come after those before. */
+  private early: Array<{ method: string; params: Record<string, unknown> }> = [];
+  private state: DictationResponse | null = null;
+  /** The model as the last notice had it, since the server was last asked. */
+  private noticed: DictationResponse['model'] | null = null;
 
   constructor(private readonly deps: DictationDeps) {}
 
-  get available(): boolean {
-    return this.deps.program !== null;
+  /** Whether the prompt boxes have a microphone. */
+  get offered(): boolean {
+    return this.state?.supported === true;
   }
 
-  /** Begin dictation `id`; its sound may follow at once. Answers whether the microphone may be used. */
-  async start(id: unknown): Promise<MicrophoneAccess> {
-    if (!this.available) throw new Error('refused: there is no recognizer');
+  /** What the server last said of it; null while it hasn't. */
+  get now(): DictationResponse | null {
+    return this.state;
+  }
+
+  /** The app is connected to a server: ask it. */
+  connected(): Promise<void> {
+    return this.ask('dictation/read');
+  }
+
+  /** The connection is gone, and with it every dictation. */
+  lost(): void {
+    for (const id of [...this.open.keys()]) this.fail(id);
+  }
+
+  /** A message of the server's. */
+  hear(message: { method?: string; params?: Record<string, unknown> }): void {
+    const { method, params = {} } = message;
+    if (method === 'dictation/model/updated') {
+      this.noticed = params.model as DictationResponse['model'];
+      if (this.state) this.said({ ...this.state, model: this.noticed });
+    }
+    if (method !== 'dictation/updated' && method !== 'dictation/completed') return;
+    const id = [...this.open].find(([, one]) => one.server === params.dictationId)?.[0];
+    if (id === undefined) {
+      if ([...this.open.values()].some((one) => one.server === null)) this.early.push({ method, params });
+      return;
+    }
+    if (method === 'dictation/updated') return this.deps.send({ id, type: 'partial', settled: String(params.settled), guess: String(params.guess) });
+    if (typeof params.text !== 'string') return this.fail(id);
+    this.open.delete(id);
+    this.deps.send({ id, type: 'final', text: params.text });
+  }
+
+  /** Download the model; `dictation/model/updated` says how that goes. */
+  async download(): Promise<void> {
+    if (!this.offered) throw new Error('refused: this Koda has no dictation');
+    await this.ask('dictation/model/download');
+  }
+
+  /** Stop the download; what came goes. */
+  async cancelDownload(): Promise<void> {
+    if (!this.offered) throw new Error('refused: this Koda has no dictation');
+    await this.ask('dictation/model/cancel');
+  }
+
+  /**
+   * Begin dictation `id` (`about`: `DictationAbout`); its sound may follow once
+   * this resolves with whether the microphone may be used.
+   */
+  async start(id: unknown, about: unknown): Promise<MicrophoneAccess> {
+    if (!this.offered) throw new Error('refused: this Koda has no dictation');
     if (!Number.isSafeInteger(id) || this.open.has(id as number)) throw new Error('refused: a dictation has a new number');
-    this.open.set(id as number, null);
-    // Started while the system asks, so that it is ready by the first word.
-    this.write({ id, type: 'start', language: 'en', words: [] });
-    const access = await this.deps.microphone();
-    if (access === 'blocked') this.cancel(id);
+    const one: Open = { server: null, finished: false };
+    this.open.set(id as number, one);
+    // Begun while the system asks, so that the model is ready by the first word.
+    const { folder, projectId } = (about ?? {}) as Record<string, unknown>;
+    const params = { ...(typeof folder === 'string' && { cwd: folder }), ...(typeof projectId === 'string' && { projectId }) };
+    const begun = this.deps.request('dictation/start', params).then((answer) => {
+      one.server = (answer as DictationStartResponse).dictationId;
+      const early = this.early.filter(({ params }) => params.dictationId === one.server);
+      this.early = this.early.filter((message) => !early.includes(message));
+      // Cancelled, or lost, before the server had answered.
+      if (this.open.get(id as number) !== one) void this.request('dictation/cancel', one);
+      else early.forEach((message) => this.hear(message));
+    });
+    const access = this.deps.microphone();
+    try {
+      await begun;
+    } catch (e) {
+      if (this.open.get(id as number) === one) this.open.delete(id as number);
+      // The model may be gone: the next click asks for it.
+      void this.connected().catch(() => {});
+      throw e;
+    } finally {
+      if (![...this.open.values()].some((other) => other.server === null)) this.early = [];
+    }
+    if ((await access) === 'blocked' && this.open.get(id as number) === one) this.cancel(id);
     return access;
   }
 
   /** What the microphone heard next in dictation `id`. */
   audio(id: unknown, pcm: unknown): void {
-    if (!this.listening(id) || !(pcm instanceof ArrayBuffer) || pcm.byteLength > MAX_AUDIO_BYTES) return;
-    this.write({ id, type: 'audio', pcm: Buffer.from(pcm).toString('base64') });
+    const one = this.listening(id);
+    if (!one || !(pcm instanceof ArrayBuffer) || pcm.byteLength > MAX_AUDIO_BYTES) return;
+    void this.request('dictation/appendAudio', one, { audio: Buffer.from(pcm).toString('base64') });
   }
 
-  /** Everything was said: the last words follow, or an error if they take too long. */
+  /** Everything was said: the last words follow, or an error. */
   finish(id: unknown): void {
-    if (!this.listening(id)) return;
-    this.open.set(
-      id,
-      setTimeout(() => this.fail(id), this.deps.finalWithinMs ?? 15_000),
-    );
-    this.write({ id, type: 'finish' });
+    const one = this.listening(id);
+    if (!one) return;
+    one.finished = true;
+    void this.request('dictation/finish', one);
   }
 
   /** Forget dictation `id`: nothing more is said about it. */
   cancel(id: unknown): void {
-    if (typeof id !== 'number' || !this.close(id)) return;
-    this.write({ id, type: 'cancel' });
+    const one = this.open.get(id as number);
+    if (!one) return;
+    this.open.delete(id as number);
+    void this.request('dictation/cancel', one);
   }
 
-  /** End every dictation and the recognizer: the page or the app is going. */
+  /** The page or the app is going. */
   stop(): void {
-    for (const id of [...this.open.keys()]) this.close(id);
-    const program = this.program;
-    this.program = null;
-    program?.stdin?.end();
-    program?.kill();
+    for (const id of [...this.open.keys()]) this.cancel(id);
   }
 
-  /** Whether dictation `id` still takes sound. */
-  private listening(id: unknown): id is number {
-    return typeof id === 'number' && this.open.get(id) === null;
+  /** Dictation `id`, if it still takes sound. */
+  private listening(id: unknown): Open | null {
+    const one = this.open.get(id as number);
+    return one && !one.finished ? one : null;
   }
 
-  private close(id: number): boolean {
-    const wait = this.open.get(id);
-    if (wait) clearTimeout(wait);
-    return this.open.delete(id);
+  private said(state: DictationResponse): void {
+    this.state = state;
+    this.deps.tell(state);
   }
 
   private fail(id: number): void {
-    if (this.close(id)) this.deps.send({ id, type: 'error' });
+    if (this.open.delete(id)) this.deps.send({ id, type: 'error' });
   }
 
-  private write(message: object): void {
-    this.program ??= this.launch();
-    if (this.program.stdin?.writable) this.program.stdin.write(`${JSON.stringify(message)}\n`);
+  /** Ask the server for its state. A notice that came meanwhile is newer than the answer. */
+  private async ask(method: string): Promise<void> {
+    this.noticed = null;
+    const answer = (await this.deps.request(method, {})) as DictationResponse;
+    this.said(this.noticed ? { ...answer, model: this.noticed } : answer);
   }
 
-  private launch(): ChildProcess {
-    // Its stderr goes nowhere: it could hold what was said.
-    const program = spawn(this.deps.program!, [], { env: this.deps.env, stdio: ['pipe', 'pipe', 'ignore'] });
-    let rest = '';
-    program.stdout.setEncoding('utf8');
-    program.stdout.on('data', (chunk: string) => {
-      if (this.program !== program) return;
-      const lines = (rest + chunk).split('\n');
-      rest = lines.pop()!;
-      if (rest.length > MAX_LINE) rest = '';
-      for (const line of lines) this.hear(line);
-    });
-    const gone = () => {
-      if (this.program !== program) return;
-      this.program = null;
-      for (const id of [...this.open.keys()]) this.fail(id);
-    };
-    program.on('error', gone);
-    program.on('exit', gone);
-    // Written to as it ended: `exit` says so.
-    program.stdin.on('error', () => {});
-    return program;
+  /**
+   * Ask the server something about `one`. If it refuses, there is no such
+   * dictation any more: it said how that ended before, or it never will.
+   */
+  private async request(method: string, one: Open, more: object = {}): Promise<void> {
+    if (one.server === null) return;
+    try {
+      await this.deps.request(method, { dictationId: one.server, ...more });
+    } catch {
+      const id = [...this.open].find(([, other]) => other === one)?.[0];
+      if (id !== undefined) this.fail(id);
+    }
   }
-
-  private hear(line: string): void {
-    const event = dictationEvent(line);
-    if (!event || !this.open.has(event.id)) return;
-    if (event.type !== 'partial') this.close(event.id);
-    this.deps.send(event);
-  }
-}
-
-/** What a line of the recognizer's says, or null when it isn't one of the lines above. */
-export function dictationEvent(line: string): DictationEvent | null {
-  let said: Record<string, unknown>;
-  try {
-    said = (JSON.parse(line) ?? {}) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  const { id } = said;
-  if (typeof id !== 'number') return null;
-  if (said.type === 'partial' && typeof said.settled === 'string' && typeof said.guess === 'string')
-    return { id, type: 'partial', settled: said.settled, guess: said.guess };
-  if (said.type === 'final' && typeof said.text === 'string') return { id, type: 'final', text: said.text };
-  return said.type === 'error' ? { id, type: 'error' } : null;
 }

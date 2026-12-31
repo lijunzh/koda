@@ -2,10 +2,11 @@
 // side chat: the conversation, "No messages yet" until there is one, and a
 // prompt box that says "Ask a quick question". What it asks (an approval, a
 // question) shows above the box, as in a thread.
+import type { DictationAbout } from '../main/dictation';
 import { Composer } from './Composer';
 import { Conversation } from './Conversation';
 import { HeldBack, Requests } from './RequestCards';
-import { asksBeforeCall, type Pending } from './requests';
+import { answeredByUserOnly, asksBeforeCall, type Pending } from './requests';
 import type { SideChat } from './sideChat';
 import { runningTurn, type TurnView, type View } from './transcript';
 
@@ -16,9 +17,11 @@ interface Props {
   view: View;
   requests: Pending[];
   onAnswer(id: number | string, result: unknown): Promise<void>;
+  /** What its thread is about. */
+  about: DictationAbout;
 }
 
-export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
+export function SideChatPane({ chat, view, requests, onAnswer, about }: Props) {
   const transcript = chat.transcript;
   // The turns the fork inherited are the thread's: the side chat shows its own.
   const own = ownTurns(chat);
@@ -44,12 +47,13 @@ export function SideChatPane({ chat, view, requests, onAnswer }: Props) {
           ready={Boolean(chat.id)}
           failed={Boolean(chat.error) && !chat.id}
           waiting={requests[0]?.method ?? null}
-          messageWaits={requests[0]?.method === 'item/toolCall/requestApproval' && requests[0].params.threadMessage != null}
+          messageWaits={answeredByUserOnly(requests[0])}
           beforeCall={requests[0] !== undefined && asksBeforeCall(requests[0])}
           cardAbove={requests.length === 0 && Boolean(transcript?.heldBack?.length)}
           label="Side chat prompt"
           placeholder="Ask a quick question"
           prepare={chat.prepare}
+          about={about}
         />
       </div>
     </div>

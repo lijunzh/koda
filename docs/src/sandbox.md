@@ -23,7 +23,8 @@ kernel. It stops a command that tries to:
 It doesn't protect against:
 
 - **reading.** A command can read your files, credentials included, and send
-  what it read to a host you allowed ([Accepted risk](#accepted-risk));
+  what it read to a host you allowed ([Accepted risk](#accepted-risk)). A folder you list as
+  a [private folder](./private-folders.md) is closed, though not every way to its contents;
 - **what you approve** to run outside it;
 - **MCP servers,** which run as ordinary programs
   ([MCP servers](./mcp.md#security-note));
@@ -37,7 +38,7 @@ It doesn't protect against:
 | **Write `/tmp` and `$TMPDIR`** | Yes | Yes |
 | **Change credentials** such as `~/.ssh` and `~/.gitconfig` | No, not even in a thread on your home folder. On Linux a command there can make a file that is missing | No |
 | **Write anywhere else** | No. Your [notes vault](./approval.md#the-notes-vault) once you allow it for the thread | No |
-| **Read files** | All but Koda's keys, sign-ins and server socket | The same |
+| **Read files** | All but Koda's keys, sign-ins and server socket, and your [private folders](./private-folders.md) | The same |
 | **Reach the network** | Through Koda's proxy, to hosts you allow | No |
 | **See your environment variables** | A fixed few, such as `PATH` and `HOME`. Koda doesn't pass on API keys or tokens | The same |
 
@@ -100,7 +101,8 @@ little by which of the addresses a search found or you gave it opens, and to an 
 server, through a tool that [doesn't ask](./mcp.md#which-tools-ask) or by reading a
 [resource](./mcp.md#resources).
 
-If that isn't enough for your work, run Koda in a container that has only the files
+A folder that no thread should read goes on the list of [private
+folders](./private-folders.md). That page says what it doesn't protect. If it isn't enough for your work, run Koda in a container that has only the files
 you mean to expose.
 
 ## Reaching a host
@@ -180,7 +182,8 @@ Only what the sandbox blocks should come to you. When a request also holds sever
 that only read and work inside, such as `ls`, `df` or `git status`, Koda sends it back to
 the model once, to run those inside and ask for the rest.
 
-The command then runs with no sandbox, but still sees only [a few of your environment
+The command then runs with no sandbox, or in one that closes little more than your [private
+folders](./private-folders.md) if you listed any. It still sees only [a few of your environment
 variables](./environment.md#what-commands-see). Each one asks again, unless you answer `s`
 or `a` where the prompt offers it ([Not being asked
 again](./approval.md#not-being-asked-again)).

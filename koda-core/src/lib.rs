@@ -72,6 +72,7 @@ pub mod approval_flow;
 pub mod budget;
 /// Registry of the sub-agents running inside the current turn, for live status.
 pub mod child_agent;
+pub mod closed_folders;
 /// Context compaction — summarise old messages to reclaim token budget.
 pub mod compact;
 /// Global configuration: provider, model, model settings, CLI flags.
@@ -102,6 +103,7 @@ pub mod keystore;
 pub use koda_state::log_db;
 /// Loop detection — catches runaway repeated tool calls.
 pub mod loop_guard;
+pub mod mac_apps;
 /// Asking about a host off the egress proxy's allow-list, as Codex does.
 pub mod network_approval;
 /// Shell command classification and the scratch paths outside the project:

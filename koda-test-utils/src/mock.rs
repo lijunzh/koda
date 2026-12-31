@@ -303,10 +303,7 @@ impl LlmProvider for MockProvider {
             match response {
                 MockResponse::Text(text) => {
                     // Stream in small chunks to simulate real streaming.
-                    for chunk in text.as_bytes().chunks(20) {
-                        let s = String::from_utf8_lossy(chunk).to_string();
-                        let _ = tx.send(StreamChunk::TextDelta(s)).await;
-                    }
+                    stream_text(&tx, &text).await;
                     let _ = tx
                         .send(StreamChunk::Done(TokenUsage {
                             prompt_tokens: 10,
@@ -316,10 +313,7 @@ impl LlmProvider for MockProvider {
                         .await;
                 }
                 MockResponse::TextMaxTokens(text) => {
-                    for chunk in text.as_bytes().chunks(20) {
-                        let s = String::from_utf8_lossy(chunk).to_string();
-                        let _ = tx.send(StreamChunk::TextDelta(s)).await;
-                    }
+                    stream_text(&tx, &text).await;
                     let _ = tx
                         .send(StreamChunk::Done(TokenUsage {
                             prompt_tokens: 10,
@@ -432,9 +426,47 @@ fn http_error_after(status: u16, body: &str, secs: u64) -> anyhow::Error {
     .into()
 }
 
+async fn stream_text(tx: &mpsc::Sender<StreamChunk>, mut text: &str) {
+    while !text.is_empty() {
+        let (chunk, rest) = text.split_at(text.floor_char_boundary(20));
+        if tx
+            .send(StreamChunk::TextDelta(chunk.to_owned()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+        text = rest;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streaming_keeps_multibyte_characters_whole() {
+        let text = format!("{}é{}—end", "a".repeat(19), "b".repeat(18));
+        let settings = ModelSettings::defaults_for(
+            "mock",
+            &koda_providers::provider_catalog::ProviderType::LMStudio,
+        );
+        for response in [
+            MockResponse::Text(text.clone()),
+            MockResponse::TextMaxTokens(text.clone()),
+        ] {
+            let provider = MockProvider::new(vec![response]);
+            let stream = provider.chat_stream(&[], &[], &settings).await.unwrap();
+            let mut parts = Vec::new();
+            for chunk in collect_chunks(stream).await {
+                if let StreamChunk::TextDelta(delta) = chunk {
+                    parts.push(delta);
+                }
+            }
+            assert!(parts.len() > 1);
+            assert_eq!(parts.concat(), text);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_text_response() {

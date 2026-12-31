@@ -7,7 +7,10 @@
 import { createContext, Fragment, memo, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Place } from './App';
 import { Thumbnail } from './Attachments';
+import type { MacAppReading } from '../protocol/types.gen';
 import { ClockIcon, FileIcon, ImageIcon } from './Icons';
+import { MacAppIcon } from './MacAppIcon';
+import { readingLines } from './requests';
 import { useOpenJob } from './jobs';
 import { JobCard } from './JobCard';
 import { Received, Sent } from './ThreadMessage';
@@ -340,15 +343,18 @@ const RowView = memo(function RowView({ threadId, row, open, toggle, full }: Row
           {/* Opened, as in the TUI: each call, with its output folded as a row of its own. */}
           {opened && (
             <div className="calls" data-testid="lookup-calls">
-              {row.calls.map((call) => (
-                <ToolRow
-                  key={call.id}
-                  row={{ kind: 'tool', key: call.id, call, children: row.children[call.id] ?? [] }}
-                  opened={full || open.has(call.id)}
-                  toggle={toggle}
-                  full={full}
-                />
-              ))}
+              <Readings readings={row.calls.flatMap((call) => call.macAppReading ?? [])} />
+              {row.calls.map((call) =>
+                call.macAppReading ? null : (
+                  <ToolRow
+                    key={call.id}
+                    row={{ kind: 'tool', key: call.id, call, children: row.children[call.id] ?? [] }}
+                    opened={full || open.has(call.id)}
+                    toggle={toggle}
+                    full={full}
+                  />
+                ),
+              )}
             </div>
           )}
         </div>
@@ -369,6 +375,27 @@ const RowView = memo(function RowView({ threadId, row, open, toggle, full }: Row
       );
   }
 });
+
+/** What a row of work read from the Mac's apps: how much, not all of it, which the Verbose view has. */
+function Readings({ readings }: { readings: readonly MacAppReading[] }) {
+  if (!readings.length) return null;
+  const lines = readingLines(readings);
+  const went = [...new Set(lines.flatMap((line) => line.wentTo ?? []))];
+  return (
+    <div className="mac-reading" data-testid="mac-reading">
+      {lines.map(({ app, name, what, count }, i) => (
+        <div key={i}>
+          <MacAppIcon app={app} />
+          <span className="mac-reading-what">
+            <span>{name}</span> · {what}
+          </span>
+          <span>{count}</span>
+        </div>
+      ))}
+      {went.length > 0 && <span className="private-goes">This text went to {went.join(' and ')}</span>}
+    </div>
+  );
+}
 
 function ToolRow({
   row,

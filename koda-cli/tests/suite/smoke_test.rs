@@ -365,6 +365,33 @@ fn exec_writes_the_last_reply_to_a_file() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "I read the file.");
 }
 
+#[test]
+fn exec_exits_nonzero_when_output_file_cannot_be_written() {
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("missing-dir").join("last.txt");
+
+    let (stdout, stderr, success) = run_mock_exec(&["-o", path.to_str().unwrap()]);
+    assert!(!success, "Expected non-zero exit status.\nstderr: {stderr}");
+    assert!(
+        stderr.contains("Error: couldn't write the last message to"),
+        "stderr: {stderr}"
+    );
+    assert!(stdout.contains("I read the file."), "stdout: {stdout}");
+
+    let (stdout, stderr, success) = run_mock_exec(&["--json", "-o", path.to_str().unwrap()]);
+    assert!(!success, "Expected non-zero exit status.\nstderr: {stderr}");
+    assert!(
+        stderr.contains("Error: couldn't write the last message to"),
+        "stderr: {stderr}"
+    );
+    assert!(stdout.contains("\"exec/summary\""), "stdout: {stdout}");
+    assert!(stdout.contains("\"success\":false"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("couldn't write the last message to"),
+        "stdout: {stdout}"
+    );
+}
+
 /// `koda -p` and `--output-format` (`stream-json` included) were removed in
 /// 0.7.0: each stops before any run and names `koda exec`. (`koda "prompt"`
 /// opens the TUI with it; `tui_pty_test` covers that.)

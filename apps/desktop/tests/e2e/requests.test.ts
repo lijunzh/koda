@@ -19,16 +19,19 @@ afterEach(async () => {
   model = undefined;
 });
 
-/** A new thread in a project with `notes.txt`, its model scripted with `replies`, and `prompt` sent. */
-async function turn(replies: Reply[], prompt: string) {
+/**
+ * A new thread in a project with `notes.txt`, its model scripted with `replies`, and `prompt` sent. `prepare` puts more in
+ * the project and gives what goes in the config file; `env` adds to the app's environment.
+ */
+async function turn(replies: Reply[], prompt: string, prepare?: (project: string) => string, env?: Record<string, string>) {
   const home = scratch();
   homes.push(home);
   model = await scriptedModel(replies);
-  useModel(home, model);
   const project = path.join(home, 'project');
   mkdirSync(project);
+  useModel(home, model, prepare?.(realpathSync(project)));
   writeFileSync(path.join(project, 'notes.txt'), 'keep me\n');
-  open = await openApp(home);
+  open = await openApp(home, env);
   const { app, page } = open;
   await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
   await app.evaluate(({ dialog }, picked) => {
@@ -38,7 +41,7 @@ async function turn(replies: Reply[], prompt: string) {
   const box = page.getByRole('textbox', { name: 'Prompt' });
   await box.fill(prompt);
   await box.press('Enter');
-  return { page, notes: path.join(project, 'notes.txt') };
+  return { page, home, notes: path.join(project, 'notes.txt') };
 }
 
 describe.skipIf(!koda)('requests', () => {
@@ -63,6 +66,66 @@ describe.skipIf(!koda)('requests', () => {
     await page.getByTestId('agent-message').filter({ hasText: 'Removed it.' }).waitFor({ timeout: 30_000 });
     expect(existsSync(notes)).toBe(false);
     expect(await page.getByTestId('request').count()).toBe(0);
+  });
+
+  it('asks before a closed file is read, and opens it for the thread', async () => {
+    const asks = { tool: 'RequestFolderAccess', args: { paths: ['family/trip.md'], reason: 'It should have the date.' } };
+    const { page } = await turn([asks, { text: 'Read it.' }], 'When is the trip?', (project) => {
+      const family = path.join(project, 'family');
+      mkdirSync(family);
+      writeFileSync(path.join(family, 'trip.md'), 'May 4');
+      return `\n[folder_access]\n${JSON.stringify(family)} = "ask"\n`;
+    });
+    const card = page.getByTestId('folder-approval');
+    await card.waitFor({ timeout: 30_000 });
+    const text = await card.textContent();
+    for (const said of ['Let this thread read a closed file?', 'It should have the date.', 'family/trip.md', 'Goes to ']) expect(text).toContain(said);
+    await card.getByRole('button', { name: /Open it for this thread/ }).click();
+    await page.getByTestId('agent-message').filter({ hasText: 'Read it.' }).waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId('request').count()).toBe(0);
+    expect(model!.bodies().at(-1)).toContain('until the thread closes');
+  });
+
+  it('reads the calendar turned on in Settings, once the user says yes, and links the event', async () => {
+    // Made-up calendars and events, in place of a Mac's.
+    const env = { KODA_MAC_READER: path.join(__dirname, '../../../../koda-server/tests/fake-mac-reader.sh') };
+    const week = { tool: 'ReadCalendar', args: { from: '2027-01-04', to: '2027-01-10', reason: 'To see what is planned.' } };
+    const link = 'ical://ekevent/E1?method=show&options=more';
+    const replies = [{ text: 'Hello.' }, week, { text: `The dentist, at eight. [Calendar, Tuesday](${link})` }];
+    const { page, home } = await turn(replies, 'Hi', undefined, env);
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    await page.getByRole('button', { name: 'Settings' }).click();
+    const settings = page.getByTestId('settings');
+    await settings.getByRole('button', { name: 'Mac apps' }).click();
+    await settings.getByRole('switch', { name: 'Calendar' }).click();
+    await settings.getByRole('checkbox', { name: /Home/ }).check();
+    await settings.getByText('1 of 2 calendars').waitFor({ timeout: 15_000 });
+    expect(await settings.getByRole('checkbox', { name: /Work/ }).isChecked()).toBe(false);
+    // The tick shows before it is saved.
+    await expect.poll(() => readFileSync(path.join(home, 'koda', 'config.toml'), 'utf8')).toContain('cal-home');
+    await settings.getByRole('button', { name: 'Close settings' }).click();
+
+    const box = page.getByRole('textbox', { name: 'Prompt' });
+    await box.fill('What is on this week?');
+    await box.press('Enter');
+    const card = page.getByTestId('mac-apps-approval');
+    await card.waitFor({ timeout: 30_000 });
+    const text = await card.textContent();
+    for (const said of ['Let Koda read your calendar?', 'To see what is planned.', 'Stays on this Mac', 'the calendar Home']) expect(text).toContain(said);
+    await card.getByRole('button', { name: /Allow in this thread/ }).click();
+    const event = page.getByRole('link', { name: 'Calendar, Tuesday' });
+    await event.waitFor({ timeout: 30_000 });
+    await page.getByRole('button', { name: 'Read 2 events' }).click();
+    expect(await page.getByTestId('mac-reading').textContent()).toContain('Home, Monday to Sunday');
+    // It opens in Calendar, through the system.
+    await open!.app.evaluate(({ shell }) => {
+      const g = globalThis as unknown as { opened: string[] };
+      g.opened = [];
+      shell.openExternal = (async (url: string) => void g.opened.push(url)) as typeof shell.openExternal;
+    });
+    await event.click();
+    await expect.poll(() => open!.app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)).toEqual([link]);
   });
 
   it('shows a waiting approval again after the connection drops, and the pane goes on', async () => {

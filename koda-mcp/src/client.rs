@@ -685,18 +685,18 @@ impl McpClient {
         }
     }
 
-    /// Fetch the tool list from the connected server.
+    /// Fetch the tool list from the connected server, every page of it.
     async fn discover_tools(&mut self) -> Result<()> {
         let service = self.service.as_ref().context("not connected")?;
 
-        let result = service
-            .list_tools(Default::default())
+        let listed = service
+            .list_all_tools()
             .await
             .context("failed to list MCP tools")?;
 
         self.tools.clear();
 
-        for tool in &result.tools {
+        for tool in &listed {
             let tool_name: &str = &tool.name;
             let name = super::tool_bridge::name_for_model(
                 &super::tool_bridge::format_mcp_tool_name(&self.name, tool_name),

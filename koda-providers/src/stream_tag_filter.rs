@@ -171,7 +171,11 @@ fn is_call(content: &str, close_tag: &str, closed: bool) -> Option<bool> {
     }
     let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/');
     let rest = content.trim_start_matches(in_name);
-    let named = content.len() > rest.len() && content.contains(char::is_alphanumeric);
+    #[expect(
+        clippy::string_slice,
+        reason = "trim_start_matches leaves rest at a char boundary in content"
+    )]
+    let named = content[..content.len() - rest.len()].contains(char::is_alphanumeric);
     let behind = rest.trim_start();
     if closed && behind.is_empty() {
         return Some(named || content.is_empty());
@@ -814,6 +818,8 @@ mod tests {
         for reply in [
             "Qwen wraps each call in a `<tool_call>` tag. The body is JSON.\n\nMore.",
             "The <tool_call> tag opens a call and </tool_call> closes it.",
+            "Use `<tool_call>/<tool_use>` to open and `</tool_call>` to close.",
+            "It opens with <tool_call>.\n<details>Example</details>\nIt closes with </tool_call>.",
             "Use <function_call> and <tool_use>, or <tool_call> alone",
             "It ends in <tool_call>",
         ] {

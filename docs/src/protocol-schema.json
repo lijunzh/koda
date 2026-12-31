@@ -119,6 +119,16 @@
           "type": "string"
         },
         {
+          "const": "acceptAlways",
+          "description": "Yes, and never ask again in any thread; only for the request's `macApps`.\nSettings takes it back. Koda's own.",
+          "type": "string"
+        },
+        {
+          "const": "declineAlways",
+          "description": "No, in any thread: turns the app of the request's `macApps` off, until the user\nturns it on in Settings. Only for those. Koda's own.",
+          "type": "string"
+        },
+        {
           "additionalProperties": false,
           "description": "Save the host's rule for good, as Codex's\n`applyNetworkPolicyAmendment`: allowing it runs the command, refusing\nit declines. Only for a network request, with one of its\n`proposedNetworkPolicyAmendments`.",
           "properties": {
@@ -606,6 +616,76 @@
       "required": [
         "start",
         "end"
+      ],
+      "type": "object"
+    },
+    "CalendarEntry": {
+      "description": "A calendar on the Mac.",
+      "properties": {
+        "account": {
+          "description": "The account it is in, such as `iCloud`; empty for none.",
+          "type": "string"
+        },
+        "chosen": {
+          "description": "Whether the user lets threads read it.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The Mac's own name for it, which no other calendar has; empty for one that\n`missing` says isn't there and that the user wrote down without it.",
+          "type": "string"
+        },
+        "missing": {
+          "description": "Picked, but not on the Mac now, as when its account is signed out.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its name, which another calendar can have too.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "account",
+        "chosen"
+      ],
+      "type": "object"
+    },
+    "CalendarState": {
+      "description": "Calendar, as Settings shows it.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/MacAppAccess",
+          "description": "Whether macOS lets Koda read it."
+        },
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads it.",
+          "type": "boolean"
+        },
+        "calendars": {
+          "description": "The Mac's calendars, once macOS lets Koda read them.",
+          "items": {
+            "$ref": "#/$defs/CalendarEntry"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Whether the user turned it on.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why they couldn't be read, if they couldn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "ask",
+        "access",
+        "calendars"
       ],
       "type": "object"
     },
@@ -1490,6 +1570,256 @@
       ],
       "type": "object"
     },
+    "DictationAppendAudioParams": {
+      "description": "`dictation/appendAudio`: what was heard next.",
+      "properties": {
+        "audio": {
+          "description": "16-bit samples, little-endian, 16,000 a second, one channel, in base64: two\nseconds at most. After eleven minutes the dictation is finished, as if the client\nhad asked for it; after two minutes without sound it ends without text.",
+          "type": "string"
+        },
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId",
+        "audio"
+      ],
+      "type": "object"
+    },
+    "DictationCancelParams": {
+      "description": "`dictation/cancel`: nothing more is wanted of it, and nothing more is told.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
+    "DictationCompletedNotification": {
+      "description": "A dictation is over. Sent to the connection that dictated, and perhaps before the\nanswer to its `dictation/start`.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        },
+        "text": {
+          "description": "All that was said, empty if nothing was. Absent when it couldn't be turned into\ntext: the words told so far are all there is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
+    "DictationEmptyResponse": {
+      "description": "The answer to `dictation/appendAudio`, `dictation/finish` and `dictation/cancel`.",
+      "type": "object"
+    },
+    "DictationFinishParams": {
+      "description": "`dictation/finish`: everything was said. `dictation/completed` follows.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
+    "DictationModel": {
+      "description": "The files that speech recognition needs.",
+      "properties": {
+        "downloadedBytes": {
+          "description": "How many of their bytes are here.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DictationModelError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the last download ended without them."
+        },
+        "state": {
+          "$ref": "#/$defs/DictationModelState",
+          "description": "Whether they are here."
+        },
+        "totalBytes": {
+          "description": "How many there are.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "downloadedBytes",
+        "totalBytes"
+      ],
+      "type": "object"
+    },
+    "DictationModelCancelParams": {
+      "description": "`dictation/model/cancel`: takes nothing. Stops the download and removes what\ncame.",
+      "type": "object"
+    },
+    "DictationModelDownloadParams": {
+      "description": "`dictation/model/download`: takes nothing. Goes on from what an earlier one that\nfailed left.",
+      "type": "object"
+    },
+    "DictationModelError": {
+      "description": "Why a download failed.",
+      "oneOf": [
+        {
+          "const": "connection",
+          "description": "The place it comes from couldn't be reached, or stopped answering.",
+          "type": "string"
+        },
+        {
+          "const": "diskSpace",
+          "description": "The disk has too little room for it.",
+          "type": "string"
+        },
+        {
+          "const": "damaged",
+          "description": "What came isn't the file it should be. It was removed.",
+          "type": "string"
+        },
+        {
+          "const": "storage",
+          "description": "It couldn't be written to Koda's folder.",
+          "type": "string"
+        }
+      ]
+    },
+    "DictationModelState": {
+      "description": "Whether the model is here.",
+      "oneOf": [
+        {
+          "const": "missing",
+          "description": "It isn't, or only a part of it.",
+          "type": "string"
+        },
+        {
+          "const": "downloading",
+          "description": "It is coming.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "It is.",
+          "type": "string"
+        }
+      ]
+    },
+    "DictationModelUpdatedNotification": {
+      "description": "The model's download went on, ended or was cancelled. Sent to every client.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/DictationModel",
+          "description": "The model now."
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "DictationReadParams": {
+      "description": "`dictation/read`: takes nothing.",
+      "type": "object"
+    },
+    "DictationResponse": {
+      "description": "Speech recognition as it is now. `dictation/model/updated` has the same.",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/DictationModel",
+          "description": "The model, which isn't part of Koda."
+        },
+        "supported": {
+          "description": "Whether this Koda can turn speech into text at all: it runs on an Apple\nSilicon Mac with macOS 13.3 or later and came with the program for it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported",
+        "model"
+      ],
+      "type": "object"
+    },
+    "DictationStartParams": {
+      "description": "`dictation/start`: a dictation begins. Its sound may follow once this is answered.",
+      "properties": {
+        "cwd": {
+          "description": "The folder that is spoken about, whose project, branch and files may be named.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectId": {
+          "description": "The project of Koda's that it is about, whose name may be said.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DictationStartResponse": {
+      "description": "The answer to `dictation/start`.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation's id, on this connection.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId"
+      ],
+      "type": "object"
+    },
+    "DictationUpdatedNotification": {
+      "description": "The words so far, all of them each time. Sent to the connection that dictates.",
+      "properties": {
+        "dictationId": {
+          "description": "The dictation.",
+          "type": "string"
+        },
+        "guess": {
+          "description": "Those after them, which may.",
+          "type": "string"
+        },
+        "settled": {
+          "description": "The first words, which rarely change any more.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dictationId",
+        "settled",
+        "guess"
+      ],
+      "type": "object"
+    },
     "ErrorNotification": {
       "description": "`error`.",
       "properties": {
@@ -1751,6 +2081,62 @@
         "path",
         "kind",
         "diff"
+      ],
+      "type": "object"
+    },
+    "FolderAccess": {
+      "description": "What the threads of a project may do with a folder.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "As any folder, though it is closed to other projects.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "Closed, but another project can open it.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Closed for good.",
+          "type": "string"
+        }
+      ]
+    },
+    "FolderAccessRequest": {
+      "description": "What the user is asked to let one thread read, though it is closed to it: on\n`item/toolCall/requestApproval`. `accept` opens it until the turn ends, and\n`acceptForSession` until the thread closes. Only the user answers it.",
+      "properties": {
+        "localModel": {
+          "description": "Whether that model runs on the user's own computer or network.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "The model that will read it, by its id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "That model's provider, by its id.",
+          "type": "string"
+        },
+        "paths": {
+          "description": "The files, or the one folder.",
+          "items": {
+            "$ref": "#/$defs/PrivatePath"
+          },
+          "type": "array"
+        },
+        "reason": {
+          "description": "Why, in the model's words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "paths",
+        "reason",
+        "model",
+        "modelProvider",
+        "localModel"
       ],
       "type": "object"
     },
@@ -2550,6 +2936,17 @@
                 }
               ],
               "description": "What sort of tool it is, from ACP's list, so a client can pick\na card or an icon without knowing every tool's name. Absent in\nturns stored before Koda sent it."
+            },
+            "macAppReading": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MacAppReading"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the call read from one of the Mac's own apps, on completion.\nAbsent when it read none."
             },
             "output": {
               "description": "What the model reads: the tool's output, or why it didn't run.\nSet on completion.",
@@ -3591,6 +3988,13 @@
             "null"
           ]
         },
+        "folder_access": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "`[folder_access]`: folders and files closed to every thread whose\nproject doesn't open them, by path.",
+          "type": "object"
+        },
         "goals": {
           "description": "Whether Koda keeps an active goal going (`goals`, on when unset), as\nCodex's goals feature.",
           "type": [
@@ -3857,6 +4261,311 @@
           "type": "string"
         }
       ]
+    },
+    "MacApp": {
+      "description": "An app of the Mac's that Koda can read.",
+      "oneOf": [
+        {
+          "const": "calendar",
+          "description": "Calendar: the events of the calendars the user picked.",
+          "type": "string"
+        },
+        {
+          "const": "mail",
+          "description": "Mail: the emails that came to the accounts the user picked.",
+          "type": "string"
+        },
+        {
+          "const": "messages",
+          "description": "Messages: every conversation.",
+          "type": "string"
+        }
+      ]
+    },
+    "MacAppAccess": {
+      "description": "Whether macOS lets Koda read an app.",
+      "oneOf": [
+        {
+          "const": "granted",
+          "description": "It does.",
+          "type": "string"
+        },
+        {
+          "const": "notAsked",
+          "description": "It hasn't asked the user yet. For Mail and Messages it never asks: the user turns Full\nDisk Access on in System Settings.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "The user said no, or the computer's administrator did. Only System\nSettings changes it.",
+          "type": "string"
+        }
+      ]
+    },
+    "MacAppReading": {
+      "description": "What a call read from one of these apps, on its item: for a client to say how\nmuch, and where it went.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/MacApp",
+          "description": "The app."
+        },
+        "count": {
+          "description": "How many events, whole emails or conversations the model was given.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "found": {
+          "description": "For a search in mail: how many emails it found. The model was given who\nwrote, the subject and the beginning of each, up to a limit.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "The first day it looked at, such as `2026-01-05`; absent for emails read by\ntheir ids.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modelProvider": {
+          "description": "The provider of the model that read it, by its id.",
+          "type": "string"
+        },
+        "names": {
+          "description": "The calendars or mail accounts it read, by name: not those that aren't on\nthe Mac now.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "place": {
+          "$ref": "#/$defs/ModelPlace",
+          "description": "Where that model runs, and so where the text goes."
+        },
+        "search": {
+          "description": "The words it looked for in Calendar or Mail, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "description": "The last day.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unanswered": {
+          "description": "Whether it looked only for emails or conversations that the user hasn't\nanswered.",
+          "type": "boolean"
+        },
+        "unread": {
+          "description": "Whether it looked only for what the user hasn't opened.",
+          "type": "boolean"
+        },
+        "with": {
+          "description": "Whom it looked for in Messages, if not for everyone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "app",
+        "names",
+        "count",
+        "modelProvider",
+        "place"
+      ],
+      "type": "object"
+    },
+    "MacAppsAccessRequestParams": {
+      "description": "`macApps/access/request`: have macOS ask the user whether Koda may read an\napp. Answered once they have; at once if they were asked before.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/MacApp",
+          "description": "The app."
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "type": "object"
+    },
+    "MacAppsReadParams": {
+      "description": "`macApps/read`: takes nothing.",
+      "type": "object"
+    },
+    "MacAppsRequest": {
+      "description": "What the user is asked before a thread first reads one of these apps: on\n`item/toolCall/requestApproval`. The answer is for this app alone.\n`acceptForSession` lets this thread read it from now on, until its model runs\nfarther away than now ([`ModelPlace`]), and `acceptAlways` every thread, on any\nmodel. `declineAlways` turns the app off, and `decline` is for this time. Only the\nuser answers it.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/MacApp",
+          "description": "The app."
+        },
+        "host": {
+          "description": "The host it goes to, where that isn't the provider's own: a proxy, or a\nserver of someone else's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "The model that will read it, by its id.",
+          "type": "string"
+        },
+        "modelProvider": {
+          "description": "That model's provider, by its id.",
+          "type": "string"
+        },
+        "names": {
+          "description": "The calendars or mail accounts the user picked, by name; none for Messages,\nwhich is read whole.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "place": {
+          "$ref": "#/$defs/ModelPlace",
+          "description": "Where that model runs, and so where the text goes."
+        },
+        "reason": {
+          "description": "Why, in the model's words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "app",
+        "names",
+        "reason",
+        "model",
+        "modelProvider",
+        "place"
+      ],
+      "type": "object"
+    },
+    "MacAppsResponse": {
+      "description": "The Mac's apps as Settings shows them.",
+      "properties": {
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads one of them, at least for\none that is on.",
+          "type": "boolean"
+        },
+        "calendar": {
+          "$ref": "#/$defs/CalendarState",
+          "description": "Calendar."
+        },
+        "mail": {
+          "$ref": "#/$defs/MailState",
+          "description": "Mail."
+        },
+        "messages": {
+          "$ref": "#/$defs/MessagesState",
+          "description": "Messages."
+        },
+        "reader": {
+          "description": "Where the program is that reads them, `Koda.app`, once it was needed: what the\nuser adds to macOS's Full Disk Access list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supported": {
+          "description": "Whether this Koda can read them at all: it is a Mac.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "supported",
+        "ask",
+        "calendar",
+        "mail",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "MailAccountEntry": {
+      "description": "An account in the Mac's Mail.",
+      "properties": {
+        "address": {
+          "description": "The address it is for; empty where the Mac doesn't say.",
+          "type": "string"
+        },
+        "chosen": {
+          "description": "Whether the user lets threads read it.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The Mac's own name for it; empty for one that `missing` says isn't there and\nthat the user wrote down without it.",
+          "type": "string"
+        },
+        "missing": {
+          "description": "Picked, but not in Mail now.",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "Its name, such as `iCloud`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "address",
+        "chosen"
+      ],
+      "type": "object"
+    },
+    "MailState": {
+      "description": "Mail, as Settings shows it.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/MacAppAccess",
+          "description": "Whether macOS lets Koda read it."
+        },
+        "accounts": {
+          "description": "The accounts in Mail, once macOS lets Koda read them.",
+          "items": {
+            "$ref": "#/$defs/MailAccountEntry"
+          },
+          "type": "array"
+        },
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads it.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Whether the user turned it on.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why they couldn't be read, if they couldn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "ask",
+        "access",
+        "accounts"
+      ],
+      "type": "object"
     },
     "McpAuthStatus": {
       "description": "How Koda authenticates to a server; Codex's values.",
@@ -4461,6 +5170,36 @@
         }
       ]
     },
+    "MessagesState": {
+      "description": "Messages, as Settings shows it.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/MacAppAccess",
+          "description": "Whether macOS lets Koda read it."
+        },
+        "ask": {
+          "description": "Whether a thread asks the user before it first reads it.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Whether the user turned it on.",
+          "type": "boolean"
+        },
+        "error": {
+          "description": "Why that couldn't be told, if it couldn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "ask",
+        "access"
+      ],
+      "type": "object"
+    },
     "Model": {
       "description": "One model a provider offers.",
       "properties": {
@@ -4542,6 +5281,26 @@
         "data"
       ],
       "type": "object"
+    },
+    "ModelPlace": {
+      "description": "Where a model runs, the farther ones later.",
+      "oneOf": [
+        {
+          "const": "thisComputer",
+          "description": "On the computer Koda runs on.",
+          "type": "string"
+        },
+        {
+          "const": "network",
+          "description": "On another one that the user named, in their own network.",
+          "type": "string"
+        },
+        {
+          "const": "provider",
+          "description": "With its provider.",
+          "type": "string"
+        }
+      ]
     },
     "ModelProviderApiKeyRemoveParams": {
       "additionalProperties": false,
@@ -4890,6 +5649,44 @@
         }
       ]
     },
+    "PrivatePath": {
+      "description": "A closed file or folder.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PrivatePathKind",
+          "description": "What is there."
+        },
+        "path": {
+          "description": "Where it is: absolute, links resolved.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "PrivatePathKind": {
+      "description": "What a [`PrivatePath`] is.",
+      "oneOf": [
+        {
+          "const": "file",
+          "description": "A file.",
+          "type": "string"
+        },
+        {
+          "const": "folder",
+          "description": "A folder, with all that is in it but what is closed by itself.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Nothing.",
+          "type": "string"
+        }
+      ]
+    },
     "Project": {
       "description": "A project. Codex's `Project`.",
       "properties": {
@@ -4897,6 +5694,13 @@
           "description": "When it was made, in Unix seconds.",
           "format": "int64",
           "type": "integer"
+        },
+        "folderAccess": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "Which folders and files are open and closed to its threads, by absolute\npath, over the user's own list (`[folder_access]` in `config.toml`). It\nopens none that the user's list closes for good. Koda's own; Codex keeps\nsuch a list in a permission profile.",
+          "type": "object"
         },
         "id": {
           "description": "Its id.",
@@ -4998,6 +5802,13 @@
       "additionalProperties": false,
       "description": "`project/create`: make a project, last in the order. `project/changed`\nfollows. Without Codex's `idempotencyKey`: a client that asks twice makes\ntwo.",
       "properties": {
+        "folderAccess": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "Which folders are open and closed to its threads.",
+          "type": "object"
+        },
         "instructions": {
           "description": "What its threads are told: up to 32,768 characters.",
           "type": [
@@ -5159,6 +5970,16 @@
       "additionalProperties": false,
       "description": "`project/update`: change what is given. `project/changed` follows if\nanything did change.",
       "properties": {
+        "folderAccess": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FolderAccess"
+          },
+          "description": "Which folders are open and closed to its threads, in place of all it\nsaid. It holds from their next call on.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "instructions": {
           "description": "Other instructions; empty for none. A thread that is open keeps the\nones it opened with.",
           "type": [
@@ -7986,6 +8807,17 @@
           "$ref": "#/$defs/ToolEffect",
           "description": "Why it needs a yes."
         },
+        "folderAccess": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderAccessRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The closed files or folder a `RequestFolderAccess` call would have opened\nto the thread. `detail` says the same in lines. Only the user answers it."
+        },
         "grantRoot": {
           "description": "What `acceptForSession` covers for an edit in the user's notes vault:\nthe vault's folder, every later Write and Edit under which (outside\nits `.git`) runs without asking for the rest of the thread. Codex's\n`grantRoot` on a file change's approval.",
           "type": [
@@ -7996,6 +8828,17 @@
         "itemId": {
           "description": "The tool call.",
           "type": "string"
+        },
+        "macApps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MacAppsRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Mac's own apps a call would have opened to the thread. `detail` says\nthe same in lines. Only the user answers it."
         },
         "networkApprovalContext": {
           "anyOf": [
@@ -8665,6 +9508,17 @@
               ],
               "description": "What sort of tool it is, from ACP's list, so a client can pick\na card or an icon without knowing every tool's name. Absent in\nturns stored before Koda sent it."
             },
+            "macAppReading": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MacAppReading"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the call read from one of the Mac's own apps, on completion.\nAbsent when it read none."
+            },
             "output": {
               "description": "What the model reads: the tool's output, or why it didn't run.\nSet on completion.",
               "type": [
@@ -9125,6 +9979,10 @@
         {
           "description": "Text the user sent.",
           "properties": {
+            "dictated": {
+              "description": "Whether some of it was dictated: the model is told with this message that a\nword may be written as another that sounds the same. Kept on the item, for a\nclient that puts the prompt back in its box.",
+              "type": "boolean"
+            },
             "text": {
               "description": "The text.",
               "type": "string"
@@ -9555,6 +10413,62 @@
         "$ref": "#/$defs/ConfigReadResponse"
       }
     },
+    "dictation/appendAudio": {
+      "params": {
+        "$ref": "#/$defs/DictationAppendAudioParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationEmptyResponse"
+      }
+    },
+    "dictation/cancel": {
+      "params": {
+        "$ref": "#/$defs/DictationCancelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationEmptyResponse"
+      }
+    },
+    "dictation/finish": {
+      "params": {
+        "$ref": "#/$defs/DictationFinishParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationEmptyResponse"
+      }
+    },
+    "dictation/model/cancel": {
+      "params": {
+        "$ref": "#/$defs/DictationModelCancelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationResponse"
+      }
+    },
+    "dictation/model/download": {
+      "params": {
+        "$ref": "#/$defs/DictationModelDownloadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationResponse"
+      }
+    },
+    "dictation/read": {
+      "params": {
+        "$ref": "#/$defs/DictationReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationResponse"
+      }
+    },
+    "dictation/start": {
+      "params": {
+        "$ref": "#/$defs/DictationStartParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DictationStartResponse"
+      }
+    },
     "feedback/save": {
       "params": {
         "$ref": "#/$defs/FeedbackSaveParams"
@@ -9697,6 +10611,22 @@
       },
       "result": {
         "$ref": "#/$defs/JobUpdateResponse"
+      }
+    },
+    "macApps/access/request": {
+      "params": {
+        "$ref": "#/$defs/MacAppsAccessRequestParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MacAppsResponse"
+      }
+    },
+    "macApps/read": {
+      "params": {
+        "$ref": "#/$defs/MacAppsReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/MacAppsResponse"
       }
     },
     "mcpServer/oauth/login": {
@@ -10093,6 +11023,21 @@
     "configWarning": {
       "params": {
         "$ref": "#/$defs/ConfigWarningNotification"
+      }
+    },
+    "dictation/completed": {
+      "params": {
+        "$ref": "#/$defs/DictationCompletedNotification"
+      }
+    },
+    "dictation/model/updated": {
+      "params": {
+        "$ref": "#/$defs/DictationModelUpdatedNotification"
+      }
+    },
+    "dictation/updated": {
+      "params": {
+        "$ref": "#/$defs/DictationUpdatedNotification"
       }
     },
     "error": {

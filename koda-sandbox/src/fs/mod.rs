@@ -4,8 +4,8 @@
 //! - [`LocalFileSystem`] — direct `tokio::fs`, no policy enforcement. Every
 //!   read goes through it, in Koda's process, and so do writes on a machine
 //!   with no sandbox.
-//! - [`SandboxedFileSystem`] — writes only, through a worker inside the kernel
-//!   sandbox, which refuses what the policy doesn't allow. koda-core's
+//! - [`SandboxedFileSystem`] — writes and searches, through a worker inside the
+//!   kernel sandbox, which refuses what the policy doesn't allow. koda-core's
 //!   `write_sandbox` puts the two behind the trait for each call.
 //!
 //! ## Why not put this in `koda-core::tools`?
@@ -90,14 +90,28 @@ pub trait FileSystem: Send + Sync {
         include: Option<&str>,
     ) -> FsResult<Vec<GrepMatch>>;
 
+    /// What is in the folder `path`, at most `most` entries, in no order. With
+    /// `recursive` also what is below it, without
+    /// hidden, ignored and build folders. The paths are full ones.
+    async fn list(&self, path: &Path, recursive: bool, most: usize) -> FsResult<Vec<Entry>>;
+
     /// `stat`-like metadata fetch. Follows symlinks (use the
     /// `is_symlink` field on the result to detect when the original
     /// path *was* a link).
     async fn stat(&self, path: &Path) -> FsResult<Metadata>;
 }
 
+/// One entry of [`FileSystem::list`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Entry {
+    /// Its full path.
+    pub path: PathBuf,
+    /// Whether it is a folder.
+    pub is_dir: bool,
+}
+
 /// One hit of [`FileSystem::grep`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GrepMatch {
     /// File the hit lives in.
     pub path: PathBuf,

@@ -207,7 +207,8 @@ impl Courier {
         if let Err(e) = router.handle.request::<methods::ThreadNameSet>(named).await {
             tracing::warn!("couldn't name thread {thread_id}: {e}");
         }
-        if let Err(why) = begin(&router, &thread_id, input).await {
+        let begun = begin(&router, &thread_id, input).await.map_err(told);
+        if let Err(why) = begun {
             // Nothing is in it, so nobody misses it.
             let archived = router
                 .handle
@@ -218,7 +219,7 @@ impl Courier {
             if let Err(e) = archived.await {
                 tracing::warn!("couldn't archive a thread that didn't start: {e}");
             }
-            return Err(told(why));
+            return Err(why);
         }
         Ok(thread_id)
     }

@@ -2,21 +2,14 @@
 
 Koda saves every conversation on your machine as it goes, by project.
 
-- `koda resume` — Pick from the list.
-- `koda resume --last` — The latest one in this project.
-- `koda resume a3f8bc "go on"` — By ID; the start of it is enough.
-- `koda fork a3f8bc "try it the other way"` — A copy; the original stays as it was.
-- `koda archive a3f8bc` — Out of the lists, but kept.
-
-```bash
-koda resume
-koda resume --last
-koda resume a3f8bc "go on"
-
-koda fork a3f8bc "try it the other way"
-koda archive a3f8bc
-koda unarchive a3f8bc
-```
+| Command | What it does |
+|---|---|
+| `koda resume` | Pick from the list |
+| `koda resume --last` | The latest one in this project |
+| `koda resume a3f8bc "go on"` | By ID; the start of it is enough |
+| `koda fork a3f8bc "try it the other way"` | A copy; the original stays as it was |
+| `koda archive a3f8bc` | Out of the lists, but kept |
+| `koda unarchive a3f8bc` | Back in the lists |
 
 `koda exec resume` and `koda exec fork` do the same [without the TUI](./headless.md). In the
 TUI there are `/resume`, `/fork`, `/archive`, `/rename` and `/new`

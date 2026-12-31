@@ -5,11 +5,17 @@
 // by the main process), the desktop app itself
 // (notifications, keeping the computer awake, versions) and the keyboard
 // shortcuts.
+import { Choice } from './Choice';
+import { MacApps } from './MacApps';
+import { PrivateFolders } from './PrivateFolders';
 import { ApiKeys } from './ApiKeys';
 import { Logo } from './Logo';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { DefaultView, Prefs, Theme, Width } from './prefs';
-import { CloseIcon } from './Icons';
+import { useDictationOffered } from './dictation';
+import { ChevronDownIcon, CloseIcon } from './Icons';
+import { type Entry, MenuButton } from './Menu';
+import { chosenOf, type ChosenMicrophone, microphones } from './microphone';
 import { KEEP_COOKIES, useKeepCookies } from './BrowserPane';
 import { folderName } from './requests';
 import { SHORTCUTS } from './shortcuts';
@@ -26,13 +32,15 @@ interface Props {
   initialSection?: Section;
 }
 
-export type Section = 'appearance' | 'conversation' | 'notes' | 'network' | 'keys' | 'browser' | 'app' | 'shortcuts';
+export type Section = 'appearance' | 'conversation' | 'notes' | 'network' | 'private' | 'macApps' | 'keys' | 'browser' | 'app' | 'shortcuts';
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'conversation', label: 'Conversation' },
   { id: 'notes', label: 'Notes' },
   { id: 'network', label: 'Permissions' },
+  { id: 'private', label: 'Private folders' },
+  { id: 'macApps', label: 'Mac apps' },
   { id: 'keys', label: 'API keys' },
   { id: 'browser', label: 'Browser' },
   { id: 'app', label: 'Desktop app' },
@@ -90,34 +98,6 @@ function ImportSetting() {
   );
 }
 
-function Choice<T extends string>({
-  label,
-  value,
-  choices,
-  onPick,
-}: {
-  label: string;
-  value: T;
-  choices: Array<{ value: T; label: string; icon?: string }>;
-  onPick(value: T): void;
-}) {
-  return (
-    <div className="views" role="group" aria-label={label}>
-      {choices.map((c) => (
-        <button
-          key={c.value}
-          aria-label={c.icon ? c.label : undefined}
-          title={c.icon ? c.label : undefined}
-          aria-pressed={value === c.value}
-          onClick={() => onPick(c.value)}
-        >
-          {c.icon ? <span aria-hidden>{c.icon}</span> : c.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export function Switch({ label, on, onToggle }: { label: string; on: boolean; onToggle(on: boolean): void }) {
   return (
     <button className="switch" role="switch" aria-checked={on} aria-label={label} onClick={() => onToggle(!on)}>
@@ -150,6 +130,44 @@ function PromptSuggestions() {
         </p>
       )}
     </>
+  );
+}
+
+/** What dictation is heard with: `chosen`, or null for whatever input macOS has at the time. */
+function MicrophoneSetting({ chosen, onChoose }: { chosen: ChosenMicrophone | null; onChoose(microphone: ChosenMicrophone | null): void }) {
+  const offered = useDictationOffered();
+  const [there, setThere] = useState<Awaited<ReturnType<typeof microphones>>>({ system: null, named: [] });
+  useEffect(() => {
+    if (!offered) return;
+    const { mediaDevices } = navigator;
+    const read = () => void microphones().then(setThere, () => {});
+    read();
+    // One is plugged in or out, or the system's is another.
+    mediaDevices.addEventListener('devicechange', read);
+    return () => mediaDevices.removeEventListener('devicechange', read);
+  }, [offered]);
+  if (!offered) return null;
+
+  const system = there.system ? `System (${there.system})` : 'System';
+  const now = chosen && (chosenOf(there.named, chosen) ?? chosen);
+  // The chosen one stays listed while it is unplugged.
+  const named = now && !there.named.includes(now) ? [...there.named, now] : there.named;
+  const entry = (one: ChosenMicrophone | null): Entry => ({
+    type: 'item',
+    id: one?.id ?? 'system',
+    label: one?.name ?? system,
+    checked: now?.id === one?.id,
+    onPick: () => onChoose(one),
+  });
+  return (
+    <Setting label="Microphone" description="For dictation. System follows the input chosen in macOS.">
+      <MenuButton label="Microphone" entries={[null, ...named].map(entry)} className="menu-button bordered" right>
+        {now?.name ?? system}
+        <span className="caret" aria-hidden>
+          <ChevronDownIcon size={14} />
+        </span>
+      </MenuButton>
+    </Setting>
   );
 }
 
@@ -331,6 +349,7 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
                 <Choice label="Default transcript view" value={prefs.view} choices={VIEWS} onPick={(view) => onPrefs({ ...prefs, view })} />
               </Setting>
               <PromptSuggestions />
+              <MicrophoneSetting chosen={prefs.microphone} onChoose={(microphone) => onPrefs({ ...prefs, microphone })} />
             </section>
           )}
           {section === 'notes' && (
@@ -346,6 +365,8 @@ export function Settings({ prefs, onPrefs, appVersion, version, onClose, initial
               <NetworkHosts />
             </section>
           )}
+          {section === 'private' && <PrivateFolders />}
+          {section === 'macApps' && <MacApps />}
           {section === 'keys' && <ApiKeys />}
           {section === 'browser' && (
             <section>

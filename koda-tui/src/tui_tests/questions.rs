@@ -208,3 +208,119 @@ async fn esc_on_the_list_stops_the_turn_in_vim() {
     })
     .await;
 }
+
+/// What the model reads after the person pressed `key` on the question whether
+/// the thread may read a closed file.
+async fn asked_for_a_closed_file(key: KeyCode) -> String {
+    let project = tempfile::tempdir().unwrap();
+    let family = project.path().join("family");
+    std::fs::create_dir(&family).unwrap();
+    std::fs::write(family.join("trip.md"), "May 4").unwrap();
+    let config = format!("[folder_access]\n{family:?} = \"ask\"\n");
+    let ask = json!({"paths": ["family/trip.md"], "reason": "It should have the date."});
+    let replies = vec![
+        tool_calls(&[("call_1", "RequestFolderAccess", ask)]),
+        text("All done."),
+    ];
+    let server = koda_test_utils::openai::model(replies).await;
+    let tui = TestTui::start_with(server, project, &config).await;
+    let read = std::sync::Mutex::new(String::new());
+    tui.run(async |driver: Driver| {
+        driver.submit("when is the trip?").await;
+        driver.wait_for_screen("Keep it closed").await;
+        let screen = driver.screen();
+        for row in [
+            "  Let this thread read a closed file?",
+            "  It should have the date.",
+            "/family/trip.md",
+            "    Goes to ",
+            "  \u{276f} 1. Open it once, until this answer is done",
+            "    2. Open it for this thread, until you close it",
+            "    3. Keep it closed",
+            "Only you can answer this",
+        ] {
+            assert!(screen.contains(row), "no {row:?}:\n{screen}");
+        }
+        assert!(!screen.contains("Type something else"), "{screen}");
+        // A key that answers nothing.
+        driver.press(KeyCode::Char('y'));
+        driver.press(key);
+        let sent: serde_json::Value = serde_json::from_str(&driver.model_call(2).await).unwrap();
+        let answer = sent["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        *read.lock().unwrap() = answer;
+        driver.wait_for_screen("All done.").await;
+        assert!(!driver.screen().contains("Keep it closed"));
+        driver
+    })
+    .await;
+    read.into_inner().unwrap()
+}
+
+/// The person opens a closed file to the thread, or keeps it closed: Esc does,
+/// and the turn goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_closed_file_is_opened_by_the_person_alone() {
+    for (key, told) in [
+        (KeyCode::Enter, "until this turn ends"),
+        (KeyCode::Char('2'), "until the thread closes"),
+        (KeyCode::Char('3'), "keeps it closed"),
+        (KeyCode::Esc, "keeps it closed"),
+    ] {
+        let answer = asked_for_a_closed_file(key).await;
+        assert!(answer.contains(told), "{key:?}: {answer}");
+    }
+}
+
+/// Koda asks before a thread first reads the calendar. A yes is for the thread, and
+/// what was read shows as how much, not as the events.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn the_calendar_is_read_after_the_persons_yes() {
+    let reader = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../koda-server/tests/fake-mac-reader.sh"
+    );
+    koda_config::runtime_env::set("KODA_MAC_READER", reader);
+    let config = "[mac_apps.calendar]\nenabled = true\n\
+                  calendars = [{ name = \"Home\" }]\n";
+    let week = json!({
+        "from": "2027-01-04", "to": "2027-01-10", "reason": "To see what is planned.",
+    });
+    for (key, reads) in [(KeyCode::Enter, true), (KeyCode::Esc, false)] {
+        let replies = vec![
+            tool_calls(&[("call_1", "ReadCalendar", week.clone())]),
+            text("All done."),
+        ];
+        let server = koda_test_utils::openai::model(replies).await;
+        let tui = TestTui::start_with(server, tempfile::tempdir().unwrap(), config).await;
+        tui.run(async |driver: Driver| {
+            driver.submit("what is on this week?").await;
+            driver.wait_for_screen("Only you can answer this").await;
+            let screen = driver.screen();
+            for row in [
+                "  Let Koda read your calendar?",
+                "  To see what is planned.",
+                "    Home",
+                "    Stays on this Mac",
+                "  \u{276f} 1. Allow in this thread",
+                "    2. Allow in all threads, also on a remote model",
+                "    3. Don\u{2019}t allow in any thread: turn Calendar off",
+                "read only \u{00b7} Esc not now",
+            ] {
+                assert!(screen.contains(row), "no {row:?}:\n{screen}");
+            }
+            driver.press(key);
+            let sent = driver.model_call(2).await;
+            assert_eq!(sent.contains("Dentist"), reads, "{sent}");
+            driver.wait_for_screen("All done.").await;
+            let screen = driver.screen();
+            let told = screen.contains("2 events \u{00b7} Home, 2027-01-04 to 2027-01-10");
+            assert_eq!(told, reads, "{screen}");
+            assert!(!screen.contains("Dentist"), "{screen}");
+            driver
+        })
+        .await;
+    }
+}

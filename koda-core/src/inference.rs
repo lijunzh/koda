@@ -1798,7 +1798,7 @@ async fn run_step(
     let (db, thread_id, config, sink) = (env.db, env.thread_id, env.config, env.sink);
     phase!(before_step(env, st, cmd_rx, stats).await?);
     deliver_pending_input(env, cmd_rx).await?;
-    let request = request_shape(env, st);
+    let request = request_shape(env, st).await;
 
     // Build per-iteration immutable context for helpers
     let turn = TurnState {
@@ -2233,6 +2233,14 @@ async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Res
         )
         .await?;
     crate::tool_dispatch::store_message_images(db, thread_id, id, &message.images).await?;
+    if steers
+        .iter()
+        .any(|steer| koda_protocol::turn::is_dictated(&steer.input))
+    {
+        let note = crate::context_notes::DICTATED;
+        db.insert_message(thread_id, &Role::User, Some(note), None, None, None)
+            .await?;
+    }
     sink.emit(EngineEvent::SteerDelivered {
         inputs: steers.into_iter().map(|steer| steer.input).collect(),
     });
@@ -2240,11 +2248,12 @@ async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Res
 }
 
 /// The step's system message and offered tools.
-fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
+async fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     let LoopEnv {
         project_root,
         git_snapshot,
         tool_defs,
+        tools,
         base_system_prompt,
         ..
     } = *env;
@@ -2260,7 +2269,7 @@ fn request_shape(env: &LoopEnv<'_>, st: &mut LoopState) -> Request {
     // Compaction (`compact.rs`) preserves outstanding tasks and
     // file paths verbatim, which is the durable defense against
     // context-window forgetting.
-    let git_line = git_snapshot.line(project_root);
+    let git_line = git_snapshot.open_line(project_root, tools).await;
     let system_prompt_full = format!("{base_system_prompt}{git_line}");
     let system_message = ChatMessage::text("system", &system_prompt_full);
 

@@ -358,6 +358,7 @@ pub async fn run_shell_command(
             let exit_code = status.code().unwrap_or(-1);
 
             annotate_sandbox_denials(outside_sandbox, exit_code, &mut captured, sink);
+            hint_at_closed_folders(exit_code, policy, &mut captured);
             Ok(foreground_output(
                 exit_code,
                 &captured,
@@ -401,6 +402,24 @@ fn annotate_sandbox_denials(
         // sink to ask (tests), keep the usual hint.
         let approvable = sink.is_none_or(|(sink, _)| sink.can_ask());
         hint_at_refusal(exit_code, captured, approvable);
+    }
+}
+
+/// Tell the model that it may have met a closed folder, or it would ask to
+/// leave the sandbox, which opens none.
+fn hint_at_closed_folders(
+    exit_code: i32,
+    policy: &koda_sandbox::SandboxPolicy,
+    captured: &mut Captured,
+) {
+    if exit_code == 0 || policy.fs.deny_read.is_empty() {
+        return;
+    }
+    let output = [&captured.stdout.lines[..], &captured.stderr.lines[..]]
+        .concat()
+        .join("\n");
+    if !koda_sandbox::monitor::refused_lines(&output).is_empty() {
+        captured.stderr.push(crate::closed_folders::COMMAND_HINT);
     }
 }
 
@@ -1210,7 +1229,7 @@ fn command_for(
             socks5_port,
             &loopback,
         )?,
-        Egress::Unsandboxed => crate::sandbox::build_unsandboxed(spawned, project_root, policy),
+        Egress::Unsandboxed => crate::sandbox::build_unsandboxed(spawned, project_root, policy)?,
     };
     // Which tool's variables it gets (`CARGO_HOME` for `cargo`) goes by the
     // model's own command: `spawned` may start with the prelude.

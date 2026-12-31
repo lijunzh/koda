@@ -224,6 +224,35 @@ you want to change. [Configuration](./configuration.md) says what wins over the 
 # [sandbox.commands]
 # "/home/you/project" = ["git commit *", "git push"]
 
+# ── Private folders ────────────────────────────────────────────────────
+
+# Folders and files closed to every thread whose project doesn't open them:
+# "ask" for one that a project can open and a thread can ask you for, "deny" for one
+# that stays closed, and "open" for one inside a closed folder.
+# [folder_access]
+# "~/notes/family" = "ask"
+# "~/notes/passwords.md" = "deny"
+
+# ── The Mac's calendar, mail and messages ──────────────────────────────
+
+# What threads may read of the Mac's own apps. Reading only.
+# [mac_apps]
+# Ask before a thread first reads each. An app can have an `ask` of its own.
+# ask = true
+
+# [mac_apps.calendar]
+# enabled = true
+# Only these are read. The account tells two of one name apart.
+# calendars = [{ name = "Family", account = "iCloud" }]
+
+# [mac_apps.mail]
+# enabled = true
+# accounts = [{ name = "iCloud", address = "me@example.com" }]
+
+# [mac_apps.messages]
+# enabled = true
+# ask = false    # allowed in all threads
+
 # ── Memory from past threads ──────────────────────────────────────────
 # Experimental and unfinished: nothing uses the summaries yet.
 

@@ -2,7 +2,7 @@
 //! `write_stdin` does with an `exec_command` session.
 //!
 //! A thread drains the terminal into the command's
-//! [`BgOutput`](crate::tools::bg_output::BgOutput) for as long as the command
+//! [`BgOutput`] for as long as the command
 //! runs, as for any background command; there is no log file. Draining also
 //! matters on its own: a command can't finish exiting while its terminal
 //! holds output that nobody read.

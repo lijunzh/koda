@@ -4,20 +4,17 @@
 goes to stdout, its short notes between steps included; tool calls and notices go
 to stderr.
 
-- `koda exec < my_question.txt` — The prompt from stdin.
-- `git diff | koda exec "review this"` — With something piped in.
-- `koda exec "review @src/auth.rs"` — With a file attached.
-- `koda exec --model claude-haiku "explain this"` — Another model.
-- `koda exec -o last.txt "summarize the diff"` — The last reply alone, in a file.
-
 ```bash
 koda exec "what does this codebase do?"
-koda exec < my_question.txt
-git diff | koda exec "review this"
-koda exec "review @src/auth.rs"
-koda exec --model claude-haiku "explain this"
-koda exec -o last.txt "summarize the diff"
 ```
+
+| Command | What it does |
+|---|---|
+| `koda exec < my_question.txt` | The prompt from stdin |
+| `git diff \| koda exec "review this"` | With something piped in |
+| `koda exec "review @src/auth.rs"` | With a file attached |
+| `koda exec --model claude-haiku "explain this"` | Another model |
+| `koda exec -o last.txt "summarize the diff"` | The last reply alone, in a file |
 
 With a prompt on the command line, what is piped in goes after it, in a `<stdin>` block.
 Files it mentions with `@` aren't attached, but a `$name` in it loads the
@@ -123,17 +120,12 @@ koda exec --json "fix the failing test" \
 
 ## Resuming and forking
 
-- `koda exec resume --last "now run the tests"` — The latest thread here.
-- `koda exec resume a3f8bc "now run the tests"` — By the start of its ID.
-- `koda exec fork a3f8bc "try the other approach"` — In a copy; the original stays.
-- `koda exec fork a3f8bc` — Only copy, and print the copy's ID.
-
-```bash
-koda exec resume --last "now run the tests"
-koda exec resume a3f8bc "now run the tests"
-koda exec fork a3f8bc "try the other approach"
-koda exec fork a3f8bc
-```
+| Command | What it does |
+|---|---|
+| `koda exec resume --last "now run the tests"` | Goes on with the latest thread here |
+| `koda exec resume a3f8bc "now run the tests"` | The same by the start of its ID |
+| `koda exec fork a3f8bc "try the other approach"` | Goes on in a copy; the original stays |
+| `koda exec fork a3f8bc` | Only copies, and prints the copy's ID |
 
 `--last` skips sub-agents' threads; their ID opens them.
 

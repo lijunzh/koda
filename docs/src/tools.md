@@ -20,6 +20,8 @@ needs your approval is in [Trust modes](./approval.md#what-asks-in-auto).
 | `ListSkills`, `ActivateSkill` | Find and load a [skill](./skills.md) |
 | `TodoWrite` | Keep the plan you see during a turn |
 | `AskUser` | Ask you a question |
+| `RequestFolderAccess` | Ask you to open something in a [private folder](./private-folders.md#opening-one-thing-to-one-thread) to this thread, where you have any |
+| `ReadCalendar`, `SearchMail`, `ReadMail`, `ReadMessages` | Read [the Mac's calendar, mail and messages](./mac-apps.md), where you turned that on |
 | `WrapUp` | Leave a recap and [one next step](./desktop-conversation.md#the-next-step) at the end of a turn |
 | `RecallContext` | Search this thread's earlier messages |
 | `SearchThreads`, `ReadThread` | Search and read [your other threads](#other-threads) |
@@ -120,8 +122,8 @@ project keeps them apart.
 
 ## External content
 
-A web page, a search result, an MCP tool's answer or an old thread can hold instructions
-aimed at the model. Koda hands these over between markers, with a line that says they are
+A web page, a search result, an MCP tool's answer, an old thread or what is read in the Mac's
+Calendar, Mail and Messages can hold instructions aimed at the model. Koda hands these over between markers, with a line that says they are
 data and carry no authority of their own.
 
 That lowers the risk but doesn't remove it. What an injected instruction could do is still

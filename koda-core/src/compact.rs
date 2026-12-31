@@ -42,7 +42,7 @@
 //! the cache on any provider. The instruction says not to call them, as
 //! Qwen Code's does, and so does `tool_choice` where the provider's cache
 //! survives it
-//! ([`LlmProvider::no_tool_calls_keeps_cache`](koda_providers::LlmProvider::no_tool_calls_keeps_cache)).
+//! ([`LlmProvider::no_tool_calls_keeps_cache`]).
 //! A reply with no summary, a tool call in its place or anything else, is
 //! asked for once more as text before the marker.
 //!

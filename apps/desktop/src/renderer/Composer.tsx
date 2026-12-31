@@ -15,6 +15,8 @@ import { AttachButton, AttachmentChips, MentionList, useAttachments } from './At
 import type { FoundFile } from './attach';
 import { call } from './bridge';
 import { CommandList, usePromptMenu } from './CommandMenu';
+import type { DictationAbout } from '../main/dictation';
+import { marked } from './dictatedText';
 import { type Dictated, draftBox } from './dictation';
 import { DictationHint, ListeningRow, usePromptDictation } from './PromptDictation';
 import { usePromptHistory } from './HistoryRecall';
@@ -58,6 +60,8 @@ interface Props {
   prepare?(input: UserInput[]): UserInput[];
   /** The thread's folder, whose skills `/` and `$` offer. */
   folder?: string | null;
+  /** What is likely to be dictated about. */
+  about?: DictationAbout;
   /** The commands `/` offers, run by `onCommand`; none, none offered. */
   commands?: readonly Command[];
   /**
@@ -69,9 +73,9 @@ interface Props {
    * Run a command queued during a turn, with the comments it was queued with;
    * rejects with why it couldn't start one of its own.
    */
-  onQueuedCommand?(command: Command, args: string, comments: Comment[]): Promise<void>;
+  onQueuedCommand?(command: Command, args: string, comments: Comment[], dictated: string[]): Promise<void>;
   /** Text to put back in the box when it is empty, as a rewound turn's prompt; `at` tells two apart. */
-  refill?: { text: string; at: number } | null;
+  refill?: { text: string; dictated: string[]; at: number } | null;
   /** The box has text in it, however it came there. */
   onText?(): void;
   /**
@@ -126,6 +130,7 @@ export function Composer({
   placeholder,
   prepare,
   folder,
+  about,
   commands = NO_COMMANDS,
   onCommand,
   onQueuedCommand,
@@ -146,7 +151,7 @@ export function Composer({
   const setText = fieldSetter(edit, 'text');
   // A rewound turn's prompt comes back to an empty box, to edit or send again.
   useEffect(() => {
-    if (refill) setText((draft) => (draft.trim() ? draft : refill.text));
+    if (refill) edit((d) => (d.text.trim() ? d : { ...d, text: refill.text, dictated: refill.dictated }));
   }, [refill]);
   useEffect(() => {
     if (text.trim()) onText?.();
@@ -186,7 +191,7 @@ export function Composer({
     setMentions: fieldSetter(edit, 'mentions'),
   });
   const menu = usePromptMenu(folder, commands, box);
-  const dictate = usePromptDictation(draftBox(key), box, true);
+  const dictate = usePromptDictation(draftBox(key, about), box, true);
   const dictating = dictate.listening !== null;
   useEffect(() => {
     if (!dictating) return;
@@ -239,12 +244,14 @@ export function Composer({
    */
   const deliver = async (prompt: string, mode: 'send' | 'comments' | 'queue' = 'send', typed = true) => {
     const alone = mode === 'comments';
-    const own = alone ? [] : typed ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt));
+    const { dictated } = draftOf(key);
+    const parts = alone ? [] : typed ? [...attach.input(prompt), ...skillParts(prompt, menu.skills)] : unseen(attach.input(prompt));
+    const own = marked(parts, dictated);
     const comments = takeComments(key);
     if (!comments.length && !own.length) return;
     if (!alone) setText('');
     setError(null);
-    const held: Held = { text: prompt, comments, ...(alone ? {} : attach.clear()) };
+    const held: Held = { text: prompt, comments, dictated: alone ? [] : dictated, ...(alone ? {} : attach.clear()) };
     const enqueue = () => setQueued((now) => [...now, { ...held, id: queuedId(), input: own }]);
     if (mode === 'queue') return enqueue();
     try {
@@ -287,7 +294,8 @@ export function Composer({
     if (!typed) return void deliver(prompt, 'queue', seen);
     // Comments go with a prompt, which only `/plan` has.
     const comments = typed.command.name === 'plan' ? takeComments(key) : [];
-    setQueued((now) => [...now, { id: queuedId(), text: prompt, input: [], command: true, comments }]);
+    const { dictated } = draftOf(key);
+    setQueued((now) => [...now, { id: queuedId(), text: prompt, input: [], command: true, comments, dictated }]);
     setText('');
     setError(null);
   };
@@ -302,7 +310,7 @@ export function Composer({
     const typed = next.command ? commandOf(next.text, commands) : null;
     if (typed) {
       setQueued(rest);
-      void onQueuedCommand?.(typed.command, typed.args, next.comments ?? []).catch((e: Error) => {
+      void onQueuedCommand?.(typed.command, typed.args, next.comments ?? [], next.dictated ?? []).catch((e: Error) => {
         starting.current = false;
         setError(e.message);
         // Another turn came first, a goal's say: it goes after that one.
@@ -508,6 +516,7 @@ export function Composer({
         </ul>
       )}
       {error && <p className="problem">{error}</p>}
+      {dictate.card}
       {dictate.problem}
       {dictate.status}
       <MentionList attach={attach} onPick={pickMention} />
@@ -547,6 +556,7 @@ export function Composer({
           onChange={(e) => {
             setText(e.target.value);
             recallHistory.typed();
+            dictate.read();
             attach.typed(e.target.value, e.target.selectionStart);
             menu.typed(e.target.value, e.target.selectionStart);
             // Changed since Enter: it isn't the prompt that was sent any more.

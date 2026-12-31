@@ -20,6 +20,8 @@
 - [Slash commands](./commands.md)
 - [Trust modes](./approval.md)
 - [Sandbox](./sandbox.md)
+- [Private folders](./private-folders.md)
+- [The Mac's calendar, mail and messages](./mac-apps.md)
 
 # The desktop app
 

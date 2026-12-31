@@ -36,6 +36,18 @@
 "webSearch/apiKey/read" = "Koda's web search key"
 "webSearch/apiKey/set" = "Koda's web search key"
 "webSearch/apiKey/remove" = "Koda's web search key"
+"macApps/read" = "Koda reads what the Mac's own Calendar keeps; Codex reaches calendars through accounts on the network"
+"macApps/access/request" = "The same: has macOS ask the user for it"
+"dictation/read" = "Koda turns speech into text on this computer; Codex's dictation sends the sound to OpenAI"
+"dictation/model/download" = "The same: the model isn't part of Koda"
+"dictation/model/cancel" = "The same"
+"dictation/model/updated" = "The same: how far the download is"
+"dictation/start" = "The same. Codex's thread/realtime/* are spoken conversations with a model, in a thread"
+"dictation/appendAudio" = "The same"
+"dictation/finish" = "The same"
+"dictation/cancel" = "The same"
+"dictation/updated" = "The same"
+"dictation/completed" = "The same"
 "mcpServer/oauth/logout" = "Koda forgets an MCP server's sign-in; Codex has only login"
 # Koda's own features.
 "agent/list" = "Koda's sub-agent definitions (built-in, user, project)"
@@ -87,6 +99,7 @@
 "ThreadSettingsUpdateParams.mode" = "Koda's trust mode"
 "TurnStartParams.mode" = "Koda's trust mode"
 "UserInput.text.typed" = "Whether the user typed the text: WebFetch opens an address in it without asking in Auto (Codex has no fetch tool that asks), and in turn/steer only a $name in it picks a skill, not one in a quote or a review's finding (Codex looks in all the text)"
+"UserInput.text.dictated" = "Whether some of the text was dictated: the model is told so with this message, and the reviewer of risky commands too (Codex's app marks the turn, `codex_app_used_dictation`, and takes the mark out before the request)"
 # Endpoints: Koda runs against local servers and gateways, per thread.
 "ThreadStartParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
 "ThreadStartParams.worktree" = "The thread in a new worktree, made by the server with koda --worktree's checkout (Codex's): Codex's clients make theirs; the desktop app's Worktree toggle has the server do it"
@@ -104,6 +117,7 @@
 "ConfigWriteResponse.config" = "The settings as saved, -c values included, so a client needn't follow a write with config/read; Codex's answer has only status, version and filePath"
 "KodaConfigValues.agent" = "config/read gives Koda's config file, whose keys aren't Codex's"
 "KodaConfigValues.file_mentions" = "config/read gives Koda's config file"
+"KodaConfigValues.folder_access" = "config/read gives Koda's config file: the user's closed folders, which Codex sets in a named permission profile"
 "KodaConfigValues.goals" = "config/read gives Koda's config file: whether Koda works on goals by itself, which Codex sets as a feature flag (`[features] goals`)"
 "KodaConfigValues.prompt_suggestions" = "config/read gives Koda's config file: Claude Code's prompt suggestions, which Codex has no setting for"
 "KodaConfigValues.mcp_servers" = "config/read gives Koda's config file"
@@ -132,6 +146,9 @@
 "Project.openToOthers" = "Whether threads outside the project may read its threads; Codex's read_thread has no such limit, Claude's projects are closed to each other until opened"
 "ProjectCreateParams.openToOthers" = "Project.openToOthers"
 "ProjectUpdateParams.openToOthers" = "Project.openToOthers"
+"Project.folderAccess" = "Folders open and closed to a project's threads; Codex keeps this in a named permission profile that a thread runs under, which has no closed-unless-asked state"
+"ProjectCreateParams.folderAccess" = "Project.folderAccess"
+"ProjectUpdateParams.folderAccess" = "Project.folderAccess"
 # Search: Codex's thread/search answers with the thread and a snippet, from
 # user and assistant messages, across every folder.
 #

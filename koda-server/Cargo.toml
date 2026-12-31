@@ -39,8 +39,12 @@ anyhow = { workspace = true }
 # fuzzyFileSearch: the walk and the matcher Codex's file search uses.
 ignore = { workspace = true }
 nucleo = "0.5"
+# The model for speech recognition: fetched, and checked against its SHA-256.
+reqwest = { workspace = true }
+sha2 = "0.11"
 # When a scheduled job is due, by the computer's own time zone.
 jiff = { workspace = true }
+mail-parser = { version = "1.1.2", features = ["full_encoding"] }
 
 # `koda serve`'s socket: the user's own id, for its folder and its peers.
 [target.'cfg(unix)'.dependencies]

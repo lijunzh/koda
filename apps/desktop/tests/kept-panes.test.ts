@@ -20,8 +20,8 @@ let autoSave = true;
 vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ autoSave }), setItem: () => {}, removeItem: () => {} });
 
 const { closeSideChat, hearForSideChats, openingDraftKey, sideChatOf, startSideChat } = await import('../src/renderer/sideChat');
-const { fileText, flushSave, keptFiles, saveFile, saveLater, withLineEnds } = await import('../src/renderer/FilesPane');
-const { updatePanel } = await import('../src/renderer/sidePanels');
+const { fileText, flushSave, keptFiles, openFile, saveFile, saveLater, stepTo, withLineEnds } = await import('../src/renderer/FilesPane');
+const { forgetPanel, updatePanel } = await import('../src/renderer/sidePanels');
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 const event = (method: string, params: Record<string, unknown>): RpcMessage => ({ jsonrpc: '2.0', method, params });
@@ -195,5 +195,166 @@ describe('a kept Files pane', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('opening the next file', () => {
+  const texts: Record<string, string> = { 'a.md': 'a\r\n', 'b.md': 'b\n', 'c.md': 'c\n' };
+  /** The reads that wait, by path, until the test lets them go. */
+  let reads: Array<{ path: string; go(): void }> = [];
+  let held = false;
+  const go = (path: string) => reads.splice(reads.findIndex((r) => r.path === path), 1)[0].go();
+  let n = 0;
+  const thread = () => `opening-${n++}`;
+  const open = (id: string, path: string, options: { discard?: boolean; to?: number; heading?: string | null } = {}, auto = true) =>
+    openFile(id, { path, to: options.to, heading: options.heading }, { autoSave: auto, discard: options.discard });
+  const back = (id: string) => {
+    const to = stepTo(id, -1)!;
+    return open(id, to.path, to);
+  };
+  const type = (id: string, text: string) => keptFiles.set(id, (v) => ({ ...v, file: { ...v.file!, text }, saved: 'unsaved' }));
+  const shown = (id: string) => {
+    const { file, visits, at } = keptFiles.get(id);
+    return { open: file?.path, at: visits[at]?.path };
+  };
+
+  beforeEach(() => {
+    reads = [];
+    held = false;
+    koda.fileRead.mockImplementation(async (target: unknown) => {
+      const { path } = target as { path: string };
+      if (held) await new Promise<void>((resolve) => reads.push({ path, go: resolve }));
+      if (!(path in texts)) throw new Error(`ENOENT: no such file, ${path}`);
+      return { path, text: texts[path], readOnly: null };
+    });
+  });
+
+  it('writes what was typed while it was read, over the text it was typed against', async () => {
+    const id = thread();
+    await open(id, 'a.md');
+    held = true;
+    const opening = open(id, 'b.md');
+    await settled();
+    type(id, 'a\ntyped\n');
+    go('b.md');
+    expect(await opening).toEqual({ opened: true });
+    expect(koda.fileWrite.mock.calls).toEqual([[{ threadId: id, path: 'a.md', text: 'a\r\ntyped\r\n', base: 'a\r\n' }]]);
+    expect(shown(id)).toEqual({ open: 'b.md', at: 'b.md' });
+  });
+
+  it('writes what was typed during that write too, and nothing once it has left', async () => {
+    const id = thread();
+    await open(id, 'a.md');
+    held = true;
+    const opening = open(id, 'b.md');
+    await settled();
+    const typed = (text: string) => {
+      type(id, text);
+      saveLater(id, 'a.md', text);
+    };
+    typed('x');
+    // More comes with each of the first two writes; the last of it as the write is under way.
+    let writes = 0;
+    koda.fileWrite.mockImplementation(async () => {
+      writes++;
+      if (writes < 3) typed('x'.repeat(writes + 1));
+      return true;
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      go('b.md');
+      expect(await opening).toEqual({ opened: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+    } finally {
+      vi.useRealTimers();
+      koda.fileWrite.mockImplementation(async () => true);
+    }
+    const sent = koda.fileWrite.mock.calls.map(([target]) => target as { text: string; base?: string });
+    expect(sent.map((w) => w.text)).toEqual(['x', 'xx', 'xxx']);
+    expect(sent.every((w) => w.base !== undefined)).toBe(true);
+    expect(shown(id)).toEqual({ open: 'b.md', at: 'b.md' });
+  });
+
+  it('keeps nothing for a thread that went while its file was read', async () => {
+    const id = thread();
+    await open(id, 'a.md');
+    held = true;
+    const opening = open(id, 'b.md');
+    await settled();
+    forgetPanel(id);
+    go('b.md');
+    expect(await opening).toEqual({ opened: false });
+    expect(keptFiles.get(id).file).toBeNull();
+  });
+
+  it('asks about it with auto save off, and stays', async () => {
+    const id = thread();
+    await open(id, 'a.md', {}, false);
+    held = true;
+    const opening = open(id, 'b.md', {}, false);
+    await settled();
+    type(id, 'typed');
+    go('b.md');
+    expect(await opening).toEqual({ opened: false });
+    expect(keptFiles.get(id)).toMatchObject({ file: { path: 'a.md', text: 'typed' }, saved: 'unsaved', leaving: { path: 'b.md' } });
+    expect(koda.fileWrite).not.toHaveBeenCalled();
+    // Discard lets go of what was there when it was clicked.
+    held = false;
+    expect(await open(id, 'b.md', { discard: true }, false)).toEqual({ opened: true });
+    expect(shown(id)).toEqual({ open: 'b.md', at: 'b.md' });
+  });
+
+  it('goes back one file for each press, however long the reads take', async () => {
+    const id = thread();
+    for (const path of ['a.md', 'b.md', 'c.md']) await open(id, path);
+    held = true;
+    const first = back(id);
+    const second = back(id);
+    await settled();
+    go('a.md');
+    await second;
+    go('b.md');
+    await first;
+    expect(shown(id)).toEqual({ open: 'a.md', at: 'a.md' });
+    expect(stepTo(id, -1)).toBeNull();
+    expect(stepTo(id, 1)?.path).toBe('b.md');
+  });
+
+  it('passes by a file that is gone, but keeps one that only could not be read', async () => {
+    const id = thread();
+    texts['gone.md'] = 'x';
+    for (const path of ['a.md', 'gone.md', 'c.md']) await open(id, path);
+    koda.fileRead.mockRejectedValueOnce(new Error('Koda is not connected'));
+    expect(await back(id)).toEqual({ opened: false, error: 'Koda is not connected' });
+    expect(stepTo(id, -1)?.path).toBe('gone.md');
+    delete texts['gone.md'];
+    expect((await back(id)).error).toMatch(/ENOENT/);
+    expect(shown(id)).toEqual({ open: 'c.md', at: 'c.md' });
+    await back(id);
+    expect(shown(id)).toEqual({ open: 'a.md', at: 'a.md' });
+  });
+
+  it('opens a file still being read when the one picked after it fails', async () => {
+    const id = thread();
+    await open(id, 'a.md');
+    held = true;
+    const slow = open(id, 'b.md');
+    const missing = open(id, 'nope.md');
+    await settled();
+    go('nope.md');
+    expect((await missing).opened).toBe(false);
+    go('b.md');
+    await slow;
+    expect(shown(id)).toEqual({ open: 'b.md', at: 'b.md' });
+  });
+
+  it('goes to a heading of the open file though it has edits, on the page', async () => {
+    const id = thread();
+    await open(id, 'a.md', {}, false);
+    type(id, 'typed');
+    keptFiles.set(id, (v) => ({ ...v, source: true }));
+    expect(await open(id, 'a.md', { heading: 'Two' }, false)).toEqual({ opened: true });
+    const { file, source, visits, at } = keptFiles.get(id);
+    expect([file!.text, source, visits[at].heading]).toEqual(['typed', false, 'Two']);
   });
 });

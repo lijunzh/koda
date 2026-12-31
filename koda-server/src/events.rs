@@ -131,6 +131,8 @@ struct OpenCall {
     job_change: Option<Box<koda_protocol::job::JobChange>>,
     /// Where the message it sent went.
     sent_message: Option<Box<koda_protocol::message::SentThreadMessage>>,
+    /// What it read from one of the Mac's own apps.
+    mac_app_reading: Option<Box<koda_protocol::mac_apps::MacAppReading>>,
     /// How many output lines it has sent.
     deltas: usize,
 }
@@ -577,6 +579,11 @@ impl EventProjector {
                     call.sent_message = Some(sent);
                 }
             }
+            EngineEvent::MacAppRead { id, reading } => {
+                if let Some(call) = self.calls.get_mut(&id) {
+                    call.mac_app_reading = Some(reading);
+                }
+            }
             EngineEvent::HeldBack { commands } if parent.is_none() => {
                 out.push(notification(ServerNotification::ThreadHeldBack(
                     koda_protocol::turn::ThreadHeldBackNotification {
@@ -785,6 +792,7 @@ impl EventProjector {
             receiver_thread_ids: Vec::new(),
             job_change: None,
             sent_message: None,
+            mac_app_reading: None,
         };
         self.calls.insert(
             id,
@@ -799,6 +807,7 @@ impl EventProjector {
                 applied,
                 job_change: None,
                 sent_message: None,
+                mac_app_reading: None,
                 deltas: 0,
             },
         );
@@ -868,6 +877,7 @@ impl EventProjector {
         let mut call = self.calls.remove(&id);
         let job_change = call.as_mut().and_then(|call| call.job_change.take());
         let sent_message = call.as_mut().and_then(|call| call.sent_message.take());
+        let mac_app_reading = call.as_mut().and_then(|call| call.mac_app_reading.take());
         let (tool, arguments, effect, call_parent, detail, changes, progress, applied) = match call
         {
             Some(c) => (
@@ -911,6 +921,7 @@ impl EventProjector {
             receiver_thread_ids,
             job_change,
             sent_message,
+            mac_app_reading,
         };
         out.push(self.item_completed(item));
         if tracked {
@@ -927,6 +938,8 @@ impl EventProjector {
             detail,
             command,
             message,
+            folders,
+            mac_apps,
             preview,
             effect,
             allow_for_session,
@@ -952,6 +965,8 @@ impl EventProjector {
                     detail,
                     changes,
                     thread_message: message,
+                    folder_access: folders,
+                    mac_apps,
                     effect: effect_of(effect),
                     allow_for_session,
                     agent: None,
@@ -1334,6 +1349,8 @@ impl EventProjector {
             detail: request.detail,
             changes: changes_of(request.preview.as_ref()),
             thread_message: None,
+            folder_access: None,
+            mac_apps: None,
             effect: effect_of(request.effect),
             allow_for_session: request.allow_for_session,
             agent: Some(koda_protocol::item::ApprovalAgent {
@@ -1391,6 +1408,8 @@ impl EventProjector {
                 outside_sandbox: false,
                 background: false,
                 thread_message: None,
+                folder_access: None,
+                mac_apps: None,
                 effect: effect_of(koda_core::tools::ToolEffect::RemoteAction),
                 allow_for_session: true,
                 session_commands: None,
@@ -1641,6 +1660,7 @@ impl EventProjector {
                 receiver_thread_ids: Vec::new(),
                 job_change: call.job_change,
                 sent_message: call.sent_message,
+                mac_app_reading: call.mac_app_reading,
             };
             out.push(self.item_completed(item));
         }
@@ -2138,6 +2158,8 @@ mod tests {
                         detail: "config.toml".into(),
                         command: None,
                         message: None,
+                        folders: None,
+                        mac_apps: None,
                         preview: Some(preview),
                         effect: koda_core::tools::ToolEffect::LocalMutation,
                         allow_for_session: true,
@@ -2183,6 +2205,8 @@ mod tests {
                             detail: "/home/me/notes/a.md".into(),
                             command: None,
                             message: None,
+                            folders: None,
+                            mac_apps: None,
                             preview: None,
                             effect: koda_core::tools::ToolEffect::LocalMutation,
                             allow_for_session: offered,
@@ -2222,6 +2246,8 @@ mod tests {
                         )
                         .map(Box::new),
                         message: None,
+                        folders: None,
+                        mac_apps: None,
                         preview: None,
                         effect: koda_core::tools::ToolEffect::Destructive,
                         allow_for_session: false,
@@ -2284,6 +2310,8 @@ mod tests {
                 )
                 .map(Box::new),
                 message: None,
+                folders: None,
+                mac_apps: None,
                 preview: None,
                 effect: koda_core::tools::ToolEffect::Destructive,
                 allow_for_session,

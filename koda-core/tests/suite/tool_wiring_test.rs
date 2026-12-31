@@ -112,6 +112,12 @@ fn test_classify_tool_covers_all_tools_explicitly() {
         ("SearchThreads", ToolEffect::ReadOnly),
         ("ReadThread", ToolEffect::ReadOnly),
         ("AskUser", ToolEffect::ReadOnly),
+        // The person says yes or no to it, in every mode, by themselves.
+        ("RequestFolderAccess", ToolEffect::ReadOnly),
+        ("ReadCalendar", ToolEffect::ReadOnly),
+        ("SearchMail", ToolEffect::ReadOnly),
+        ("ReadMail", ToolEffect::ReadOnly),
+        ("ReadMessages", ToolEffect::ReadOnly),
         // The next-step box changes nothing: the front ends draw it.
         ("WrapUp", ToolEffect::ReadOnly),
         // WebFetch without a preapproved documentation URL reaches out.

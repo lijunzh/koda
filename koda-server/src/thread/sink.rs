@@ -994,6 +994,8 @@ impl HostSink {
                 // The policy reads whether it asks to leave the sandbox.
                 command: request.command.map(Box::new),
                 message: None,
+                folders: None,
+                mac_apps: None,
                 preview: None,
                 effect: request.effect,
                 allow_for_session: false,
@@ -1113,6 +1115,8 @@ pub(super) fn engine_command(kind: RequestKind, id: String, result: Answer) -> E
                     item::ApprovalDecision::AcceptForRepository => {
                         ApprovalDecision::ApproveForRepository
                     }
+                    item::ApprovalDecision::AcceptAlways => ApprovalDecision::ApproveAlways,
+                    item::ApprovalDecision::DeclineAlways => ApprovalDecision::RejectAlways,
                     item::ApprovalDecision::AcceptWithMessage { text, request } => {
                         ApprovalDecision::ApproveMessage { text, request }
                     }

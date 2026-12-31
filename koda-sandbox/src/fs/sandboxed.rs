@@ -1,15 +1,15 @@
 //! [`SandboxedFileSystem`]: writes through a file worker in the kernel
-//! sandbox ([`WorkerClient`]). It can't do more: Koda reads and searches in
-//! its own process.
+//! sandbox ([`WorkerClient`]), and searches in a thread with closed folders.
+//! Koda reads in its own process, and searches there where nothing is closed.
 //!
 //! The client takes one request at a time, so it is behind a
 //! `tokio::sync::Mutex`, and several calls can share one worker.
 
-use crate::fs::{FsError, FsResult};
+use crate::fs::{Entry, FsError, FsResult, GrepMatch};
 use crate::ipc::{ErrorCode, Request, Response};
 use crate::worker_client::WorkerClient;
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -44,13 +44,65 @@ impl SandboxedFileSystem {
             path: path.to_path_buf(),
             content: content.to_vec(),
         };
-        let (code, message) = match self.client.lock().await.request(&write).await? {
-            Response::Write { bytes_written } => return Ok(bytes_written),
+        match self.ask(&write).await? {
+            Response::Write { bytes_written } => Ok(bytes_written),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// [`crate::fs::FileSystem::glob`], without what the sandbox closes.
+    pub async fn glob(&self, pattern: &str, root: &Path) -> FsResult<Vec<PathBuf>> {
+        let glob = Request::Glob {
+            pattern: pattern.to_string(),
+            root: root.to_path_buf(),
+        };
+        match self.ask(&glob).await? {
+            Response::Paths { paths } => Ok(paths),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// [`crate::fs::FileSystem::grep`], without what the sandbox closes.
+    pub async fn grep(
+        &self,
+        pattern: &str,
+        root: &Path,
+        include: Option<&str>,
+    ) -> FsResult<Vec<GrepMatch>> {
+        let grep = Request::Grep {
+            pattern: pattern.to_string(),
+            root: root.to_path_buf(),
+            include: include.map(str::to_string),
+        };
+        match self.ask(&grep).await? {
+            Response::Matches { matches } => Ok(matches),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// [`crate::fs::FileSystem::list`], without what is in a folder that the
+    /// sandbox closes. The folder itself is listed.
+    pub async fn list(&self, path: &Path, recursive: bool, most: usize) -> FsResult<Vec<Entry>> {
+        let list = Request::List {
+            path: path.to_path_buf(),
+            recursive,
+            most,
+        };
+        match self.ask(&list).await? {
+            Response::Entries { entries } => Ok(entries),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// The worker's answer to `request`, an error of its as this side's.
+    async fn ask(&self, request: &Request) -> FsResult<Response> {
+        let (code, message) = match self.client.lock().await.request(request).await? {
             Response::Error { code, message } => (code, message),
-            Response::Pong => (ErrorCode::Protocol, "a pong for a write".to_string()),
+            answer => return Ok(answer),
         };
         Err(match code {
             ErrorCode::PolicyDenied => FsError::PolicyDenied { message },
+            ErrorCode::InvalidPattern => FsError::InvalidPattern { message },
             ErrorCode::Io => FsError::Io(std::io::Error::other(message)),
             ErrorCode::PermissionDenied => FsError::Io(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -58,6 +110,13 @@ impl SandboxedFileSystem {
             )),
             ErrorCode::Protocol => FsError::Transport { message },
         })
+    }
+}
+
+/// An answer to something else than what was asked.
+fn unasked(answer: &Response) -> FsError {
+    FsError::Transport {
+        message: format!("the file worker answered with {answer:?}"),
     }
 }
 

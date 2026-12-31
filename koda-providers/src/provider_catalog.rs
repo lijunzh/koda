@@ -375,6 +375,21 @@ pub fn same_server(a: &str, b: &str) -> bool {
 /// `.home.arpa`) and Tailscale's (`.ts.net`).
 pub const LOCAL_NAME_ENDINGS: [&str; 5] = [".local", ".localhost", ".lan", ".home.arpa", ".ts.net"];
 
+/// Whether `base_url` is on the computer Koda runs on: a loopback address, or
+/// `localhost`. Like [`is_local_endpoint`], from what the user wrote.
+pub fn is_this_computer(base_url: &str) -> bool {
+    use std::net::IpAddr;
+    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or_default().trim_end_matches('.');
+    let address = host.trim_start_matches('[').trim_end_matches(']');
+    match address.parse::<IpAddr>() {
+        Ok(ip) => ip.to_canonical().is_loopback(),
+        Err(_) => host == "localhost" || host.ends_with(".localhost"),
+    }
+}
+
 /// Whether `base_url` points at the user's own machine or network, told
 /// from its host alone, with no lookup:
 ///

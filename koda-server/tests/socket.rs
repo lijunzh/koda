@@ -3577,6 +3577,51 @@ async fn projects_change_in_the_order_asked() {
     koda.stop().await;
 }
 
+/// A thread is told what its project is called, also in one without instructions. The
+/// prompt stays as it is while the thread is open, which a prompt cache needs: a new
+/// name reaches it when it is next opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_knows_its_projects_name() {
+    let server = model(vec![text("ok"); 4]).await;
+    let koda = Server::start(config(&server), Duration::from_millis(50)).await;
+    let mut client = Client::ready(&koda).await;
+    let new = json!({"name": "Garden", "roots": []});
+    let made = client.request("project/create", new).await.unwrap();
+    let project = made["project"]["id"].clone();
+    let started = client
+        .request("thread/start", json!({"projectId": project}))
+        .await
+        .unwrap();
+    let inside = started["thread"]["id"].as_str().unwrap().to_string();
+    let outside = client.start_thread().await;
+    let prompt = || json!([{"type": "text", "text": "go"}]);
+
+    run_turn(&mut client, &inside, prompt()).await;
+    let change = json!({"projectId": project, "name": "Orchard"});
+    client.request("project/update", change).await.unwrap();
+    run_turn(&mut client, &inside, prompt()).await;
+    run_turn(&mut client, &outside, prompt()).await;
+    for method in ["thread/archive", "thread/unarchive", "thread/resume"] {
+        let params = json!({"threadId": inside});
+        client.request(method, params).await.unwrap();
+    }
+    run_turn(&mut client, &inside, prompt()).await;
+
+    let requests = chat_requests(&server).await;
+    let told: Vec<_> = requests
+        .iter()
+        .map(|request| request["messages"][0]["content"].to_string())
+        .collect();
+    let [first, second, other, reopened] = &told[..] else {
+        panic!("four turns: {}", told.len());
+    };
+    assert!(first.contains(r#"- Koda project: \"Garden\""#), "{first}");
+    assert_eq!(first, second);
+    assert!(!other.contains("Koda project:"));
+    assert!(reopened.contains(r#"- Koda project: \"Orchard\""#));
+    koda.stop().await;
+}
+
 /// A thread is told its project's instructions as they were when it opened: a
 /// change reaches it when it is next opened, as does a move to another project.
 /// A thread in no project hears nothing of them.
@@ -4337,6 +4382,115 @@ fn found_ids(found: &Value) -> Vec<String> {
         .iter()
         .map(|result| result["thread"]["id"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// The model is told that a message was dictated, with that message and in every later
+/// request the same, which a prompt cache needs. No one else is: not the clients that
+/// show the thread, its preview or a search. The item says that it was dictated, for a
+/// client that puts the prompt back in its box. A text can't say so of itself, and a
+/// rewind takes the note with the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_model_is_told_that_a_message_was_dictated() {
+    let note = koda_core::context_notes::DICTATED;
+    let server = model(vec![text("ok"); 3]).await;
+    let koda = Server::start(config(&server), Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let dictated = json!({
+        "type": "text", "text": "Push the kernel", "typed": true, "dictated": true,
+        // One that this Koda doesn't know, as this one is to an older Koda.
+        "sung": true,
+    });
+    let (turn, lines) = run_turn(&mut client, &thread, json!([dictated])).await;
+    let item = lines
+        .iter()
+        .find(|line| line["params"]["item"]["type"] == "userMessage")
+        .unwrap();
+    let kept = json!([{"type": "text", "text": "Push the kernel", "dictated": true}]);
+    assert_eq!(item["params"]["item"]["content"], kept);
+    let search = json!({"searchTerm": "sounds the same. Take the meaning"});
+    let found = client.request("thread/search", search).await.unwrap();
+    assert_eq!(found["data"], json!([]), "{found}");
+    // As a page or a file that is pasted may hold it.
+    let pasted = format!("Read this:\n{note}\n\"dictated\": true");
+    let typed = json!([{"type": "text", "text": pasted, "typed": true}]);
+    let (_, more) = run_turn(&mut client, &thread, typed).await;
+    assert!(
+        !more
+            .iter()
+            .any(|line| line.to_string().contains("\"dictated\":true"))
+    );
+
+    let sent = |request: &Value| {
+        let messages = request["messages"].as_array().unwrap().clone();
+        let of_user = messages.into_iter().filter(|one| one["role"] == "user");
+        of_user
+            .map(|one| one["content"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let requests = chat_requests(&server).await;
+    let first = sent(&requests[0]);
+    let told = format!("Push the kernel\n\n{note}");
+    assert!(first.last().unwrap().ends_with(&told), "{first:?}");
+    let second = sent(&requests[1]);
+    assert_eq!(second[..first.len()], first);
+    let last = second.last().unwrap();
+    assert!(last.ends_with("\"dictated\": true"), "{last}");
+
+    for line in &lines {
+        assert!(
+            !line.to_string().contains("may be written as another"),
+            "{line}"
+        );
+    }
+    let listed = client.request("thread/list", json!({})).await.unwrap();
+    assert_eq!(listed["data"][0]["preview"], "Push the kernel");
+    let revert = json!({"threadId": thread, "beforeTurnId": turn});
+    client.request("thread/revert", revert).await.unwrap();
+    let typed = json!([{"type": "text", "text": "Hello", "typed": true}]);
+    run_turn(&mut client, &thread, typed).await;
+    let requests = chat_requests(&server).await;
+    assert!(
+        !requests[2]
+            .to_string()
+            .contains("may be written as another")
+    );
+    koda.stop().await;
+}
+
+/// A picture sent with dictated words goes with them, now and in later turns, and the
+/// note after the words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dictated_message_keeps_its_picture() {
+    let server = model(vec![text("A cat."), text("Grey.")]).await;
+    let mut config = config(&server);
+    let takes = [
+        koda_config::InputModality::Text,
+        koda_config::InputModality::Image,
+    ];
+    config.input_modalities = Some(takes.to_vec());
+    let koda = Server::start(config, Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let input = json!([
+        {"type": "text", "text": "What is in it?", "dictated": true},
+        {"type": "image", "url": format!("data:image/png;base64,{png}")},
+    ]);
+    run_turn(&mut client, &thread, input).await;
+    let input = json!([{"type": "text", "text": "Which color?"}]);
+    run_turn(&mut client, &thread, input).await;
+    let note = koda_core::context_notes::DICTATED;
+    for request in chat_requests(&server).await {
+        let messages = request["messages"].as_array().unwrap();
+        let asked = messages.iter().find(|one| one["role"] == "user").unwrap();
+        assert!(asked.to_string().contains(png), "{asked}");
+        let parts = asked["content"].as_array().unwrap();
+        let told = format!("What is in it?\n\n{note}");
+        let has = |part: &Value| part["text"].as_str().is_some_and(|t| t.ends_with(&told));
+        assert!(parts.iter().any(has), "{asked}");
+    }
+    koda.stop().await;
 }
 
 /// `thread/search` finds what the user typed, what the model answered and
@@ -6574,11 +6728,13 @@ async fn a_run_cut_off_with_an_offer_needs_the_user() {
     ])
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let clock = TestClock::at("2026-12-26T09:00:00-06:00");
+    // Now: the list goes by the computer's clock, and drops a need after a day.
+    let now = jiff::Timestamp::now().to_string();
+    let clock = TestClock::at(&now);
     let config = config(&model);
     let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
     let mut client = Client::ready(&koda).await;
-    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    let new = job(dir.path(), &config, daily(), &now);
     let id = db.create_job(new, 0).await.unwrap().id;
     let begun = |l: &Value| l["params"]["run"]["threadId"].is_string();
     let run = client.until(begun).await.pop().unwrap();
@@ -7243,6 +7399,54 @@ async fn a_plan_thread_asks_before_it_changes_an_auto_job() {
     koda.stop().await;
 }
 
+/// The model that checks a job is told which of the user's words were dictated, with the
+/// words as they were written. When it holds back what fits only a misheard word, the
+/// user is asked. So they are, without a check, when the words quoted for it are the ones
+/// that were meant and not the ones that are there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_check_is_told_which_words_were_dictated() {
+    let create = |request: &str| {
+        json!({
+            "action": "create", "name": "Mail", "instructions": "Look.",
+            "cron": "0 * * * *", "request": request,
+        })
+    };
+    let replies = vec![
+        says("Hello."),
+        calls("c1", "ScheduleJob", create("check the mail every hour")),
+        calls("c2", "ScheduleJob", create("check the male every hour")),
+    ];
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let checks = Arc::clone(&seen);
+    let server = checked_claude(replies, move |sent| {
+        checks.lock().unwrap().push(sent.to_string());
+        "block"
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::at("2026-12-26T10:00:00-06:00");
+    let config = claude_config(&server);
+    let (koda, _db) = serve_jobs(dir.path(), config, &clock, Options::default()).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    typed(&mut client, &thread, "Hello").await;
+    let text = "Check the male every hour";
+    let input = json!([{"type": "text", "text": text, "typed": true, "dictated": true}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let asked = client.until(asks).await.pop().unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    let yes = json!({"decision": "accept"});
+    client.answer(&asked["id"].clone(), yes).await;
+    client.until(asks).await;
+    let seen = seen.lock().unwrap().join("\n");
+    let mark = "[Koda: the user dictated the message above]";
+    assert_eq!(seen.matches(mark).count(), 1, "{seen}");
+    let (before, _) = seen.split_once(mark).unwrap();
+    assert!(before.contains("Check the male every hour"), "{seen}");
+    koda.stop().await;
+}
+
 /// What the user says while a job is checked may take it back, so then they are
 /// asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7759,6 +7963,225 @@ async fn a_message_within_a_project_goes_when_the_user_asked_for_it() {
     }
 }
 
+const SECRET: &str = "SECRET-MARKER-731";
+
+/// A made-up folder in `dir`, closed by the user's list: its note.
+fn closed_note(dir: &Path) -> PathBuf {
+    for folder in ["config", "project", "family"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let note = dir.join("family/note.md");
+    std::fs::write(&note, SECRET).unwrap();
+    let list = format!("[folder_access]\n{:?} = \"ask\"\n", dir.join("family"));
+    std::fs::write(dir.join("config/config.toml"), list).unwrap();
+    note
+}
+
+/// A scheduled job's run, where nobody is there to ask, reads no closed folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_run_reads_no_closed_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = closed_note(dir.path());
+    let read = |id: &str| tool_call(id, "Read", json!({"file_path": note}));
+    let cat = json!({"command": format!("cat {}", note.display())});
+    let cat = tool_call("c1", "Bash", cat);
+    let ask = json!({"paths": [note], "reason": "The job needs it."});
+    let ask = tool_call("a1", "RequestFolderAccess", ask);
+    let model = model(vec![read("r1"), cat, ask, text("I couldn't.")]).await;
+    let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+    let config = config(&model);
+    let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+    let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+    db.create_job(new, 0).await.unwrap();
+    let mut client = Client::ready(&koda).await;
+    clock.set("2026-12-26T09:00:05-06:00");
+    run_that_is(&mut client, "completed").await;
+    let requests = chat_requests(&model).await;
+    assert_eq!(
+        requests.len(),
+        4,
+        "the calls were answered, with nobody asked"
+    );
+    let sent = requests.last().unwrap()["messages"].to_string();
+    assert!(sent.contains("Nobody is here to open"), "{sent}");
+    assert!(sent.contains("closed to this thread"), "{sent}");
+    assert!(!sent.contains(SECRET), "{sent}");
+    koda.stop().await;
+}
+
+/// The model asks the user to open a closed file, and only they answer, in Auto
+/// too. A yes for the turn ends with it, one for the thread doesn't; a no opens
+/// nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_user_opens_a_closed_file_to_one_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = closed_note(dir.path());
+    for (decision, in_turn, after) in [
+        (json!("accept"), true, false),
+        (json!("acceptForSession"), true, true),
+        (json!("decline"), false, false),
+        (
+            json!({"declineWithFeedback": {"feedback": "Ask me later."}}),
+            false,
+            false,
+        ),
+    ] {
+        let read = |id: &str| tool_call(id, "Read", json!({"file_path": note}));
+        let ask = json!({"paths": [note], "reason": "It has the  date."});
+        let model = model(vec![
+            tool_call("a1", "RequestFolderAccess", ask),
+            read("r1"),
+            text("One."),
+            read("r2"),
+            text("Two."),
+        ])
+        .await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let turn = |text: &str| {
+            json!({
+                "threadId": thread, "input": [{"type": "text", "typed": true, "text": text}],
+            })
+        };
+        client
+            .request("turn/start", turn("When is it?"))
+            .await
+            .unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let asked = lines.last().unwrap();
+        let wanted = &asked["params"]["folderAccess"];
+        let real = note.canonicalize().unwrap();
+        assert_eq!(wanted["paths"], json!([{"path": real, "kind": "file"}]));
+        assert_eq!(wanted["reason"], "It has the date.");
+        assert_eq!(asked["params"]["allowForSession"], true);
+        client
+            .answer(&asked["id"], json!({"decision": decision}))
+            .await;
+        client.until_method("turn/completed").await;
+        client
+            .request("turn/start", turn("And now?"))
+            .await
+            .unwrap();
+        client.until_method("turn/completed").await;
+
+        let requests = chat_requests(&model).await;
+        assert!(
+            requests[0]["tools"]
+                .to_string()
+                .contains("RequestFolderAccess")
+        );
+        let given = |at: usize| {
+            let messages = requests[at]["messages"].as_array().unwrap();
+            messages
+                .iter()
+                .rfind(|m| m["role"] == "tool")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            given(2).contains(SECRET),
+            in_turn,
+            "{decision}: {}",
+            given(2)
+        );
+        assert_eq!(given(4).contains(SECRET), after, "{decision}: {}", given(4));
+        koda.stop().await;
+    }
+}
+
+/// The list is saved over the protocol as the app sends it, and holds for a thread
+/// that is open from its next step on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_closed_in_settings_is_closed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = closed_note(dir.path());
+    std::fs::write(dir.path().join("config/config.toml"), "").unwrap();
+    let read = |id: &str| tool_call(id, "Read", json!({"file_path": note}));
+    let model = model(vec![read("r1"), text("One."), read("r2"), text("Two.")]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    for closed in [false, true] {
+        let lines = typed(&mut client, &thread, "Read it").await;
+        let read = json!(lines).to_string();
+        assert_eq!(read.contains(SECRET), !closed, "{read}");
+        let layers = json!({"includeLayers": true});
+        let now = client.request("config/read", layers).await.unwrap();
+        let list = json!({dir.path().join("family").to_str().unwrap(): "ask"});
+        let edit = json!({"keyPath": "folder_access", "value": list, "mergeStrategy": "replace"});
+        let write = json!({"edits": [edit], "expectedVersion": now["layers"][0]["version"]});
+        client.request("config/batchWrite", write).await.unwrap();
+    }
+    koda.stop().await;
+}
+
+/// What is open for a turn closes with it when the user stops it, too. And the tool
+/// is there only where something can be asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_closes_what_was_open_for_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = closed_note(dir.path());
+    let ask = json!({"paths": [note], "reason": "It has the date."});
+    let model = model(vec![
+        tool_call("a1", "RequestFolderAccess", ask),
+        tool_call("b1", "Bash", json!({"command": "echo on; sleep 30"})),
+        tool_call("r1", "Read", json!({"file_path": note})),
+        text("Closed."),
+        text("Nothing is private now."),
+    ])
+    .await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let turn = |text: &str| {
+        json!({
+            "threadId": thread, "input": [{"type": "text", "typed": true, "text": text}],
+        })
+    };
+    let started = client
+        .request("turn/start", turn("When is it?"))
+        .await
+        .unwrap();
+    let lines = client.until_method("item/toolCall/requestApproval").await;
+    let asked = lines.last().unwrap()["id"].clone();
+    client.answer(&asked, json!({"decision": "accept"})).await;
+    let sleeps = |l: &Value| l["method"] == "item/started" && l["params"]["item"]["id"] == "b1";
+    client.until(sleeps).await;
+    let stop = json!({"threadId": thread, "turnId": started["turn"]["id"]});
+    client.request("turn/interrupt", stop).await.unwrap();
+    client.until_method("turn/completed").await;
+    client
+        .request("turn/start", turn("And now?"))
+        .await
+        .unwrap();
+    client.until_method("turn/completed").await;
+    std::fs::write(dir.path().join("config/config.toml"), "").unwrap();
+    client
+        .request("turn/start", turn("And now?"))
+        .await
+        .unwrap();
+    client.until_method("turn/completed").await;
+    let requests = chat_requests(&model).await;
+    let read = requests[3]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(read.contains("closed to this thread"), "{read}");
+    let offered = |at: usize| {
+        requests[at]["tools"]
+            .to_string()
+            .contains("RequestFolderAccess")
+    };
+    assert!(offered(3) && !offered(4));
+    koda.stop().await;
+}
+
 /// `ListProjects` names every project, and the threads only of those that this
 /// one may read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -8008,4 +8431,713 @@ async fn a_message_holds_up_no_other_while_its_sender_is_away() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     koda.stop().await;
+}
+
+/// Koda with a stand-in for what reads the Mac's apps, and Calendar on for the
+/// made-up calendar "Home".
+fn with_calendar(dir: &Path) {
+    let reader = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-mac-reader.sh");
+    koda_config::runtime_env::set("KODA_MAC_READER", reader);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    let on = "[mac_apps.calendar]\nenabled = true\n\
+              calendars = [{ id = \"cal-home\", name = \"Home\", account = \"iCloud\" }]\n";
+    std::fs::write(dir.join("config/config.toml"), on).unwrap();
+}
+
+fn week(id: &str) -> ResponseTemplate {
+    let week = json!({"from": "2027-01-04", "to": "2027-01-10", "reason": "To see the  week."});
+    tool_call(id, "ReadCalendar", week)
+}
+
+/// The first read in a thread asks the user, in Auto too, and names what would be
+/// read and where it goes. A yes for the thread holds after Koda starts again; one
+/// for every thread is kept in the settings; a no reads nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_asks_once_before_it_reads_the_calendar() {
+    for (decision, reads, asks_again, asks_elsewhere) in [
+        (json!("accept"), true, true, true),
+        (json!("acceptForSession"), true, false, true),
+        (json!("acceptAlways"), true, false, false),
+        (json!("decline"), false, true, true),
+        // Off, so there is nothing to ask about.
+        (json!("declineAlways"), false, false, false),
+        (
+            json!({"declineWithFeedback": {"feedback": "Look at the note."}}),
+            false,
+            true,
+            true,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let model = model(vec![
+            week("c1"),
+            text("One."),
+            week("c2"),
+            text("Two."),
+            week("c3"),
+            text("Three."),
+        ])
+        .await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let turn = json!({
+            "threadId": thread, "input": [{"type": "text", "typed": true, "text": "This week?"}],
+        });
+        client.request("turn/start", turn).await.unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let asked = &lines.last().unwrap()["params"];
+        assert_eq!(asked["macApps"]["app"], "calendar");
+        assert_eq!(asked["macApps"]["names"], json!(["Home"]));
+        assert_eq!(asked["macApps"]["reason"], "To see the week.");
+        assert_eq!(asked["macApps"]["place"], "thisComputer");
+        let id = lines.last().unwrap()["id"].clone();
+        client.answer(&id, json!({"decision": decision})).await;
+        let lines = client.until_method("turn/completed").await;
+        let done = |l: &&Value| {
+            l["method"] == "item/completed" && l["params"]["item"]["tool"] == "ReadCalendar"
+        };
+        let item = lines.iter().find(done).unwrap()["params"]["item"].clone();
+        let output = item["output"].as_str().unwrap();
+        assert_eq!(output.contains("Dentist"), reads, "{decision}: {output}");
+        assert!(!output.contains("NOT-PICKED"), "{output}");
+        let reading = &item["macAppReading"];
+        assert_eq!(reading.is_object(), reads, "{decision}: {item}");
+        if reads {
+            assert_eq!(reading["count"], 2);
+            assert_eq!(reading["names"], json!(["Home"]));
+            assert_eq!(reading["from"], "2027-01-04");
+        }
+        // The thread as it is opened again, by another Koda.
+        koda.stop().await;
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let resume = json!({"threadId": thread});
+        client.request("thread/resume", resume).await.unwrap();
+        let other = client.start_thread().await;
+        for (thread, asks_there) in [(&thread, asks_again), (&other, asks_elsewhere)] {
+            let turn = json!({
+                "threadId": thread, "input": [{"type": "text", "typed": true, "text": "And?"}],
+            });
+            client.request("turn/start", turn).await.unwrap();
+            let next = |l: &Value| asks(l) || l["method"] == "turn/completed";
+            let lines = client.until(next).await;
+            let last = lines.last().unwrap();
+            assert_eq!(asks(last), asks_there, "{decision}: {last}");
+            if asks_there {
+                let no = json!({"decision": "decline"});
+                client.answer(&last["id"], no).await;
+                client.until_method("turn/completed").await;
+            }
+        }
+        koda.stop().await;
+    }
+}
+
+/// The tool is there only while Calendar is on with a calendar picked, from the
+/// next turn on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_calendar_is_offered_only_while_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    std::fs::write(dir.path().join("config/config.toml"), "").unwrap();
+    let model = model(vec![week("c1"), text("1"), text("2"), text("3"), text("4")]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    // Called though it wasn't offered.
+    let lines = typed(&mut client, &thread, "One").await;
+    assert!(!lines.iter().any(asks), "{lines:#?}");
+    assert!(!json!(lines).to_string().contains("Dentist"));
+    let picked = json!([{"id": "cal-home", "name": "Home", "account": "iCloud"}]);
+    for (key, value) in [
+        ("mac_apps.calendar.enabled", json!(true)),
+        ("mac_apps.calendar.calendars", picked),
+        ("mac_apps.calendar.enabled", json!(false)),
+    ] {
+        let edit = json!({"keyPath": key, "value": value, "mergeStrategy": "replace"});
+        let write = json!({"edits": [edit]});
+        client.request("config/batchWrite", write).await.unwrap();
+        typed(&mut client, &thread, "Next").await;
+    }
+    let offered: Vec<bool> = chat_requests(&model)
+        .await
+        .iter()
+        .map(|request| request["tools"].to_string().contains("ReadCalendar"))
+        .collect();
+    assert_eq!(offered, [false, false, false, true, false]);
+    koda.stop().await;
+}
+
+/// A scheduled run has nobody to say yes, so it reads only where the user turned
+/// the question off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jobs_run_reads_the_calendar_only_without_the_question() {
+    for ask in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let file = dir.path().join("config/config.toml");
+        let on = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("[mac_apps]\nask = {ask}\n{on}")).unwrap();
+        let model = model(vec![week("c1"), text("Done.")]).await;
+        let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+        let config = config(&model);
+        let (koda, db) = serve_jobs(dir.path(), config.clone(), &clock, Options::default()).await;
+        let new = job(dir.path(), &config, daily(), "2026-12-26T09:00:00-06:00");
+        db.create_job(new, 0).await.unwrap();
+        let mut client = Client::ready(&koda).await;
+        clock.set("2026-12-26T09:00:05-06:00");
+        run_that_is(&mut client, "completed").await;
+        let sent = chat_requests(&model).await.last().unwrap()["messages"].to_string();
+        assert_eq!(sent.contains("Dentist"), !ask, "{sent}");
+        assert_eq!(sent.contains("Nobody is here to say"), ask, "{sent}");
+        koda.stop().await;
+    }
+}
+
+/// Settings gets the Mac's calendars with those that are picked marked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_shows_the_macs_calendars() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    let model = model(vec![]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let shown = json!({
+        "supported": true, "ask": true,
+        "calendar": {
+            "enabled": true, "ask": true, "access": "granted",
+            "calendars": [
+                {"id": "cal-home", "name": "Home", "account": "iCloud", "chosen": true},
+                {"id": "cal-other", "name": "Work", "account": "Exchange", "chosen": false},
+            ],
+        },
+        // Not looked at while it is off, as that can put Koda on a list of macOS's.
+        "mail": {"enabled": false, "ask": true, "access": "notAsked", "accounts": []},
+        "messages": {"enabled": false, "ask": true, "access": "notAsked"},
+    });
+    let read = client.request("macApps/read", json!({})).await.unwrap();
+    assert_eq!(read, shown);
+    let ask = json!({"app": "calendar"});
+    let asked = client.request("macApps/access/request", ask).await.unwrap();
+    assert_eq!(asked, shown);
+    koda.stop().await;
+}
+
+/// Put a stand-in for the reader in `dir` whose Mac says `access`, and whose user
+/// gives macOS `answer`.
+fn with_access(dir: &Path, access: &str, answer: &str) {
+    with_calendar(dir);
+    let reader = dir.join("reader.sh");
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-mac-reader.sh");
+    std::fs::copy(fake, &reader).unwrap();
+    std::fs::write(dir.join("access"), access).unwrap();
+    std::fs::write(dir.join("answer"), answer).unwrap();
+    koda_config::runtime_env::set("KODA_MAC_READER", reader.to_str().unwrap());
+}
+
+/// macOS asks for its permission again after some updates: it does when a person is
+/// there, and never for a scheduled run. A no is said, and what the user turned on
+/// in Settings asks at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn macos_asks_only_where_somebody_is_there() {
+    let minute = Duration::from_secs(60);
+    for (answer, reads) in [("granted", true), ("refused", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        with_access(dir.path(), "notAsked", answer);
+        let file = dir.path().join("config/config.toml");
+        let on = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("[mac_apps]\nask = false\n{on}")).unwrap();
+        let access = || std::fs::read_to_string(dir.path().join("access")).unwrap();
+
+        let jobs = model(vec![week("c1"), text("Done.")]).await;
+        let clock = TestClock::at("2026-12-26T08:59:00-06:00");
+        let config_of_jobs = config(&jobs);
+        let (koda, db) = serve_jobs(
+            dir.path(),
+            config_of_jobs.clone(),
+            &clock,
+            Options::default(),
+        )
+        .await;
+        let new = job(
+            dir.path(),
+            &config_of_jobs,
+            daily(),
+            "2026-12-26T09:00:00-06:00",
+        );
+        db.create_job(new, 0).await.unwrap();
+        let mut client = Client::ready(&koda).await;
+        clock.set("2026-12-26T09:00:05-06:00");
+        run_that_is(&mut client, "completed").await;
+        let sent = chat_requests(&jobs).await.last().unwrap()["messages"].to_string();
+        assert!(sent.contains("macOS doesn't let Koda read"), "{sent}");
+        assert_eq!(access(), "notAsked");
+        // Looking in Settings doesn't ask either.
+        let shown = client.request("macApps/read", json!({})).await.unwrap();
+        assert_eq!(shown["calendar"]["access"], "notAsked");
+        assert_eq!(access(), "notAsked");
+        koda.stop().await;
+
+        let model = model(vec![week("c1"), text("Done.")]).await;
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        typed(&mut client, &thread, "This week?").await;
+        let sent = chat_requests(&model).await.last().unwrap()["messages"].to_string();
+        assert_eq!(sent.contains("Dentist"), reads, "{sent}");
+        assert_eq!(sent.contains("macOS doesn't let Koda read"), !reads);
+        std::fs::write(dir.path().join("access"), "notAsked").unwrap();
+        let ask = json!({"app": "calendar"});
+        let asked = client.request("macApps/access/request", ask).await.unwrap();
+        assert_eq!(asked["calendar"]["access"], answer);
+        koda.stop().await;
+    }
+}
+
+/// A calendar that was picked and isn't there is named to the model and in Settings,
+/// and not among those read; with none of them left, nothing is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_calendar_that_is_gone_is_said() {
+    for home in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let travel = "{ id = \"cal-gone\", name = \"Work\", account = \"Exchange\" }";
+        let home = if home { "{ name = \"Home\" }, " } else { "" };
+        let on = format!(
+            "[mac_apps]\nask = false\n[mac_apps.calendar]\nenabled = true\n\
+             calendars = [{home}{travel}]\n"
+        );
+        std::fs::write(dir.path().join("config/config.toml"), on).unwrap();
+        let model = model(vec![week("c1"), text("Done.")]).await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let lines = json!(typed(&mut client, &thread, "This week?").await).to_string();
+        assert!(
+            !lines.contains("NOT-PICKED"),
+            "another has its name: {lines}"
+        );
+        if home.is_empty() {
+            assert!(lines.contains("None of the calendars"), "{lines}");
+        } else {
+            assert!(lines.contains("aren't on this Mac now: Work"), "{lines}");
+            assert!(lines.contains("\"names\":[\"Home\"]"), "{lines}");
+        }
+        let shown = client.request("macApps/read", json!({})).await.unwrap();
+        let gone = json!({
+            "id": "cal-gone", "name": "Work", "account": "Exchange", "chosen": true, "missing": true,
+        });
+        let calendars = shown["calendar"]["calendars"].as_array().unwrap();
+        assert!(calendars.contains(&gone), "{shown}");
+        koda.stop().await;
+    }
+}
+
+/// A yes is for what was asked: nothing is read if the user turned Calendar off or
+/// picked another calendar while the question waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yes_doesnt_cover_what_changed_meanwhile() {
+    let other = json!([{"id": "cal-other", "name": "Work", "account": "Exchange"}]);
+    let days = json!({"from": "2027-01-04", "to": "2027-01-10", "reason": "To see."});
+    let others = json!([{"id": "acc-other", "name": "Others", "address": "other@example.com"}]);
+    for (tool, key, value) in [
+        ("ReadCalendar", "mac_apps.calendar.enabled", json!(false)),
+        ("ReadCalendar", "mac_apps.calendar.calendars", other),
+        ("SearchMail", "mac_apps.mail.accounts", others),
+        ("ReadMessages", "mac_apps.messages.enabled", json!(false)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        with_calendar(dir.path());
+        let file = dir.path().join("config/config.toml");
+        let mut on = std::fs::read_to_string(&file).unwrap();
+        on.push_str("[mac_apps.mail]\nenabled = true\naccounts = [{ name = \"iCloud\" }]\n");
+        on.push_str("[mac_apps.messages]\nenabled = true\n");
+        std::fs::write(&file, on).unwrap();
+        let model = model(vec![tool_call("c1", tool, days.clone()), text("Done.")]).await;
+        let minute = Duration::from_secs(60);
+        let koda = Server::start_in(dir.path(), config(&model), minute).await;
+        let mut client = Client::ready(&koda).await;
+        let thread = client.start_thread().await;
+        let input = json!([{"type": "text", "typed": true, "text": "This week?"}]);
+        let turn = json!({"threadId": thread, "input": input});
+        client.request("turn/start", turn).await.unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let id = lines.last().unwrap()["id"].clone();
+        let edit = json!({"keyPath": key, "value": value, "mergeStrategy": "replace"});
+        let write = json!({"edits": [edit]});
+        client.request("config/batchWrite", write).await.unwrap();
+        let yes = json!({"decision": "acceptForSession"});
+        client.answer(&id, yes).await;
+        let lines = json!(client.until_method("turn/completed").await).to_string();
+        assert!(lines.contains("so nothing was read"), "{key}: {lines}");
+        for read in ["Dentist", "NOT-PICKED", "Trip form", "Saturday at 2"] {
+            assert!(!lines.contains(read), "{key}: {lines}");
+        }
+        koda.stop().await;
+    }
+}
+
+/// Each app has its own question: a yes to the calendar is none to the mail, and the
+/// one to the mail covers its search and its emails. Only what came to the accounts
+/// picked is found and read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_is_found_and_read_after_one_question() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    let search = json!({
+        "from": "2027-01-04", "to": "2027-01-10", "unanswered": true, "unread": true,
+        "reason": "To see who waits.",
+    });
+    let whole = json!({"ids": [1, 3], "reason": "To see what they need."});
+    let model = model(vec![
+        week("c1"),
+        text("One."),
+        tool_call("m1", "SearchMail", search),
+        tool_call("m2", "ReadMail", whole),
+        week("c2"),
+        text("Two."),
+    ])
+    .await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let mine = json!([{"id": "acc-mine", "name": "iCloud", "address": "me@example.com"}]);
+    let mut calls = Vec::new();
+    for turn in ["The week?", "Who waits for me?"] {
+        let input = json!([{"type": "text", "typed": true, "text": turn}]);
+        let turn = json!({"threadId": thread, "input": input});
+        client.request("turn/start", turn).await.unwrap();
+        let lines = client.until_method("item/toolCall/requestApproval").await;
+        let asked = lines.last().unwrap();
+        let app = if calls.is_empty() { "calendar" } else { "mail" };
+        assert_eq!(asked["params"]["macApps"]["app"], app, "{asked}");
+        let yes = json!({"decision": "acceptForSession"});
+        client.answer(&asked["id"], yes).await;
+        let lines = client.until_method("turn/completed").await;
+        assert!(!lines.iter().any(asks), "one question: {lines:#?}");
+        let done = lines.iter().filter(|l| {
+            l["method"] == "item/completed" && l["params"]["item"]["type"] == "toolCall"
+        });
+        calls.extend(done.map(|l| l["params"]["item"].clone()));
+        for (key, value) in [("enabled", json!(true)), ("accounts", mine.clone())] {
+            let key = format!("mac_apps.mail.{key}");
+            let edit = json!({"keyPath": key, "value": value, "mergeStrategy": "replace"});
+            let write = json!({"edits": [edit]});
+            client.request("config/batchWrite", write).await.unwrap();
+        }
+    }
+    assert_eq!(calls.len(), 4, "{calls:#?}");
+    let output = |at: usize| calls[at]["output"].as_str().unwrap();
+    assert!(output(1).contains("Trip form") && !output(1).contains("Lesson"));
+    assert!(output(2).contains("send it by Wednesday"), "{}", output(2));
+    assert!(output(2).contains("account you can read: 3."));
+    assert!(!json!(calls).to_string().contains("NOT-PICKED"));
+    let search = &calls[1]["macAppReading"];
+    assert_eq!(
+        (&search["found"], &search["unanswered"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(search["unread"], true);
+    assert!(output(1).contains("in iCloud, not answered, unread."));
+    let read = &calls[2]["macAppReading"];
+    assert_eq!(
+        (&read["count"], &read["names"]),
+        (&json!(1), &json!(["iCloud"]))
+    );
+    koda.stop().await;
+}
+
+/// Messages is read once it is on, after the same question, and only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_are_read_once_they_are_on() {
+    let dir = tempfile::tempdir().unwrap();
+    with_calendar(dir.path());
+    let read = |id: &str| {
+        let ask = json!({
+            "from": "2027-01-04", "to": "2027-01-10", "unanswered": true, "unread": true,
+            "reason": "To see who waits.",
+        });
+        tool_call(id, "ReadMessages", ask)
+    };
+    let model = model(vec![read("m1"), text("One."), read("m2"), text("Two.")]).await;
+    let minute = Duration::from_secs(60);
+    let koda = Server::start_in(dir.path(), config(&model), minute).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let lines = typed(&mut client, &thread, "Who waits?").await;
+    let lines = json!(lines).to_string();
+    assert!(!lines.contains("Saturday at 2") && !lines.contains("requestApproval"));
+    let edit = json!({
+        "keyPath": "mac_apps.messages.enabled", "value": true, "mergeStrategy": "replace",
+    });
+    let write = json!({"edits": [edit]});
+    client.request("config/batchWrite", write).await.unwrap();
+    let shown = client.request("macApps/read", json!({})).await.unwrap();
+    let on = json!({"enabled": true, "ask": true, "access": "granted"});
+    assert_eq!(shown["messages"], on);
+    let input = json!([{"type": "text", "typed": true, "text": "And now?"}]);
+    let turn = json!({"threadId": thread, "input": input});
+    client.request("turn/start", turn).await.unwrap();
+    let lines = client.until_method("item/toolCall/requestApproval").await;
+    let asked = lines.last().unwrap();
+    let about = &asked["params"]["macApps"];
+    assert_eq!(
+        (&about["app"], &about["names"]),
+        (&json!("messages"), &json!([]))
+    );
+    let yes = json!({"decision": "acceptForSession"});
+    client.answer(&asked["id"], yes).await;
+    let lines = client.until_method("turn/completed").await;
+    let done = |l: &&Value| {
+        l["method"] == "item/completed" && l["params"]["item"]["tool"] == "ReadMessages"
+    };
+    let item = &lines.iter().find(done).unwrap()["params"]["item"];
+    let output = item["output"].as_str().unwrap();
+    assert!(output.contains("Can we do Saturday at 2?"), "{output}");
+    assert!(!output.contains("See you"), "answered: {output}");
+    assert!(output.contains("from \"Dana\" (unread)"), "{output}");
+    assert_eq!(item["macAppReading"]["count"], 1);
+    assert_eq!(item["macAppReading"]["unread"], true);
+    koda.stop().await;
+}
+
+/// Held by the tests that say where dictation's program and model are, which is for the
+/// whole process.
+static DICTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The model for speech recognition comes once a client asks for it, and every client
+/// hears that it is there. (How a download goes wrong and goes on: `dictation/model.rs`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_downloads_the_model_for_dictation_and_all_hear_of_it() {
+    let _alone = DICTATION.lock().await;
+    // It sends the file once: a second request would wait without end.
+    let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/model.bin", files.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = files.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 4096]).await;
+        let sent = b"HTTP/1.1 200 OK\r\ncontent-length: 7\r\nconnection: close\r\n\r\na model";
+        stream.write_all(sent).await.unwrap();
+    });
+    let file = json!([{
+        "name": "model.bin", "url": url, "size": 7,
+        "sha256": "97ff8a35544dcf40ad84047074439dd6aa3a0be469ea578a1b1c017d939ec61c",
+    }]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", file.to_string());
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in_with(dir.path(), config(&model), Options::default()).await;
+    let (mut one, mut other) = (Client::ready(&koda).await, Client::ready(&koda).await);
+
+    let read = one.request("dictation/read", json!({})).await.unwrap();
+    let missing = json!({"state": "missing", "downloadedBytes": 0, "totalBytes": 7});
+    assert_eq!(read, json!({"supported": true, "model": missing}));
+    let begun = one
+        .request("dictation/model/download", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(begun["model"]["state"], "downloading");
+    let ready = json!({"state": "ready", "downloadedBytes": 7, "totalBytes": 7});
+    for client in [&mut one, &mut other] {
+        let ended = |line: &Value| line["params"]["model"]["state"] == "ready";
+        let told = client.until(ended).await.pop().unwrap();
+        assert_eq!(told["method"], "dictation/model/updated");
+        assert_eq!(told["params"]["model"], ready);
+    }
+    // Its program is made ready for the first dictation.
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    let deadline = Instant::now() + WAIT;
+    while !std::fs::read_to_string(place.join("model.bin.heard"))
+        .is_ok_and(|heard| heard.starts_with("started"))
+    {
+        assert!(Instant::now() < deadline, "the program wasn't started");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // There already: nothing is fetched, and there is nothing to cancel.
+    let again = other
+        .request("dictation/model/download", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(again["model"], ready);
+    let cancelled = other
+        .request("dictation/model/cancel", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(cancelled["model"], ready);
+    koda.stop().await;
+}
+
+/// A dictation from its first sound to its text, on the connection that has it, with the
+/// names of the project it is about. (What goes wrong: `dictation/speech.rs`.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_dictates_and_only_it_hears_the_words() {
+    let _alone = DICTATION.lock().await;
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    let files = json!([
+        {"name": "detector", "url": "", "size": 1, "sha256": ""},
+        {"name": "model", "url": "", "size": 1, "sha256": ""},
+    ]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", files.to_string());
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let koda = Server::start_in(dir.path(), config(&model), Duration::from_secs(60)).await;
+    let (mut one, mut other) = (Client::ready(&koda).await, Client::ready(&koda).await);
+    let refused = one.request("dictation/start", json!({})).await.unwrap_err();
+    assert_eq!(refused["message"], "the model for dictation isn't here");
+
+    // Beside the config file. Both are the size they should be.
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    std::fs::create_dir_all(&place).unwrap();
+    for name in ["detector", "model"] {
+        std::fs::write(place.join(name), "x").unwrap();
+    }
+    let new = json!({"name": "Rainy Days", "roots": []});
+    let made = one.request("project/create", new).await.unwrap();
+    let project = &made["project"]["id"];
+    let about = json!({"cwd": dir.path().join("project"), "projectId": project});
+    let begun = one.request("dictation/start", about).await.unwrap();
+    let id = begun["dictationId"].clone();
+    let sound = json!({"dictationId": id, "audio": "AAAA"});
+    let taken = one.request("dictation/appendAudio", sound.clone()).await;
+    assert_eq!(taken, Ok(json!({})));
+    let refused = other
+        .request("dictation/appendAudio", sound)
+        .await
+        .unwrap_err();
+    assert_eq!(refused["message"], "there is no such dictation");
+    let which = json!({"dictationId": id});
+    one.request("dictation/finish", which.clone())
+        .await
+        .unwrap();
+    let told = one
+        .until(|line| line["method"] == "dictation/completed")
+        .await;
+    let words = json!({"dictationId": id, "settled": "so far", "guess": "1"});
+    assert!(
+        told.iter()
+            .any(|line| line["method"] == "dictation/updated" && line["params"] == words),
+        "{told:?}"
+    );
+    let text = json!({"dictationId": id, "text": "1 sounds"});
+    assert_eq!(told.last().unwrap()["params"], text);
+
+    // The other heard nothing of it, and may begin once this client is gone.
+    let began = one.request("dictation/start", json!({})).await;
+    assert!(began.is_ok(), "{began:?}");
+    let refused = other
+        .request("dictation/start", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["message"], "another dictation is under way");
+    drop(one);
+    let deadline = Instant::now() + WAIT;
+    while other.request("dictation/start", json!({})).await.is_err() {
+        assert!(
+            Instant::now() < deadline,
+            "a client that left still dictates"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let heard = other.seen();
+    let of_dictation = |line: &&Value| {
+        let method = line["method"].as_str().unwrap_or_default();
+        method == "dictation/updated" || method == "dictation/completed"
+    };
+    assert!(!heard.iter().any(|line| of_dictation(&line)), "{heard:?}");
+    let told = std::fs::read_to_string(place.join("model.heard")).unwrap();
+    assert!(
+        told.contains(r#""names":["project"],"project":"Rainy Days""#),
+        "{told}"
+    );
+    koda.stop().await;
+}
+
+/// A client that asks for a dictation and leaves without waiting for the answer has
+/// none, and the next client can begin one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_leaves_as_its_dictation_begins_holds_up_nobody() {
+    let _alone = DICTATION.lock().await;
+    let files = json!([{"name": "model", "url": "", "size": 1, "sha256": ""}]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", files.to_string());
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-dictation.sh");
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", program);
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("model"), "m").unwrap();
+    let koda = Server::start_in_with(dir.path(), config(&model), Options::default()).await;
+    for _ in 0..10 {
+        let mut one = Client::ready(&koda).await;
+        one.send_request("dictation/start", json!({})).await;
+        drop(one);
+        let mut other = Client::ready(&koda).await;
+        let deadline = Instant::now() + WAIT;
+        while let Err(why) = other.request("dictation/start", json!({})).await {
+            assert!(Instant::now() < deadline, "{why}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    koda.stop().await;
+}
+
+/// A server that nobody uses stays until the model for dictation has come, and then
+/// ends as it would have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_server_ends_after_its_download_and_not_during_it() {
+    let _alone = DICTATION.lock().await;
+    let files = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/model.bin", files.local_addr().unwrap());
+    let (go, wait) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut stream, _) = files.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 4096]).await;
+        let head = b"HTTP/1.1 200 OK\r\ncontent-length: 7\r\nconnection: close\r\n\r\na ";
+        stream.write_all(head).await.unwrap();
+        wait.await.unwrap();
+        // Gone, if the server ended.
+        let _ = stream.write_all(b"model").await;
+    });
+    let file = json!([{
+        "name": "model.bin", "url": url, "size": 7,
+        "sha256": "97ff8a35544dcf40ad84047074439dd6aa3a0be469ea578a1b1c017d939ec61c",
+    }]);
+    koda_config::runtime_env::set("KODA_DICTATION_FILES", file.to_string());
+    koda_config::runtime_env::set("KODA_DICTATION_PROGRAM", "/bin/cat");
+    let model = FakeLlmServer::spawn().await;
+    let dir = tempfile::tempdir().unwrap();
+    let idle = Duration::from_millis(50);
+    let options = Options {
+        idle_exit: Some(idle),
+        ..Options::default()
+    };
+    let koda = Server::start_in_with(dir.path(), config(&model), options).await;
+    let mut client = Client::ready(&koda).await;
+    let begun = client.request("dictation/model/download", json!({})).await;
+    assert_eq!(begun.unwrap()["model"]["state"], "downloading");
+    let refused = client.request("serve/stop", json!({"ifIdle": true})).await;
+    let why = json!("the model for dictation is being downloaded");
+    assert_eq!(refused.unwrap()["reason"], why);
+    drop(client);
+    // Many times as long as it stays for nobody: had it ended, no model would come.
+    tokio::time::sleep(idle * 10).await;
+    go.send(()).unwrap();
+    let ended = tokio::time::timeout(WAIT, koda.served).await;
+    ended.expect("it ends").unwrap().unwrap();
+    let config_file = args(dir.path()).config_file;
+    let place = config_file.path().parent().unwrap().join("dictation");
+    assert!(place.join("model.bin").exists(), "the model came first");
 }

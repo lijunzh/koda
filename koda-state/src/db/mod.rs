@@ -94,9 +94,9 @@ fn folder_of(path: &Path) -> &Path {
 /// Codex's migrator ignores migrations it doesn't know. So a column that
 /// is no longer used is emptied and left in the file, not dropped
 /// (version 6).
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 /// Sets [`SCHEMA_VERSION`]; a pragma takes no bound value.
-const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 15";
+const SET_SCHEMA_VERSION: &str = "PRAGMA user_version = 16";
 
 impl Database {
     /// Access the underlying connection pool (for tests and raw queries).
@@ -235,6 +235,9 @@ impl Database {
         }
         if found < 15 {
             Self::migrate_waiting_messages(&mut tx).await?;
+        }
+        if found < 16 {
+            Self::folder_access(&mut tx).await?;
         }
         if found < SCHEMA_VERSION {
             sqlx::query(SET_SCHEMA_VERSION).execute(&mut *tx).await?;

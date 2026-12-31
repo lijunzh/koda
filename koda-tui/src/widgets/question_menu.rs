@@ -3,12 +3,20 @@
 //! to type another answer in. `↑`/`↓` and Enter pick, a number answers at
 //! once, and typing goes to the last row.
 //!
+//! Whether a thread may read a closed file or folder is asked the same way
+//! ([`QuestionMenu::folders`]), with the paths under the question and no row to
+//! type in.
+//!
 //! A question without choices, and an MCP server's form, are answered in the
 //! input box instead (`MenuContent::AskUser`).
 
 use crate::composer::textarea::TextArea;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use koda_client::protocol::item::UserInputOption;
+use koda_client::protocol::folders::{FolderAccessRequest, PrivatePathKind};
+use koda_client::protocol::item::{
+    ApprovalDecision, ToolCallApprovalResponse, UserInputOption, UserInputResponse,
+};
+use koda_client::protocol::mac_apps::{MacApp, MacAppsRequest, ModelPlace};
 use koda_client::protocol::rpc::RequestId;
 use ratatui::{
     layout::Rect,
@@ -35,11 +43,18 @@ pub(crate) struct QuestionMenu {
     pub id: RequestId,
     question: String,
     options: Vec<UserInputOption>,
+    /// What is asked about, under the question: only something private has any,
+    /// and that question has no row to type in.
+    facts: Vec<(String, Style)>,
+    /// What each choice of such a question answers.
+    decisions: Vec<ApprovalDecision>,
     /// The marked row; `options.len()` is the one to type in.
     selected: usize,
     /// What is typed in that row. The input box isn't used, so a message
     /// begun there before the question came is still there after it.
     text: TextArea,
+    /// Whether the rows last drawn left out what is asked about: no yes counts then.
+    cut: Cell<bool>,
     /// How wide that text was last drawn, which says where its rows end.
     text_width: Cell<u16>,
 }
@@ -65,10 +80,148 @@ impl QuestionMenu {
             id,
             question,
             options,
+            facts: Vec::new(),
+            decisions: Vec::new(),
             selected: 0,
             text: TextArea::new(),
+            cut: Cell::new(false),
             text_width: Cell::new(u16::MAX),
         }
+    }
+
+    /// Whether the thread may read what is closed to it.
+    pub fn folders(id: RequestId, request: &FolderAccessRequest) -> Self {
+        let folder = request
+            .paths
+            .iter()
+            .any(|p| p.kind == PrivatePathKind::Folder);
+        let (what, them) = match request.paths.len() {
+            1 if folder => ("a closed folder".to_string(), "it"),
+            1 => ("a closed file".to_string(), "it"),
+            n => (format!("{n} closed files"), "them"),
+        };
+        let mut facts = vec![(request.reason.clone(), DIM), (String::new(), DIM)];
+        facts.extend(request.paths.iter().map(|one| {
+            let note = match one.kind {
+                PrivatePathKind::Missing => " (nothing is there)",
+                PrivatePathKind::Folder => " (all of it)",
+                PrivatePathKind::File => "",
+            };
+            let path = std::path::Path::new(&one.path);
+            let shown = crate::startup::from_home(path);
+            (format!("  {shown}{note}"), Style::new())
+        }));
+        let place = match request.local_model {
+            true => "a local model".to_string(),
+            false => format!("on {}\u{2019}s servers", company(&request.model_provider)),
+        };
+        let goes = format!("  Goes to {}, {place}", request.model);
+        facts.push((goes, Style::new().fg(Color::Yellow)));
+        let options = [
+            format!("Open {them} once, until this answer is done"),
+            format!("Open {them} for this thread, until you close it"),
+            format!("Keep {them} closed"),
+        ];
+        Self {
+            facts,
+            decisions: vec![
+                ApprovalDecision::Accept,
+                ApprovalDecision::AcceptForSession,
+                ApprovalDecision::Decline,
+            ],
+            ..Self::new(
+                id,
+                format!("Let this thread read {what}?"),
+                options.iter().map(|label| label.as_str().into()).collect(),
+            )
+        }
+    }
+
+    /// Whether Koda may read what one of the Mac's own apps keeps.
+    pub fn mac_apps(id: RequestId, request: &MacAppsRequest) -> Self {
+        let app = app_name(request.app);
+        let mut facts = vec![(request.reason.clone(), DIM), (String::new(), DIM)];
+        facts.push((format!("  {}", what_of(&request.names)), Style::new()));
+        let stays = match request.place {
+            ModelPlace::Provider => None,
+            ModelPlace::Network => Some("Stays in your network"),
+            ModelPlace::ThisComputer => Some("Stays on this Mac"),
+        };
+        match stays {
+            Some(stays) => {
+                facts.push((format!("  {stays}"), Style::new().fg(Color::Green)));
+                let later = "  If this thread moves to a remote model, or a thread on one reads \
+                             it, what was read goes there too";
+                facts.push((later.into(), DIM));
+            }
+            None => {
+                let to = match &request.host {
+                    Some(host) => host.as_str(),
+                    None => company(&request.model_provider),
+                };
+                facts.push((format!("  Sent to {to}"), Style::new().fg(Color::Yellow)));
+            }
+        }
+        // What each does that lasts is in its label: a short window has no more.
+        let all = match stays {
+            Some(_) => "Allow in all threads, also on a remote model",
+            None => "Allow in all threads",
+        };
+        let off = format!("Don\u{2019}t allow in any thread: turn {app} off");
+        let options = [
+            ("Allow in this thread", "Other threads ask you first".into()),
+            (all, format!("Koda doesn\u{2019}t ask about {app} again")),
+            (
+                off.as_str(),
+                "Turn it back on in the desktop app under Settings > Mac apps".to_string(),
+            ),
+        ];
+        let option = |(label, description): (&str, String)| UserInputOption {
+            label: label.into(),
+            description,
+        };
+        Self {
+            facts,
+            decisions: vec![
+                ApprovalDecision::AcceptForSession,
+                ApprovalDecision::AcceptAlways,
+                ApprovalDecision::DeclineAlways,
+            ],
+            ..Self::new(
+                id,
+                format!("Let Koda read your {}?", app.to_lowercase()),
+                options.into_iter().map(option).collect(),
+            )
+        }
+    }
+
+    /// Whether only its choices answer it.
+    fn choices_only(&self) -> bool {
+        !self.facts.is_empty()
+    }
+
+    /// What Esc answers, where it doesn't stop the turn.
+    pub fn escape(&self) -> Option<serde_json::Value> {
+        self.choices_only()
+            .then(|| decision(ApprovalDecision::Decline))
+    }
+
+    /// `answer`, from [`Self::key`], as the host takes it.
+    pub fn response(&self, answer: String) -> serde_json::Value {
+        if !self.choices_only() {
+            return serde_json::to_value(UserInputResponse { answer }).unwrap_or_default();
+        }
+        let picked = self
+            .options
+            .iter()
+            .position(|option| option.label == answer);
+        let picked = picked.and_then(|at| self.decisions.get(at));
+        decision(picked.cloned().unwrap_or(ApprovalDecision::Decline))
+    }
+
+    /// How many rows can be marked.
+    fn choices(&self) -> usize {
+        self.options.len() + usize::from(!self.choices_only())
     }
 
     /// Whether the marked row is the one to type in.
@@ -90,7 +243,7 @@ impl QuestionMenu {
     /// Put a paste in the row to type in, whole.
     pub fn paste(&mut self, text: &str) {
         // A clipboard with an image and no text pastes nothing.
-        if text.is_empty() {
+        if text.is_empty() || self.choices_only() {
             return;
         }
         self.selected = self.options.len();
@@ -99,7 +252,15 @@ impl QuestionMenu {
 
     /// Take a key: the answer, if it gives one.
     pub fn key(&mut self, key: KeyEvent) -> Option<String> {
-        let rows = self.options.len() + 1;
+        let answer = self.picked(key)?;
+        // A no that lasts isn't given unseen, either.
+        let no = self.options.last().is_some_and(|no| no.label == answer)
+            && self.decisions.last() == Some(&ApprovalDecision::Decline);
+        (no || !self.cut.get()).then_some(answer)
+    }
+
+    fn picked(&mut self, key: KeyEvent) -> Option<String> {
+        let rows = self.choices();
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         match key.code {
             // In a typed answer of several rows they move the cursor first.
@@ -128,6 +289,7 @@ impl QuestionMenu {
                     Some(at) if at < self.options.len() => {
                         return Some(self.options[at].label.clone());
                     }
+                    _ if self.choices_only() => {}
                     Some(at) if at == self.options.len() => self.selected = at,
                     _ => {
                         self.selected = self.options.len();
@@ -182,6 +344,14 @@ impl QuestionMenu {
             (Explain::Nothing, false),
         ] {
             let mut lines = self.question_rows(width, usize::MAX);
+            for (fact, style) in &self.facts {
+                let under = " ".repeat(2 + fact.len() - fact.trim_start().len());
+                let rows = wrap(fact, &under, &under, width);
+                let rows = rows
+                    .into_iter()
+                    .filter(|row| airy || !row.trim().is_empty());
+                lines.extend(rows.map(|row| Line::styled(row, *style)));
+            }
             if airy {
                 lines.push(Line::default());
             }
@@ -194,9 +364,11 @@ impl QuestionMenu {
             }
             lines.extend(self.hint(width));
             if lines.len() <= usize::from(most) {
+                self.cut.set(false);
                 return Rows { lines, text };
             }
         }
+        self.cut.set(self.choices_only());
         self.cut_rows(width, most)
     }
 
@@ -210,7 +382,15 @@ impl QuestionMenu {
         let for_question = room
             .saturating_sub(choices.len())
             .max(usize::from(room >= 2));
-        let mut lines = self.question_rows(width, for_question);
+        let mut lines = match self.choices_only() {
+            // Not without what it is about.
+            true => vec![Line::styled(
+                "  Make the window taller to see what this is about",
+                BOLD,
+            )],
+            false => self.question_rows(width, for_question),
+        };
+        lines.truncate(for_question);
         let shown = room - lines.len().min(room);
         // The marked row, and as many after the first as fit.
         let first = (marked + 1).saturating_sub(shown);
@@ -278,6 +458,9 @@ impl QuestionMenu {
                 lines.extend(rows.into_iter().map(|row| Line::styled(row, DIM)));
             }
         }
+        if self.choices_only() {
+            return (lines, None, marked);
+        }
         let last = self.options.len();
         if self.typing() {
             marked = lines.len();
@@ -307,9 +490,69 @@ impl QuestionMenu {
         } else {
             "\u{2191}/\u{2193} or a number"
         };
-        let hint = format!("{keys} to choose \u{00b7} enter to answer \u{00b7} esc to stop");
+        let hint = match self.choices_only() {
+            true => {
+                let no = self.options.last().map_or("", |no| no.label.as_str());
+                let esc = match no {
+                    no if no.contains("thread") => "not now",
+                    no if no.contains("them") => "keeps them closed",
+                    _ => "keeps it closed",
+                };
+                format!(
+                    "Only you can answer this, in Auto too \u{00b7} read only \u{00b7} Esc {esc}"
+                )
+            }
+            false => format!("{keys} to choose \u{00b7} enter to answer \u{00b7} esc to stop"),
+        };
         let rows = wrap(&hint, "  ", "  ", width).into_iter();
         rows.map(|row| Line::styled(row, DIM)).collect()
+    }
+}
+
+fn decision(decision: ApprovalDecision) -> serde_json::Value {
+    serde_json::to_value(ToolCallApprovalResponse { decision }).unwrap_or_default()
+}
+
+/// What of an app is read: these calendars or accounts, or all there is.
+pub(crate) fn what_of(names: &[String]) -> String {
+    match names.is_empty() {
+        true => "All conversations".into(),
+        false => listed(names),
+    }
+}
+
+/// What the Mac's app is called.
+pub(crate) fn app_name(app: MacApp) -> &'static str {
+    match app {
+        MacApp::Calendar => "Calendar",
+        MacApp::Mail => "Mail",
+        MacApp::Messages => "Messages",
+    }
+}
+
+/// `Family, Home and Work`.
+pub(crate) fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+/// Who runs a provider's models, for a person.
+pub(crate) fn company(provider: &str) -> &str {
+    match provider {
+        "anthropic" => "Anthropic",
+        "openai" => "OpenAI",
+        "gemini" => "Google",
+        "openrouter" => "OpenRouter",
+        "groq" => "Groq",
+        "mistral" => "Mistral",
+        "deepseek" => "DeepSeek",
+        "together" => "Together",
+        "fireworks" => "Fireworks",
+        "grok" => "xAI",
+        other => other,
     }
 }
 
@@ -332,6 +575,7 @@ fn to_u16(n: usize) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koda_client::protocol::folders::PrivatePath;
 
     fn menu() -> QuestionMenu {
         let option = |label: &str, description: &str| UserInputOption {
@@ -517,5 +761,66 @@ mod tests {
                 "{typed:?}"
             );
         }
+    }
+
+    /// On a screen too small for the paths no key says yes: only no counts, until
+    /// they are seen.
+    #[test]
+    fn nothing_is_opened_unseen() {
+        let path = |n: usize| PrivatePath {
+            path: format!("/private/{n}/{}", "a long name ".repeat(8)),
+            kind: PrivatePathKind::File,
+        };
+        let request = FolderAccessRequest {
+            paths: (0..10).map(path).collect(),
+            reason: "It has the date.".into(),
+            model: "stub".into(),
+            model_provider: "lm-studio".into(),
+            local_model: true,
+        };
+        let mut menu = QuestionMenu::folders(RequestId::Integer(1), &request);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (rows, seen) in [(12, false), (60, true)] {
+            let text: Vec<String> = menu
+                .rows(80, rows)
+                .lines
+                .iter()
+                .map(|line| line.to_string())
+                .collect();
+            let text = text.join("\n");
+            assert_eq!(text.contains("/private/9/"), seen, "{text}");
+            assert_eq!(text.contains("window taller"), !seen, "{text}");
+            assert_eq!(menu.key(key(KeyCode::Enter)).is_some(), seen);
+            assert_eq!(menu.key(key(KeyCode::Char('2'))).is_some(), seen);
+            assert!(menu.key(key(KeyCode::Char('3'))).is_some());
+        }
+    }
+
+    /// Nor can an app of the Mac's be turned off without seeing which.
+    #[test]
+    fn an_app_is_turned_off_only_where_it_is_seen() {
+        let request = MacAppsRequest {
+            app: MacApp::Messages,
+            names: Vec::new(),
+            reason: "To see who waits.".into(),
+            model: "stub".into(),
+            model_provider: "lm-studio".into(),
+            place: ModelPlace::ThisComputer,
+            host: None,
+        };
+        let mut menu = QuestionMenu::mac_apps(RequestId::Integer(1), &request);
+        for (rows, seen) in [(6, false), (11, true), (60, true)] {
+            let lines = menu.rows(80, rows).lines;
+            let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+            let text = text.join("\n");
+            assert_eq!(text.contains("read your messages?"), seen, "{text}");
+            let three = KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE);
+            let answer = menu.key(three).map(|answer| menu.response(answer));
+            assert_eq!(
+                answer,
+                seen.then(|| decision(ApprovalDecision::DeclineAlways))
+            );
+        }
+        assert_eq!(menu.escape(), Some(decision(ApprovalDecision::Decline)));
     }
 }

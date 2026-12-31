@@ -190,6 +190,7 @@ export class Connection extends EventEmitter {
   private lost(client: KodaClient) {
     if (client !== this.client) return;
     this.client = undefined;
+    this.emit('closed');
     if (this.closing || this.updatedTo) return;
     void this.reconnect('the server closed the connection');
   }

@@ -778,7 +778,7 @@ pub(crate) fn apply_edit(
         let count = content.matches(old_str).count();
 
         if replace_all {
-            content = content.replace(old_str, new_str);
+            content = replace_exact(&content, old_str, new_str);
             for line in old_str.lines() {
                 changes.push(format!("-{line}"));
             }
@@ -805,7 +805,7 @@ pub(crate) fn apply_edit(
                 path_str
             );
         } else {
-            content = content.replacen(old_str, new_str, 1);
+            content = replace_exact(&content, old_str, new_str);
             for line in old_str.lines() {
                 changes.push(format!("-{line}"));
             }
@@ -837,11 +837,7 @@ pub(crate) fn apply_edit(
                     changes.push(format!("+{line}"));
                 }
                 changes.push("(fuzzy match: trailing whitespace ignored)".into());
-                #[expect(
-                    clippy::string_slice,
-                    reason = "fuzzy ranges start and end at line starts or '\\n' positions, char boundaries"
-                )]
-                let spliced = format!("{}{}{}", &content[..r.start], new_str, &content[r.end..]);
+                let spliced = splice_lines(&content, r, new_str);
                 content = spliced;
             }
             n => anyhow::bail!(
@@ -858,6 +854,55 @@ pub(crate) fn apply_edit(
     }
 
     Ok((content, changes))
+}
+
+/// Exact matches are either unique or all requested. Choose the ending per match.
+fn replace_exact(content: &str, old: &str, new: &str) -> String {
+    if old.contains('\n') || !new.contains('\n') || !content.contains("\r\n") {
+        return content.replace(old, new);
+    }
+
+    let crlf = new.replace("\r\n", "\n").replace('\n', "\r\n");
+    let mut output = String::with_capacity(content.len());
+    let mut use_crlf = false;
+    for line in content.split_inclusive('\n') {
+        // An unterminated last line inherits the previous line's ending.
+        if line.ends_with('\n') {
+            use_crlf = line.ends_with("\r\n");
+        }
+        if line.contains(old) {
+            output.push_str(&line.replace(old, if use_crlf { &crlf } else { new }));
+        } else {
+            output.push_str(line);
+        }
+    }
+    output
+}
+
+/// Put `new_str` in place of the lines at `range`, with their line endings.
+/// `Read` shows no `\r`, so the model can't know of them.
+#[expect(
+    clippy::string_slice,
+    reason = "fuzzy ranges start and end at line starts or '\\n' positions, and `\\r` is ASCII: char boundaries"
+)]
+fn splice_lines(content: &str, range: std::ops::Range<usize>, new_str: &str) -> String {
+    let (before, replaced) = (&content[..range.start], &content[range.start..]);
+    let crlf = match replaced.find('\n') {
+        Some(end) => replaced[..end].ends_with('\r'),
+        // The last line of a file has no ending of its own.
+        None => before.ends_with("\r\n"),
+    };
+    // A range without the last line's `\n` has its `\r`, which belongs to it.
+    let mut after = &content[range.end..];
+    if after.starts_with('\n') && content[range.clone()].ends_with('\r') {
+        after = &content[range.end - 1..];
+    }
+    if crlf {
+        let new_str = new_str.replace("\r\n", "\n").replace('\n', "\r\n");
+        format!("{before}{new_str}{after}")
+    } else {
+        format!("{before}{new_str}{after}")
+    }
 }
 
 /// Apply targeted find-and-replace edits to an existing file.
@@ -972,7 +1017,12 @@ pub async fn edit_file_in(
 /// within each group. This is stable across runs and across
 /// filesystems (pre-#1094 the order was whatever the OS returned
 /// from `read_dir`, which differs between APFS, ext4, and tmpfs).
-pub async fn list_files(project_root: &Path, args: &Value, max_entries: usize) -> Result<String> {
+pub async fn list_files(
+    project_root: &Path,
+    args: &Value,
+    max_entries: usize,
+    fs: &dyn FileSystem,
+) -> Result<String> {
     let path_str = super::path_arg(args).unwrap_or(".");
     let recursive = args["recursive"].as_bool().unwrap_or(false);
     let resolved = resolve_read_path(project_root, path_str)?;
@@ -981,59 +1031,18 @@ pub async fn list_files(project_root: &Path, args: &Value, max_entries: usize) -
     // Sorting on the formatted strings would put files ("  foo")
     // before directories ("d foo") because space (0x20) < 'd' (0x64),
     // which is the opposite of what we want.
-    let mut entries: Vec<(bool, String)> = Vec::new();
-    let mut total_count: usize = 0;
-
-    if recursive {
-        // Use the `ignore` crate to respect .gitignore
-        let mut builder = ignore::WalkBuilder::new(&resolved);
-        builder
-            .hidden(true) // skip hidden files/dirs (dotfiles)
-            .git_ignore(true)
-            // Always ignore common build/dependency dirs even without .gitignore
-            .filter_entry(|entry| {
-                let name = entry.file_name().to_string_lossy();
-                !matches!(
-                    name.as_ref(),
-                    "target"
-                        | "node_modules"
-                        | "__pycache__"
-                        | ".git"
-                        | "dist"
-                        | "build"
-                        | ".next"
-                        | ".cache"
-                )
-            });
-        let walker = builder.build();
-
-        for entry in walker.flatten() {
-            let path = entry.path();
-            // Skip the root directory itself
-            if path == resolved {
-                continue;
-            }
-            let relative = path.strip_prefix(project_root).unwrap_or(path);
-            entries.push((path.is_dir(), relative.display().to_string()));
-            total_count += 1;
-            if entries.len() >= max_entries {
-                break;
-            }
-        }
-    } else {
-        let mut reader = tokio::fs::read_dir(&resolved).await?;
-        while let Some(entry) = reader.next_entry().await? {
-            let ft = entry.file_type().await?;
-            entries.push((
-                ft.is_dir(),
-                entry.file_name().to_string_lossy().into_owned(),
-            ));
-            total_count += 1;
-            if entries.len() >= max_entries {
-                break;
-            }
-        }
-    }
+    let listed = fs.list(&resolved, recursive, max_entries).await?;
+    let total_count = listed.len();
+    let mut entries: Vec<(bool, String)> = listed
+        .into_iter()
+        .map(|entry| {
+            let shown = match recursive {
+                true => entry.path.strip_prefix(project_root).unwrap_or(&entry.path),
+                false => entry.path.strip_prefix(&resolved).unwrap_or(&entry.path),
+            };
+            (entry.is_dir, shown.display().to_string())
+        })
+        .collect();
 
     // Sort: directories first (true > false reversed), then alphabetical.
     // Stable sort preserves insertion order for ties, which doesn't
@@ -1289,7 +1298,7 @@ impl Tool for ListTool {
         ToolEffect::ReadOnly
     }
     async fn execute(&self, ctx: &ToolExecCtx<'_>, args: &Value) -> ToolResult {
-        let r = list_files(ctx.project_root, args, ctx.caps.list_entries).await;
+        let r = list_files(ctx.project_root, args, ctx.caps.list_entries, ctx.fs).await;
         crate::tools::wrap_result(r)
     }
 }
@@ -1840,7 +1849,9 @@ mod tests {
         std::fs::create_dir(tmp.path().join("subdir")).unwrap();
 
         let args = json!({"directory": "."});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         assert!(result.contains("a.txt"));
         assert!(result.contains("b.txt"));
         assert!(result.contains("subdir"));
@@ -1854,7 +1865,9 @@ mod tests {
         }
 
         let args = json!({"file_path": "."});
-        let result = list_files(tmp.path(), &args, 5).await.unwrap();
+        let result = list_files(tmp.path(), &args, 5, &LocalFileSystem::new())
+            .await
+            .unwrap();
         assert!(result.contains("CAPPED"), "expected cap message: {result}");
     }
 
@@ -1870,7 +1883,9 @@ mod tests {
         std::fs::write(tmp.path().join("a.txt"), "").unwrap();
 
         let args = json!({"directory": "."});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let first_line = result.lines().next().unwrap();
         assert!(
             first_line.starts_with("Listing: "),
@@ -1892,7 +1907,9 @@ mod tests {
         std::fs::create_dir(&empty).unwrap();
 
         let args = json!({"file_path": "empty_subdir"});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let mut lines = result.lines();
         let header = lines.next().unwrap();
         assert!(
@@ -1923,7 +1940,9 @@ mod tests {
         std::fs::create_dir(tmp.path().join("alpha")).unwrap();
 
         let args = json!({"directory": "."});
-        let result = list_files(tmp.path(), &args, 200).await.unwrap();
+        let result = list_files(tmp.path(), &args, 200, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let body: Vec<&str> = result.lines().skip(1).collect();
         assert_eq!(
             body,
@@ -1943,7 +1962,9 @@ mod tests {
         }
 
         let args = json!({"file_path": "."});
-        let result = list_files(tmp.path(), &args, 5).await.unwrap();
+        let result = list_files(tmp.path(), &args, 5, &LocalFileSystem::new())
+            .await
+            .unwrap();
         let first_line = result.lines().next().unwrap();
         assert!(
             first_line.starts_with("Listing: "),
@@ -2283,5 +2304,59 @@ mod tests {
             "error output should be prefixed: {}",
             result.output
         );
+    }
+
+    #[test]
+    fn an_edit_keeps_windows_line_endings() {
+        for (content, old, new, expected) in [
+            (
+                "one\r\ntwo\r\nthree\r\n",
+                "one\ntwo",
+                "ONE\nTWO",
+                "ONE\r\nTWO\r\nthree\r\n",
+            ),
+            // With the last line's ending, and with more lines than before.
+            (
+                "one\r\ntwo\r\nthree\r\n",
+                "one\ntwo\n",
+                "1\n2\n3\n",
+                "1\r\n2\r\n3\r\nthree\r\n",
+            ),
+            // A `\r\n` the model wrote itself isn't doubled.
+            ("one\r\ntwo\r\n", "one\ntwo", "ONE\r\nTWO", "ONE\r\nTWO\r\n"),
+            // The last line has no ending; those before it tell.
+            ("one\r\ntwo  ", "two\t", "2\n3", "one\r\n2\r\n3"),
+        ] {
+            let (edited, _) = apply_edit(content, old, new, false, "a.txt").unwrap();
+            assert_eq!(edited, expected, "{content:?} {old:?}");
+        }
+    }
+
+    #[test]
+    fn replace_all_follows_each_matched_line_ending() {
+        let (edited, _) = apply_edit("xx\r\nx\nx\r\nx", "x", "a\nb", true, "a.txt").unwrap();
+        assert_eq!(edited, "a\r\nba\r\nb\r\na\nb\na\r\nb\r\na\r\nb");
+    }
+
+    #[test]
+    fn an_edit_leaves_other_line_endings_as_they_are() {
+        for (content, old, new, expected) in [
+            // Matched without trailing spaces, in a file with `\n`.
+            ("one  \ntwo\n", "one\ntwo", "ONE\nTWO", "ONE\nTWO\n"),
+            // Lines with `\n` in a file that also has `\r\n`.
+            (
+                "one  \ntwo\nthree\r\n",
+                "one\ntwo",
+                "ONE\nTWO",
+                "ONE\nTWO\nthree\r\n",
+            ),
+            // Exact matches follow the edited line, including partial matches.
+            ("one\r\ntwo\r\n", "one", "1\n2", "1\r\n2\r\ntwo\r\n"),
+            ("one\r\n", "n", "1\r\n2", "o1\r\n2e\r\n"),
+            ("one\ntwo\n", "one", "1\n2", "1\n2\ntwo\n"),
+        ] {
+            let (edited, _) = apply_edit(content, old, new, false, "a.txt").unwrap();
+            assert_eq!(edited, expected, "{content:?} {old:?}");
+        }
     }
 }

@@ -233,6 +233,47 @@ fn is_shell(word: &str) -> bool {
     ["sh", "bash", "zsh", "dash", "ksh", "fish"].contains(&basename(word))
 }
 
+/// Whether `tokens` start a shell that reads its script from its input:
+/// one with no words at all after it but `-` or `--`, or with `-s`, after
+/// which the words are the script's arguments (`sh -s -- --yes`) unless its
+/// input is a file (`bash -s < x.sh`). A shell with other options and no
+/// script, such as `bash --version` or the `bash -n` that `xargs` gives file
+/// names to, isn't counted. A script given with `-c` is found before this.
+fn reads_its_input(tokens: &[String]) -> bool {
+    let Some((shell, args)) = tokens.split_first() else {
+        return false;
+    };
+    if !is_shell(shell) {
+        return false;
+    }
+    let from_a_file = |rest: &[String]| rest.iter().any(|word| word.starts_with('<'));
+    let mut options = false;
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        i += 1;
+        match arg.as_str() {
+            "--" | "-" => return !options && args.get(i).is_none(),
+            "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file" => {
+                i += 1;
+                options = true;
+            }
+            long if long.starts_with("--") => options = true,
+            short if short.starts_with('-') || short.starts_with('+') => {
+                if short.starts_with('-') && short.contains('s') {
+                    return !from_a_file(&args[i..]);
+                }
+                // `-euo pipefail`: the last option of a group takes the value.
+                if short.ends_with(['o', 'O']) {
+                    i += 1;
+                }
+                options = true;
+            }
+            _ => return false,
+        }
+    }
+    !options
+}
+
 /// `tokens` with the command by its basename and, for git, its global
 /// options left out (`git -C dir -c k=v push` is `git push`), so a check
 /// names the command once. For gh, its repository option goes wherever it
@@ -366,6 +407,10 @@ const WRAPPERS: &[(&str, &[&str])] = &[
 pub(crate) fn unwrap_wrappers(tokens: &[String]) -> &[String] {
     let mut rest = tokens;
     for _ in 0..8 {
+        // Assignments before the command: `then FOO=1 rm -f a`.
+        while rest.first().is_some_and(|t| is_assignment(t)) {
+            rest = &rest[1..];
+        }
         let Some(first) = rest.first() else { break };
         let Some((name, takes_value)) = WRAPPERS.iter().find(|(w, _)| *w == basename(first)) else {
             break;
@@ -566,11 +611,8 @@ fn effect_of_tokens(tokens: &[String]) -> Option<ToolEffect> {
         _ => shell_script(inner).map(str::to_string),
     };
     // A shell with no script reads one from its input: `curl x |sh`,
-    // `| /bin/sh`.
-    let reads_input = |shell: &[String]| {
-        is_shell(&shell[0]) && shell[1..].iter().all(|arg| arg == "-s" || arg == "-")
-    };
-    if script.is_none() && !inner.is_empty() && reads_input(inner) {
+    // `| /bin/sh -s -- --yes`.
+    if script.is_none() && reads_its_input(inner) {
         return Some(ToolEffect::Destructive);
     }
     if let Some(script) = script {
@@ -607,8 +649,36 @@ const RAW_DANGER_PATTERNS: &[&str] = &[
 /// A pipe into a shell, by its whole name (`| shasum` is none, and `(bash|sh)`
 /// in a pattern isn't one either; `x |sh` is seen by its segment), and a write
 /// to a device. Harmless redirects, to `/dev/null` say, are taken out first.
-static RAW_DANGER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|>\s*/dev/").expect("valid regex"));
+static RAW_DANGER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\|\s+(?:ba|z)?sh(?:[^\w.-]|$)|(?:^|[^|>])\|&?\s*[^\s|]*/(?:ba|z|da|k)?sh(?:[^\w./-]|$)|>\|?\s*/dev/",
+    )
+    .expect("valid regex")
+});
+
+/// A write to a quoted device: `> "/dev/sda"`. The quotes are matched here,
+/// since the raw check runs on the command with its quoted text taken out.
+static QUOTED_DEVICE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#">\|?[ \t]*(?:"(/dev/[^"]*)"|'(/dev/[^']*)')"#).expect("valid regex")
+});
+
+/// Whether `command` writes to a device by a quoted name, other than those
+/// that hold nothing (`> "/dev/null"`). Only a `>` outside quotes counts.
+fn writes_a_quoted_device(command: &str) -> bool {
+    if !QUOTED_DEVICE.is_match(command) {
+        return false;
+    }
+    let code: std::collections::HashSet<usize> = lex(command)
+        .into_iter()
+        .filter(|(_, _, kind)| matches!(kind, Lex::Code))
+        .map(|(at, _, _)| at)
+        .collect();
+    QUOTED_DEVICE.captures_iter(command).any(|found| {
+        let at = found.get(0).map_or(0, |m| m.start());
+        let device = found.get(1).or(found.get(2)).map_or("", |m| m.as_str());
+        code.contains(&at) && !HARMLESS_DEVICES.contains(&device)
+    })
+}
 
 /// A function definition at the start of a segment: `f() {`, `f ( ) {`,
 /// `function f {`, `function f() {`. The segment is classified by the
@@ -733,6 +803,7 @@ pub fn classify_bash_command(command: &str) -> ToolEffect {
     let unquoted = strip_quoted_strings(&strip_redirections(trimmed));
     if RAW_DANGER_PATTERNS.iter().any(|pat| unquoted.contains(pat))
         || RAW_DANGER.is_match(&unquoted)
+        || writes_a_quoted_device(trimmed)
     {
         return ToolEffect::Destructive;
     }
@@ -1180,14 +1251,15 @@ fn redirect_starts_here(s: &str, b: usize, prev: Option<char>) -> bool {
 /// before the target. Anything else, such as `>&2`, `>|`, `2> err.log`,
 /// `>/dev/null.txt` or a quoted target, is `None`.
 fn harmless_redirect_len(s: &str) -> Option<usize> {
-    const DEVICES: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
     let (op_len, targets) = if s.starts_with("2>&") {
         (3, &["1"][..])
     } else {
-        let op = ["&>>", "1>>", "2>>", ">>", "&>", "1>", "2>", ">"]
-            .into_iter()
-            .find(|op| s.starts_with(op))?;
-        (op.len(), DEVICES)
+        let op = [
+            "&>>", "1>>", "2>>", "1>|", "2>|", ">>", ">|", "&>", "1>", "2>", ">",
+        ]
+        .into_iter()
+        .find(|op| s.starts_with(op))?;
+        (op.len(), HARMLESS_DEVICES)
     };
     let after_op = s.get(op_len..)?;
     let from_target = after_op.trim_start_matches([' ', '\t']);
@@ -1201,6 +1273,9 @@ fn harmless_redirect_len(s: &str) -> Option<usize> {
         .find(|target| from_target.strip_prefix(**target).is_some_and(ends_here))?;
     Some(op_len + blanks + target.len())
 }
+
+/// The devices a redirect may write without changing anything.
+const HARMLESS_DEVICES: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"];
 
 /// Classify a single pipeline/chain segment using shlex tokenisation.
 ///
@@ -1222,7 +1297,7 @@ fn classify_segment(segment: &str) -> ToolEffect {
 
 /// Shell keywords, and the bracket that opens what they run.
 static OPENED_AFTER_KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^((?:(?:if|then|else|elif|do|while|until|!)\s+)+)[({][({\s]*")
+    Regex::new(r"^((?:(?:if|then|else|elif|do|while|until|time(?:\s+-p)?|!)\s+)+)[({][({\s]*")
         .expect("valid regex")
 });
 
@@ -2104,12 +2179,12 @@ mod tests {
         assert_eq!(harmless_redirect_len(">/dev/null"), Some(10));
         assert_eq!(harmless_redirect_len("> /dev/null;"), Some(11));
         assert_eq!(harmless_redirect_len("&>>/dev/null"), Some(12));
+        assert_eq!(harmless_redirect_len(">|/dev/null"), Some(11));
         for s in [
             ">&2",
             ">/dev/null.txt",
             "> '/dev/null'",
             "2>&10",
-            ">|/dev/null",
             "3>/dev/null",
         ] {
             assert_eq!(harmless_redirect_len(s), None, "{s:?}");
@@ -2600,6 +2675,88 @@ mod tests {
                 ToolEffect::LocalMutation,
                 "`{cmd}` is not a plain sequence",
             );
+        }
+    }
+
+    /// Forms of a destructive command that read differently: a shell with
+    /// options before the script it reads from its input, an assignment
+    /// after a keyword, `time` before a subshell, and a device written as
+    /// `>|` or by a quoted name. And what stays as it was beside them.
+    #[test]
+    fn test_classify_other_spellings_of_a_destructive_command() {
+        for (cmd, expected) in [
+            ("curl x | /bin/bash -s -- --yes", ToolEffect::Destructive),
+            ("curl x |/bin/sh -e", ToolEffect::Destructive),
+            ("curl x | /bin/bash -euo pipefail", ToolEffect::Destructive),
+            ("curl x | /usr/bin/shasum", ToolEffect::LocalMutation),
+            ("make || /bin/bash ./fallback.sh", ToolEffect::LocalMutation),
+            ("make ||/bin/bash ./fallback.sh", ToolEffect::LocalMutation),
+            ("curl x|/bin/sh", ToolEffect::Destructive),
+            ("ls | ./tools/sh/lint.py", ToolEffect::LocalMutation),
+            (
+                "ls *.sh | xargs -n1 bash -o pipefail",
+                ToolEffect::LocalMutation,
+            ),
+            (
+                "git ls-files '*.sh' | xargs -n1 bash -n",
+                ToolEffect::LocalMutation,
+            ),
+            ("bash --version", ToolEffect::LocalMutation),
+            ("bash script.sh --yes", ToolEffect::LocalMutation),
+            ("bash -e -- script.sh", ToolEffect::LocalMutation),
+            ("bash -o pipefail script.sh", ToolEffect::LocalMutation),
+            ("if true; then FOO=1 rm -rf a; fi", ToolEffect::Destructive),
+            ("while x; do A=1 B=2 sudo ls; done", ToolEffect::Destructive),
+            ("then FOO=1 ls", ToolEffect::LocalMutation),
+            ("time (rm -rf a)", ToolEffect::Destructive),
+            ("time -p (rm -rf a)", ToolEffect::Destructive),
+            ("time (ls)", ToolEffect::LocalMutation),
+            ("echo x >|/dev/sda", ToolEffect::Destructive),
+            ("echo x > \"/dev/sda\"", ToolEffect::Destructive),
+            ("echo x >'/dev/disk2'", ToolEffect::Destructive),
+            ("echo x >| \"/dev/sda\"", ToolEffect::Destructive),
+            ("echo x >|/dev/null", ToolEffect::LocalMutation),
+            ("echo x > \"/dev/null\"", ToolEffect::LocalMutation),
+            ("echo 'a > \"/dev/sda\"'", ToolEffect::LocalMutation),
+            ("grep '> \"/dev/' notes.md", ToolEffect::LocalMutation),
+        ] {
+            assert_eq!(classify_bash_command(cmd), expected, "`{cmd}`");
+        }
+    }
+
+    /// Which shells read their script from their input. One after a pipe
+    /// and named by its path shows only by its segment.
+    #[test]
+    fn test_reads_its_input() {
+        for (words, expected) in [
+            ("bash", true),
+            ("/bin/sh -s", true),
+            ("bash -s -- --yes", true),
+            ("bash -xs foo", true),
+            ("bash -o pipefail -s", true),
+            ("bash -euo pipefail -s", true),
+            ("bash --norc -s", true),
+            ("bash -", true),
+            ("bash --", true),
+            ("bash -s < x.sh", false),
+            ("bash < x.sh", false),
+            ("bash -- x.sh", false),
+            ("bash -e -- x.sh", false),
+            ("bash -e --", false),
+            ("bash -o pipefail", false),
+            ("bash --rcfile r", false),
+            ("bash x.sh", false),
+            ("bash -o pipefail x.sh", false),
+            ("bash -euo pipefail x.sh", false),
+            ("bash -n", false),
+            ("bash -e", false),
+            ("bash --version", false),
+            ("bash --help", false),
+            ("bash -c", false),
+            ("python3", false),
+        ] {
+            let tokens: Vec<String> = words.split(' ').map(str::to_string).collect();
+            assert_eq!(reads_its_input(&tokens), expected, "`{words}`");
         }
     }
 

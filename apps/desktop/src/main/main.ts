@@ -21,6 +21,7 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron';
 import { execFile } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -55,6 +56,15 @@ import { readAutoReview, setAutoReview } from './auto-review';
 import { readAllowedCommands, removeAllowedCommand } from './allowed-commands';
 import { readNetworkHosts, removeNetworkHost } from './network-hosts';
 import {
+  addPrivateFolder,
+  addProjectFolder,
+  type PrivateFolderDeps,
+  readPrivateFolders,
+  readProjectFolders,
+  setPrivateFolder,
+  setProjectFolder,
+} from './private-folders';
+import {
   archiveThread,
   deleteThread,
   folderIsRepository,
@@ -77,8 +87,11 @@ import { type PullRequestDeps, readPullRequest } from './pull-requests';
 import { loginShellPath } from './shell-path';
 import { SideChats } from './side-chat';
 import { type TerminalDeps, Terminals } from './terminal';
-import { FileWatches, listFolder, readFileIn, writeFileIn } from './files';
+import { fileExists, type FilesDeps, FileWatches, listFolder, noteNames, openOutside, pictureAt, pictureBytes, readFileIn, writeFileIn } from './files';
+import { openByKind } from './open-file';
 import { BrowserViews } from './browser-views';
+import { chooseMacAppPart, type MacAppsDeps, openPrivacy, readMacApps, setMacAppOn, setMacAppsAsk } from './mac-apps';
+import { opensOutside } from './outside-links';
 import { pageMayUse } from './permissions';
 import { Dictation } from './dictation';
 import { openOnceQuit, Updates } from './updates';
@@ -126,6 +139,9 @@ function notice(message: { method?: string; id?: unknown; params?: Record<string
   const p = message.params ?? {};
   switch (message.method) {
     case 'item/toolCall/requestApproval':
+      // Without the paths, which can say what is private.
+      if (p.folderAccess) return 'Koda asks to read something in a private folder.';
+      if (p.macApps) return 'Koda asks to read one of your Mac’s apps.';
       return `Koda needs your approval: ${String(p.detail ?? p.tool ?? '')}`.trim();
     case 'item/tool/requestUserInput':
       return `Koda asks: ${String(p.question ?? '')}`;
@@ -166,8 +182,19 @@ async function main() {
     Menu.buildFromTemplate(menuTemplate(process.platform, !app.isPackaged, () => void shell.openExternal(HELP_URL))),
   );
 
+  // Set once the server's connection is made: what `/picture` reads through.
+  let pictures: FilesDeps | null = null;
+  // The app's own window alone can ask here: the Browser's pages are in
+  // sessions of their own, which don't have this scheme.
   protocol.handle('app', async (request) => {
     const url = new URL(request.url);
+    if (url.host === 'koda' && url.pathname === '/picture') {
+      const picture = pictures && (await pictureBytes(pictures, url.searchParams).catch(() => null));
+      if (!picture) return new Response('not found', { status: 404 });
+      return new Response(new Uint8Array(picture.bytes), {
+        headers: { 'Content-Type': picture.type, 'Content-Security-Policy': CONTENT_POLICY, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' },
+      });
+    }
     const relative = path.normalize(decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
     const file = path.join(RENDERER_DIR, relative);
     if (url.host !== 'koda' || !file.startsWith(RENDERER_DIR + path.sep)) {
@@ -187,22 +214,21 @@ async function main() {
       },
     });
   });
-  // Speech to text for the prompt box (`dictation.ts`). No recognizer ships
-  // with the app yet, so it isn't offered; the tests bring one of their own.
+  // Speech to text for the prompt box (`dictation.ts`).
   const dictation = new Dictation({
-    program: (TEST && process.env.KODA_DICTATION_RECOGNIZER) || null,
-    env: process.env,
-    // A test may hold the last words for as long as its steps take.
-    ...(TEST ? { finalWithinMs: 10 * 60_000 } : {}),
+    request: (method, params) => connection!.request(method, params),
     send: (event) => win?.webContents.send('koda:dictation', event),
+    tell: (state) => win?.webContents.send('koda:dictationState', state),
     microphone: async () => {
       // The tests' microphone is Chromium's own fake one: the system is never asked.
       if (TEST || process.platform !== 'darwin') return 'granted';
       return (await systemPreferences.askForMediaAccess('microphone')) ? 'granted' : 'blocked';
     },
   });
-  ipcMain.handle('koda:dictationAvailable', guarded(() => dictation.available));
-  ipcMain.handle('koda:dictationStart', guarded((id: unknown) => dictation.start(id)));
+  ipcMain.handle('koda:dictationState', guarded(() => dictation.now));
+  ipcMain.handle('koda:dictationDownload', guarded(() => dictation.download()));
+  ipcMain.handle('koda:dictationCancelDownload', guarded(() => dictation.cancelDownload()));
+  ipcMain.handle('koda:dictationStart', guarded((id: unknown, about: unknown) => dictation.start(id, about)));
   ipcMain.on('koda:dictationAudio', (event, id: unknown, pcm: unknown) => {
     if (fromOurPage(event)) dictation.audio(id, pcm);
   });
@@ -212,10 +238,10 @@ async function main() {
   app.on('will-quit', () => dictation.stop());
   // The clipboard write, for the page's Copy buttons, and the microphone where dictation is offered; nothing else.
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) =>
-    callback(pageMayUse(permission, details.requestingUrl, ORIGIN, details, dictation.available)),
+    callback(pageMayUse(permission, details.requestingUrl, ORIGIN, details, dictation.offered)),
   );
   session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) =>
-    pageMayUse(permission, requestingOrigin, ORIGIN, details, dictation.available),
+    pageMayUse(permission, requestingOrigin, ORIGIN, details, dictation.offered),
   );
   // Nothing from outside the app: every other request is cancelled.
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
@@ -239,6 +265,11 @@ async function main() {
   // would then wait on.
   if (TEST) (globalThis as { kodaTestConnection?: Connection }).kodaTestConnection = conn;
   conn.on('status', (status) => win?.webContents.send('koda:status', status));
+  conn.on('status', (status) => {
+    if (status.state === 'connected') dictation.connected().catch((e: unknown) => console.error('dictation:', e));
+  });
+  conn.on('closed', () => dictation.lost());
+  conn.on('messages', (batch: Array<{ method?: string; params?: Record<string, unknown> }>) => batch.forEach((message) => dictation.hear(message)));
   // Koda installed past this app (`brew upgrade koda`): the `koda` on the
   // login shell's PATH, never the app's own or KODA_BIN.
   const updates = new Updates({ appVersion: APP_VERSION, find: () => findKoda({}, env.PATH ?? '') });
@@ -502,6 +533,47 @@ async function main() {
   // The hosts allowed or refused for good, which Settings lists and removes.
   ipcMain.handle('koda:networkHosts', guarded(() => readNetworkHosts(vaultDeps)));
   ipcMain.handle('koda:removeNetworkHost', guarded((sent: unknown) => removeNetworkHost(vaultDeps, sent)));
+  // The folders closed to threads, which Settings and a project's page change.
+  const privateDeps: PrivateFolderDeps = {
+    request: (method, params) => conn.request(method, params),
+    home: app.getPath('home'),
+    pick: async () => {
+      const picked = win
+        ? await dialog.showOpenDialog(win, {
+            title: 'A private folder or file',
+            buttonLabel: 'Keep private',
+            properties: ['openDirectory', 'openFile', 'showHiddenFiles'],
+          })
+        : { canceled: true, filePaths: [] };
+      return picked.canceled ? null : (picked.filePaths[0] ?? null);
+    },
+    confirmOpen: async (folder) => {
+      if (!win) return false;
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'question',
+        message: `Stop keeping “${folder}” private?`,
+        detail: 'Every thread can then read it.',
+        buttons: ['Open to every thread', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return response === 0;
+    },
+    isFile: (file) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false,
+    inRepository: (folder) => existsSync(path.join(folder, '.git')),
+  };
+  ipcMain.handle('koda:privateFolders', guarded(() => readPrivateFolders(privateDeps)));
+  ipcMain.handle('koda:addPrivateFolder', guarded(() => addPrivateFolder(privateDeps)));
+  ipcMain.handle('koda:setPrivateFolder', guarded((sent: unknown) => setPrivateFolder(privateDeps, sent)));
+  const macAppsDeps: MacAppsDeps = { request: (method, params) => conn.request(method, params) };
+  ipcMain.handle('koda:macApps', guarded(() => readMacApps(macAppsDeps)));
+  ipcMain.handle('koda:setMacAppOn', guarded((sent: unknown) => setMacAppOn(macAppsDeps, sent)));
+  ipcMain.handle('koda:chooseMacAppPart', guarded((sent: unknown) => chooseMacAppPart(macAppsDeps, sent)));
+  ipcMain.handle('koda:setMacAppsAsk', guarded((ask: unknown) => setMacAppsAsk(macAppsDeps, ask)));
+  ipcMain.handle('koda:openMacAppPrivacy', guarded((app: unknown) => openPrivacy(macAppsDeps, app, { show: (path) => shell.showItemInFolder(path), open: (url) => shell.openExternal(url) })));
+  ipcMain.handle('koda:projectFolders', guarded((id: unknown) => readProjectFolders(privateDeps, id)));
+  ipcMain.handle('koda:addProjectFolder', guarded((id: unknown) => addProjectFolder(privateDeps, id)));
+  ipcMain.handle('koda:setProjectFolder', guarded((sent: unknown) => setProjectFolder(privateDeps, sent)));
   const confirmAutoReview = async () => {
     if (!win) return false;
     const answer = await dialog.showMessageBox(win, {
@@ -520,7 +592,10 @@ async function main() {
   ipcMain.handle('koda:allowedCommands', guarded(() => readAllowedCommands(vaultDeps)));
   ipcMain.handle('koda:removeAllowedCommand', guarded((sent: unknown) => removeAllowedCommand(vaultDeps, sent)));
   // The Environment card's folder menus: Show in Finder, Open in terminal.
-  const folderDeps: FolderDeps = {
+  const folderDeps: FilesDeps = {
+    // Elsewhere files don't name their app.
+    openFile: async (file) => (process.platform === 'darwin' ? openByKind(file) : !(await shell.openPath(file))),
+    showFile: (file) => shell.showItemInFolder(file),
     request: (method, params) => conn.request(method, params),
     isFolder: (folder) => stat(folder).then((found) => found.isDirectory(), () => false),
     reveal: (folder) => void shell.openPath(folder),
@@ -534,6 +609,7 @@ async function main() {
         execFile('open', ['-a', 'Terminal', folder], (error) => (error ? reject(error) : resolve()));
       }),
   };
+  pictures = folderDeps;
   ipcMain.handle('koda:revealFolder', guarded((sent: unknown) => revealFolder(folderDeps, sent)));
   const mcpDeps = { request: (method: string, params: unknown) => conn.request(method, params), openExternal: (url: string) => shell.openExternal(url) };
   ipcMain.handle('koda:mcpSignIn', guarded((name: unknown) => mcpSignIn(mcpDeps, name)));
@@ -697,6 +773,10 @@ async function main() {
   ipcMain.handle('koda:browserRemoveImported', guarded((id: unknown, site: unknown) => browsers.removeImported(id, site)));
   // The Files pane: the thread's folder only (`files.ts`).
   ipcMain.handle('koda:filesList', guarded((sent: unknown) => listFolder(folderDeps, sent)));
+  ipcMain.handle('koda:fileExists', guarded((sent: unknown) => fileExists(folderDeps, sent)));
+  ipcMain.handle('koda:picture', guarded((sent: unknown) => pictureAt(folderDeps, sent)));
+  ipcMain.handle('koda:openOutside', guarded((sent: unknown) => openOutside(folderDeps, sent)));
+  ipcMain.handle('koda:noteNames', guarded((sent: unknown) => noteNames(folderDeps, sent)));
   ipcMain.handle('koda:fileRead', guarded((sent: unknown) => readFileIn(folderDeps, sent)));
   ipcMain.handle('koda:fileWrite', guarded((sent: unknown) => writeFileIn(folderDeps, sent)));
   ipcMain.handle('koda:instructions', guarded((sent: unknown) => readInstructions(folderDeps, sent)));
@@ -777,8 +857,8 @@ async function main() {
         },
       };
     }
-    // A link opens in the browser; only web links, never file: or app schemes.
-    if (url.startsWith('https://') || url.startsWith('http://')) void shell.openExternal(url);
+    // A link opens in the browser, an event in Calendar and an email in Mail; never file: or another app's.
+    if (opensOutside(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
@@ -815,11 +895,14 @@ async function main() {
   win.webContents.on('did-create-window', (child) => {
     if (TEST) child.showInactive();
     child.webContents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith('https://') || url.startsWith('http://')) void shell.openExternal(url);
+      if (opensOutside(url)) void shell.openExternal(url);
       return { action: 'deny' };
     });
     child.webContents.on('will-navigate', (event) => event.preventDefault());
   });
+  // Nobody can see that it listens. (`hide` also comes when another window covers this one.)
+  const outOfSight = () => win?.webContents.send('koda:outOfSight');
+  win.on('minimize', outOfSight);
   // Full screen has no window buttons: the page gives their room back.
   win.on('enter-full-screen', () => win?.webContents.send('koda:fullScreen', true));
   win.on('leave-full-screen', () => win?.webContents.send('koda:fullScreen', false));
@@ -833,6 +916,7 @@ async function main() {
     // was. Cmd+Q quits.
     if (quitting || process.platform !== 'darwin') return;
     event.preventDefault();
+    outOfSight();
     // Panes in windows of their own go back into it.
     for (const other of BrowserWindow.getAllWindows()) if (other !== win) other.close();
     // Hidden in full screen, a window leaves its black space behind.

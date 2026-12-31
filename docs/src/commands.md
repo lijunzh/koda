@@ -8,7 +8,7 @@ Type `/` in the input box for the list. The desktop app has the same commands, b
 | Command | What it does |
 |---|---|
 | `/new`, `/clear` | Start a new thread with the same model and mode |
-| `/resume [id]` | Open an earlier thread. Alone, it lists them: type to search, `Ctrl+A` archives, `Tab` shows the archived ones |
+| `/resume [id or name]` | Open an earlier thread. Alone, it lists them: type to search, `Ctrl+A` archives, `Tab` shows the archived ones |
 | `/resume delete <id>` | Delete a thread for good |
 | `/rename [name]` | Name this thread |
 | `/fork` | Copy this thread and go on in the copy |

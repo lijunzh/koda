@@ -10,16 +10,12 @@ export function insideFolder(file: string, folder: string | null): string | null
   return file.startsWith(root) ? file.slice(root.length) || null : null;
 }
 
-/**
- * `text` as a path in `folder` the Files pane can open, relative to the
- * folder; or null when it isn't one: a command, a URL, a glob, a path
- * outside the folder or one that climbs out of it.
- */
-export function filePathIn(text: string, folder: string | null): string | null {
+/** `text` below `folder`, `.` and a line number left out; null when it is outside, climbs out or isn't a file's name. */
+function below(text: string, folder: string | null, name: RegExp): string | null {
   let path = text.trim();
-  if (!path || /\s/.test(path) || path.length > 400) return null;
-  // A URL, a flag, a glob or a variable isn't a file.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path) || /^-/.test(path) || /[*?$<>|"'`{}()[\]]/.test(path)) return null;
+  if (!path || path.length > 400) return null;
+  // An address (`https:`, `mailto:`) or a flag isn't a file.
+  if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(path) || /^-/.test(path)) return null;
   // `src/main.ts:42` or `src/main.ts:42:7`: the file.
   path = path.replace(/:\d+(?::\d+)?$/, '');
   if (path.startsWith('/')) {
@@ -32,13 +28,47 @@ export function filePathIn(text: string, folder: string | null): string | null {
   if (!path || path.startsWith('~') || path.endsWith('/')) return null;
   const parts = path.split('/');
   if (parts.some((part) => part === '' || part === '.' || part === '..')) return null;
-  // A file: a name with an extension, or a dotfile, in any folder.
-  const name = parts[parts.length - 1];
-  if (!/^[\w@+.-]+$/.test(name)) return null;
-  const hasExtension = /^[^.].*\.[A-Za-z0-9]{1,10}$/.test(name);
-  const dotfile = /^\.[\w.-]+$/.test(name);
-  if (!hasExtension && !dotfile) return null;
   // A bare `v1.2` or `0.8.8` is a version, not a file.
-  if (parts.length === 1 && /^v?\d+(\.\d+)+$/.test(name)) return null;
-  return path;
+  if (/^v?\d+(\.\d+)+$/.test(path)) return null;
+  return name.test(parts[parts.length - 1]) ? path : null;
+}
+
+/** A file: a name with an extension, or a dotfile. */
+const FILE = /^(?:[\w@+-][\w@+.-]*\.[A-Za-z0-9]{1,10}|\.[\w.-]+)$/;
+/** The same, of any characters: a note's name has spaces, brackets and accents. */
+const NAMED_FILE = /^(?:[^.].*\.[A-Za-z0-9]{1,10}|\..+)$/;
+
+/**
+ * `text` as a path in `folder` the Files pane can open, relative to the
+ * folder; or null when it isn't one: a command, a URL, a glob, a path
+ * outside the folder or one that climbs out of it.
+ */
+export function filePathIn(text: string, folder: string | null): string | null {
+  // A glob or a variable isn't a file.
+  if (/[\s*?$<>|"'`{}()[\]]/.test(text.trim())) return null;
+  return below(text, folder, FILE);
+}
+
+/**
+ * The same for a path with a space in it, such as `Home/Seed List.md`. A
+ * command can look like one (`cat notes.md`), so the caller asks whether there
+ * is such a file.
+ */
+export function spacedPathIn(text: string, folder: string | null): string | null {
+  if (!/ /.test(text.trim()) || /[*?$<>|"`{}\n\t]/.test(text)) return null;
+  return below(text, folder, NAMED_FILE);
+}
+
+/** The file in `folder` that a Markdown link's address names, and the heading after its `#`; null when it names none. */
+export function targetIn(href: string, folder: string | null): { path: string; heading: string | null } | null {
+  const [address, ...after] = href.split('#');
+  const decoded = (words: string) => {
+    try {
+      return decodeURIComponent(words);
+    } catch {
+      return words;
+    }
+  };
+  const path = below(decoded(address), folder, NAMED_FILE);
+  return path ? { path, heading: decoded(after.join('#')) || null } : null;
 }

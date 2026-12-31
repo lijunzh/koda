@@ -24,7 +24,7 @@
 //!
 //! ## Top-level (interactive) decision matrix
 //!
-//! Used by [`check_tool()`](crate::trust::check_tool) when a human is at
+//! Used by [`check_tool()`] when a human is at
 //! the keyboard.
 //!
 //! | Behavior | Plan | Auto |
@@ -68,7 +68,7 @@
 //! ## Child trust derivation
 //!
 //! Sub-agents never widen their parent's trust.
-//! [`derive_child_trust()`](crate::trust::derive_child_trust) is the single,
+//! [`derive_child_trust()`] is the single,
 //! authoritative way to compute child trust across all sub-agent dispatch
 //! paths. See its rustdoc for why `parent_runtime` (the live atomic) and not
 //! `parent_config.trust` (the startup value) is the first argument.

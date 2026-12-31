@@ -136,3 +136,13 @@ under koda-search/vendor/, each folder with its upstream license file and a
 zlib, bzip2 and zstd are linked from the libz-sys, bzip2-sys and zstd-sys
 crates, under the zlib, bzip2 and BSD 3-Clause licenses. The release archives
 carry these license texts in licenses/.
+
+================================================================================
+Speech recognition in koda-dictation (Apple Silicon Macs)
+================================================================================
+
+The program koda-dictation contains whisper.cpp and ggml, from the
+whisper-rs-sys crate, under the MIT License, https://github.com/ggml-org/whisper.cpp.
+The release archives carry its text in licenses/. The models are not part of
+Koda; the app downloads them when the user asks for it: OpenAI's Whisper
+large-v3 and Silero VAD, both under the MIT License.

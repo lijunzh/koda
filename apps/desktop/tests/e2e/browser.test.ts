@@ -86,6 +86,8 @@ describe.skipIf(!koda)('the browser pane', () => {
     await expect.poll(async () => (await views())[0]?.title, { timeout: 15_000 }).toBe('Page two');
     await pane.getByRole('button', { name: 'Back' }).click();
     await expect.poll(async () => (await views())[0]?.title, { timeout: 15_000 }).toBe('Page one');
+    // Typing before the bar has the page's address would add to it.
+    await expect.poll(() => address.inputValue()).toBe(`http://${base}/`);
 
     // No file: address from the bar. What is typed there stays while the page
     // goes on changing.

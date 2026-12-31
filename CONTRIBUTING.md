@@ -34,8 +34,8 @@ cargo test --workspace --doc       # the doc tests
 ```
 
 rustup installs the pinned toolchain by itself; you also need a C and C++
-compiler. No test needs an API key or a model: they script a mock provider or a
-stub server (`koda-test-utils`).
+compiler, and CMake on a Mac. No test needs an API key or a model: they script
+a mock provider or a stub server (`koda-test-utils`).
 
 - **One test file:** `cargo nextest run -p koda-core -E
   'test(/^suite::thread_test::/)'`. The integration tests of `koda-core` and
@@ -52,7 +52,7 @@ git config core.hooksPath .githooks    # once
 ```
 
 The hook then runs `cargo fmt --all --check` and `cargo clippy --workspace
---all-targets -- -D warnings`. CI runs the rest, on Linux and macOS. Three of
+--all-targets -- -D warnings`. CI runs the rest, on Linux and macOS. Four of
 its checks catch people out:
 
 - **`koda-tui` and `koda-cli` can't use `koda-core`.** They reach the engine
@@ -62,6 +62,10 @@ its checks catch people out:
   --lib schema`.
 - **`koda --help` has a snapshot.** The failing test prints the command that
   updates it.
+- **`koda-server/mac` is signed as it was.** macOS gives its permissions to that
+  program by its contents, so CI fails when it comes out differently and names the
+  new signature. If you meant to change it, put that in `SIGNED_AS`
+  (`koda-server/build.rs`) and say in the changelog that people allow Koda again.
 
 If users will notice the change, say so in `CHANGELOG.md` and in the manual
 (`docs/src/`). The [site](https://lijunzh.github.io/koda/) shows the manual of the

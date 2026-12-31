@@ -28,12 +28,14 @@ from `/key`.
 
 ## How the file is read
 
-- **An edit applies to the next thread.** `/mcp reconnect` takes changes to MCP servers into an
+- **An edit applies to the next thread,** but for `[folder_access]` and `[mac_apps]`, which apply
+  to the next thing any thread does. `/mcp reconnect` takes changes to MCP servers into an
   open one. Five settings wait for Koda's server to start again (`koda serve --stop`): `agent`,
   `log_dir`, `approval_wait_timeout_secs`, `thread_unload_delay_secs` and `shutdown_grace_secs`.
 - **A file that isn't valid stops Koda,** and it says where the mistake is.
 - **A key Koda doesn't know** is named in a warning and ignored. In `-c` it stops the run.
-- **Koda keeps your comments** when it writes the file, and makes it readable only by you. If you
+- **Koda keeps your comments** when it writes the file, but for those between the entries of
+  `[folder_access]`, and makes it readable only by you. If you
   create it yourself and put a token in it, do the same: `chmod 600`.
 
 ## Files
@@ -50,7 +52,9 @@ Everything of yours is in `~/.config/koda/`:
 | `history.jsonl` | What you typed, in the TUI and the app. The TUI keeps the newest 500 entries |
 | `mcp_oauth/` | [Sign-ins](./mcp.md#signing-in-with-oauth) to MCP servers |
 | `serve/` | The [background server](./background-server.md)'s socket and log |
+| `dictation/` | The model for [dictation](./desktop-conversation.md#dictating-a-prompt), once you agreed to the download |
 | `feedback/` | Reports that [`/feedback`](./commands.md#feedback) saved |
+| `reader/` | The small program that reads [the Mac's apps](./mac-apps.md), once you opened **Settings > Mac apps** |
 | `worktrees/` | [Worktrees](./threads.md#a-thread-in-its-own-worktree) Koda made |
 
 A project can have its own `AGENTS.md`, `.koda/agents/` and `.koda/skills/`.

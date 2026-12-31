@@ -30,6 +30,8 @@ Using Koda:
 - https://lijunzh.github.io/koda/commands.html — slash commands
 - https://lijunzh.github.io/koda/approval.html — trust modes and approvals
 - https://lijunzh.github.io/koda/sandbox.html — the sandbox and the network proxy
+- https://lijunzh.github.io/koda/private-folders.html — folders that threads can't read
+- https://lijunzh.github.io/koda/mac-apps.html — reading the Mac's calendar, mail and messages
 
 The desktop app:
 

@@ -1,5 +1,6 @@
 // A scripted model for the app tests: an OpenAI-compatible server that
-// streams the replies a test gives it, one per request, in order.
+// streams the replies a test gives it, one per request, in order. A reply with
+// `to` waits for the request it is for.
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { writeFileSync, mkdirSync } from 'node:fs';
@@ -20,10 +21,12 @@ export function gate(): Gate {
 /**
  * One reply: text, streamed in pieces, or a tool call; `delayMs` between
  * pieces. With `after`, the request is taken and the text waits for the gate,
- * so the turn stays running for as long as the test needs it to.
+ * so the turn stays running for as long as the test needs it to. With `to`, it
+ * answers the first request that has that text in it, whenever it comes: two
+ * threads that ask at once come in either order.
  */
 export type Reply =
-  | { text: string; pieces?: number; delayMs?: number; after?: Gate }
+  | { text: string; pieces?: number; delayMs?: number; after?: Gate; to?: string }
   | { tool: string; args: object };
 
 export interface Model {
@@ -40,6 +43,13 @@ const line = (chunk: object) => `data: ${JSON.stringify(chunk)}\n\n`;
 export async function scriptedModel(replies: Reply[]): Promise<Model> {
   let calls = 0;
   const bodies: string[] = [];
+  const left = replies.slice();
+  const take = (body: string): Reply | undefined => {
+    const to = (reply: Reply) => ('to' in reply ? reply.to : undefined);
+    const own = left.findIndex((reply) => body.includes(to(reply) ?? '\0'));
+    const at = own >= 0 ? own : left.findIndex((reply) => to(reply) === undefined);
+    return at >= 0 ? left.splice(at, 1)[0] : undefined;
+  };
   const server = http.createServer((req, res) => {
     if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions')) {
       res.writeHead(404).end();
@@ -50,7 +60,8 @@ export async function scriptedModel(replies: Reply[]): Promise<Model> {
     req.on('data', (chunk: string) => (body += chunk));
     req.on('end', async () => {
       bodies.push(body);
-      const reply = replies[calls++] ?? { text: 'All done.' };
+      calls++;
+      const reply = take(body) ?? { text: 'All done.' };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       if ('tool' in reply) {
         res.write(
