@@ -10,7 +10,7 @@
   CONTRIBUTING.md), show the tests that prove the outcome, with the edge cases.
 -->
 
-**Not run:** <!-- Checks you couldn't run, and why. CI runs them. -->
+**Not run:** <!-- Checks you couldn't run, and why. CI runs most of them. -->
 
 **AI help (optional, but encouraged):** <!-- Which tool, and with what. -->
 

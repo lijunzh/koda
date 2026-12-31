@@ -9,8 +9,8 @@ and the proof that it works.
   [Troubleshooting](docs/src/troubleshooting.md#report-a-bug) says what helps.
 - **A new direction for Koda:** open a [feature
   request](https://github.com/lijunzh/koda/issues/new?template=feature_request.md)
-  before you build it. Say what someone should be able to do and how to check that
-  it works. How to build it can come later.
+  and wait for an answer before you build it. Say what someone should be able to do
+  and how to check that it works. How to build it can be settled there.
 
 ## Where to start
 
@@ -46,13 +46,14 @@ doesn't change how we review: what follows holds for work done by hand too.
   visible comes with before and after screenshots, and a speed claim with numbers for
   both, from the same machine.
 - **Say what you ran, and what you couldn't.** Not every test runs on every machine.
-  CI runs them; until your first pull request is merged, it waits for a maintainer
-  to start it.
+  CI runs most of them; until your first pull request is merged, it waits for a
+  maintainer to start it.
 - **Keep the text short:** what changes, why, and the proof. Leave out the agent's
   work log.
 - **Answer questions.** An agent may open a pull request and follow it up by itself,
   as long as someone or something replies. If proof is missing we ask once, and close
-  the pull request after 14 days without an answer. Comment there and we'll reopen it.
+  the pull request after 14 days without an answer. Comment there and we'll reopen it,
+  or open a new one.
 
 **Sensitive parts** are the sandbox, approvals, workflows, dependencies, build and
 install scripts, and files that instruct agents. A change there needs extensive tests
