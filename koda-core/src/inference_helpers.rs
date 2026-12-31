@@ -1437,6 +1437,29 @@ mod tests {
         assert_eq!(out[5].content.as_deref(), Some(note.as_str()));
     }
 
+    /// That a message was dictated is told with it, and the reply to it stays the next
+    /// message.
+    #[test]
+    fn what_was_dictated_is_told_with_its_message() {
+        let note = crate::context_notes::DICTATED;
+        let history = vec![
+            msg("user", Some("push the kernel"), None),
+            msg("user", Some(note), None),
+            msg("assistant", Some("Pushed."), None),
+            msg("user", Some("and the docs"), None),
+            msg("user", Some(note), None),
+        ];
+        let out = assemble_messages(&system(), &history, "m");
+        let texts: Vec<_> = out[1..].iter().filter_map(|m| m.content.clone()).collect();
+        let told = |said: &str| format!("{said}\n\n{note}");
+        let want = [
+            told("push the kernel"),
+            "Pushed.".into(),
+            told("and the docs"),
+        ];
+        assert_eq!(texts, want);
+    }
+
     /// Ctrl+C during tool execution: DB ends with a `tool` result, then user
     /// says "continue". Anthropic + Gemini both remap tool→user-side, so the
     /// sentinel is required for all three providers.

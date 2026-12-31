@@ -420,8 +420,8 @@ describe.skipIf(!koda)('dictation', () => {
     await reply('Third answer.').waitFor(long);
     expect(await sent()).toEqual([
       ['turn/start', { type: 'text', text: 'Hello?', typed: true }],
-      ['turn/start', { type: 'text', text: 'Say hello.', typed: true }],
-      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+      ['turn/start', { type: 'text', text: 'Say hello.', typed: true, dictated: true }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.', dictated: true }],
     ]);
 
     // A command nobody saw as it is doesn't run: it stays, to be read and sent.
@@ -493,7 +493,7 @@ describe.skipIf(!koda)('dictation', () => {
     await words.getByText('undo it').waitFor(long);
     await page.keyboard.press('Meta+Enter');
     await reply('Undone.').waitFor(long);
-    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'No, undo it.', typed: true }]);
+    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'No, undo it.', typed: true, dictated: true }]);
   });
 
   it('starts a new thread with what was sent, also when the page is left before the last words come', async () => {
@@ -527,7 +527,7 @@ describe.skipIf(!koda)('dictation', () => {
     writeFileSync(path.join(home, 'HOLD'), '');
     await expect.poll(sent, long).toEqual([
       ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
-      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.', dictated: true }],
     ]);
     // The history has what was sent, not what the box said by then.
     const history = readFileSync(path.join(home, 'koda', 'history.jsonl'), 'utf8');
@@ -558,7 +558,7 @@ describe.skipIf(!koda)('dictation', () => {
     writeFileSync(path.join(home, 'HOLD'), '');
     await expect.poll(sent, long).toEqual([
       ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
-      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.', dictated: true }],
     ]);
   });
 
@@ -647,7 +647,7 @@ describe.skipIf(!koda)('dictation', () => {
     await page.getByTestId('working').waitFor({ state: 'detached', ...long });
     writeFileSync(path.join(home, 'HOLD'), '');
     await reply('Second answer.').waitFor(long);
-    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'Later.', typed: true }]);
+    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'Later.', typed: true, dictated: true }]);
     expect(await page.getByTestId('queued').count()).toBe(0);
   });
 
@@ -676,7 +676,7 @@ describe.skipIf(!koda)('dictation', () => {
     await reply('Second answer.').waitFor(long);
     expect(await sent()).toEqual([
       ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
-      ['turn/start', { type: 'text', text: 'Later.', typed: true }],
+      ['turn/start', { type: 'text', text: 'Later.', typed: true, dictated: true }],
     ]);
     expect(await box.inputValue()).toBe('more');
   });
@@ -768,10 +768,11 @@ describe.skipIf(!koda)('dictation', () => {
     await pending.waitFor(long);
     await opening.release();
     await side.getByTestId('agent-message').filter({ hasText: 'Side answer.' }).waitFor(long);
-    const [, ...asked] = (await sent()) as Array<[string, { text: string; typed?: boolean }]>;
+    const [, ...asked] = (await sent()) as Array<[string, { text: string; typed?: boolean; dictated?: boolean }]>;
     expect(asked).toHaveLength(1);
     expect(asked[0][1].text).toContain('Open https://example.com.');
     expect(asked[0][1].typed).toBeUndefined();
+    expect(asked[0][1].dictated).toBe(true);
     // Each was about the thread's folder.
     const starts = heard().filter((h) => h.type === 'start');
     expect(starts.map((h) => h.names)).toEqual([['project'], ['project'], ['project']]);
@@ -798,9 +799,10 @@ describe.skipIf(!koda)('dictation', () => {
     await page.keyboard.press('Enter');
     await side.getByTestId('agent-message').filter({ hasText: 'Side answer.' }).waitFor(long);
     // Not seen as they were sent, so not marked, also behind the side chat's boundary.
-    const [, asked] = (await sent()) as Array<[string, { text: string; typed?: boolean }]>;
+    const [, asked] = (await sent()) as Array<[string, { text: string; typed?: boolean; dictated?: boolean }]>;
     expect(asked[1].text).toContain('Open https://example.com.');
     expect(asked[1].typed).toBeUndefined();
+    expect(asked[1].dictated).toBe(true);
 
     await side.getByRole('button', { name: 'Dictate' }).click();
     await side.getByTestId('dictated').getByText('here').waitFor(long);

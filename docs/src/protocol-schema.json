@@ -9979,6 +9979,10 @@
         {
           "description": "Text the user sent.",
           "properties": {
+            "dictated": {
+              "description": "Whether some of it was dictated: the model is told with this message that a\nword may be written as another that sounds the same. Kept on the item, for a\nclient that puts the prompt back in its box.",
+              "type": "boolean"
+            },
             "text": {
               "description": "The text.",
               "type": "string"

@@ -8,6 +8,7 @@ import { unseen } from '../src/renderer/comments';
 /** A store with a microphone and a recognizer the test plays. */
 function setUp(texts: Record<string, string> = {}, deps: Partial<DictationDeps> = {}) {
   const log: string[] = [];
+  const dictated: string[] = [];
   const microphones: Array<MicrophoneHeard & { closed: boolean }> = [];
   const store = new DictationStore({
     open: async (heard) => {
@@ -30,15 +31,18 @@ function setUp(texts: Record<string, string> = {}, deps: Partial<DictationDeps> 
     now: Date.now,
     ...deps,
   });
-  const box = (key: string): DictationBox => ({ key, read: (k) => texts[k] ?? '', write: (k, text) => void (texts[k] = text) });
-  return { store, texts, log, microphones, box };
+  const box = (key: string): DictationBox => ({ key, read: (k) => texts[k] ?? '', write: (k, text, said) => {
+    texts[k] = text;
+    if (said) dictated.push(said);
+  } });
+  return { store, texts, dictated, log, microphones, box };
 }
 
 const tick = () => vi.waitFor(() => Promise.resolve());
 
 describe('dictating', () => {
   it('shows the words as they come, and leaves the final ones in the box', async () => {
-    const { store, texts, log, microphones, box } = setUp({ a: 'Please ' });
+    const { store, texts, dictated, log, microphones, box } = setUp({ a: 'Please ' });
     const result = store.start(box('a'));
     expect(store.listening('a')).toEqual({ text: 'Please ', at: [7, 7], settled: '', guess: '', finishing: false });
     await vi.waitFor(() => expect(microphones).toHaveLength(1));
@@ -54,6 +58,7 @@ describe('dictating', () => {
     store.hear({ id: 1, type: 'final', text: 'open the file.' });
     expect(await result).toEqual({ words: 'open the file.', text: 'Please open the file.', cursor: 21, shown: true });
     expect(texts.a).toBe('Please open the file.');
+    expect(dictated).toEqual(['open the file.']);
     expect(store.listening('a')).toBeNull();
   });
 

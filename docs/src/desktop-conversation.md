@@ -104,6 +104,13 @@ another app.**
   spelled: say "request cards dot TSX" for `RequestCards.tsx`. It also knows some that many
   projects use, such as Claude Code. Others come out as they sound, and a name can be wrong.
   On **New thread**, pick the folder first, so that Koda knows its names.
+- **The model is told** that a prompt was dictated, so that it takes a word that sounds
+  like another for the one that fits. It can still guess wrong, and doesn't always say so.
+  When the [second model](./approval.md#the-second-model) checks a risky command, it is
+  told as well, but goes by your words as they are written: one that fits them only if a
+  word was misheard is held back. It isn't told where your words are
+  passed on: for a goal, in a [scheduled job's](./scheduled-jobs.md) run and in a thread
+  that gets a message from another. There it has them as written, too.
 - **The microphone** is the one chosen in macOS, unless you pick another under
   **Settings > Conversation**. Its name shows while you talk. If yours isn't connected,
   Koda says so and uses the one from macOS.

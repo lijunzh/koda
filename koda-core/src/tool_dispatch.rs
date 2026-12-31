@@ -1599,6 +1599,7 @@ async fn hear(ctx: &TurnContext<'_>, typed: bool, text: String, before: String) 
     let said = crate::auto_review::Said {
         typed,
         scheduled: false,
+        dictated: false,
         cut: false,
         follows: false,
         used: Vec::new(),

@@ -19,6 +19,7 @@ import type { UserInput } from '../protocol/types.gen';
 import { call, type RpcMessage } from './bridge';
 import { promptParts } from './comments';
 import { renameDictation } from './dictation';
+import { marked } from './dictatedText';
 import { draftOf, dropDraft, editDraft, neverStore } from './drafts';
 import { join } from './joining';
 import { fromThread, type TranscriptState, withEvents } from './transcript';
@@ -37,7 +38,7 @@ export interface SideChat extends SideChatState {
   /** Where its prompt box keeps what is typed: the fork's id, or before it exists a place of its own. */
   box: string;
   /** Open it, if it isn't; with a question, ask it. */
-  start(question?: string): void;
+  start(question?: string, dictated?: string[]): void;
   /** Close it: the fork is deleted. */
   close(): void;
   /** What a prompt sends: the first goes after Codex's boundary. */
@@ -112,11 +113,11 @@ function prepareFor(threadId: string, input: UserInput[]): UserInput[] {
   return withBoundary(input);
 }
 
-/** Open thread `threadId`'s side chat, if it isn't; with a question, ask it. */
-export function startSideChat(threadId: string, question?: string): void {
+/** Open thread `threadId`'s side chat, if it isn't; with a question, ask it. `dictated` is what of it was. */
+export function startSideChat(threadId: string, question?: string, dictated: string[] = []): void {
   const ask = (id: string) => {
     if (!question?.trim()) return;
-    const input = prepareFor(threadId, promptParts(question.trim()));
+    const input = prepareFor(threadId, marked(promptParts(question.trim()), dictated));
     void call('turn/start', { threadId: id, input }).catch((e: Error) =>
       setChat(threadId, (s) => (s.id === id ? { ...s, error: e.message } : s)),
     );
@@ -215,7 +216,7 @@ export function useSideChat(threadId: string): SideChat {
     ),
     () => sideChatOf(threadId),
   );
-  const start = useCallback((question?: string) => startSideChat(threadId, question), [threadId]);
+  const start = useCallback((question?: string, dictated?: string[]) => startSideChat(threadId, question, dictated), [threadId]);
   const close = useCallback(() => closeSideChat(threadId), [threadId]);
   const prepare = useCallback((input: UserInput[]) => prepareFor(threadId, input), [threadId]);
   return { ...state, box: state.id ?? openingDraftKey(threadId), start, close, prepare };

@@ -18,6 +18,9 @@
 //! sections now stay as the context window began with them and the change
 //! is a note, as Codex appends its added and removed tool namespaces.
 //!
+//! One note isn't about a change: that the message it follows was dictated
+//! ([`DICTATED`]). It is stored with that message.
+//!
 //! What the model has been told is read from the history itself, so a
 //! rewind, a fork and a restart need no bookkeeping: a note that is no
 //! longer there is sent again. A compaction folds the notes into its
@@ -57,6 +60,15 @@ const MCP_OPEN: &str = "<system-reminder>\n## MCP servers (updated)\n";
 /// Opens a note about the user's message it is stored behind. A thread keeps such notes,
 /// so a Koda that no longer writes one, or doesn't yet, still sends it with its message.
 const MESSAGE_OPEN: &str = "<system-reminder>\nThis message ";
+
+/// Goes with a message that was dictated, for the model alone. Without it a name that was
+/// written as another word, such as an abbreviation that sounds the same, is taken as
+/// written or asked about. That it needn't ask about words that make sense keeps it from
+/// doubting right ones.
+pub const DICTATED: &str = "<system-reminder>\n\
+     This message was dictated, so a word may be written as another that sounds the same. \
+     Take the meaning that fits; don't ask to confirm words that make sense.\n\
+     </system-reminder>";
 
 /// The thread metadata that keeps what opened the first user message when
 /// the context window began.
@@ -498,6 +510,7 @@ mod tests {
         assert!(is_note(PLAN_ENDED));
         assert!(is_note(&instructions_message(Some(BLOCK))));
         assert!(is_note(&instructions_message(None)));
+        assert!(is_note(DICTATED));
         let of_another = "<system-reminder>\nThis message was sung.\n</system-reminder>";
         assert!(is_note(of_another));
         assert!(!is_note("This message was sung."));
