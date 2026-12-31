@@ -68,7 +68,7 @@ async function start(replies: Reply[], said: Said[] | null, from?: { url: string
   }, realpathSync(project));
   await page.getByRole('button', { name: 'New thread' }).click();
   /** What the recognizer was sent. */
-  const heard = (): Array<{ id: number; type: string; bytes?: number }> =>
+  const heard = (): Array<{ id: number; type: string; bytes?: number; names?: string[]; project?: string }> =>
     existsSync(heardIn) ? readFileSync(heardIn, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
   return { app, page, model, heard, home, notes: path.join(project, 'notes.txt') };
 }
@@ -112,6 +112,8 @@ describe.skipIf(!koda)('dictation', () => {
     const { box, microphone, row } = parts(page);
     const status = () => page.evaluate(async () => (await (window as unknown as { koda: { status(): Promise<{ state: string }> } }).koda.status()).state);
     await expect.poll(status, long).toBe('connected');
+    const offered = () => page.evaluate(async () => (await (window as unknown as { koda: { dictationState(): Promise<{ supported: boolean } | null> } }).koda.dictationState())?.supported);
+    await expect.poll(offered, long).toBe(false);
     await box.fill('typed');
     await page.keyboard.press('Meta+d');
     expect(await microphone.count()).toBe(0);
@@ -418,8 +420,8 @@ describe.skipIf(!koda)('dictation', () => {
     await reply('Third answer.').waitFor(long);
     expect(await sent()).toEqual([
       ['turn/start', { type: 'text', text: 'Hello?', typed: true }],
-      ['turn/start', { type: 'text', text: 'Say hello.', typed: true }],
-      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+      ['turn/start', { type: 'text', text: 'Say hello.', typed: true, dictated: true }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.', dictated: true }],
     ]);
 
     // A command nobody saw as it is doesn't run: it stays, to be read and sent.
@@ -491,7 +493,7 @@ describe.skipIf(!koda)('dictation', () => {
     await words.getByText('undo it').waitFor(long);
     await page.keyboard.press('Meta+Enter');
     await reply('Undone.').waitFor(long);
-    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'No, undo it.', typed: true }]);
+    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'No, undo it.', typed: true, dictated: true }]);
   });
 
   it('starts a new thread with what was sent, also when the page is left before the last words come', async () => {
@@ -525,7 +527,7 @@ describe.skipIf(!koda)('dictation', () => {
     writeFileSync(path.join(home, 'HOLD'), '');
     await expect.poll(sent, long).toEqual([
       ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
-      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.', dictated: true }],
     ]);
     // The history has what was sent, not what the box said by then.
     const history = readFileSync(path.join(home, 'koda', 'history.jsonl'), 'utf8');
@@ -556,7 +558,7 @@ describe.skipIf(!koda)('dictation', () => {
     writeFileSync(path.join(home, 'HOLD'), '');
     await expect.poll(sent, long).toEqual([
       ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
-      ['turn/start', { type: 'text', text: 'Open https://example.com.' }],
+      ['turn/start', { type: 'text', text: 'Open https://example.com.', dictated: true }],
     ]);
   });
 
@@ -645,7 +647,7 @@ describe.skipIf(!koda)('dictation', () => {
     await page.getByTestId('working').waitFor({ state: 'detached', ...long });
     writeFileSync(path.join(home, 'HOLD'), '');
     await reply('Second answer.').waitFor(long);
-    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'Later.', typed: true }]);
+    expect((await sent()).at(-1)).toEqual(['turn/start', { type: 'text', text: 'Later.', typed: true, dictated: true }]);
     expect(await page.getByTestId('queued').count()).toBe(0);
   });
 
@@ -674,7 +676,7 @@ describe.skipIf(!koda)('dictation', () => {
     await reply('Second answer.').waitFor(long);
     expect(await sent()).toEqual([
       ['turn/start', { type: 'text', text: 'Alpha question', typed: true }],
-      ['turn/start', { type: 'text', text: 'Later.', typed: true }],
+      ['turn/start', { type: 'text', text: 'Later.', typed: true, dictated: true }],
     ]);
     expect(await box.inputValue()).toBe('more');
   });
@@ -720,7 +722,7 @@ describe.skipIf(!koda)('dictation', () => {
   });
 
   it('waits with its thread while that opens, and takes the prompt back when more is said or typed', async () => {
-    const { app, page, home } = await start(
+    const { app, page, home, heard } = await start(
       [{ text: 'First answer.' }, { text: 'Side answer.' }],
       [
         { partials: [['and', 'more']], final: 'and more' },
@@ -766,10 +768,14 @@ describe.skipIf(!koda)('dictation', () => {
     await pending.waitFor(long);
     await opening.release();
     await side.getByTestId('agent-message').filter({ hasText: 'Side answer.' }).waitFor(long);
-    const [, ...asked] = (await sent()) as Array<[string, { text: string; typed?: boolean }]>;
+    const [, ...asked] = (await sent()) as Array<[string, { text: string; typed?: boolean; dictated?: boolean }]>;
     expect(asked).toHaveLength(1);
     expect(asked[0][1].text).toContain('Open https://example.com.');
     expect(asked[0][1].typed).toBeUndefined();
+    expect(asked[0][1].dictated).toBe(true);
+    // Each was about the thread's folder.
+    const starts = heard().filter((h) => h.type === 'start');
+    expect(starts.map((h) => h.names)).toEqual([['project'], ['project'], ['project']]);
   });
 
   it('goes on in a side chat that opens meanwhile, and ends when it is hidden', async () => {
@@ -793,9 +799,10 @@ describe.skipIf(!koda)('dictation', () => {
     await page.keyboard.press('Enter');
     await side.getByTestId('agent-message').filter({ hasText: 'Side answer.' }).waitFor(long);
     // Not seen as they were sent, so not marked, also behind the side chat's boundary.
-    const [, asked] = (await sent()) as Array<[string, { text: string; typed?: boolean }]>;
+    const [, asked] = (await sent()) as Array<[string, { text: string; typed?: boolean; dictated?: boolean }]>;
     expect(asked[1].text).toContain('Open https://example.com.');
     expect(asked[1].typed).toBeUndefined();
+    expect(asked[1].dictated).toBe(true);
 
     await side.getByRole('button', { name: 'Dictate' }).click();
     await side.getByTestId('dictated').getByText('here').waitFor(long);
@@ -970,5 +977,14 @@ describe.skipIf(!koda)('dictation', () => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('minimize'));
     await row.waitFor({ state: 'detached', ...long });
     expect(await box.inputValue()).toBe('So far.');
+  });
+
+  it('knows what the project is called on whose page it is', async () => {
+    const { app, page, heard } = await start([], [{ partials: [['So', 'far']], final: 'So far.' }]);
+    await app.evaluate(() => (globalThis as unknown as { kodaTestConnection: { request(method: string, params: unknown): Promise<unknown> } }).kodaTestConnection.request('project/create', { name: 'Rainy Days', roots: [] }));
+    await page.getByTestId('projects').locator('button.project', { hasText: 'Rainy Days' }).click();
+    await page.getByTestId('project-page').getByRole('button', { name: 'Dictate' }).click();
+    await page.getByTestId('dictated').getByText('far').waitFor(long);
+    expect(heard().find((h) => h.type === 'start')?.project).toBe('Rainy Days');
   });
 });

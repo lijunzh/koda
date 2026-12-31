@@ -85,8 +85,8 @@ interface Attachable {
 }
 
 /**
- * Why a prompt's `input` may not go, or `null`. Text goes as typed, and a
- * skill picked with `/` or `$` by its name. An
+ * Why a prompt's `input` may not go, or `null`. Text goes as typed, with
+ * whether the user typed or dictated it, and a skill picked with `/` or `$` by its name. An
  * attached file goes as a `localImage` (an image) or a `mention` (anything
  * else), and only for a path the main process handed the page: the server
  * reads it on this computer and sends it to the model, so a made-up path
@@ -107,8 +107,9 @@ function promptRefusal(
     const p = (part ?? {}) as Record<string, unknown>;
     const fields = Object.keys(p).sort().join(',');
     if (p.type === 'text') {
-      const plain = fields === 'text,type' || (fields === 'text,type,typed' && typeof p.typed === 'boolean');
-      if (typeof p.text !== 'string' || !plain) return `${method}: a text part is its text`;
+      const { type, text, typed = false, dictated = false, ...more } = p;
+      const plain = typeof typed === 'boolean' && typeof dictated === 'boolean' && !Object.keys(more).length;
+      if (typeof text !== 'string' || !plain) return `${method}: a text part is its text`;
     } else if (p.type === 'localImage' || p.type === 'mention') {
       const want = p.type === 'mention' ? 'name,path,type' : 'path,type';
       if (fields !== want || (p.type === 'mention' && typeof p.name !== 'string')) {

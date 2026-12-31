@@ -66,7 +66,7 @@ describe('the first use of dictation', () => {
     store.onScreen([]);
     store.onScreen(['b', 'c']);
     is({ state: 'missing', error: 'diskSpace' });
-    expect(store.card('b')).toEqual({ is: 'stopped', error: 'diskSpace', total: totalBytes });
+    expect(store.card('b')).toEqual({ is: 'stopped', error: 'diskSpace', missing: totalBytes });
     store.onScreen(['c', 'b']);
     expect(store.card('b')).not.toBeNull();
   });
@@ -140,10 +140,10 @@ it('says each in its words', () => {
     ],
     [{ is: 'downloading', downloaded: 400_000_000, total }, ['Downloading speech recognition', '0.4 of 1.1 GB', 'Cancel']],
     [{ is: 'ready' }, ['Dictation is ready', 'Click the microphone or press ⌘D.', 'Dismiss']],
-    [{ is: 'stopped', error: 'connection', total }, ['The download stopped', 'Check your internet connection.', 'Not now', 'Try again']],
-    [{ is: 'stopped', error: 'diskSpace', total }, ['The download stopped', 'Koda needs 1.1 GB of free disk space.', 'Not now', 'Try again']],
-    [{ is: 'stopped', error: 'damaged', total }, ['The download stopped', 'The file arrived damaged.', 'Not now', 'Try again']],
-    [{ is: 'stopped', error: 'storage', total }, ['The download stopped', 'Koda couldn’t save the file.', 'Not now', 'Try again']],
+    [{ is: 'stopped', error: 'connection', missing: total }, ['The download stopped', 'Check your internet connection.', 'Not now', 'Try again']],
+    [{ is: 'stopped', error: 'diskSpace', missing: total }, ['The download stopped', 'Koda needs 1.3 GB of free disk space.', 'Not now', 'Try again']],
+    [{ is: 'stopped', error: 'damaged', missing: total }, ['The download stopped', 'The file arrived damaged.', 'Not now', 'Try again']],
+    [{ is: 'stopped', error: 'storage', missing: total }, ['The download stopped', 'Koda couldn’t save the file.', 'Not now', 'Try again']],
   ] as Array<[DownloadCard, string[]]>) {
     expect(says(card)).toEqual(words);
   }

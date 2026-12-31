@@ -159,6 +159,11 @@ pub enum UserInput {
         /// this mark. Not kept on the item.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         typed: bool,
+        /// Whether some of it was dictated: the model is told with this message that a
+        /// word may be written as another that sounds the same. Kept on the item, for a
+        /// client that puts the prompt back in its box.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dictated: bool,
     },
     /// An image, as a `data:` URL (`data:image/png;base64,...`). Codex's
     /// `image` also takes an `https` URL or an uploaded file's id; Koda
@@ -276,6 +281,7 @@ impl UserInput {
             text: text.into(),
             text_elements: Vec::new(),
             typed: false,
+            dictated: false,
         }
     }
 
@@ -285,6 +291,7 @@ impl UserInput {
             text: text.into(),
             text_elements: Vec::new(),
             typed: true,
+            dictated: false,
         }
     }
 
@@ -306,6 +313,12 @@ impl UserInput {
             url: format!("data:{media_type};base64,{data}"),
         }
     }
+}
+
+/// Whether a text of `input` is marked as dictated.
+pub fn is_dictated(input: &[UserInput]) -> bool {
+    let marked = |part: &UserInput| matches!(part, UserInput::Text { dictated: true, .. });
+    input.iter().any(marked)
 }
 
 /// The text of `input`: its text parts, in order, a blank line between. A
