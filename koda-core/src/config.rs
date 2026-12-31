@@ -207,23 +207,26 @@ pub enum AgentIsolation {
     Worktree,
 }
 
-/// What a project tells its threads.
+/// The project of Koda's that a thread is in, as it was when the thread opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectInstructions {
-    /// The project's name.
+pub struct ThreadProject {
+    /// Its name.
     pub name: String,
-    /// Its instructions.
-    pub text: String,
+    /// The instructions the user gave it, if any.
+    pub instructions: Option<String>,
 }
 
-impl ProjectInstructions {
+impl ThreadProject {
     /// The end of the system prompt of the project's threads, of their
-    /// sub-agents and of their reviewer.
+    /// sub-agents and of their reviewer; empty without instructions.
     pub(crate) fn section(&self) -> String {
+        let Some(text) = &self.instructions else {
+            return String::new();
+        };
         format!(
             "\n\n## Project instructions\n\nThis thread belongs to the user's project \"{}\". \
-             They wrote this for all of its threads:\n\n{}\n",
-            self.name, self.text
+             They wrote this for all of its threads:\n\n{text}\n",
+            self.name
         )
     }
 }
@@ -327,7 +330,7 @@ pub struct KodaConfig {
     /// The project the thread is in, when that has instructions: added to the
     /// system prompt after the user's own. The reviewer gets them too, as it
     /// gets the folder's instruction files.
-    pub project: Option<ProjectInstructions>,
+    pub project: Option<ThreadProject>,
     /// The user's notes vault (`notes_vault`), resolved and checked to be a
     /// folder: the thread's instructions point at it, and a Write or Edit
     /// there asks first ([`crate::trust`]). `None` when unset.
@@ -1245,9 +1248,9 @@ mod tests {
         parent.auto_compact_token_limit = Some(200_000);
         parent.post_turn_compact_percent = 70;
         parent.developer_instructions = Some("Answer in British English.".into());
-        parent.project = Some(ProjectInstructions {
+        parent.project = Some(ThreadProject {
             name: "Weather app".into(),
-            text: "Metric units.".into(),
+            instructions: Some("Metric units.".into()),
         });
         parent.notes_vault = Some(PathBuf::from("/vault"));
         parent.shell_search = false;

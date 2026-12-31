@@ -181,6 +181,7 @@ impl KodaAgent {
         let semantic_memory = memory::load_in(&project_root, config.koda_home.as_deref())?;
         let env = crate::prompt::EnvironmentInfo {
             project_root: &project_root,
+            project_name: config.project.as_ref().map(|project| project.name.as_str()),
             model: &config.model,
             platform: std::env::consts::OS,
             koda_home: config.koda_home.as_deref(),
@@ -212,6 +213,7 @@ impl KodaAgent {
         // and duplicate `Loaded project memory from CLAUDE.md` log line (#1136).
         let env = crate::prompt::EnvironmentInfo {
             project_root: &self.project_root,
+            project_name: config.project.as_ref().map(|project| project.name.as_str()),
             model: &config.model,
             platform: std::env::consts::OS,
             koda_home: config.koda_home.as_deref(),
