@@ -99,6 +99,7 @@
 "ThreadSettingsUpdateParams.mode" = "Koda's trust mode"
 "TurnStartParams.mode" = "Koda's trust mode"
 "UserInput.text.typed" = "Whether the user typed the text: WebFetch opens an address in it without asking in Auto (Codex has no fetch tool that asks), and in turn/steer only a $name in it picks a skill, not one in a quote or a review's finding (Codex looks in all the text)"
+"UserInput.text.dictated" = "Whether some of the text was dictated: the model is told so with this message, and the reviewer of risky commands too (Codex's app marks the turn, `codex_app_used_dictation`, and takes the mark out before the request)"
 # Endpoints: Koda runs against local servers and gateways, per thread.
 "ThreadStartParams.baseUrl" = "The provider's endpoint, for a local server or a gateway"
 "ThreadStartParams.worktree" = "The thread in a new worktree, made by the server with koda --worktree's checkout (Codex's): Codex's clients make theirs; the desktop app's Worktree toggle has the server do it"

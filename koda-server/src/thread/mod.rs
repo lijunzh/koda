@@ -1878,6 +1878,21 @@ impl ThreadTask {
             ))));
             return Next::Idle;
         }
+        if koda_protocol::turn::is_dictated(&input) {
+            let note = koda_core::context_notes::DICTATED;
+            let saved = self.thread.db.insert_message(
+                &thread_id,
+                &Role::User,
+                Some(note),
+                None,
+                None,
+                None,
+            );
+            // Only a help for the model: the message goes without it.
+            if let Err(e) = saved.await {
+                tracing::warn!("couldn't note that a message was dictated: {e:#}");
+            }
+        }
         // By its first words, or by a file it was sent with. A picture alone has
         // neither, and leaves the name to the next prompt.
         if !text.trim().is_empty() {

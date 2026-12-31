@@ -2233,6 +2233,14 @@ async fn deliver_steers(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>) -> Res
         )
         .await?;
     crate::tool_dispatch::store_message_images(db, thread_id, id, &message.images).await?;
+    if steers
+        .iter()
+        .any(|steer| koda_protocol::turn::is_dictated(&steer.input))
+    {
+        let note = crate::context_notes::DICTATED;
+        db.insert_message(thread_id, &Role::User, Some(note), None, None, None)
+            .await?;
+    }
     sink.emit(EngineEvent::SteerDelivered {
         inputs: steers.into_iter().map(|steer| steer.input).collect(),
     });
