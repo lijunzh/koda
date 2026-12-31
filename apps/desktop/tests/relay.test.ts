@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RELAYED_METHODS, refusal } from '../src/main/relay';
+import { promptParts, unseen } from '../src/renderer/comments';
+import { marked } from '../src/renderer/dictatedText';
 
 const schema = JSON.parse(
   readFileSync(path.join(__dirname, '../../../docs/src/protocol-schema.json'), 'utf8'),
@@ -140,6 +142,14 @@ describe('relay', () => {
     // Whether the user typed the text goes with it.
     expect(start({ type: 'text', text: 'x', typed: true })).toBeNull();
     expect(start({ type: 'text', text: 'x', typed: 'yes' })).toMatch(/a text part is its text/);
+    // And whether they dictated it, as the prompt box marks it.
+    for (const parts of [promptParts('push the kernel'), unseen(promptParts('push the kernel'))]) {
+      const [part] = marked(parts, ['push the kernel']);
+      expect(part).toMatchObject({ dictated: true });
+      expect(start(part)).toBeNull();
+    }
+    expect(start({ type: 'text', text: 'x', dictated: 'yes' })).toMatch(/a text part is its text/);
+    expect(start({ type: 'text', text: 'x', dictated: true, more: true })).toMatch(/a text part is its text/);
     expect(start({ type: 'mention', path: '/w/koda/src/main.rs' })).toMatch(/name and path/);
     expect(start({ type: 'localImage', path: '/tmp/koda-app-pasted/pasted-1.png', detail: 'high' })).toMatch(/path/);
     // With nothing vouched for, as before attachments: text only.
