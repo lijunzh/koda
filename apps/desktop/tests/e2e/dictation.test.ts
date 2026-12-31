@@ -68,7 +68,7 @@ async function start(replies: Reply[], said: Said[] | null, from?: { url: string
   }, realpathSync(project));
   await page.getByRole('button', { name: 'New thread' }).click();
   /** What the recognizer was sent. */
-  const heard = (): Array<{ id: number; type: string; bytes?: number; names?: string[] }> =>
+  const heard = (): Array<{ id: number; type: string; bytes?: number; names?: string[]; project?: string }> =>
     existsSync(heardIn) ? readFileSync(heardIn, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
   return { app, page, model, heard, home, notes: path.join(project, 'notes.txt') };
 }
@@ -975,5 +975,14 @@ describe.skipIf(!koda)('dictation', () => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('minimize'));
     await row.waitFor({ state: 'detached', ...long });
     expect(await box.inputValue()).toBe('So far.');
+  });
+
+  it('knows what the project is called on whose page it is', async () => {
+    const { app, page, heard } = await start([], [{ partials: [['So', 'far']], final: 'So far.' }]);
+    await app.evaluate(() => (globalThis as unknown as { kodaTestConnection: { request(method: string, params: unknown): Promise<unknown> } }).kodaTestConnection.request('project/create', { name: 'Rainy Days', roots: [] }));
+    await page.getByTestId('projects').locator('button.project', { hasText: 'Rainy Days' }).click();
+    await page.getByTestId('project-page').getByRole('button', { name: 'Dictate' }).click();
+    await page.getByTestId('dictated').getByText('far').waitFor(long);
+    expect(heard().find((h) => h.type === 'start')?.project).toBe('Rainy Days');
   });
 });

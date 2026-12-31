@@ -8856,7 +8856,7 @@ async fn a_client_dictates_and_only_it_hears_the_words() {
     assert!(!heard.iter().any(|line| of_dictation(&line)), "{heard:?}");
     let told = std::fs::read_to_string(place.join("model.heard")).unwrap();
     assert!(
-        told.contains(r#""names":["project","Rainy Days"]"#),
+        told.contains(r#""names":["project"],"project":"Rainy Days""#),
         "{told}"
     );
     koda.stop().await;

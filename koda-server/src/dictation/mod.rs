@@ -104,8 +104,8 @@ impl Recognition {
             let read = tokio::time::timeout(project::WAIT, db.get_project(id));
             Some(read.await.ok()?.ok()??.project.name)
         };
-        let (names, project) = tokio::join!(of_folder, project);
-        let names = names.of_project(project);
+        let (mut names, project) = tokio::join!(of_folder, project);
+        names.in_koda = project;
         if !self.speech()?.named(id, &names) {
             let why = "the dictation couldn't begin";
             return Err(ErrorObject::new(codes::INVALID_REQUEST, why));

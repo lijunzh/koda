@@ -23,21 +23,12 @@ const PART_OF: [&str; 4] = ["Cargo.toml", "package.json", "pyproject.toml", "go.
 pub(super) struct Names {
     /// The project's name and its parts', in this order.
     pub own: Vec<String>,
+    /// What the project is called in Koda, if it is one there.
+    pub in_koda: Option<String>,
     /// The branch that is checked out.
     pub branch: Option<String>,
     /// Its files', without their folders.
     pub files: Vec<String>,
-}
-
-impl Names {
-    /// With the name of the project in Koda, if it is in one: behind the folder's, before
-    /// its parts'.
-    pub(super) fn of_project(mut self, name: Option<String>) -> Self {
-        if let Some(name) = name.filter(|name| !self.own.contains(name)) {
-            self.own.insert(self.own.len().min(1), name);
-        }
-        self
-    }
 }
 
 /// The names of the project that `folder` is in. What git doesn't tell in time is
@@ -126,6 +117,7 @@ fn named(folder: &Path, about: &str, branch: &str, files: &str) -> Names {
     let files: BTreeSet<String> = paths.into_iter().filter_map(last).collect();
     Names {
         own,
+        in_koda: None,
         branch: branch.lines().next().map(str::to_owned),
         files: files.into_iter().take(MOST_FILES).collect(),
     }
@@ -134,24 +126,6 @@ fn named(folder: &Path, about: &str, branch: &str, files: &str) -> Names {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn kodas_project_is_named_behind_the_folder_and_before_its_parts() {
-        let of = |own: &[&str], name: Option<&str>| {
-            let own = own.iter().map(|&one| one.to_owned()).collect();
-            let names = Names {
-                own,
-                ..Names::default()
-            };
-            names.of_project(name.map(str::to_owned)).own
-        };
-        let parts = ["week", "week-core", "week-tui"];
-        let with = ["week", "Zorbly", "week-core", "week-tui"];
-        assert_eq!(of(&parts, Some("Zorbly")), with);
-        assert_eq!(of(&parts, Some("week-tui")), parts);
-        assert_eq!(of(&parts, None), parts);
-        assert_eq!(of(&[], Some("Zorbly")), ["Zorbly"]);
-    }
 
     #[test]
     fn a_project_is_named_first_and_then_its_parts() {
@@ -188,6 +162,7 @@ mod tests {
             names,
             Names {
                 own: vec!["notes".into()],
+                in_koda: None,
                 branch: None,
                 files: Vec::new()
             }
