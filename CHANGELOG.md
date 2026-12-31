@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.8] - 2026-12-31
+
 ### Added
 
 - **You can dictate a prompt in the desktop app.** Click the microphone in the prompt box or press ⌘D, and the words appear as you speak, in English. Koda turns speech into text on your Mac and keeps no recording. The first time, it asks before it downloads a model of 1.1 GB. It usually writes the names of your project and its files as they are spelled, but check them before you send. The model is told that a prompt was dictated, so that it can take a word that sounds like another for the one that fits; it can still guess wrong, and doesn't always say so. It needs an Apple Silicon Mac with macOS 13.3 or later, and `koda-dictation`, a program that now comes with Koda from Homebrew, in the release archive and inside the app. See [Dictating a prompt](https://lijunzh.github.io/koda/desktop-conversation.html#dictating-a-prompt).
