@@ -40,8 +40,8 @@ doesn't change how we review: what follows holds for work done by hand too.
 
 **A pull request**
 
-- **One problem, linked to its issue if there is one.** Keep at most five pull requests open at a
-  time per account.
+- **One problem, linked to its issue if there is one.** Keep at most five pull
+  requests open at a time per account.
 - **Show that it works.** A fix comes with a test that fails without it. Something
   visible comes with before and after screenshots, and a speed claim with numbers for
   both, from the same machine.
