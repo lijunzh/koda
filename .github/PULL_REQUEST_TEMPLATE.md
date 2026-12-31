@@ -1,6 +1,6 @@
 ## What changes, and why
 
-<!-- What gets better for someone using Koda? Link the issue: Fixes #123 -->
+<!-- What gets better for someone using Koda? Link the issue if there is one: Fixes #123 -->
 
 ## Proof that it works
 

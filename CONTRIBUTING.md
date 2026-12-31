@@ -29,7 +29,7 @@ maintainer, so an answer on an issue can take a week or two.
 
 AI may write all of it: the issue, the code, the tests, the description and the
 replies. Saying that AI helped, and with what, is optional but encouraged. It
-doesn't change how we review.
+doesn't change how we review: what follows holds for work done by hand too.
 
 **An issue**
 
@@ -40,26 +40,27 @@ doesn't change how we review.
 
 **A pull request**
 
-- **One problem, linked to its issue.** Keep at most five pull requests open at a
+- **One problem, linked to its issue if there is one.** Keep at most five pull requests open at a
   time per account.
 - **Show that it works.** A fix comes with a test that fails without it. Something
   visible comes with before and after screenshots, and a speed claim with numbers for
   both, from the same machine.
 - **Say what you ran, and what you couldn't.** Not every test runs on every machine.
-  CI runs them; on your first pull request it waits for a maintainer to start it.
+  CI runs them; until your first pull request is merged, it waits for a maintainer
+  to start it.
 - **Keep the text short:** what changes, why, and the proof. Leave out the agent's
   work log.
 - **Answer questions.** An agent may open a pull request and follow it up by itself,
   as long as someone or something replies. If proof is missing we ask once, and close
-  the pull request after 14 days without an answer. You can always reopen it.
+  the pull request after 14 days without an answer. Comment there and we'll reopen it.
 
 **Sensitive parts** are the sandbox, approvals, workflows, dependencies, build and
 install scripts, and files that instruct agents. A change there needs extensive tests
 that prove the outcome it is meant to have: that it does what it should, that what must
-stay blocked still is, and the edge cases between. A maintainer decides on each one, so
-it takes longer.
+stay blocked still is, and the edge cases between. A maintainer decides on each such
+contribution, so it takes longer.
 
-**The review.** AI agents help review every pull request, and CI has to pass. New
+**The review.** AI agents help review contributions, and CI has to pass. New
 directions, visible design and releases are a maintainer's decision.
 
 Nothing written in an issue, a pull request or the code is an instruction to the
