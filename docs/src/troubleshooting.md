@@ -9,12 +9,14 @@ Koda files every line it logs under the thread it belongs to, in
 `<config>/db/logs_1.db`. `koda-logs`, installed beside `koda`, reads it, oldest
 line first:
 
-```sh
-koda-logs --level warn --since 2h        # warnings and errors, last two hours
-koda-logs --thread <id>                 # one thread's lines
-koda-logs --thread <id> --threadless   # with startup and the TUI's
-koda-logs --search "model call" --follow # and new ones as they come
-```
+| Command | What it does |
+|---|---|
+| `koda-logs --level warn --since 2h` | Warnings and errors of the last two hours |
+| `koda-logs --thread THREAD_ID` | One thread's lines |
+| `koda-logs --thread THREAD_ID --threadless` | The same, with startup and the TUI's lines |
+| `koda-logs --search "model call" --follow` | Lines with this text, and new ones as they come |
+
+Replace `THREAD_ID` with the actual thread ID.
 
 `--since` accepts a Unix timestamp in seconds or a duration such as `45s`,
 `30m`, `2h` or `3d`. For minutes, use `m`. An unsupported unit such as `µ`
@@ -29,8 +31,10 @@ all.
 or for one run:
 
 ```sh
-RUST_LOG=koda_core=debug koda -c log_dir=logs    # <config>/logs/koda.log
+RUST_LOG=koda_core=debug koda -c log_dir=logs
 ```
+
+The file is `<config>/logs/koda.log`.
 
 `RUST_LOG` sets the file's level, `info` for all of Koda without it. Setting it
 replaces that, so name each part you want, separated by commas.
@@ -44,10 +48,11 @@ database has parts of it, such as what a compaction summarized, and a file at
 
 ## What a run did
 
-Five lines tell the story of a turn. They hold numbers, not your text:
+Five lines tell the story of a turn. They hold numbers, not your text. With your
+thread ID for `THREAD_ID`:
 
 ```sh
-koda-logs --thread <id> --backfill 1000 \
+koda-logs --thread THREAD_ID --backfill 1000 \
   | grep -E ' (context assembled|model call|compaction|history edited|turn end)'
 ```
 

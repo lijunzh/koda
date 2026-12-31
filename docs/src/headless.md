@@ -6,12 +6,15 @@ to stderr.
 
 ```bash
 koda exec "what does this codebase do?"
-koda exec < my_question.txt                       # the prompt from stdin
-git diff | koda exec "review this"                # with something piped in
-koda exec "review @src/auth.rs"                   # with a file attached
-koda exec --model claude-haiku "explain this"     # another model
-koda exec -o last.txt "summarize the diff"        # the last reply alone, in a file
 ```
+
+| Command | What it does |
+|---|---|
+| `koda exec < my_question.txt` | The prompt from stdin |
+| `git diff \| koda exec "review this"` | With something piped in |
+| `koda exec "review @src/auth.rs"` | With a file attached |
+| `koda exec --model claude-haiku "explain this"` | Another model |
+| `koda exec -o last.txt "summarize the diff"` | The last reply alone, in a file |
 
 With a prompt on the command line, what is piped in goes after it, in a `<stdin>` block.
 Files it mentions with `@` aren't attached, but a `$name` in it loads the
@@ -117,12 +120,12 @@ koda exec --json "fix the failing test" \
 
 ## Resuming and forking
 
-```bash
-koda exec resume --last "now run the tests"       # the latest thread here
-koda exec resume a3f8bc "now run the tests"       # by the start of its ID
-koda exec fork a3f8bc "try the other approach"    # in a copy; the original stays
-koda exec fork a3f8bc                             # only copy, and print the copy's ID
-```
+| Command | What it does |
+|---|---|
+| `koda exec resume --last "now run the tests"` | Goes on with the latest thread here |
+| `koda exec resume a3f8bc "now run the tests"` | The same by the start of its ID |
+| `koda exec fork a3f8bc "try the other approach"` | Goes on in a copy; the original stays |
+| `koda exec fork a3f8bc` | Only copies, and prints the copy's ID |
 
 `--last` skips sub-agents' threads; their ID opens them.
 

@@ -64,10 +64,10 @@ also read the diff in your own tools.
 
 Quit with `/exit`, or `Ctrl+C` twice. The [thread](./threads.md) is saved:
 
-```bash
-koda resume --last        # the latest thread in this project
-koda resume               # pick one from the list
-```
+| Command | What it does |
+|---|---|
+| `koda resume --last` | Opens the latest thread in this project |
+| `koda resume` | Lets you pick one from the list |
 
 `/new` starts a fresh conversation without leaving Koda.
 

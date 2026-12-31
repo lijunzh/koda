@@ -6,8 +6,10 @@ with plenty of it, or a Linux machine with a GPU.
 
 ## One command: `koda --oss`
 
+Install llama.cpp once, then start Koda:
+
 ```bash
-brew install llama.cpp      # once
+brew install llama.cpp
 koda --oss
 ```
 
