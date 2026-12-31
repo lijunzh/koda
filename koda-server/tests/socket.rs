@@ -4398,6 +4398,8 @@ async fn only_the_model_is_told_that_a_message_was_dictated() {
     let thread = client.start_thread().await;
     let dictated = json!({
         "type": "text", "text": "Push the kernel", "typed": true, "dictated": true,
+        // One that this Koda doesn't know, as this one is to an older Koda.
+        "sung": true,
     });
     let (turn, lines) = run_turn(&mut client, &thread, json!([dictated])).await;
     let item = lines
