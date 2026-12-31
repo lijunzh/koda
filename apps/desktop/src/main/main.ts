@@ -3,6 +3,7 @@
 // only what `relay.ts` allows. The page runs sandboxed, without Node, served
 // from app://koda/ under a strict content policy, and can't load anything
 // else.
+import { localGit } from './localGit';
 import {
   app,
   BrowserWindow,
@@ -410,12 +411,7 @@ async function main() {
       });
       return answer.response === 0;
     },
-    isRepository: (folder) =>
-      new Promise((resolve) =>
-        execFile('git', ['rev-parse', '--is-inside-work-tree'], { cwd: folder, timeout: 10_000 }, (error, stdout) =>
-          resolve(!error && stdout.trim() === 'true'),
-        ),
-      ),
+    isRepository: async (folder) => (await localGit(folder, ['rev-parse', '--is-inside-work-tree'])) === 'true',
     confirmArchiveAnyway: async (label, worktree, lost) => {
       if (!win) return false;
       // The worktree is detached: a commit there is kept only by a branch,
@@ -634,10 +630,7 @@ async function main() {
   // `/review [target]`: the target read with git in the thread's folder (`main/review.ts`).
   const reviewDeps = {
     ...folderDeps,
-    git: (cwd: string, args: string[]) =>
-      new Promise<string | null>((resolve) =>
-        execFile('git', args, { cwd, timeout: 10_000 }, (error, stdout) => resolve(error ? null : stdout.trim() || null)),
-      ),
+    git: async (cwd: string, args: string[]) => (await localGit(cwd, args)) || null,
   };
   ipcMain.handle('koda:startReview', guarded((threadId: unknown, arg: unknown) => startReview(reviewDeps, threadId, arg)));
   ipcMain.handle('koda:workingTreeDiff', guarded((sent: unknown) => workingTreeDiff(folderDeps, sent)));

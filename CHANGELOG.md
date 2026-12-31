@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - `dictation/*` turns speech into text on the shared server: the sound goes in as it is recorded, and `dictation/updated` has the words so far.
 - A prompt's text can say `dictated: true` when some of it was dictated. The model is told so with that message, and so is the one that reviews risky commands.
+- `thread/archive`'s refusal data says `submodule: true` when discarding would also delete a submodule's repository.
 
 ## [0.10.7] - 2026-12-28
 
