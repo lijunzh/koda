@@ -108,7 +108,9 @@ another app.**
   like another for the one that fits. It can still guess wrong, and doesn't always say so.
   When the [second model](./approval.md#the-second-model) checks a risky command, it is
   told as well, but goes by your words as they are written: one that fits them only if a
-  word was misheard is held back.
+  word was misheard is held back. It isn't told where your words are
+  passed on: for a goal, in a [scheduled job's](./scheduled-jobs.md) run and in a thread
+  that gets a message from another. There it has them as written, too.
 - **The microphone** is the one chosen in macOS, unless you pick another under
   **Settings > Conversation**. Its name shows while you talk. If yours isn't connected,
   Koda says so and uses the one from macOS.

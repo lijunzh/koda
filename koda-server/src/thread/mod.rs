@@ -1865,20 +1865,17 @@ impl ThreadTask {
             use koda_state::thread_store::ThreadStore;
             self.thread.db.message_boundary(&thread_id).await.ok()
         };
-        if let Err(e) = self
-            .thread
-            .db
-            .insert_message(&thread_id, &Role::User, Some(&message), None, None, None)
-            .await
-        {
-            let _ = reply.send(Err(internal(format!(
-                "couldn't save your message, so it wasn't sent: {e:#}"
-            ))));
-            return Next::Idle;
-        }
-        if koda_protocol::turn::is_dictated(&input) {
-            note_dictated(&self.thread.db, &thread_id).await;
-        }
+        let dictated = koda_protocol::turn::is_dictated(&input);
+        let saved = save_prompt(&self.thread.db, &thread_id, &message, images, dictated);
+        let images = match saved.await {
+            Ok(images) => images,
+            Err(e) => {
+                let _ = reply.send(Err(internal(format!(
+                    "couldn't save your message, so it wasn't sent: {e:#}"
+                ))));
+                return Next::Idle;
+            }
+        };
         // By its first words, or by a file it was sent with. A picture alone has
         // neither, and leaves the name to the next prompt.
         if !text.trim().is_empty() {
@@ -2266,14 +2263,41 @@ struct TurnLive<'a> {
     keep_running: bool,
 }
 
-/// Tell the model that the message just saved was dictated. Only a help: without it the
-/// message goes all the same.
-async fn note_dictated(db: &Database, thread_id: &str) {
+/// Save a prompt, with a note behind it for the model when it was `dictated`. Returned are
+/// the images that the turn has still to put on it.
+///
+/// It puts them on the thread's last message of the user's. That is the note where there
+/// is one, so then they go on the prompt here.
+async fn save_prompt(
+    db: &Database,
+    thread_id: &str,
+    message: &str,
+    images: Option<Vec<ImageData>>,
+    dictated: bool,
+) -> anyhow::Result<Option<Vec<ImageData>>> {
     use koda_state::thread_store::ThreadStore;
-    let note = koda_core::context_notes::DICTATED;
-    let saved = db.insert_message(thread_id, &Role::User, Some(note), None, None, None);
-    if let Err(e) = saved.await {
-        tracing::warn!("couldn't note that a message was dictated: {e:#}");
+    let prompt = db
+        .insert_message(thread_id, &Role::User, Some(message), None, None, None)
+        .await?;
+    if !dictated {
+        return Ok(images);
+    }
+    let note = async {
+        if let Some(images) = images.as_ref().filter(|images| !images.is_empty()) {
+            let images = serde_json::to_string(images)?;
+            db.set_message_images(thread_id, prompt, &images).await?;
+        }
+        let note = koda_core::context_notes::DICTATED;
+        db.insert_message(thread_id, &Role::User, Some(note), None, None, None)
+            .await
+    };
+    match note.await {
+        Ok(_) => Ok(None),
+        // Only a help: without it the message goes all the same.
+        Err(e) => {
+            tracing::warn!("couldn't note that a message was dictated: {e:#}");
+            Ok(images)
+        }
     }
 }
 

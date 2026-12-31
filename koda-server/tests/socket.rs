@@ -4458,6 +4458,41 @@ async fn only_the_model_is_told_that_a_message_was_dictated() {
     koda.stop().await;
 }
 
+/// A picture sent with dictated words goes with them, now and in later turns, and the
+/// note after the words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dictated_message_keeps_its_picture() {
+    let server = model(vec![text("A cat."), text("Grey.")]).await;
+    let mut config = config(&server);
+    let takes = [
+        koda_config::InputModality::Text,
+        koda_config::InputModality::Image,
+    ];
+    config.input_modalities = Some(takes.to_vec());
+    let koda = Server::start(config, Duration::from_secs(60)).await;
+    let mut client = Client::ready(&koda).await;
+    let thread = client.start_thread().await;
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let input = json!([
+        {"type": "text", "text": "What is in it?", "dictated": true},
+        {"type": "image", "url": format!("data:image/png;base64,{png}")},
+    ]);
+    run_turn(&mut client, &thread, input).await;
+    let input = json!([{"type": "text", "text": "Which color?"}]);
+    run_turn(&mut client, &thread, input).await;
+    let note = koda_core::context_notes::DICTATED;
+    for request in chat_requests(&server).await {
+        let messages = request["messages"].as_array().unwrap();
+        let asked = messages.iter().find(|one| one["role"] == "user").unwrap();
+        assert!(asked.to_string().contains(png), "{asked}");
+        let parts = asked["content"].as_array().unwrap();
+        let told = format!("What is in it?\n\n{note}");
+        let has = |part: &Value| part["text"].as_str().is_some_and(|t| t.ends_with(&told));
+        assert!(parts.iter().any(has), "{asked}");
+    }
+    koda.stop().await;
+}
+
 /// `thread/search` finds what the user typed, what the model answered and
 /// what a tool was called with, in either case, once per thread at the
 /// first place it was said; a tool's output only when asked; and never the
