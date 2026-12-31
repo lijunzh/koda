@@ -229,18 +229,54 @@ fn get_git_diff(folder: &std::path::Path) -> String {
 
     // Hardened by `koda_git`: the repository's config can't make it run a
     // program (an external diff, a textconv, a filter, the fsmonitor).
+    // Git's own words of what went wrong, in English to be found, not its
+    // usage text.
+    let why = |stderr: &[u8]| {
+        let stderr = String::from_utf8_lossy(stderr);
+        let said: Vec<&str> = stderr
+            .lines()
+            .filter(|line| {
+                ["fatal:", "error:", "warning:"]
+                    .iter()
+                    .any(|p| line.starts_with(p))
+            })
+            .collect();
+        match said.is_empty() {
+            true => stderr.lines().next().unwrap_or_default().trim().to_string(),
+            false => said.join(" "),
+        }
+    };
+    let git = |operation: koda_git::Operation| {
+        let mut git = koda_git::command(folder, operation)?;
+        git.env("LC_ALL", "C");
+        std::io::Result::Ok(git)
+    };
     let run = |operation: koda_git::Operation, args: &[&str]| {
-        koda_git::command(folder, operation)
+        git(operation)
             .ok()?
             .args(args)
             .args(koda_git::DIFF_ARGS)
             .args(koda_git::PLAIN_DIFF_ARGS)
             .output()
             .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .map(|o| {
+                if o.status.success() {
+                    String::from_utf8_lossy(&o.stdout).to_string()
+                } else {
+                    // Say so rather than show less: in a partial clone a
+                    // diff that needs what isn't downloaded fails.
+                    format!("# git couldn't show this part: {}\n", why(&o.stderr))
+                }
+            })
     };
 
+    let top = git(koda_git::Operation::Metadata)
+        .and_then(|mut git| git.args(["rev-parse", "--show-toplevel"]).output());
+    match top {
+        Ok(top) if top.status.success() => {}
+        Ok(top) => return format!("# git can't show the changes here: {}", why(&top.stderr)),
+        Err(e) => return format!("# git can't show the changes here: {e}"),
+    }
     let unstaged = run(koda_git::Operation::WorkingTree, &["diff"]).unwrap_or_default();
     let staged = run(koda_git::Operation::Metadata, &["diff", "--cached"]).unwrap_or_default();
 
@@ -694,6 +730,29 @@ mod git_diff_tests {
         assert!(!diff.contains("b/new3.txt"));
         assert!(diff.contains("[TRUNCATED: "), "the cap is said");
         assert!(diff.ends_with("[NOT SHOWN: 3 more new files. `git status` lists them.]"));
+    }
+
+    /// Outside a repository it says so, not git's usage text.
+    #[test]
+    fn outside_a_repository_it_says_so() {
+        let folder = tempfile::tempdir().unwrap();
+        let diff = get_git_diff(folder.path());
+        let said = "# git can't show the changes here: fatal: not a git repository";
+        assert!(diff.starts_with(said), "{diff}");
+        assert!(!diff.contains("usage"), "{diff}");
+    }
+
+    /// What git couldn't show is named by git's own error, not left out.
+    #[test]
+    fn a_part_git_cant_show_is_named() {
+        let folder = repository();
+        write(folder.path(), "a.txt", "changed\n");
+        // A broken index makes both diffs fail.
+        std::fs::write(folder.path().join(".git/index"), "not an index").unwrap();
+        let diff = get_git_diff(folder.path());
+        assert!(diff.contains("# git couldn't show this part: "), "{diff}");
+        assert!(diff.contains("fatal:") || diff.contains("error:"), "{diff}");
+        assert!(!diff.contains("usage:"), "{diff}");
     }
 
     /// From a folder in the repository it is still all of it, from its top.

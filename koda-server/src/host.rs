@@ -2650,7 +2650,7 @@ impl Host {
     /// if brought back, as Claude Code's app brings back an archived
     /// worktree thread; so does every other thread recorded in it (a
     /// fork archived before it, a side chat), each in the same folder of
-    /// the repository. Only `discard` forces it: otherwise git refuses a
+    /// the repository. Only `discard` forces it: otherwise Koda refuses a
     /// checkout that has changes after all, and it stays, named in the log.
     async fn remove_worktree(
         &self,
@@ -3306,15 +3306,20 @@ pub(crate) fn folder_named(what: &str, path: &str) -> Result<PathBuf, ErrorObjec
 /// removes one, as it counts changed files. The refusal says how to keep
 /// the work, and its data (`worktreeChanges`) is what the app reads to ask
 /// "Archive anyway". A worktree git can't read is kept, as one with work is.
+/// A submodule alone refuses nothing: committing can't keep its work, and the
+/// removal that follows leaves a worktree with one in place, as git's own
+/// removal does; with other work, the refusal names it, since archiving
+/// anyway deletes its repository too.
 async fn refuse_unkept_work(
     id: &str,
     worktree: &koda_git::worktree::ManagedWorktree,
 ) -> Result<(), ErrorObject> {
     let root = worktree.root.clone();
-    let (changes, commits) = tokio::task::spawn_blocking(move || {
+    let (changes, commits, submodules) = tokio::task::spawn_blocking(move || {
         (
-            koda_git::worktree::has_changes(&root),
+            koda_git::worktree::changed_files(&root),
             koda_git::worktree::commits_on_no_branch(&root),
+            koda_git::has_checked_out_submodules(&root),
         )
     })
     .await
@@ -3322,24 +3327,32 @@ async fn refuse_unkept_work(
     let what = match (&changes, &commits) {
         (Ok(false), Ok(0)) => return Ok(()),
         (Err(e), _) | (_, Err(e)) => format!("work git couldn't check ({e})"),
-        (Ok(true), Ok(0)) => "uncommitted changes".to_string(),
         (Ok(changed), Ok(n)) => {
-            let commits = match *n {
-                1 => "a commit on no branch".to_string(),
-                n => format!("{n} commits on no branch"),
-            };
+            let mut parts = Vec::new();
             if *changed {
-                format!("uncommitted changes and {commits}")
-            } else {
-                commits
+                parts.push("uncommitted changes".to_string());
             }
+            match *n {
+                0 => {}
+                1 => parts.push("a commit on no branch".to_string()),
+                n => parts.push(format!("{n} commits on no branch")),
+            }
+            parts.join(" and ")
         }
     };
     let (changes, commits) = (changes.unwrap_or(true), commits.ok());
+    // Its changes, or a repository `git submodule deinit` left, aren't looked
+    // at, and its repository goes with the worktree when archived anyway.
+    let submodule = if submodules {
+        ". Archiving anyway also deletes its submodule's repository, with any \
+         commits not pushed from it"
+    } else {
+        ""
+    };
     let mut refused = invalid(format!(
         "thread {id}'s worktree at {} has {what}: to keep them, put them on a branch \
          (`git switch -c <name>` in the worktree, then commit), or archive it anyway to \
-         discard them",
+         discard them{submodule}",
         worktree.root.display()
     ));
     refused.data = Some(serde_json::json!({
@@ -3347,6 +3360,7 @@ async fn refuse_unkept_work(
         "worktree": worktree.root.display().to_string(),
         "uncommittedChanges": changes,
         "commitsOnNoBranch": commits,
+        "submodule": submodules,
     }));
     Err(refused)
 }
@@ -3363,7 +3377,7 @@ async fn git_diff_to_remote(
         .map_err(|e| invalid(format!("the diff stopped: {e}")))?;
     let found = found.ok_or_else(|| {
         invalid(format!(
-            "{} isn't in a git repository with a commit",
+            "{} isn't in a git repository with a commit, or git couldn't read it",
             params.cwd
         ))
     })?;

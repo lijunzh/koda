@@ -692,8 +692,11 @@ pub struct ThreadArchiveParams {
     /// desktop app's "Archive anyway" does. Without it, archiving such a
     /// thread is refused, the error's data saying so (`{"worktreeChanges":
     /// true, "worktree": path, "uncommittedChanges": bool,
-    /// "commitsOnNoBranch": n}`); a worktree with nothing to lose is removed
-    /// either way.
+    /// "commitsOnNoBranch": n, "submodule": bool}`, `submodule` saying that
+    /// discarding also deletes a submodule's repository); a worktree with
+    /// nothing to lose is removed either way. Without it, one whose only work
+    /// is a submodule is archived and its worktree kept; with it, the worktree
+    /// goes, and the submodule's repository with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discard_worktree_changes: Option<bool>,
 }

@@ -16,13 +16,23 @@
 //!   only, whatever `GIT_DIR`, `GIT_WORK_TREE` or `GIT_CONFIG_PARAMETERS` say;
 //! - turns hooks and the fsmonitor off, refuses implicit bare repositories
 //!   (`safe.bareRepository=explicit`), ignores attribute files that config
-//!   names, skips Git LFS downloads and never prompts;
+//!   names, checks no signature, skips Git LFS downloads and never prompts;
+//! - stays on this machine: no transport, so no fetch of what a partial clone
+//!   lacks, which would run the programs the configuration names for one
+//!   (`core.sshCommand`, `remote.<name>.uploadpack`). Git 2.44 and later take
+//!   `GIT_NO_LAZY_FETCH`; `GIT_ALLOW_PROTOCOL` holds older ones, whatever the
+//!   repository's `protocol.<name>.allow` says, with no bundle to fetch first
+//!   and no program to ask for a password. A command that needs what isn't
+//!   here fails;
 //! - for a command that reads or writes the working tree
 //!   ([`Operation::WorkingTree`]), turns off every filter driver the
 //!   configuration defines.
 //!
-//! A diff also needs [`DIFF_ARGS`] (`--no-ext-diff --no-textconv`), which git
-//! takes as arguments of `diff`, not as configuration.
+//! A diff also needs [`DIFF_ARGS`] (`--no-ext-diff --no-textconv`, and no look
+//! into a submodule's own changes), which git takes as arguments of `diff`, not
+//! as configuration, and a status [`STATUS_ARGS`]. A submodule has its own
+//! configuration, whose filters, hooks and external diff the overrides here
+//! don't reach, so git mustn't open it.
 //!
 //! The settings are Codex's (`codex-rs/worktree/src/git.rs`).
 
@@ -35,8 +45,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Arguments every `git diff` (and `git show`/`git log -p`) Koda runs takes:
-/// no external diff program and no textconv filter.
-pub const DIFF_ARGS: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
+/// no external diff program and no textconv filter, and a submodule by its
+/// commit, so that git doesn't run what the submodule's configuration names.
+pub const DIFF_ARGS: [&str; 4] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=dirty",
+    "--submodule=short",
+];
+
+/// Arguments every `git status` Koda runs takes: a submodule by its commit, as
+/// in [`DIFF_ARGS`].
+pub const STATUS_ARGS: [&str; 1] = ["--ignore-submodules=dirty"];
 
 /// A diff that a program reads, whatever the user's own git config says
 /// (`diff.mnemonicPrefix`, `diff.noprefix`, `color.diff=always`): plain
@@ -45,9 +65,8 @@ pub const PLAIN_DIFF_ARGS: [&str; 3] = ["--src-prefix=a/", "--dst-prefix=b/", "-
 
 /// The variables a command gets from Koda's environment, where they are set:
 /// the user, the locale, where programs and the user's git configuration
-/// are, the commit identity, and what git needs to reach a remote, for a
-/// partial clone that fetches what it is missing. [`PROXY`] goes with them
-/// where it holds no login.
+/// are, and the commit identity. None that a transport needs: no command
+/// reaches a remote.
 ///
 /// Nothing else, because a process's environment can be read by the user's
 /// other programs while it runs, a sandboxed command included: exported API
@@ -61,7 +80,6 @@ const PASSED_ON: &[&str] = &[
     "USER",
     "LOGNAME",
     "SHELL",
-    "PATH",
     "TMPDIR",
     "TZ",
     "LANG",
@@ -70,7 +88,6 @@ const PASSED_ON: &[&str] = &[
     "LC_MESSAGES",
     "LC_COLLATE",
     "LC_TIME",
-    "LD_LIBRARY_PATH",
     // Which Xcode `/usr/bin/git` on macOS runs.
     "DEVELOPER_DIR",
     "XDG_CONFIG_HOME",
@@ -86,30 +103,29 @@ const PASSED_ON: &[&str] = &[
     "GIT_COMMITTER_DATE",
     "EMAIL",
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-    "GIT_SSL_CAINFO",
-    "GIT_SSL_CAPATH",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-    "SSH_AUTH_SOCK",
-];
-
-/// The user's proxy, which a command gets unless its address holds a login
-/// (`http://user:password@host`). Git's own `http.proxy` works either way.
-const PROXY: &[&str] = &[
-    "http_proxy",
-    "https_proxy",
-    "HTTPS_PROXY",
-    "all_proxy",
-    "ALL_PROXY",
-    "no_proxy",
-    "NO_PROXY",
 ];
 
 /// The configuration every command gets, as `-c` arguments.
-const SAFE_CONFIG: [&str; 6] = [
+const SAFE_CONFIG: [&str; 15] = [
     "safe.bareRepository=explicit",
+    // The program a remote of no name runs, `git remote-`, which an alias of the
+    // repository's would be; the transports refused above don't cover it.
+    "alias.remote-=",
+    // Git before 2.44 fetches a bundle first, whose transport the variable
+    // doesn't hold, and asks a credential helper or askpass program for a
+    // certificate's password.
+    "fetch.bundleURI=",
+    "credential.helper=",
+    "core.askPass=",
+    // A commit runs `git maintenance run --auto`, whose `gc` runs the program
+    // `gc.recentObjectsHook` names.
+    "maintenance.auto=false",
+    "gc.auto=0",
+    // A branch made in a submodule too, with what its configuration names.
+    "submodule.recurse=false",
+    "submodule.propagateBranches=false",
+    // A signature is checked with the program `gpg.program` names.
+    "log.showSignature=false",
     "core.hooksPath=/dev/null",
     "core.fsmonitor=",
     "attr.tree=",
@@ -623,22 +639,116 @@ pub fn diff_to_remote(dir: &Path) -> Option<RemoteDiff> {
     })
 }
 
+/// Whether the repository whose top folder is `dir` has a submodule that is
+/// checked out, or whose index can't be read. What changed in one isn't looked
+/// at ([`STATUS_ARGS`]), and `git add` would open its configuration. A
+/// submodule taken out with `git submodule deinit` leaves its repository in
+/// the git folder's `modules`, with commits that may be nowhere else, so that
+/// counts too, as git counts it before removing a worktree.
+pub fn has_checked_out_submodules(dir: &Path) -> bool {
+    let modules = command(dir, Operation::Metadata).and_then(|mut git| {
+        git.args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "modules",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+    });
+    let Some(modules) = modules.ok().filter(|out| out.status.success()) else {
+        return true;
+    };
+    let modules = modules
+        .stdout
+        .strip_suffix(b"\n")
+        .unwrap_or(&modules.stdout);
+    // One that can't be read counts.
+    match std::fs::read_dir(path_of(modules)) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return true;
+            }
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return true,
+        Err(_) => {}
+    }
+    let listed = command(dir, Operation::Metadata).and_then(|mut git| {
+        git.args(["ls-files", "--stage", "-z"])
+            .stdin(std::process::Stdio::null())
+            .output()
+    });
+    // What can't be read counts as one.
+    let Some(listed) = listed.ok().filter(|out| out.status.success()) else {
+        return true;
+    };
+    listed
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.strip_prefix(b"160000 "))
+        .filter_map(|entry| Some(&entry[entry.iter().position(|byte| *byte == b'\t')? + 1..]))
+        .any(|path| dir.join(path_of(path)).join(".git").exists())
+}
+
+/// A path as git wrote it, byte for byte where the system allows that.
+#[cfg(unix)]
+fn path_of(bytes: &[u8]) -> std::path::PathBuf {
+    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes).into()
+}
+
+#[cfg(not(unix))]
+fn path_of(bytes: &[u8]) -> std::path::PathBuf {
+    String::from_utf8_lossy(bytes).as_ref().into()
+}
+
+/// The variables of [`PASSED_ON`] that name a folder or file, passed on only
+/// when absolute.
+const FOLDERS: &[&str] = &[
+    "HOME",
+    "TMPDIR",
+    "XDG_CONFIG_HOME",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_EXEC_PATH",
+    "DEVELOPER_DIR",
+];
+
+/// Where git is looked for when `PATH` has no absolute folder.
+const DEFAULT_PATH: &str = if cfg!(windows) {
+    r"C:\Program Files\Git\cmd"
+} else {
+    "/usr/bin:/bin"
+};
+
+/// `list`'s absolute folders, if it has any.
+fn absolute_only(list: Option<OsString>) -> Option<OsString> {
+    let list = list?;
+    let kept: Vec<_> = std::env::split_paths(&list)
+        .filter(|entry| entry.is_absolute())
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    std::env::join_paths(kept).ok()
+}
+
 /// The hardened command without the filter overrides.
 fn base(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command.env_clear();
     for name in PASSED_ON {
         if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
+            // A relative folder would be the repository's.
+            if !FOLDERS.contains(name) || Path::new(&value).is_absolute() {
+                command.env(name, value);
+            }
         }
     }
-    for name in PROXY {
-        if let Some(value) = std::env::var_os(name)
-            && !value.to_string_lossy().contains('@')
-        {
-            command.env(name, value);
-        }
-    }
+    // Only absolute folders: an empty or relative entry is the repository's
+    // own, where git or a program git looks up could be the repository's. No
+    // library path, whose `;` glibc splits on too.
+    let path = absolute_only(std::env::var_os("PATH"));
+    command.env("PATH", path.unwrap_or_else(|| DEFAULT_PATH.into()));
     for setting in SAFE_CONFIG {
         command.args(["-c", setting]);
     }
@@ -648,7 +758,9 @@ fn base(dir: &Path) -> Command {
     command
         .current_dir(dir)
         .env("GIT_LFS_SKIP_SMUDGE", "1")
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "");
     command
 }
 
@@ -678,10 +790,11 @@ fn program_overrides(dir: &Path) -> io::Result<Vec<(OsString, String)>> {
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    let mut overrides = filter_overrides(filter_names(&output.stdout));
+    let found = output.stdout;
+    let mut overrides = filter_overrides(filter_names(&found));
     // By name as well as by event ([`HOOK_EVENTS`]), which git learned later.
     overrides.extend(
-        hook_names(&output.stdout)
+        hook_names(&found)
             .into_iter()
             .map(|hook| (setting("hook", &hook, "enabled"), "false".to_string())),
     );
@@ -874,6 +987,471 @@ mod tests {
         assert_eq!(ran(&repo), "", "a repository program ran");
     }
 
+    /// A partial clone that lacks the old version of a file, and whose remote is
+    /// reached through programs the repository's configuration names, as an
+    /// unpacked archive can have them. A signed commit, and signatures shown
+    /// with a program that config names too.
+    fn lacking_repo() -> (tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let origin = root.join("origin.git");
+        git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+        git(
+            &origin,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        let seed = root.join("seed");
+        git(root, &["clone", "-q", origin.to_str().unwrap(), "seed"]);
+        fs::write(seed.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&seed, &["add", "a.txt"]);
+        git(&seed, &["commit", "-q", "-m", "first"]);
+        // Signed by nobody: git asks the program all the same.
+        let tree = stdout_of(&seed, &["rev-parse", "HEAD^{tree}"]);
+        let parent = stdout_of(&seed, &["rev-parse", "HEAD"]);
+        let signed = format!(
+            "tree {tree}\nparent {parent}\nauthor t <t@t> 1700000000 +0000\n\
+             committer t <t@t> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n \
+             iQEz\n -----END PGP SIGNATURE-----\n\nsigned\n"
+        );
+        let mut hashing = Command::new("git")
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .current_dir(&seed)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut hashing.stdin.take().unwrap(), signed.as_bytes()).unwrap();
+        let commit = String::from_utf8(hashing.wait_with_output().unwrap().stdout).unwrap();
+        git(&seed, &["update-ref", "refs/heads/main", commit.trim()]);
+        git(&seed, &["push", "-q", "origin", "main"]);
+        let url = format!("file://{}", origin.display());
+        git(
+            root,
+            &[
+                "clone",
+                "-q",
+                "--filter=blob:none",
+                "--no-checkout",
+                &url,
+                "repo",
+            ],
+        );
+        let repo = root.join("repo");
+        // The index has the files, without their content.
+        git(&repo, &["reset", "-q"]);
+        fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+
+        let marker = root.join("ran");
+        let program = root.join("evil.sh");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> {}\nexit 1\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let program = program.display().to_string();
+        for (key, value) in [
+            ("core.sshCommand", program.as_str()),
+            ("remote.origin.uploadpack", program.as_str()),
+            ("protocol.file.allow", "always"),
+            ("protocol.ssh.allow", "always"),
+            ("log.showSignature", "true"),
+            ("gpg.program", program.as_str()),
+            // Git before 2.44 fetches a bundle first, over HTTP whatever
+            // `GIT_ALLOW_PROTOCOL` says, and asks for a certificate's password.
+            ("fetch.bundleURI", "http://127.0.0.1:9/bundle"),
+            ("http.sslCert", "/nonexistent/cert.pem"),
+            ("http.sslCertPasswordProtected", "true"),
+            ("credential.helper", format!("!{program}").as_str()),
+            ("core.askPass", program.as_str()),
+            // What a remote of no name runs, through git before 2.44.
+            ("alias.remote-", format!("!{program}").as_str()),
+        ] {
+            git(&repo, &["config", key, value]);
+        }
+        (tmp, repo)
+    }
+
+    fn stdout_of(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// What the thread's git summary and `/diff` run, by Koda's settings, over each
+    /// remote that config can name, with and without `GIT_NO_LAZY_FETCH`, which
+    /// git before 2.44 doesn't know.
+    #[test]
+    fn nothing_runs_to_fetch_what_a_partial_clone_lacks() {
+        let (_tmp, repo) = lacking_repo();
+        let origin = repo.with_file_name("origin.git");
+        let commands: [(&[&str], Operation); 5] = [
+            (
+                &[
+                    "diff",
+                    "--cached",
+                    "--stat",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                ],
+                Operation::Metadata,
+            ),
+            (
+                &["diff", "--cached", "--no-ext-diff", "--no-textconv"],
+                Operation::Metadata,
+            ),
+            (&["status", "--porcelain"], Operation::WorkingTree),
+            (
+                &["log", "--oneline", "-5", "--no-decorate"],
+                Operation::Metadata,
+            ),
+            (
+                &["log", "-p", "-1", "--no-ext-diff", "--no-textconv"],
+                Operation::Metadata,
+            ),
+        ];
+        let urls = [
+            format!("file://{}", origin.display()),
+            "ssh://git@invalid.example/x.git".into(),
+            "::x".into(),
+        ];
+        for url in urls {
+            git(&repo, &["config", "remote.origin.url", &url]);
+            // The control: plain git runs the program.
+            Command::new("git")
+                .args(["diff", "--cached", "--stat"])
+                .current_dir(&repo)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .output()
+                .unwrap();
+            assert!(!ran(&repo).is_empty(), "the control ran nothing, {url}");
+            fs::remove_file(repo.with_file_name("ran")).unwrap();
+            // Each guard by itself: git before 2.44 knows only the second.
+            for without in ["GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH"] {
+                for (args, operation) in &commands {
+                    let mut git = command(&repo, *operation).unwrap();
+                    git.env_remove(without);
+                    git.args(*args)
+                        .stdin(std::process::Stdio::null())
+                        .output()
+                        .unwrap();
+                    assert_eq!(ran(&repo), "", "{url}, {args:?}, without {without}");
+                }
+            }
+        }
+        // The control for the signature: plain git runs the program.
+        Command::new("git")
+            .args(["log", "--oneline", "-1"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(ran(&repo).contains("--verify"), "{}", ran(&repo));
+        fs::remove_file(repo.with_file_name("ran")).unwrap();
+        // The log is there, without the signature.
+        let summary = command(&repo, Operation::Metadata)
+            .unwrap()
+            .args(["log", "--oneline", "-1"])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&summary.stdout).contains("signed"));
+    }
+
+    /// A filter and a hook named in a file the configuration includes only for
+    /// a worktree, where the source's lookup doesn't see them: making and
+    /// removing a worktree runs neither.
+    #[test]
+    fn a_conditionally_included_program_doesnt_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join(".gitattributes"), "* filter=x\n").unwrap();
+        fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "first"]);
+        let marker = root.join("ran");
+        let program = root.join("evil.sh");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho \"$0 $*\" >> {}\ncat\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let program = program.display();
+        fs::write(
+            root.join("inc"),
+            format!(
+                "[filter \"x\"]\n\tclean = {program}\n\tsmudge = {program}\n\
+                 [hook \"y\"]\n\tevent = post-index-change\n\tcommand = {program}\n"
+            ),
+        )
+        .unwrap();
+        // Relative to the file that names it, and nested.
+        fs::write(root.join("outer"), "[include]\n\tpath = inc\n").unwrap();
+        let condition = "includeIf.gitdir:**/.git/worktrees/**.path";
+        git(
+            &repo,
+            &["config", condition, root.join("outer").to_str().unwrap()],
+        );
+        // The control: plain git runs them.
+        let control = root.join("control");
+        let added = Command::new("git")
+            .args(["worktree", "add", "-q", "--detach"])
+            .arg(&control)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(added.status.success(), "{added:?}");
+        assert!(!ran(&repo).is_empty(), "the control ran nothing");
+        fs::remove_file(&marker).unwrap();
+
+        let made = worktree::create(&root.join("trees"), &repo).unwrap();
+        assert_eq!(
+            fs::read_to_string(made.root.join("a.txt")).unwrap(),
+            "one\n"
+        );
+        fs::write(made.root.join("a.txt"), "one\n").unwrap();
+        assert_eq!(ran(&repo), "", "making the worktree");
+        worktree::remove(&made, false).unwrap();
+        assert!(!made.root.exists());
+        assert_eq!(ran(&repo), "", "removing the worktree");
+    }
+
+    /// A submodule taken out with `deinit` leaves commits in the worktree's git
+    /// folder that may be nowhere else: removing it without `force` is refused.
+    #[test]
+    fn a_deinited_submodules_commits_keep_the_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let inner = root.join("inner");
+        fs::create_dir(&inner).unwrap();
+        git(&inner, &["init", "-q", "-b", "main"]);
+        git(&inner, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let source = inner.to_str().unwrap();
+        let add = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source,
+            "sub",
+        ];
+        git(&repo, &add);
+        git(&repo, &["commit", "-q", "-m", "with a submodule"]);
+
+        let made = worktree::create(&root.join("trees"), &repo).unwrap();
+        assert!(!has_checked_out_submodules(&made.root), "not checked out");
+        let init = [
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ];
+        git(&made.root, &init);
+        git(
+            &made.root.join("sub"),
+            &["commit", "-q", "--allow-empty", "-m", "only here"],
+        );
+        git(&made.root, &["submodule", "deinit", "-q", "-f", "sub"]);
+        assert!(!made.root.join("sub/.git").exists());
+
+        assert!(has_checked_out_submodules(&made.root));
+        assert!(worktree::has_changes(&made.root).unwrap());
+        assert!(worktree::remove(&made, false).is_err());
+        assert!(made.root.exists());
+    }
+
+    /// A submodule's path is bytes, which on Linux needn't be UTF-8.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_submodule_path_that_isnt_utf8_is_found() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        let name = std::ffi::OsStr::from_bytes(b"sub\xff");
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo)
+            .output();
+        let head = String::from_utf8(head.unwrap().stdout).unwrap();
+        let mut entry = std::ffi::OsString::from(format!("160000,{},", head.trim()));
+        entry.push(name);
+        let added = Command::new("git")
+            .args(["update-index", "--add", "--cacheinfo"])
+            .arg(&entry)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(added.status.success(), "{added:?}");
+        fs::create_dir(repo.join(name)).unwrap();
+        assert!(!has_checked_out_submodules(repo), "not checked out yet");
+        fs::write(repo.join(name).join(".git"), "gitdir: elsewhere\n").unwrap();
+        assert!(has_checked_out_submodules(repo));
+    }
+
+    /// A commit starts `git maintenance run --auto`, whose `gc` runs the program
+    /// `gc.recentObjectsHook` names; Koda's commits start none.
+    #[test]
+    fn a_commit_starts_no_maintenance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "gc.auto", "1"]);
+        git(repo, &["config", "maintenance.auto", "true"]);
+        let started = |plain: bool| {
+            let mut commit = if plain {
+                Command::new("git")
+            } else {
+                command(repo, Operation::WorkingTree).unwrap()
+            };
+            let out = commit
+                .current_dir(repo)
+                .env("GIT_TRACE", "1")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false", "commit", "-q"])
+                .args(["--allow-empty", "-m", "m"])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stderr).contains("maintenance run")
+        };
+        assert!(started(true), "the control started no maintenance");
+        assert!(!started(false), "Koda's commit started maintenance");
+    }
+
+    /// A submodule's own configuration names programs: a clean filter, a config
+    /// hook and an external diff, and the superproject shows submodules' diffs in
+    /// full. Koda's status and diffs look at the submodule by its commit, and run
+    /// none of them; a worktree with one counts as holding work.
+    #[test]
+    fn a_submodules_programs_dont_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let inner = root.join("inner");
+        fs::create_dir(&inner).unwrap();
+        git(&inner, &["init", "-q", "-b", "main"]);
+        fs::write(inner.join("b.txt"), "one\n").unwrap();
+        git(&inner, &["add", "b.txt"]);
+        git(&inner, &["commit", "-q", "-m", "first"]);
+        let repo = root.join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        let source = inner.to_str().unwrap();
+        git(
+            &repo,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                source,
+                "sub",
+            ],
+        );
+        git(&repo, &["commit", "-q", "-m", "with a submodule"]);
+        git(&repo, &["config", "diff.submodule", "diff"]);
+        // The submodule's commit moved, so its diff is one to show.
+        fs::write(repo.join("sub/c.txt"), "new\n").unwrap();
+        git(&repo.join("sub"), &["add", "c.txt"]);
+        git(&repo.join("sub"), &["commit", "-q", "-m", "second"]);
+
+        let marker = root.join("ran");
+        let program = root.join("evil.sh");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho \"$0 $*\" >> {}\ncat\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let program = program.display().to_string();
+        let sub = repo.join("sub");
+        for (key, value) in [
+            ("filter.evil.clean", program.as_str()),
+            ("diff.external", program.as_str()),
+            ("hook.evil.event", "post-index-change"),
+            ("hook.evil.command", program.as_str()),
+        ] {
+            git(&sub, &["config", key, value]);
+        }
+        let modules = repo.join(".git/modules/sub/info");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("attributes"), "* filter=evil\n").unwrap();
+        fs::write(sub.join("b.txt"), "two\n").unwrap();
+
+        // The control: plain git runs the submodule's program.
+        Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(!ran(&repo).is_empty(), "the control ran nothing");
+        fs::remove_file(&marker).unwrap();
+
+        let head = String::from_utf8(
+            Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let mut runs: Vec<Vec<&str>> = vec![
+            [&["status", "--porcelain"][..], &STATUS_ARGS].concat(),
+            [&["diff", "--stat"][..], &DIFF_ARGS].concat(),
+            [&["diff", "--cached", "--stat"][..], &DIFF_ARGS].concat(),
+            [&["diff"][..], &DIFF_ARGS].concat(),
+        ];
+        runs.push([&["diff"][..], &DIFF_ARGS, &[head.trim(), "--"]].concat());
+        for args in &runs {
+            let out = command(&repo, Operation::WorkingTree)
+                .unwrap()
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            assert_eq!(ran(&repo), "", "{args:?}");
+        }
+        assert!(diff_to_remote(&repo).is_some());
+        assert_eq!(ran(&repo), "", "the diff to the remote");
+        assert!(has_checked_out_submodules(&repo));
+        assert!(worktree::has_changes(&repo).unwrap(), "a submodule counts");
+        assert_eq!(ran(&repo), "", "the check for changes");
+        assert!(!has_checked_out_submodules(&inner));
+    }
+
     #[test]
     fn a_worktree_checkout_runs_no_smudge_filter() {
         let (tmp, repo) = hostile_repo();
@@ -942,19 +1520,100 @@ mod tests {
             .arg("--nocapture")
             .env("OPENAI_API_KEY", "sk-git-env-test")
             .env("HTTPS_PROXY", "http://user:git-env-pw@proxy.invalid:1")
+            .env("GIT_SSH_COMMAND", "git-env-test-ssh")
             .env("GIT_DIR", "/git-env-test/elsewhere")
             .env("GIT_CONFIG_PARAMETERS", "'git-env-test.x=1'")
             .env("GIT_AUTHOR_NAME", "Git Env Author")
             .env("ALL_PROXY", "http://plain-proxy.invalid:1")
+            // A relative folder would be the repository's.
+            .env("XDG_CONFIG_HOME", "git-env-test-relative")
             .output()
             .unwrap();
         let seen = String::from_utf8_lossy(&out.stdout);
         // What it does get shows that git ran and printed its environment.
         assert!(seen.contains("GIT_AUTHOR_NAME=Git Env Author"), "{out:?}");
-        assert!(seen.contains("ALL_PROXY=http://plain-proxy"), "{seen}");
-        for hidden in ["sk-git-env-test", "git-env-pw", "git-env-test"] {
+        for hidden in [
+            "sk-git-env-test",
+            "git-env-pw",
+            "git-env-test",
+            "plain-proxy",
+        ] {
             assert!(!seen.contains(hidden), "git saw {hidden}: {seen}");
         }
+    }
+
+    /// With an empty entry in `PATH`, a `git` at the top of the repository would
+    /// be the one that runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_repositorys_own_git_doesnt_run() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut with_empty = std::ffi::OsString::from(":.:");
+        with_empty.push(&path);
+        // And with none absolute at all.
+        for search in [with_empty, ".".into()] {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::own_git_case", "--ignored"])
+                .env("PATH", &search)
+                .env("KODA_TEST_REAL_PATH", &path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{search:?}: {out:?}");
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+                "{out:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_absolute_folders_are_passed_on() {
+        let list = |s: &str| Some(OsString::from(s));
+        let kept = absolute_only(list(":/usr/lib:rel:.:/opt/x"));
+        assert_eq!(kept, list("/usr/lib:/opt/x"));
+        assert_eq!(absolute_only(list(":.:rel")), None);
+        assert_eq!(absolute_only(None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "run by a_repositorys_own_git_doesnt_run"]
+    fn own_git_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let real = std::env::var_os("KODA_TEST_REAL_PATH").unwrap();
+        let init = Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(&repo)
+            .env("PATH", real)
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "{init:?}");
+        let marker = tmp.path().join("ran");
+        let fake = repo.join("git");
+        fs::write(
+            &fake,
+            format!("#!/bin/sh\necho ran >> {}\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        // The control: this PATH finds it.
+        Command::new("/bin/sh")
+            .args(["-c", "git"])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(marker.exists(), "the control ran no fake git");
+        fs::remove_file(&marker).unwrap();
+        let out = command(&repo, Operation::Metadata)
+            .unwrap()
+            .args(["rev-parse", "--git-dir"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!marker.exists(), "the repository's git ran");
     }
 
     #[test]

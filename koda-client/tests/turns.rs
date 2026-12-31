@@ -6968,6 +6968,85 @@ async fn a_side_chat_goes_with_its_source_s_worktree() {
     client.shutdown().await;
 }
 
+/// A submodule's work is in its own repository, which Koda doesn't look in
+/// and a commit can't keep. With other work, the refusal says archiving anyway
+/// deletes it too; alone, it refuses nothing, and the worktree stays, as git's
+/// own removal keeps one with a submodule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archiving_a_worktree_with_a_submodule_keeps_it() {
+    use koda_client::protocol::thread::ThreadArchiveParams;
+    let server = model(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let inner = dir.path().join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    git_in(&inner, &["init", "-q", "-b", "main"]);
+    git_in(&inner, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    git_in(&project, &["init", "-q", "-b", "main"]);
+    let source = inner.to_str().unwrap();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        source,
+        "sub",
+    ];
+    git_in(&project, &add);
+    git_in(&project, &["commit", "-q", "-m", "with a submodule"]);
+    let client = client(config(&server), &dir).await;
+    let started = client
+        .request::<methods::ThreadStart>(ThreadStartParams {
+            worktree: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .thread;
+    let cwd = std::path::PathBuf::from(started.cwd.clone().unwrap());
+    let init = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "-q",
+        "--init",
+    ];
+    git_in(&cwd, &init);
+    std::fs::write(cwd.join("new.txt"), "new\n").unwrap();
+    let archive = || ThreadArchiveParams {
+        thread_id: started.id.clone(),
+        discard_worktree_changes: None,
+    };
+
+    let refused = server_error(client.request::<methods::ThreadArchive>(archive()).await);
+    let data = refused.data.as_ref().unwrap();
+    assert_eq!(data["uncommittedChanges"], true, "{data}");
+    assert_eq!(data["submodule"], true, "{data}");
+    for says in ["uncommitted changes", "submodule's repository"] {
+        assert!(
+            refused.message.contains(says),
+            "{says:?}: {}",
+            refused.message
+        );
+    }
+    assert!(cwd.exists(), "kept while refused");
+
+    // With only the submodule left, it is archived, and the worktree stays.
+    std::fs::remove_file(cwd.join("new.txt")).unwrap();
+    client
+        .request::<methods::ThreadArchive>(archive())
+        .await
+        .unwrap();
+    assert!(
+        cwd.join("sub/.git").exists(),
+        "the submodule's work is kept"
+    );
+    client.shutdown().await;
+}
+
 /// A commit made in a worktree thread's detached checkout is on no branch,
 /// so removing the checkout would lose it: archiving is refused, as for
 /// uncommitted changes, saying how to keep it, and once a branch holds the

@@ -140,7 +140,7 @@ pub fn git_context(project_root: &Path) -> Option<String> {
     if let Some(staged) = git_cmd(
         project_root,
         Operation::Metadata,
-        &["diff", "--cached", "--stat", DIFF_ARGS[0], DIFF_ARGS[1]],
+        &[&["diff", "--cached", "--stat"][..], &DIFF_ARGS].concat(),
     ) && !staged.trim().is_empty()
     {
         let truncated = truncate_str(&staged, MAX_DIFF_STAT_CHARS);
@@ -151,7 +151,7 @@ pub fn git_context(project_root: &Path) -> Option<String> {
     if let Some(unstaged) = git_cmd(
         project_root,
         Operation::WorkingTree,
-        &["diff", "--stat", DIFF_ARGS[0], DIFF_ARGS[1]],
+        &[&["diff", "--stat"][..], &DIFF_ARGS].concat(),
     ) && !unstaged.trim().is_empty()
     {
         let truncated = truncate_str(&unstaged, MAX_DIFF_STAT_CHARS);
