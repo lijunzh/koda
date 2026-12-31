@@ -8,8 +8,10 @@ labels: ["enhancement"]
 
 <!-- What can't you do today, or what is harder than it should be? -->
 
-## Proposal
+## Outcome
 
-<!-- How should it work? Show a command or a prompt if you can. -->
+<!-- What should someone be able to do, and how would you check that it works? -->
 
-## Alternatives you considered
+## Ideas for how (optional)
+
+<!-- A command, a prompt, or alternatives you considered. -->

@@ -103,6 +103,9 @@ won't get there without help:
 - **Pick up a [good first
   issue](https://github.com/lijunzh/koda/labels/good%20first%20issue).** Most name the
   file to start in and the test to add, and no test needs an API key.
+- **Send your agent.** Issues and pull requests written by AI are welcome when they
+  [show that they
+  work](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md#working-with-ai-agents).
 
 [CONTRIBUTING.md](https://github.com/lijunzh/koda/blob/main/CONTRIBUTING.md) has the
 rest.

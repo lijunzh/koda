@@ -8,7 +8,14 @@ labels: ["bug"]
 
 ## Steps to reproduce
 
-<!-- The commands, prompts and config.toml lines that show it. -->
+<!--
+  The commands, prompts and config.toml lines that show it. If you found it by
+  reading the code and didn't run it, say so and name the file and function.
+-->
+
+## How to check that it's fixed
+
+<!-- If you know: what to run, and what it should show. -->
 
 ## Environment
 
