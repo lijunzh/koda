@@ -104,7 +104,7 @@ impl LlmProvider for Recording {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         if self.calls_a_tool {
             tx.send(StreamChunk::TextDelta(
-                "Let me read the file before I summarize.".into(),
+                "<analysis>Let me read the file before I summarize.".into(),
             ))
             .await?;
             tx.send(StreamChunk::ToolCalls(vec![

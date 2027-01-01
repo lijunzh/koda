@@ -626,7 +626,8 @@ pub struct ModelSettings {
     /// its summaries and an overflow's retry included.
     pub deferred_tools: Vec<String>,
     /// The reply may not call a tool. The tools are still sent, so the
-    /// request reads as the turn's own and a server's prompt cache holds;
+    /// request reads as the turn's own and a server's prompt cache holds,
+    /// on most of them ([`LlmProvider::no_tool_calls_keeps_cache`]);
     /// `tool_choice` says none may be called. A goal's evaluator asks this
     /// way (`koda_core::goal_judge`).
     pub no_tool_calls: bool,

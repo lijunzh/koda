@@ -88,8 +88,9 @@ pub struct OpenAiCompatProvider {
     missing_key_hint: Option<&'static str>,
 }
 
-/// How long a server gets to list its models when a thread opens, only to
-/// learn a context window that most servers don't give there.
+/// How long a server gets to list its models where that only tells what kind
+/// it is: when a thread opens, for a context window most servers don't give
+/// there, and before a summary request ([`LlmProvider::no_tool_calls_keeps_cache`]).
 const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The reply cap for a local server, which reports none: Claude Code's and
@@ -888,12 +889,19 @@ impl LlmProvider for OpenAiCompatProvider {
     /// Not on LM Studio (seen on 0.4.32) and oMLX (0.8.9): told
     /// `tool_choice: none`, they leave the tools out of the prompt. The tools
     /// stand at its start, so the server reads the whole conversation again.
+    /// oMLX's Splash engine keeps them, but its model list doesn't tell the
+    /// engines apart.
     async fn no_tool_calls_keeps_cache(&self) -> bool {
         if !super::provider_catalog::is_local_endpoint(&self.base_url) {
             return true;
         }
         let listed = tokio::time::timeout(MODEL_LIST_TIMEOUT, self.list_models()).await;
         let Ok(Ok(models)) = listed else {
+            tracing::info!(
+                "No model list from {}: if it is LM Studio or oMLX, a request that bars tool \
+                 calls reads the whole conversation again",
+                self.base_url
+            );
             return true;
         };
         // How each names itself in its model list; LM Studio says
@@ -2309,6 +2317,40 @@ mod tests {
             }
             let (provider, ct) = spawn(Router::new()).await;
             assert!(provider.no_tool_calls_keeps_cache().await, "no model list");
+            ct.cancel();
+        }
+
+        /// A server outside the local network isn't asked what it is.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_remote_server_is_not_asked_for_its_models() {
+            let asked = Arc::new(AtomicBool::new(false));
+            let app = Router::new().route(
+                "/v1/models",
+                get({
+                    let asked = Arc::clone(&asked);
+                    move || async move {
+                        asked.store(true, Ordering::SeqCst);
+                        r#"{"data":[{"id":"m","owned_by":"omlx"}]}"#
+                    }
+                }),
+            );
+            let (local, ct) = spawn(app).await;
+            let port = reqwest::Url::parse(&local.base_url)
+                .unwrap()
+                .port()
+                .unwrap();
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .resolve("api.example.com", ([127, 0, 0, 1], port).into())
+                .build()
+                .unwrap();
+            let url = format!("http://api.example.com:{port}/v1");
+            let remote = OpenAiCompatProvider::with_http_client(&url, None, client);
+            assert_eq!(remote.list_models().await.unwrap().len(), 1, "it answers");
+            asked.store(false, Ordering::SeqCst);
+
+            assert!(remote.no_tool_calls_keeps_cache().await);
+            assert!(!asked.load(Ordering::SeqCst));
             ct.cancel();
         }
 

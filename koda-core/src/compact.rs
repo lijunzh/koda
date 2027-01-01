@@ -661,7 +661,8 @@ fn interpret_reply(
     if summary.chars().count() < MIN_SUMMARY_CHARS {
         summary.clear();
     }
-    let cut_off = response.usage.stop_reason == "max_tokens" || !complete;
+    // More room to write doesn't help a reply that called a tool.
+    let cut_off = !called_a_tool && (response.usage.stop_reason == "max_tokens" || !complete);
     (summary, branch, cut_off)
 }
 
