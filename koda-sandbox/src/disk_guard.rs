@@ -220,7 +220,11 @@ impl Count {
     /// How busy it is, when space goes as it is and nothing says where to.
     fn busy(&self, look: Look, limit: u64) -> Option<f64> {
         let went = self.busy_from?.saturating_sub(look.free);
-        (went >= limit / 10 && self.elsewhere(look) < limit / 10).then_some(self.busy)
+        // Unless it is busy writing to another disk.
+        let elsewhere = self.elsewhere(look);
+        let wrote = look.usage.written.saturating_sub(self.start.usage.written);
+        let writes_there = elsewhere >= limit / 10 && wrote >= elsewhere / 2;
+        (went >= limit / 10 && !writes_there).then_some(self.busy)
     }
 
     fn elsewhere(&self, look: Look) -> u64 {
