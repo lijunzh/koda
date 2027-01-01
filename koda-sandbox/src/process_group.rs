@@ -605,13 +605,13 @@ fn only_dead_in(group: libc::pid_t) -> bool {
 /// A process as `/proc` shows it.
 #[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq)]
-struct Process {
-    pid: libc::pid_t,
-    parent: libc::pid_t,
+pub(crate) struct Process {
+    pub(crate) pid: libc::pid_t,
+    pub(crate) parent: libc::pid_t,
     group: libc::pid_t,
-    session: u32,
+    pub(crate) session: u32,
     /// It died and isn't reaped yet.
-    dead: bool,
+    pub(crate) dead: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -645,7 +645,7 @@ impl Process {
 /// Every process `/proc` lists; none when it can't be read. Not a snapshot:
 /// a process forked while this reads can be missing.
 #[cfg(target_os = "linux")]
-fn processes() -> Vec<Process> {
+pub(crate) fn processes() -> Vec<Process> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -656,12 +656,9 @@ fn processes() -> Vec<Process> {
         .collect()
 }
 
-/// The processes of the session `leader` leads that haven't died, each with
-/// its group. macOS answers "no such process" for the session of one that
-/// has died and isn't reaped yet, so the leader, dead and waiting for its
-/// `Child` to be waited on, isn't listed.
+/// The ids of all processes, those of other users too.
 #[cfg(target_os = "macos")]
-fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
+pub(crate) fn all_pids() -> Vec<libc::pid_t> {
     // SAFETY: a null buffer of size 0 asks only for the number of processes.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let Ok(count) = usize::try_from(count) else {
@@ -677,9 +674,19 @@ fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
         )
     };
     let listed = usize::try_from(listed).unwrap_or(0);
-    pids.into_iter()
-        .take(listed)
-        .filter(|&pid| pid > 0)
+    pids.truncate(listed);
+    pids.retain(|&pid| pid > 0);
+    pids
+}
+
+/// The processes of the session `leader` leads that haven't died, each with
+/// its group. macOS answers "no such process" for the session of one that
+/// has died and isn't reaped yet, so the leader, dead and waiting for its
+/// `Child` to be waited on, isn't listed.
+#[cfg(target_os = "macos")]
+fn session_members(leader: u32) -> Vec<(libc::pid_t, libc::pid_t)> {
+    all_pids()
+        .into_iter()
         // SAFETY: `getsid` and `getpgid` take a plain integer and fail
         // with -1 for a process that is gone.
         .filter(|&pid| unsafe { libc::getsid(pid) } == leader as libc::pid_t)

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Koda stops a command that is filling the disk,** and says why. A command that wrote without end, such as a `grep` whose output file is also one of the files it searches, went on until its time was up or the disk was full. Now it is stopped with all it started, in the background too, once less than 10 GB is free, or half of what was free if that is less. Other commands go on. See [A command that fills the disk](https://lijunzh.github.io/koda/tools.html#a-command-that-fills-the-disk).
 - **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
 
 ## [0.10.8] - 2026-12-31

@@ -41,6 +41,7 @@ use crate::tools::bg_output::BgOutput;
 use crate::tools::bg_process::{BgRegistry, MAX_BACKGROUND_LIMIT, STOP_WAIT, ends_a_command};
 use crate::tools::terminal::Terminal;
 use anyhow::Result;
+use koda_sandbox::disk_guard::{DiskFilled, DiskWatch};
 use koda_sandbox::process_group::{self, ProcessGroup};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -345,6 +346,10 @@ pub async fn run_shell_command(
     // Nothing here listens for a cancel, so a turn that's given up on drops
     // this call. The command mustn't carry on with nobody watching it.
     let mut group = ProcessGroup::of(&child);
+    let disk = bg.disk_guard().watch(
+        group.leader().unwrap_or_default(),
+        writable_folders(project_root, policy, outside_sandbox),
+    );
 
     let started = std::time::Instant::now();
     let mut streams = Streams::of(&mut child, max_lines);
@@ -354,11 +359,16 @@ pub async fn run_shell_command(
     match result {
         Ok(Some(status)) => {
             let mut captured = streams.captured();
-            let left_running = adopt_left_running(&mut group, bg, command, caller_spawner).await;
+            let (left_running, filled) =
+                adopt_left_running(&mut group, bg, command, caller_spawner, disk).await;
             let exit_code = status.code().unwrap_or(-1);
 
-            annotate_sandbox_denials(outside_sandbox, exit_code, &mut captured, sink);
-            hint_at_closed_folders(exit_code, policy, &mut captured);
+            if let Some(filled) = filled {
+                say_why(&filled.to_string(), &mut captured, sink);
+            } else {
+                annotate_sandbox_denials(outside_sandbox, exit_code, &mut captured, sink);
+                hint_at_closed_folders(exit_code, policy, &mut captured);
+            }
             Ok(foreground_output(
                 exit_code,
                 &captured,
@@ -372,6 +382,7 @@ pub async fn run_shell_command(
             group,
             streams,
             bg,
+            disk,
             Moved {
                 command,
                 args,
@@ -382,6 +393,34 @@ pub async fn run_shell_command(
             policy,
         )),
     }
+}
+
+/// Where a command can write, and so which disks it can fill.
+fn writable_folders(
+    project_root: &Path,
+    policy: &koda_sandbox::SandboxPolicy,
+    outside_sandbox: bool,
+) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let open = policy.fs.allow_write.iter().map(|p| p.as_path().into());
+    let home = std::env::var_os("HOME").filter(|_| outside_sandbox);
+    [project_root.into(), "/tmp".into(), std::env::temp_dir()]
+        .into_iter()
+        .chain(open)
+        .chain(home.map(Into::into))
+        .collect()
+}
+
+/// Say why Koda stopped the command, to the user as it happens and to the
+/// model in the result.
+fn say_why(why: &str, captured: &mut Captured, sink: Option<(&dyn EngineSink, &str)>) {
+    if let Some((sink, id)) = sink {
+        sink.emit(EngineEvent::ToolOutputLine {
+            id: id.to_string(),
+            line: why.to_string(),
+            is_stderr: true,
+        });
+    }
+    captured.stderr.push(why);
 }
 
 /// Surface kernel-sandbox denials to the model, in the stderr it will see.
@@ -447,6 +486,7 @@ fn move_to_background(
     mut group: ProcessGroup,
     mut streams: Streams,
     bg: &BgRegistry,
+    disk: DiskWatch,
     call: Moved<'_>,
     policy: &koda_sandbox::SandboxPolicy,
 ) -> ShellOutput {
@@ -462,6 +502,7 @@ fn move_to_background(
         call.ran,
         output,
     );
+    bg.set_disk_watch(pid, disk);
     // Only now: until the registry has it, a dropped call takes it along.
     group.release();
     if let Some(description) = background_description(call.args) {
@@ -733,24 +774,29 @@ async fn read_until_exit(
 
 /// Processes the command left running in its group are Koda's now, as in
 /// Codex: checked and stopped by Koda, reachable through the sandbox,
-/// stopped when the thread ends. Returns the group's leader when one is.
+/// stopped when the thread ends. Returns the group's leader when one is, and
+/// why Koda stopped the command, if it filled the disk until now.
 async fn adopt_left_running(
     group: &mut ProcessGroup,
     bg: &BgRegistry,
     command: &str,
     caller_spawner: Option<u32>,
-) -> Option<u32> {
+    disk: DiskWatch,
+) -> (Option<u32>, Option<DiskFilled>) {
     // Ours until the registry has it: a stop during the wait drops this call,
     // and the group with it.
     let left_running = match group.leader() {
         Some(leader) if still_running_after(leader, EXIT_GRACE).await => Some(leader),
         _ => None,
     };
+    // Also of a job that was stopped after the shell had exited.
+    let filled = disk.filled();
     if let Some(leader) = left_running {
         bg.adopt(leader, command.to_string(), caller_spawner);
+        bg.set_disk_watch(leader, disk);
     }
     group.release();
-    left_running
+    (left_running, filled)
 }
 
 /// The result of a foreground command that ran to its exit.
@@ -1263,6 +1309,8 @@ fn spawn_background(
         Egress::Sandboxed { loopback, .. } => loopback.serve.clone(),
         Egress::Unsandboxed => None,
     };
+    let outside_sandbox = matches!(egress, Egress::Unsandboxed);
+    let folders = writable_folders(project_root, policy, outside_sandbox);
     // With a terminal, the command reads and writes it, and Koda reads its
     // end; it also leads its own session, and so its own group, as `isolate`
     // makes it: the process spawned here (the sandbox's wrapper, whose
@@ -1336,6 +1384,7 @@ fn spawn_background(
         None => bg.insert(pid, command.to_string(), child, caller_spawner),
     };
     bg.set_output(pid, Arc::clone(&output));
+    bg.set_disk_watch(pid, bg.disk_guard().watch(pid, folders));
     if let Some(socket) = serve {
         bg.set_loopback_socket(pid, socket);
     }
@@ -1439,6 +1488,8 @@ pub(crate) async fn spawn_monitor(
     bg.insert(pid, command.to_string(), child, None);
     // Its stdout settles its exit; the watch reads it, and nothing else may.
     bg.set_output(pid, Arc::clone(&stdout));
+    let folders = writable_folders(project_root, policy, false);
+    bg.set_disk_watch(pid, bg.disk_guard().watch(pid, folders));
     if let Some(socket) = serve {
         bg.set_loopback_socket(pid, socket);
     }
@@ -1918,7 +1969,9 @@ async fn signal_own_background(
                 BgProcessStatus::Exited { code: Some(code) } => {
                     Some(format!("exited with code {code}"))
                 }
-                BgProcessStatus::Exited { code: None } => Some("exited".to_string()),
+                BgProcessStatus::Exited { code: None } => {
+                    Some(bg.ending(*pid).unwrap_or_else(|| "exited".to_string()))
+                }
                 BgProcessStatus::Killed => Some("stopped".to_string()),
             }
         })
@@ -2583,6 +2636,108 @@ mod tests {
             }
             assert!(std::time::Instant::now() < deadline, "it never exited");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A registry for which the disk has 40 MB, less what is in `file`.
+    fn bg_with_small_disk(file: std::path::PathBuf) -> BgRegistry {
+        let free = move |_: &Path| {
+            let taken = std::fs::metadata(&file).map_or(0, |about| about.len());
+            Some(40_000_000_u64.saturating_sub(taken))
+        };
+        BgRegistry::with_disk_guard(koda_sandbox::disk_guard::DiskGuard::new(free))
+    }
+
+    /// Writes `big` for a while, and ends by itself should nobody stop it.
+    const FILLS_THE_DISK: &str = "echo begun; i=0; while [ $i -lt 400 ]; do \
+         printf '%0500000d' 0; i=$((i+1)); sleep 0.01; done > big";
+
+    async fn run_watched(
+        bg: &BgRegistry,
+        dir: &Path,
+        args: &serde_json::Value,
+        sink: Option<(&dyn EngineSink, &str)>,
+    ) -> ShellOutput {
+        let policy = koda_sandbox::SandboxPolicy::strict_default();
+        let trust = crate::trust::TrustMode::Auto;
+        run_shell_command(
+            dir, args, 256, bg, sink, &trust, &policy, None, None, None, false, None,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_fills_the_disk_is_stopped_and_told_why() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bg = bg_with_small_disk(tmp.path().join("big"));
+        let sink = crate::engine::sink::TestSink::new();
+        let args = serde_json::json!({ "command": FILLS_THE_DISK });
+        let result = run_watched(&bg, tmp.path(), &args, Some((&sink, "1"))).await;
+        let why = "Koda stopped this command because it was filling the disk";
+        assert!(result.summary.contains(why), "{}", result.summary);
+        // Koda counts what a command in the sandbox writes.
+        assert!(
+            result.summary.contains("just written"),
+            "{}",
+            result.summary
+        );
+        assert!(result.summary.contains("begun"), "{}", result.summary);
+        assert!(!result.success);
+        let shown = |event: &EngineEvent| matches!(event, EngineEvent::ToolOutputLine { line, .. } if line.contains(why));
+        assert!(sink.events().iter().any(shown), "the user isn't told");
+    }
+
+    /// The one that fills the disk ends, and the model is told why; the other
+    /// goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_the_background_command_that_fills_the_disk_is_stopped() {
+        use crate::tools::bg_process::BgProcessStatus;
+        let tmp = tempfile::tempdir().unwrap();
+        let bg = bg_with_small_disk(tmp.path().join("big"));
+        for command in ["sleep 600", FILLS_THE_DISK] {
+            let args = serde_json::json!({ "command": command, "background": true });
+            run_watched(&bg, tmp.path(), &args, None).await;
+        }
+        let exit = first_exit(&bg).await;
+        assert_eq!(exit.command, FILLS_THE_DISK);
+        let notice = crate::tools::bg_process::exit_notice(std::slice::from_ref(&exit));
+        assert!(notice.contains("filling the disk"), "{notice}");
+        assert!(!notice.contains("signal"), "{notice}");
+        let ending = bg.ending(exit.pid).unwrap_or_default();
+        assert!(ending.contains("filling the disk"), "{ending}");
+        let other = bg.snapshot().into_iter().find(|p| p.command == "sleep 600");
+        assert_eq!(other.unwrap().status, BgProcessStatus::Running);
+    }
+
+    /// What a foreground call left running is still watched, and so is a
+    /// command that its timeout moved to the background.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_that_went_to_the_background_is_still_watched() {
+        let later = format!("while [ ! -e go ]; do sleep 0.05; done; {FILLS_THE_DISK}");
+        for (command, timeout) in [(format!("({later}) > /dev/null 2>&1 &"), 60), (later, 1)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let bg = bg_with_small_disk(tmp.path().join("big"));
+            let args = serde_json::json!({ "command": command, "timeout": timeout });
+            let result = run_watched(&bg, tmp.path(), &args, None).await;
+            assert_eq!(bg.len(), 1, "{}", result.summary);
+            std::fs::write(tmp.path().join("go"), "").unwrap();
+            let exit = first_exit(&bg).await;
+            assert!(exit.filled.is_some(), "{command}: {exit:?}");
+        }
+    }
+
+    /// A job that fills the disk as its shell exits can be stopped before the
+    /// call is done: the result says so, or else its exit does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_stopped_as_its_shell_exits_is_not_passed_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bg = bg_with_small_disk(tmp.path().join("big"));
+        let command = format!("({FILLS_THE_DISK}) > /dev/null 2>&1 &");
+        let args = serde_json::json!({ "command": command });
+        let result = run_watched(&bg, tmp.path(), &args, None).await;
+        if !result.summary.contains("filling the disk") {
+            assert!(first_exit(&bg).await.filled.is_some());
         }
     }
 
@@ -3311,7 +3466,13 @@ mod tests {
         assert!(process_group::group_alive(leader), "the job never ran");
 
         let bg = BgRegistry::new();
-        let looking = adopt_left_running(&mut group, &bg, "sleep 600 & true", None);
+        let looking = adopt_left_running(
+            &mut group,
+            &bg,
+            "sleep 600 & true",
+            None,
+            bg.disk_guard().watch(leader, []),
+        );
         // Polled once, then dropped, as a cancelled call is.
         let looked = tokio::time::timeout(std::time::Duration::ZERO, looking).await;
         assert!(looked.is_err(), "it didn't wait: {looked:?}");

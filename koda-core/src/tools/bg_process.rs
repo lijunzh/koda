@@ -44,6 +44,7 @@
 use crate::child_agent::CancelOutcome;
 use crate::tools::bg_output::BgOutput;
 use crate::tools::terminal::Terminal;
+use koda_sandbox::disk_guard::{DiskFilled, DiskGuard, DiskWatch};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -158,6 +159,10 @@ struct BgEntry {
     /// The time limit stopped it. Unlike a stop by the user or Koda, the
     /// model is told, so it can start the command again with more time.
     timed_out: bool,
+    /// Looks after the disk while it runs ([`BgRegistry::set_disk_watch`]).
+    disk: Option<DiskWatch>,
+    /// It was stopped because it filled the disk. The model is told.
+    filled: Option<DiskFilled>,
     /// It moved here from the foreground ([`BgRegistry::insert_moved`]).
     moved: bool,
     /// When the reaper saw the leader gone.
@@ -185,6 +190,7 @@ pub fn exit_notice(exits: &[BgExit]) -> String {
     );
     for exit in exits {
         let code = match (exit.limit, exit.code) {
+            _ if exit.filled.is_some() => "stopped by Koda".to_string(),
             (Some(limit), _) => format!(
                 "stopped after reaching its background time limit of {}. If it still needs \
                  the time, start it again with a longer `timeout` (in seconds, at most {})",
@@ -200,6 +206,9 @@ pub fn exit_notice(exits: &[BgExit]) -> String {
             exit.command,
             ran(exit.ran)
         ));
+        if let Some(filled) = &exit.filled {
+            text.push_str(&format!("{filled}\n"));
+        }
         match exit.last_lines.as_deref() {
             Some("") => text.push_str("It printed nothing.\n"),
             Some(lines) => text.push_str(&format!("Its last lines:\n{lines}\n")),
@@ -244,6 +253,8 @@ pub struct BgExit {
     pub last_lines: Option<String>,
     /// The time limit that stopped it, if that's what ended it.
     pub limit: Option<Duration>,
+    /// Why Koda stopped it, if it filled the disk.
+    pub filled: Option<DiskFilled>,
     /// Processes it started still run, in the group of its process id.
     pub left_running: bool,
 }
@@ -262,6 +273,8 @@ pub struct BgRegistry {
     time_limit: Mutex<Option<Duration>>,
     /// How long a command that was asked to stop may take ([`STOP_WAIT`]).
     stop_wait: Mutex<Duration>,
+    /// Stops a command that fills the disk.
+    disk_guard: DiskGuard,
     /// The model's background sub-agents.
     agents: Arc<crate::tools::bg_agents::BgAgents>,
 }
@@ -273,7 +286,29 @@ impl BgRegistry {
             inner: Mutex::new(HashMap::new()),
             time_limit: Mutex::new(None),
             stop_wait: Mutex::new(STOP_WAIT),
+            disk_guard: DiskGuard::default(),
             agents: Arc::default(),
+        }
+    }
+
+    /// What stops a command that fills the disk, in the foreground too.
+    pub fn disk_guard(&self) -> &DiskGuard {
+        &self.disk_guard
+    }
+
+    /// A registry with a disk guard of its own, for a test that makes up how
+    /// much space is left.
+    #[cfg(test)]
+    pub fn with_disk_guard(disk_guard: DiskGuard) -> Self {
+        let mut registry = Self::new();
+        registry.disk_guard = disk_guard;
+        registry
+    }
+
+    /// Keep watching the disk for `pid` until it ends.
+    pub fn set_disk_watch(&self, pid: u32, watch: DiskWatch) {
+        if let Some(entry) = self.inner.lock().unwrap().get_mut(&pid) {
+            entry.disk = Some(watch);
         }
     }
 
@@ -459,6 +494,8 @@ impl BgRegistry {
         let mut changed = false;
         for (group, entry) in guard.iter_mut() {
             if entry.status != BgProcessStatus::Running {
+                // Its process id can be another's from now on.
+                entry.disk = None;
                 continue;
             }
             if entry
@@ -495,6 +532,7 @@ impl BgRegistry {
                     Some(until) if Instant::now() < until => BgProcessStatus::Killed,
                     _ => BgProcessStatus::Exited { code },
                 };
+                entry.filled = entry.disk.take().and_then(|disk| disk.filled());
                 entry.exited_at = Some(Instant::now());
                 changed = true;
             }
@@ -797,6 +835,8 @@ impl BgEntry {
             stopping_until: None,
             hangs_up: false,
             timed_out: false,
+            disk: None,
+            filled: None,
             moved: false,
             leader_exited_at: None,
             adopted: false,
@@ -906,6 +946,7 @@ impl BgRegistry {
                         .as_ref()
                         .map(|output| output.last_lines(NOTICE_TAIL_LINES, NOTICE_TAIL_BYTES)),
                     limit: entry.limit.filter(|_| entry.timed_out),
+                    filled: entry.filled.clone(),
                     left_running,
                 })
             })
@@ -991,7 +1032,10 @@ impl BgRegistry {
                 BgProcessStatus::Exited { .. } if !settled => watch.read(false),
                 BgProcessStatus::Exited { code } => {
                     watch.read(true);
-                    watch.end = Some(MonitorEnd::Exited(code));
+                    watch.end = Some(match entry.filled.clone() {
+                        Some(filled) => MonitorEnd::DiskFilled(filled),
+                        None => MonitorEnd::Exited(code),
+                    });
                 }
                 // Stopped by the user or `TaskStop`: nobody is waiting.
                 BgProcessStatus::Killed => watch.silence(),
@@ -1117,7 +1161,7 @@ impl BgRegistry {
     }
 
     /// How `pid` ended, freshly reaped, where its status doesn't say: stopped
-    /// at its time limit, or moved from the foreground and exited, with
+    /// at its time limit or because it filled the disk, or moved from the foreground and exited, with
     /// processes it started still running.
     pub fn ending(&self, pid: u32) -> Option<String> {
         self.reap();
@@ -1125,6 +1169,9 @@ impl BgRegistry {
         let entry = guard.get(&pid)?;
         if entry.timed_out {
             return Some("stopped at its time limit".into());
+        }
+        if let Some(filled) = &entry.filled {
+            return Some(filled.to_string());
         }
         let code = entry.leader_code.filter(|code| *code >= 0);
         entry.left_running().then(|| {
