@@ -185,6 +185,11 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
 
   const wanted = query?.trim().toLowerCase() ?? '';
   const failed = (e: unknown) => setError(reason(e));
+  /** Do something to a thread: what the last one said goes, and a failure says why. */
+  const run = (action: Promise<unknown>) => {
+    setError(null);
+    return action.catch(failed);
+  };
 
   // What was said in threads, asked for once the typing rests; with the
   // Archived list showing, in the archive. Each change of the query starts
@@ -214,10 +219,10 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
       type: 'item',
       id: 'unarchive',
       label: 'Unarchive',
-      onPick: () => void call('thread/unarchive', { threadId: thread.id }).catch(failed),
+      onPick: () => void run(call('thread/unarchive', { threadId: thread.id })),
     },
     { type: 'separator' },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void run(window.koda.deleteThread(thread.id)) },
   ];
   // A project's threads are on its page; a search looks through them too.
   const known = new Set(projects?.map((p) => p.id));
@@ -461,7 +466,7 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
                       <RenameField
                         label="Thread name"
                         name={thread.name ?? ''}
-                        onName={(name) => call('thread/name/set', { threadId: thread.id, name })}
+                        onName={(name) => run(call('thread/name/set', { threadId: thread.id, name }))}
                         onDone={() => setRenaming(null)}
                       />
                     </li>

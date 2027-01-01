@@ -24,6 +24,7 @@ import { PlanPane } from './PlanPane';
 import { HeldBack, Requests } from './RequestCards';
 import { answeredByUserOnly, asksBeforeCall, type Pending } from './requests';
 import { environmentRows } from './environment';
+import { reason } from './jobs';
 import { ChevronDownIcon, CloseIcon, FolderIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel, type Walk } from './ReviewPanel';
 import { ThreadControls } from './ThreadControls';
@@ -325,7 +326,12 @@ export function ThreadView({
     updatePanel((p) => (p.plan === plan.turnId ? p : { ...p, plan: plan.turnId, side: withPane(p.side, 'plan'), shown: true }));
   }, [plan, updatePanel]);
   const shownStep = step && step.turnId !== closedStep ? step : null;
-  const failed = (e: Error) => setError(e.message);
+  const failed = (e: unknown) => setError(reason(e));
+  /** Do something to the thread: what the last one said goes, and a failure says why. */
+  const run = (action: Promise<unknown>) => {
+    setError(null);
+    return action.catch(failed);
+  };
   // Said of a turn that has ended by now, it goes.
   useEffect(() => {
     if (!running) setError((now) => (now === COMPACT_LATER ? null : now));
@@ -453,7 +459,7 @@ export function ThreadView({
     void startInit().catch(failed);
     return null;
   };
-  const unarchive = () => void call('thread/unarchive', { threadId: selected.id }).catch(failed);
+  const unarchive = () => void run(call('thread/unarchive', { threadId: selected.id }));
 
   // What can be done with the thread, behind the caret beside its title.
   const menu: Entry[] = [
@@ -463,7 +469,7 @@ export function ThreadView({
       id: 'fork',
       label: 'Fork',
       description: 'A copy to go on in, leaving this one as it is',
-      onPick: () => void call('thread/fork', { threadId: selected.id }).then((answer) => onOpen(answer.thread), failed),
+      onPick: () => void run(call('thread/fork', { threadId: selected.id }).then((answer) => onOpen(answer.thread))),
     },
     { type: 'separator' },
     {
@@ -490,9 +496,9 @@ export function ThreadView({
           label: 'Archive',
           description: 'Put it away; a running turn stops',
           // Through the main process: a worktree with changes asks first.
-          onPick: () => void window.koda.archiveThread(selected.id).catch(failed),
+          onPick: () => void run(window.koda.archiveThread(selected.id)),
         },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(selected.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void run(window.koda.deleteThread(selected.id)) },
   ];
 
   // The Activity panel, as Claude Code's: with the side panel closed, a
@@ -568,7 +574,7 @@ export function ThreadView({
    */
   const runCommand = (command: Command, args: string): string | null => {
     const id = selected.id;
-    const shown = (p: Promise<unknown>) => void p.catch(failed);
+    const shown = (p: Promise<unknown>) => void run(p);
     switch (command.name) {
       case 'side':
         // As Claude Code's `/btw` and Codex's `/side`: with a question, it is asked there.
@@ -786,7 +792,7 @@ export function ThreadView({
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') setRenaming(null);
                       if (e.key === 'Enter' && renaming.trim() && !e.nativeEvent.isComposing) {
-                        void call('thread/name/set', { threadId: selected.id, name: renaming.trim() }).finally(() => setRenaming(null));
+                        void run(call('thread/name/set', { threadId: selected.id, name: renaming.trim() })).finally(() => setRenaming(null));
                       }
                     }}
                   />
