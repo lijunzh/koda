@@ -571,11 +571,16 @@ fn disk_of(folder: &Path) -> Option<Disk> {
         reason = "their types differ between processors"
     )]
     let bytes = |blocks: u64| blocks.saturating_mul(disk.f_frsize as u64);
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "their types differ between processors"
+    )]
+    let in_memory = disk.f_type as i64 == libc::TMPFS_MAGIC as i64;
     told.then(|| Disk {
         id,
         size: bytes(disk.f_blocks),
         free: bytes(disk.f_bavail),
-        in_memory: disk.f_type as i64 == libc::TMPFS_MAGIC as i64,
+        in_memory,
     })
 }
 
