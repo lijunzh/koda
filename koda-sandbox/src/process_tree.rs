@@ -270,3 +270,25 @@ fn usage_of(pid: i32) -> Option<(u64, Duration)> {
 fn usage_of(_pid: i32) -> Option<(u64, Duration)> {
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A debugger is the parent of what it is attached to, which may lead to
+    /// every app of the user.
+    #[test]
+    fn what_a_debugger_is_attached_to_is_not_the_command_s() {
+        let parent = 100;
+        for (session, started, followed) in [(7, 200, true), (7, 50, false), (1, 200, false)] {
+            let process = Member {
+                pid: 7,
+                parent: 3,
+                session,
+                started,
+            };
+            let what = format!("session {session}, started at {started}");
+            assert_eq!(process.made_a_session(parent), followed, "{what}");
+        }
+    }
+}

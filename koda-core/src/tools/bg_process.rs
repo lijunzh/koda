@@ -1163,8 +1163,8 @@ impl BgRegistry {
     }
 
     /// How `pid` ended, freshly reaped, where its status doesn't say: stopped
-    /// at its time limit or because it filled the disk, or moved from the foreground and exited, with
-    /// processes it started still running.
+    /// at its time limit or because it filled the disk, or moved from the
+    /// foreground and exited, with processes it started still running.
     pub fn ending(&self, pid: u32) -> Option<String> {
         self.reap();
         let guard = self.inner.lock().unwrap();

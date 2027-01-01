@@ -2651,7 +2651,11 @@ mod tests {
         let free = move |_: &Path| {
             let taken = std::fs::metadata(&file).map_or(0, |about| about.len());
             let free = 40_000_000_u64.saturating_sub(taken);
-            Some(koda_sandbox::disk_guard::Disk { size: 1, free })
+            Some(koda_sandbox::disk_guard::Disk {
+                id: 1,
+                size: 1,
+                free,
+            })
         };
         BgRegistry::with_disk_guard(koda_sandbox::disk_guard::DiskGuard::new(free))
     }

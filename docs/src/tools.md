@@ -80,9 +80,9 @@ for you or the model to delete.
   elsewhere takes the space, none is stopped, unless one is busy when half of that limit is
   gone as well: Koda can't always see what a command wrote, and takes the busiest one. Once
   one is stopped, half of what is left then is the limit for the others.
-- **It can come too late** on a small disk that fills within a second or two. On macOS Koda
-  can also miss a program that detached itself from its command, as a daemon does: when it
-  did so at once, or once the command has ended.
+- **It can come too late** on a small disk that fills within a second or two. On macOS, and
+  outside the sandbox on Linux, Koda can also miss a program that detached itself from its
+  command, as a daemon does: when it did so at once, or once the command has ended.
 
 ## Background agents
 
