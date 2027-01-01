@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Koda says in words why it didn't compact,** in the terminal and the desktop app, as in "Not compacting: there is too little to summarize yet." It showed a code such as `too_short`. Thanks to [kr1shhna](https://github.com/kr1shhna).
 - **The desktop app says why it couldn't delete or rename a thread,** as it does for Archive, for example while another Koda is writing it. Nothing happened, and a refused name just went back to the old one. What such a message said goes when you do something else to a thread. Thanks to [dinhkarate](https://github.com/dinhkarate).
 - **Removing an entry of `config.toml` keeps the comment above it however it is written:** inline, with dotted keys, or with a dot in its quoted name, and also the one above a section inside it, such as `[mcp_servers.notes.env]`. Thanks to [dinhkarate](https://github.com/dinhkarate).
+- **The terminal no longer says to open "Implement this plan?" again** when Koda starts a turn by itself and the question closes. Nothing opens it again, so the message says how to leave Plan mode. Thanks to [dinhkarate](https://github.com/dinhkarate).
 
 ## [0.10.8] - 2026-12-31
 

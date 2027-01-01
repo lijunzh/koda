@@ -4,6 +4,7 @@ use crossterm::event::KeyCode;
 use koda_test_utils::network::ResponseTemplate;
 use koda_test_utils::openai::text;
 
+use super::start_turn;
 use crate::test_tui::{BUSY_PROMPT, Driver, TestTui, input_box};
 
 /// A reply that proposes a plan, as Plan's instructions ask.
@@ -86,6 +87,32 @@ async fn typing_a_reply_keeps_planning() {
         assert!(screen.contains("PLAN"), "{screen}");
         assert!(!screen.contains("Implement this plan?"), "{screen}");
         driver.wait_for_screen_without(BUSY_PROMPT).await;
+        driver
+    })
+    .await;
+}
+
+/// A turn Koda starts by itself closes "Implement this plan?", which can't be
+/// opened again: the TUI says how to leave Plan instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial_test::serial]
+async fn a_turn_that_closes_the_plan_question_says_how_to_leave_plan() {
+    let mut tui = TestTui::start(vec![text("All done.")]).await;
+    tui.ctx.enter_plan("").await;
+    tui.ctx.offer_to_implement_plan();
+    start_turn(&tui.ctx, "by itself").await;
+
+    tui.run(async |driver: Driver| {
+        driver.wait_for_screen("All done.").await;
+        driver.wait_for_screen_without(BUSY_PROMPT).await;
+        let screen = driver.screen();
+        assert!(!screen.contains("Implement this plan?"), "{screen}");
+        assert!(
+            screen.contains("closed the question about the plan"),
+            "{screen}"
+        );
+        assert!(screen.contains("Shift+Tab leaves Plan mode."), "{screen}");
+        assert!(!screen.contains("Open it again"), "{screen}");
         driver
     })
     .await;

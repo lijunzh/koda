@@ -133,13 +133,22 @@ impl TuiContext {
             | MenuContent::Key(_)
             | MenuContent::Thread(_)
             | MenuContent::ArchiveConfirm(..)
-            | MenuContent::PlanImplement(_)
             | MenuContent::Feedback { .. } => {
                 self.menu = MenuContent::None;
                 self.fork_on_pick = false;
                 crate::tui_output::dim_msg(
                     &mut self.scroll_buffer,
                     "Koda started a turn, which closed the list. Open it again once it is done."
+                        .into(),
+                );
+            }
+            // Nothing opens this one again.
+            MenuContent::PlanImplement(_) => {
+                self.menu = MenuContent::None;
+                crate::tui_output::dim_msg(
+                    &mut self.scroll_buffer,
+                    "Koda started a turn, which closed the question about the plan. \
+                     Shift+Tab leaves Plan mode."
                         .into(),
                 );
             }
