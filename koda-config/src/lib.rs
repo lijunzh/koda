@@ -1396,50 +1396,137 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
             replace(table, last, item);
         }
         None => {
-            // The section itself and its parents: one that the removal leaves
-            // empty goes too, with the comment above its header.
-            let sections: Vec<(usize, (String, isize))> = (1..=parts.len())
-                .filter_map(|len| Some((len, comment_to_keep(doc.as_table(), &parts[..len])?)))
-                .collect();
-            let setting = setting_comment_to_keep(doc.as_table(), &parts);
-            remove(doc.as_table_mut(), &parts);
-            let mut kept = Vec::new();
-            match setting {
-                Some(setting) if setting.next.is_some() => put_back_setting(doc, setting),
-                Some(setting) => kept.push((setting.kept, setting.position)),
-                None => {}
-            }
-            for (len, comment) in sections {
-                if !table_exists(doc.as_table(), &parts[..len]) {
-                    kept.push(comment);
+            let Some(target) = find(doc.as_table(), &parts) else {
+                return Ok(());
+            };
+            let places = places(doc);
+            remove(doc.as_table_mut(), &target);
+            // From the last one up, so that comments that end up above the
+            // same place keep their order.
+            for (at, place) in places.iter().enumerate().rev() {
+                let Some(kept) = place.comment_to_keep(&target) else {
+                    continue;
+                };
+                if exists(doc.as_table(), &place.path) {
+                    continue;
                 }
-            }
-            // Each goes above the one before it, so the lowest in the file is
-            // first. A setting's comment is below its own section's.
-            kept.sort_by_key(|(_, position)| std::cmp::Reverse(*position));
-            for (comment, removed) in kept {
-                put_back(doc, &comment, removed);
+                let next = places[at..]
+                    .iter()
+                    .find(|next| next.stays_put && exists(doc.as_table(), &next.path));
+                put_above(doc, next, kept);
             }
         }
     }
     Ok(())
 }
 
-/// The part of a removed table's header comment that stays in the file, and
-/// the table's position: the lines up to its last blank line. A comment
-/// directly above the table goes with it.
-fn comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<(String, isize)> {
-    let (last, parents) = parts.split_last()?;
-    let mut parent = table;
-    for part in parents {
-        parent = parent.get(part)?.as_table_like()?;
+/// Something in the file that a comment can stand above: a `[header]`, or a
+/// value's key. Not a `[[header]]` or what is under it.
+struct Place {
+    path: Vec<String>,
+    is_header: bool,
+    /// How many of `path`'s keys name the table that holds it: the one whose
+    /// header or braces it is under. The rest is its key, dotted or not.
+    holder: usize,
+    /// Whether the table that holds it was read from the file. One that an
+    /// earlier edit of the same batch made is printed after whichever table is
+    /// before it, so a removal can move it.
+    stays_put: bool,
+    /// The text between it and what is before it.
+    above: String,
+}
+
+impl Place {
+    /// The part of the comment above it that stays in the file when the
+    /// removal of `target` takes it away: the lines up to the last blank one.
+    /// A comment directly above goes with it, and so do those on the settings
+    /// inside a removed section.
+    fn comment_to_keep(&self, target: &[String]) -> Option<&str> {
+        if !self.is_header && self.holder >= target.len() {
+            return None;
+        }
+        up_to_last_blank_line(&self.above).filter(|kept| !kept.trim().is_empty())
     }
-    let Item::Table(target) = parent.get(last)? else {
-        return None;
-    };
-    let position = target.position()?;
-    let kept = up_to_last_blank_line(target.decor().prefix()?.as_str()?)?;
-    (!kept.trim().is_empty()).then(|| (kept.to_string(), position))
+}
+
+/// Every [`Place`], in the order the file is printed in.
+fn places(doc: &DocumentMut) -> Vec<Place> {
+    let mut tables = Vec::new();
+    push_tables(doc.as_table(), &mut Vec::new(), &mut tables);
+    tables.sort_by_key(|(position, path, _)| (!path.is_empty(), *position));
+    let mut places = Vec::new();
+    for (_, path, table) in tables {
+        let values = table.get_values();
+        let stays_put = path.is_empty() || table.position().is_some();
+        // As `toml_edit` prints it: only a header written in the file shows.
+        if !path.is_empty() && !(table.is_implicit() && values.is_empty()) {
+            places.push(Place {
+                path: path.clone(),
+                is_header: true,
+                holder: path.len() - 1,
+                stays_put,
+                above: prefix(table.decor()),
+            });
+        }
+        push_values(values, &path, stays_put, &mut places);
+    }
+    places
+}
+
+/// `table` and the ones inside it that have their own header, each with its
+/// position. One made by an edit has none, and is printed after the one before.
+fn push_tables<'a>(
+    table: &'a toml_edit::Table,
+    path: &mut Vec<String>,
+    out: &mut Vec<(isize, Vec<String>, &'a toml_edit::Table)>,
+) {
+    if !table.is_dotted() {
+        let before = out.last().map_or(0, |(position, ..)| *position);
+        out.push((table.position().unwrap_or(before), path.clone(), table));
+    }
+    for (key, item) in table.iter() {
+        if let Item::Table(inner) = item {
+            path.push(key.to_string());
+            push_tables(inner, path, out);
+            path.pop();
+        }
+    }
+}
+
+/// The values of the table at `holder`, and those in inline tables among them.
+fn push_values(
+    values: Vec<(Vec<&toml_edit::Key>, &toml_edit::Value)>,
+    holder: &[String],
+    stays_put: bool,
+    out: &mut Vec<Place>,
+) {
+    for (keys, value) in values {
+        let Some(key) = keys.last() else { continue };
+        let path: Vec<String> = holder
+            .iter()
+            .cloned()
+            .chain(keys.iter().map(|key| key.get().to_string()))
+            .collect();
+        out.push(Place {
+            path: path.clone(),
+            is_header: false,
+            holder: holder.len(),
+            stays_put,
+            above: prefix(key.leaf_decor()),
+        });
+        if let Some(inline) = value.as_inline_table() {
+            push_values(inline.get_values(), &path, stays_put, out);
+        }
+    }
+}
+
+/// The text in front of a key or a header.
+fn prefix(decor: &toml_edit::Decor) -> String {
+    decor
+        .prefix()
+        .and_then(|prefix| prefix.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The lines of `prefix` up to its last blank line: the part of the text above
@@ -1457,149 +1544,52 @@ fn up_to_last_blank_line(prefix: &str) -> Option<&str> {
     prefix.get(..end?)
 }
 
-/// Whether a table is at `parts`.
-fn table_exists(table: &dyn TableLike, parts: &[&str]) -> bool {
-    match parts.split_first() {
+/// Whether something is at `path`.
+fn exists(table: &dyn TableLike, path: &[String]) -> bool {
+    match path.split_first() {
         None => true,
-        Some((first, rest)) => table
-            .get(first)
-            .and_then(Item::as_table_like)
-            .is_some_and(|inner| table_exists(inner, rest)),
+        Some((first, rest)) => table.get(first).is_some_and(|item| {
+            rest.is_empty()
+                || item
+                    .as_table_like()
+                    .is_some_and(|inner| exists(inner, rest))
+        }),
     }
 }
 
-/// The part of a removed setting's comment that stays in the file, and where
-/// it goes: the next setting in the same table, or else the top of the next
-/// table after the one that holds it.
-struct SettingComment {
-    kept: String,
-    /// The table that held the setting, from the top of the file.
-    table: Vec<String>,
-    /// The path to the setting after it in that table, if any, following a
-    /// dotted key down to its first value.
-    next: Option<Vec<String>>,
-    /// That table's position, or -1 for the top level.
-    position: isize,
-}
-
-/// A setting's comment, which sits in its key's decor, not in a table's: the
-/// lines directly above the setting go with it, the part up to the last blank
-/// line stays.
-fn setting_comment_to_keep(table: &dyn TableLike, parts: &[&str]) -> Option<SettingComment> {
-    let (last, parents) = parts.split_last()?;
-    let mut parent = table;
-    let mut position = -1;
-    for part in parents {
-        let item = parent.get(part)?;
-        position = item
-            .as_table()
-            .and_then(toml_edit::Table::position)
-            .unwrap_or(position);
-        parent = item.as_table_like()?;
-    }
-    let (key, item) = parent.get_key_value(last)?;
-    if !item.is_value() {
-        return None;
-    }
-    let kept = up_to_last_blank_line(key.leaf_decor().prefix()?.as_str()?)?;
-    if kept.trim().is_empty() {
-        return None;
-    }
-    let next = parent
-        .iter()
-        .skip_while(|(key, _)| *key != *last)
-        .skip(1)
-        .find_map(|(key, item)| value_path(key, item));
-    Some(SettingComment {
-        kept: kept.to_string(),
-        table: parents.iter().map(|part| part.to_string()).collect(),
-        next,
-        position,
-    })
-}
-
-/// Put a removed setting's kept comment back, above the next setting in its
-/// table. Without one, `put_back` is the way.
-fn put_back_setting(doc: &mut DocumentMut, setting: SettingComment) {
-    let SettingComment {
-        kept, table, next, ..
-    } = setting;
-    let Some((leaf, dotted)) = next.as_deref().and_then(<[String]>::split_last) else {
-        return;
+/// Put `kept` above `next`, or at the end of the file if there is none.
+fn put_above(doc: &mut DocumentMut, next: Option<&Place>, kept: &str) {
+    let above = |decor: &mut toml_edit::Decor| {
+        let existing = prefix(decor);
+        let existing = existing.trim_start_matches(['\n', '\r']);
+        decor.set_prefix(format!("{kept}{existing}"));
     };
-    let mut parent: &mut dyn TableLike = doc.as_table_mut();
-    for part in table.iter().chain(dotted) {
-        let Some(inner) = parent.get_mut(part).and_then(Item::as_table_like_mut) else {
-            return;
-        };
-        parent = inner;
-    }
-    if let Some(mut key) = parent.key_mut(leaf) {
-        let existing = key
-            .leaf_decor()
-            .prefix()
-            .and_then(|prefix| prefix.as_str())
-            .unwrap_or("")
-            .to_string();
-        key.leaf_decor_mut().set_prefix(format!("{kept}{existing}"));
-    }
-}
-
-/// The path from a key to the first value under it: the key itself for a
-/// value, or the first value of a dotted key such as `b.c = 2`.
-fn value_path(key: &str, item: &Item) -> Option<Vec<String>> {
-    if item.is_value() {
-        return Some(vec![key.to_string()]);
-    }
-    let inner = item.as_table().filter(|table| table.is_dotted())?;
-    let rest = inner.iter().find_map(|(key, item)| value_path(key, item))?;
-    Some(std::iter::once(key.to_string()).chain(rest).collect())
-}
-
-/// Put `kept` back after the table removed at `removed`: at the top of the next
-/// table in the file, or at the end of the file if there is none.
-fn put_back(doc: &mut DocumentMut, kept: &str, removed: isize) {
-    match next_table(doc.as_table(), removed).and_then(|(_, path)| table_mut(doc, &path)) {
-        Some(table) => {
-            let existing = table
-                .decor()
-                .prefix()
-                .and_then(|prefix| prefix.as_str())
-                .unwrap_or("")
-                .trim_start_matches(['\n', '\r'])
-                .to_string();
-            table.decor_mut().set_prefix(format!("{kept}{existing}"));
+    match next {
+        Some(next) if next.is_header => {
+            if let Some(table) = table_mut(doc, &next.path) {
+                above(table.decor_mut());
+            }
+        }
+        Some(next) => {
+            let Some((leaf, parents)) = next.path.split_last() else {
+                return;
+            };
+            let mut table: &mut dyn TableLike = doc.as_table_mut();
+            for part in parents {
+                let Some(inner) = table.get_mut(part).and_then(Item::as_table_like_mut) else {
+                    return;
+                };
+                table = inner;
+            }
+            if let Some(mut key) = table.key_mut(leaf) {
+                above(key.leaf_decor_mut());
+            }
         }
         None => {
             let rest = doc.trailing().as_str().unwrap_or("").to_string();
             doc.set_trailing(format!("{kept}{rest}"));
         }
     }
-}
-
-/// The table with the lowest position after `after`, and its path from the top.
-fn next_table(table: &dyn TableLike, after: isize) -> Option<(isize, Vec<String>)> {
-    let mut best: Option<(isize, Vec<String>)> = None;
-    for (key, item) in table.iter() {
-        let own = item
-            .as_table()
-            .and_then(toml_edit::Table::position)
-            .filter(|position| *position > after)
-            .map(|position| (position, vec![key.to_string()]));
-        let nested = item
-            .as_table_like()
-            .and_then(|inner| next_table(inner, after))
-            .map(|(position, mut path)| {
-                path.insert(0, key.to_string());
-                (position, path)
-            });
-        for candidate in own.into_iter().chain(nested) {
-            if best.as_ref().is_none_or(|b| candidate.0 < b.0) {
-                best = Some(candidate);
-            }
-        }
-    }
-    best
 }
 
 fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut toml_edit::Table> {
@@ -1632,25 +1622,38 @@ fn replace(table: &mut dyn TableLike, key: &str, mut item: Item) {
     }
 }
 
-/// Remove what is at `parts`, then any parent table the removal left empty, so
-/// no bare `[model_providers.x]` header is left behind. A key with dots in it is
-/// found too: a key path can't quote one. Returns whether it was there.
-fn remove(table: &mut dyn TableLike, parts: &[&str]) -> bool {
-    (1..=parts.len()).any(|end| {
+/// The keys that lead to what is at `parts`. A key with dots in it is found
+/// too: a key path can't quote one.
+fn find(table: &dyn TableLike, parts: &[&str]) -> Option<Vec<String>> {
+    (1..=parts.len()).find_map(|end| {
         let (key, rest) = parts.split_at(end);
         let key = key.join(".");
-        if rest.is_empty() {
-            return table.remove(&key).is_some();
-        }
-        let Some(inner) = table.get_mut(&key).and_then(Item::as_table_like_mut) else {
-            return false;
+        let item = table.get(&key)?;
+        let mut path = match rest {
+            [] => Vec::new(),
+            _ => find(item.as_table_like()?, rest)?,
         };
-        let removed = remove(inner, rest);
-        if removed && inner.is_empty() {
-            table.remove(&key);
-        }
-        removed
+        path.insert(0, key);
+        Some(path)
     })
+}
+
+/// Remove what is at `path`, then any parent table the removal left empty, so
+/// no bare `[model_providers.x]` header is left behind.
+fn remove(table: &mut dyn TableLike, path: &[String]) {
+    let Some((key, rest)) = path.split_first() else {
+        return;
+    };
+    if !rest.is_empty() {
+        let Some(inner) = table.get_mut(key).and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        remove(inner, rest);
+        if !inner.is_empty() {
+            return;
+        }
+    }
+    table.remove(key);
 }
 
 /// The key that holds MCP servers: `[mcp_servers.<name>]`.
