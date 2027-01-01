@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
-- **Compacting a long conversation on LM Studio or oMLX starts right away.** Koda told these servers that the summary may not call a tool, and they then left the tools out of the prompt and read the whole conversation again: 44 seconds for 31,000 tokens, minutes for a long one. Koda no longer sends them that setting. Its instruction still says not to call a tool, a call is never run, and Koda then asks once more as text.
+- **Compacting a long conversation on LM Studio or oMLX starts right away.** Koda told these servers that the summary may not call a tool, and they then left the tools out of the prompt and read the whole conversation again: 44 seconds in a conversation of 32,000 tokens, minutes for a long one. Koda no longer sends them that setting. Its instruction still says not to call a tool, a call is never run, and Koda then asks once more as text.
 
 ## [0.10.8] - 2026-12-31
 
