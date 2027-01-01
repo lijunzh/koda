@@ -306,6 +306,29 @@ fn removing_an_entry_keeps_the_comment_above_it_however_it_is_written() {
             "[mcp_servers.foo]\ncommand = \"foo\"\n# Quiet.\n\nargs = []\n",
             "",
         ),
+        // Array of tables: comment before a removed entry stops above it,
+        // comment separated by a blank line above it stays, direct comment
+        // goes with it, and comments inside it don't move.
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\n[mcp_servers.foo]\ncommand = \"foo\"\n\n[[mac_apps.mail.accounts]]\n# Inside.\n\nname = \"work\"\n\n# Look.\n[tui]\nx = 1\n",
+            "# Ask Ann.\n\n[[mac_apps.mail.accounts]]\n# Inside.\n\nname = \"work\"\n\n# Look.\n[tui]\nx = 1\n",
+        ),
+        (
+            "mcp_servers.foo",
+            "# First.\n\n[mcp_servers.foo]\ncommand = \"foo\"\n\n# Second.\n\n[mcp_servers.foo.env]\nK = \"x\"\n\n[[mac_apps.mail.accounts]]\nname = \"work\"\n",
+            "# First.\n\n# Second.\n\n[[mac_apps.mail.accounts]]\nname = \"work\"\n",
+        ),
+        (
+            "mac_apps.mail.accounts",
+            "# Ask Ann.\n\n[[mac_apps.mail.accounts]]\nname = \"work\"\n\n[[mac_apps.mail.accounts]]\nname = \"home\"\n",
+            "# Ask Ann.\n\n",
+        ),
+        (
+            "mac_apps.mail.accounts",
+            "# Accounts.\n[[mac_apps.mail.accounts]]\nname = \"work\"\n",
+            "",
+        ),
         // Nothing is there to remove.
         (
             "mcp_servers.foo",
