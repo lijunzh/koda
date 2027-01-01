@@ -20,11 +20,11 @@
 //! - **Or nothing explains what went,** and half of the limit is gone as well.
 //!   It is then the command that keeps the kernel busiest. macOS forgets what a
 //!   process wrote when it ends, so a loop that runs `cat` over and over is
-//!   found only this way, and so is a command that filled a small disk between
-//!   two looks.
+//!   found only this way. So is a command that filled a small disk between two
+//!   looks, and on Linux one that fills a file system in memory.
 //!
-//! Stopping a command doesn't bring the space back, so the others are measured
-//! from what is free then.
+//! Stopping a command doesn't bring the space back, so the others that can write
+//! to that disk are measured from what is free then.
 
 use crate::process_tree::{ProcessTree, Usage};
 use std::collections::HashMap;
@@ -81,6 +81,14 @@ impl std::fmt::Display for DiskFilled {
     }
 }
 
+impl DiskFilled {
+    /// The same in a line, for the user: `what` is the command.
+    pub fn in_short(&self, what: &str) -> String {
+        let left = size(self.free);
+        format!("Koda stopped a command because it was filling the disk ({left} is left): {what}")
+    }
+}
+
 /// `9.6 GB`, `120 MB`.
 fn size(bytes: u64) -> String {
     match bytes {
@@ -89,21 +97,37 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// Tells the bytes that are free in a folder; `None` where that can't be told.
-type FreeSpace = dyn Fn(&Path) -> Option<u64> + Send + Sync;
+/// The disk that a folder is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Disk {
+    /// A number that no other disk has.
+    pub id: u64,
+    /// The bytes that are free.
+    pub free: u64,
+}
+
+/// Tells what disk a folder is on; `None` where that can't be told.
+type FindDisk = dyn Fn(&Path) -> Option<Disk> + Send + Sync;
 
 /// Watches the commands it is given ([`Self::watch`]).
 #[derive(Clone)]
 pub struct DiskGuard(Arc<Inner>);
 
 struct Inner {
-    free: Box<FreeSpace>,
+    disk: Box<FindDisk>,
     /// What runs, by the folders it can write. Each folder has a thread of its
     /// own, as long as a command is listed: a drive that doesn't answer holds
     /// up only its own.
-    folders: Mutex<HashMap<PathBuf, Vec<Entry>>>,
+    folders: Mutex<HashMap<PathBuf, Folder>>,
     /// A command was added.
     added: Condvar,
+}
+
+#[derive(Default)]
+struct Folder {
+    /// The disk it was on when last looked at.
+    disk: Option<u64>,
+    entries: Vec<Entry>,
 }
 
 /// A command as one folder's thread sees it.
@@ -116,7 +140,6 @@ struct Entry {
 }
 
 struct Count {
-    tree: ProcessTree,
     /// What was free, and what the command had written, at the start.
     free: u64,
     written: u64,
@@ -127,32 +150,32 @@ struct Count {
 }
 
 impl Count {
-    fn start(leader: u32, free: u64) -> Self {
-        let mut tree = ProcessTree::new(leader);
-        let Usage { written, kernel } = tree.usage();
+    fn start(usage: Usage, free: u64) -> Self {
         Self {
-            tree,
             free,
-            written,
-            noted: (Instant::now(), kernel),
+            written: usage.written,
+            noted: (Instant::now(), usage.kernel),
             busy: 0.0,
         }
     }
 
     /// The bytes it has written since the start.
-    fn look(&mut self) -> u64 {
-        let Usage { written, kernel } = self.tree.usage();
+    fn written(&mut self, usage: Usage) -> u64 {
         let (at, before) = self.noted;
-        if at.elapsed() >= BUSY_FOR {
-            self.busy = kernel.saturating_sub(before).div_duration_f64(at.elapsed());
-            self.noted = (Instant::now(), kernel);
+        let passed = at.elapsed();
+        if passed >= BUSY_FOR {
+            self.busy = usage.kernel.saturating_sub(before).div_duration_f64(passed);
+            self.noted = (Instant::now(), usage.kernel);
         }
-        written.saturating_sub(self.written)
+        usage.written.saturating_sub(self.written)
     }
 }
 
 struct Watched {
     leader: u32,
+    /// Looked at from the start, to know a program that leaves the command's
+    /// session before what started it is gone.
+    tree: Mutex<ProcessTree>,
     filled: Mutex<Option<DiskFilled>>,
     /// It has ended, and its process id may be another's. Held during the kill.
     over: Mutex<bool>,
@@ -182,16 +205,16 @@ impl Default for DiskGuard {
     /// The one that all commands of this process share, so that it can tell
     /// which of them fills the disk.
     fn default() -> Self {
-        static SHARED: LazyLock<DiskGuard> = LazyLock::new(|| DiskGuard::new(free_space));
+        static SHARED: LazyLock<DiskGuard> = LazyLock::new(|| DiskGuard::new(disk_of));
         SHARED.clone()
     }
 }
 
 impl DiskGuard {
-    /// A guard that asks `free` how many bytes a folder's disk has left.
-    pub fn new(free: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static) -> Self {
+    /// A guard that asks `disk` how much is free in a folder.
+    pub fn new(disk: impl Fn(&Path) -> Option<Disk> + Send + Sync + 'static) -> Self {
         Self(Arc::new(Inner {
-            free: Box::new(free),
+            disk: Box::new(disk),
             folders: Mutex::default(),
             added: Condvar::new(),
         }))
@@ -202,6 +225,7 @@ impl DiskGuard {
     pub fn watch(&self, leader: u32, folders: impl IntoIterator<Item = PathBuf>) -> DiskWatch {
         let command = Arc::new(Watched {
             leader,
+            tree: Mutex::new(ProcessTree::new(leader)),
             filled: Mutex::default(),
             over: Mutex::new(false),
         });
@@ -212,14 +236,17 @@ impl DiskGuard {
                 most: 0,
                 count: None,
             };
-            if let Some(entries) = watched.get_mut(&folder) {
-                entries.push(entry);
+            if let Some(known) = watched.get_mut(&folder) {
+                known.entries.push(entry);
                 continue;
             }
             let (guard, of) = (self.0.clone(), folder.clone());
             let thread = std::thread::Builder::new().name("disk-guard".into());
             match thread.spawn(move || guard.look_after(&of)) {
-                Ok(_) => drop(watched.insert(folder, vec![entry])),
+                Ok(_) => {
+                    let (disk, entries) = (None, vec![entry]);
+                    watched.insert(folder, Folder { disk, entries });
+                }
                 Err(e) => tracing::warn!("free disk space isn't watched: {e}"),
             }
         }
@@ -234,29 +261,32 @@ impl Inner {
     fn look_after(&self, folder: &Path) {
         loop {
             // It can take long, so nothing is locked.
-            let free = (self.free)(folder);
+            let disk = (self.disk)(folder);
             let mut folders = lock(&self.folders);
-            let Some(entries) = folders.get_mut(folder) else {
+            let Some(here) = folders.get_mut(folder) else {
                 return;
             };
-            entries.retain(|entry| entry.command.upgrade().is_some_and(|c| c.runs()));
-            if entries.is_empty() {
+            here.entries
+                .retain(|entry| entry.command.upgrade().is_some_and(|c| c.runs()));
+            if here.entries.is_empty() {
                 folders.remove(folder);
                 return;
             }
-            let Some(free) = free else {
+            let Some(Disk { id, free }) = disk else {
                 let _ = self.added.wait_timeout(folders, CALM);
                 continue;
             };
-            if let Some((command, filled, tree)) = filling(entries, free) {
-                // The space stays taken: the others are measured from here,
-                // in the folders that are on the same disk too.
-                for entry in folders.values_mut().flatten() {
+            here.disk = Some(id);
+            if let Some((command, filled)) = filling(&mut here.entries, free) {
+                // The space stays taken: the others are measured from here, in
+                // all folders on this disk.
+                let on_it = folders.values_mut().filter(|other| other.disk == Some(id));
+                for entry in on_it.flat_map(|other| &mut other.entries) {
                     entry.most = 0;
                     entry.count = None;
                 }
                 drop(folders);
-                command.stop(filled, tree);
+                command.stop(filled);
                 continue;
             }
             let pause = if free < PLENTY { CLOSE } else { CALM };
@@ -265,52 +295,55 @@ impl Inner {
     }
 }
 
-/// The command that is to be stopped with `free` bytes left, if one is, with
-/// the reason and its processes.
-fn filling(entries: &mut [Entry], free: u64) -> Option<(Arc<Watched>, DiskFilled, ProcessTree)> {
+/// The command that is to be stopped with `free` bytes left, if one is, and why.
+fn filling(entries: &mut [Entry], free: u64) -> Option<(Arc<Watched>, DiskFilled)> {
     // The one that wrote most of what went, and the busiest one.
-    let mut writer: Option<(usize, u64)> = None;
-    let mut busiest: Option<(usize, f64)> = None;
-    for (at, entry) in entries.iter_mut().enumerate() {
+    let mut writer: Option<(Arc<Watched>, u64)> = None;
+    let mut busiest: Option<(Arc<Watched>, f64)> = None;
+    for entry in entries {
         let Some(command) = entry.command.upgrade() else {
             continue;
         };
         entry.most = entry.most.max(free);
         let limit = LIMIT.min(entry.most / 2);
         // Counting starts early, so that there is something to go by.
-        if free >= 2 * limit {
+        let calm = free >= 2 * limit;
+        // The threads of the folders share what one of them saw.
+        let fresh = if calm { CALM } else { CLOSE } / 2;
+        // Locked only while it is being stopped.
+        let Ok(mut tree) = command.tree.try_lock() else {
+            continue;
+        };
+        let usage = tree.usage(fresh);
+        drop(tree);
+        if calm {
             entry.count = None;
             continue;
         }
-        let count = entry
-            .count
-            .get_or_insert_with(|| Count::start(command.leader, free));
-        let written = count.look();
-        let went = count.free.saturating_sub(free);
+        // It may have ended without anyone having asked yet.
+        if !usage.alive {
+            continue;
+        }
+        let count = entry.count.get_or_insert_with(|| Count::start(usage, free));
+        let written = count.written(usage);
+        let (went, busy) = (count.free.saturating_sub(free), count.busy);
         if free < limit
             && written >= (went / 2).max(limit / 10)
-            && writer.is_none_or(|(_, most)| most < written)
+            && writer.as_ref().is_none_or(|(_, most)| *most < written)
         {
-            writer = Some((at, written));
+            writer = Some((command.clone(), written));
         }
-        if free < limit / 2
-            && count.busy >= BUSY
-            && busiest.is_none_or(|(_, most)| most < count.busy)
+        if free < limit / 2 && busy >= BUSY && busiest.as_ref().is_none_or(|(_, most)| *most < busy)
         {
-            busiest = Some((at, count.busy));
+            busiest = Some((command, busy));
         }
     }
-    let (at, written) = match (writer, busiest) {
-        (Some((at, written)), _) => (at, Some(written)),
-        (None, Some((at, _))) => (at, None),
+    let (command, written) = match (writer, busiest) {
+        (Some((command, written)), _) => (command, Some(written)),
+        (None, Some((command, _))) => (command, None),
         (None, None) => return None,
     };
-    let entry = &mut entries[at];
-    Some((
-        entry.command.upgrade()?,
-        DiskFilled { free, written },
-        entry.count.take()?.tree,
-    ))
+    Some((command, DiskFilled { free, written }))
 }
 
 impl Watched {
@@ -320,7 +353,7 @@ impl Watched {
     }
 
     /// Kill it with all it started, and keep the reason.
-    fn stop(&self, filled: DiskFilled, mut tree: ProcessTree) {
+    fn stop(&self, filled: DiskFilled) {
         let mut over = lock(&self.over);
         if *over {
             return;
@@ -328,27 +361,33 @@ impl Watched {
         tracing::warn!("stopping command {}: {filled:?}", self.leader);
         // First, so that whoever sees it end finds out why.
         *lock(&self.filled) = Some(filled);
-        tree.kill();
+        lock(&self.tree).kill();
         *over = true;
     }
 }
 
-/// The bytes the user can still write in `folder`. Not `statvfs`, which counts
-/// blocks in 32 bits on macOS: a drive of over 16 TB could look full.
+/// The disk `folder` is on, and the bytes the user can still write there. Not
+/// by `statvfs`, which counts blocks in 32 bits on macOS: a drive of over 16 TB
+/// could look full.
 #[cfg(target_os = "macos")]
-fn free_space(folder: &Path) -> Option<u64> {
-    let folder = c_path(folder)?;
+fn disk_of(folder: &Path) -> Option<Disk> {
+    use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
+    let id = std::fs::metadata(folder).ok()?.dev();
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
     // SAFETY: a struct of integers, for which zeros are a value.
     let mut disk: libc::statfs = unsafe { std::mem::zeroed() };
     // SAFETY: a string that ends, and a struct to fill in, for the time of the call.
     let told = unsafe { libc::statfs(folder.as_ptr(), &raw mut disk) } == 0;
-    told.then(|| disk.f_bavail.saturating_mul(u64::from(disk.f_bsize)))
+    let free = disk.f_bavail.saturating_mul(u64::from(disk.f_bsize));
+    told.then_some(Disk { id, free })
 }
 
-/// The bytes the user can still write in `folder`.
+/// The disk `folder` is on, and the bytes the user can still write there.
 #[cfg(target_os = "linux")]
-fn free_space(folder: &Path) -> Option<u64> {
-    let folder = c_path(folder)?;
+fn disk_of(folder: &Path) -> Option<Disk> {
+    use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
+    let id = std::fs::metadata(folder).ok()?.dev();
+    let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
     // SAFETY: a struct of integers, for which zeros are a value.
     let mut disk: libc::statvfs64 = unsafe { std::mem::zeroed() };
     // SAFETY: a string that ends, and a struct to fill in, for the time of the call.
@@ -357,17 +396,12 @@ fn free_space(folder: &Path) -> Option<u64> {
         clippy::unnecessary_cast,
         reason = "its type differs between processors"
     )]
-    told.then(|| disk.f_bavail.saturating_mul(disk.f_frsize as u64))
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn c_path(path: &Path) -> Option<std::ffi::CString> {
-    use std::os::unix::ffi::OsStrExt as _;
-    std::ffi::CString::new(path.as_os_str().as_bytes()).ok()
+    let free = disk.f_bavail.saturating_mul(disk.f_frsize as u64);
+    told.then_some(Disk { id, free })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn free_space(_folder: &Path) -> Option<u64> {
+fn disk_of(_folder: &Path) -> Option<Disk> {
     None
 }
 
@@ -387,6 +421,13 @@ mod tests {
         ((child, group), pid)
     }
 
+    /// A folder beside the test itself: `/tmp` can be in memory, and what goes
+    /// there isn't counted on Linux.
+    fn folder() -> tempfile::TempDir {
+        let test = std::env::current_exe().unwrap();
+        tempfile::tempdir_in(test.parent().unwrap()).unwrap()
+    }
+
     async fn until(what: &str, done: impl Fn() -> bool) {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !done() {
@@ -397,9 +438,9 @@ mod tests {
 
     /// A disk of which a test says how much is left, and how often that was asked.
     #[derive(Clone, Default)]
-    struct Disk(Arc<(AtomicU64, AtomicUsize)>);
+    struct Space(Arc<(AtomicU64, AtomicUsize)>);
 
-    impl Disk {
+    impl Space {
         fn with(free: u64) -> Self {
             let disk = Self::default();
             disk.leave(free);
@@ -414,7 +455,8 @@ mod tests {
             let disk = self.clone();
             DiskGuard::new(move |_| {
                 disk.0.1.fetch_add(1, Ordering::SeqCst);
-                Some(disk.0.0.load(Ordering::SeqCst))
+                let free = disk.0.0.load(Ordering::SeqCst);
+                Some(Disk { id: 0, free })
             })
         }
 
@@ -437,8 +479,8 @@ mod tests {
     /// or was gone before.
     #[tokio::test]
     async fn a_command_that_did_not_take_the_space_goes_on() {
-        let dir = tempfile::tempdir().unwrap();
-        let disk = Disk::with(200 * GB);
+        let dir = folder();
+        let disk = Space::with(200 * GB);
         let (_child, pid) = start("sleep 600", dir.path());
         let watch = disk.guard().watch(pid, [dir.path().into()]);
         disk.looked_at().await;
@@ -454,8 +496,8 @@ mod tests {
     /// of what was left.
     #[tokio::test]
     async fn a_command_runs_on_a_disk_that_is_nearly_full() {
-        let dir = tempfile::tempdir().unwrap();
-        let disk = Disk::with(60_000_000);
+        let dir = folder();
+        let disk = Space::with(60_000_000);
         let script = format!(
             "while [ ! -e go ]; do sleep 0.05; done; {}; sleep 600",
             writes(20)
@@ -485,11 +527,11 @@ mod tests {
     /// space is measured anew, though two folders are on the same disk.
     #[tokio::test]
     async fn only_the_command_that_wrote_most_is_stopped() {
-        let disk = Disk::with(60_000_000);
+        let disk = Space::with(60_000_000);
         let guard = disk.guard();
         let mut started = Vec::new();
-        for count in [8, 20] {
-            let dir = tempfile::tempdir().unwrap();
+        for count in [18, 20] {
+            let dir = folder();
             let script = format!(
                 "while [ ! -e go ]; do sleep 0.05; done; {}; sleep 600",
                 writes(count)
@@ -510,7 +552,8 @@ mod tests {
             })
             .await;
         }
-        disk.leave(20_000_000);
+        // 34 MB went, of which either wrote more than half.
+        disk.leave(25_000_000);
         until("one is stopped", || started[1].2.filled().is_some()).await;
         disk.looked_at().await;
         disk.looked_at().await;
@@ -519,18 +562,18 @@ mod tests {
     }
 
     /// A program that left the command's session is counted and stopped with it,
-    /// also when what started it is gone.
+    /// also when what started it was gone before space ran low.
     #[tokio::test]
     async fn a_program_in_a_session_of_its_own_is_stopped_too() {
-        let dir = tempfile::tempdir().unwrap();
-        let disk = Disk::with(60_000_000);
+        let dir = folder();
+        let disk = Space::with(60_000_000);
         // The program with a session of its own writes its id, then the file.
         let away = "use POSIX; POSIX::setsid(); open(P, \">pid\"); print P $$; close P; \
                     select(undef, undef, undef, 0.05) until -e \"go\"; \
                     open(B, \">big\"); for (1..20) { syswrite(B, \"x\" x 1000000) } sleep 600";
         let script = format!(
             "sh -c 'perl -e '\"'\"'{away}'\"'\"' & while [ ! -e left ]; do sleep 0.05; done'; \
-             sleep 600"
+             touch gone; sleep 600"
         );
         let (_child, pid) = start(&script, dir.path());
         let watch = disk.guard().watch(pid, [dir.path().into()]);
@@ -543,9 +586,15 @@ mod tests {
         until("it runs", || id().is_some()).await;
         let away = id().unwrap();
         disk.looked_at().await;
-        disk.leave(59_000_000);
+        tokio::time::sleep(CALM).await;
         disk.looked_at().await;
         std::fs::write(dir.path().join("left"), "").unwrap();
+        until("what started it is gone", || {
+            dir.path().join("gone").exists()
+        })
+        .await;
+        disk.looked_at().await;
+        disk.leave(59_000_000);
         disk.looked_at().await;
         std::fs::write(dir.path().join("go"), "").unwrap();
         let big = dir.path().join("big");
@@ -558,10 +607,58 @@ mod tests {
         until("the one that left is gone", || !process_alive(away)).await;
     }
 
+    /// What goes into a pipe takes no space on a disk.
+    #[tokio::test]
+    async fn a_command_that_writes_into_a_pipe_goes_on() {
+        let dir = folder();
+        let disk = Space::with(60_000_000);
+        let script = "while [ ! -e go ]; do sleep 0.05; done; \
+                      head -c 100000000 /dev/zero | cat > /dev/null; touch done; sleep 600";
+        let (_child, pid) = start(script, dir.path());
+        let watch = disk.guard().watch(pid, [dir.path().into()]);
+        disk.looked_at().await;
+        disk.leave(59_000_000);
+        disk.looked_at().await;
+        disk.looked_at().await;
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        until("it has written", || dir.path().join("done").exists()).await;
+        disk.leave(29_000_000);
+        disk.looked_at().await;
+        disk.looked_at().await;
+        assert_eq!(watch.filled(), None);
+    }
+
+    /// Nobody has asked yet whether it still runs, and it has written enough.
+    #[tokio::test]
+    async fn a_command_that_has_ended_is_not_blamed() {
+        let dir = folder();
+        let disk = Space::with(60_000_000);
+        let script = format!(
+            "while [ ! -e go ]; do sleep 0.05; done; {}; touch done; \
+             while [ ! -e end ]; do sleep 0.05; done",
+            writes(20)
+        );
+        let (_child, pid) = start(&script, dir.path());
+        let watch = disk.guard().watch(pid, [dir.path().into()]);
+        disk.looked_at().await;
+        disk.leave(59_000_000);
+        disk.looked_at().await;
+        disk.looked_at().await;
+        std::fs::write(dir.path().join("go"), "").unwrap();
+        until("it has written", || dir.path().join("done").exists()).await;
+        disk.looked_at().await;
+        std::fs::write(dir.path().join("end"), "").unwrap();
+        until("it has ended", || !crate::process_group::session_alive(pid)).await;
+        disk.leave(20_000_000);
+        disk.looked_at().await;
+        disk.looked_at().await;
+        assert_eq!(watch.filled(), None);
+    }
+
     /// What each of these programs wrote is known only until it ends on macOS.
     #[tokio::test]
     async fn a_loop_of_short_programs_is_stopped() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = folder();
         let big = dir.path().join("big");
         let script = "printf '%0100000d' 0 > a; i=0; \
                       while [ $i -lt 5000 ]; do cat a >> big; i=$((i+1)); done; sleep 600";
@@ -569,7 +666,8 @@ mod tests {
         let grown = big.clone();
         let guard = DiskGuard::new(move |_| {
             let taken = std::fs::metadata(&grown).map_or(0, |about| about.len());
-            Some(60_000_000_u64.saturating_sub(taken))
+            let free = 60_000_000_u64.saturating_sub(taken);
+            Some(Disk { id: 0, free })
         });
         let watch = guard.watch(pid, [dir.path().into()]);
         until("it is stopped", || watch.filled().is_some()).await;
@@ -580,8 +678,8 @@ mod tests {
     /// looked at, nor a command from being started.
     #[tokio::test]
     async fn a_drive_that_does_not_answer_holds_up_nothing_else() {
-        let dir = tempfile::tempdir().unwrap();
-        let disk = Disk::with(200 * GB);
+        let dir = folder();
+        let disk = Space::with(200 * GB);
         let (answer, answers) = std::sync::mpsc::channel::<()>();
         let (answers, asked) = (Mutex::new(answers), disk.clone());
         let guard = DiskGuard::new(move |folder| {
@@ -590,7 +688,8 @@ mod tests {
                 return None;
             }
             asked.0.1.fetch_add(1, Ordering::SeqCst);
-            Some(asked.0.0.load(Ordering::SeqCst))
+            let free = asked.0.0.load(Ordering::SeqCst);
+            Some(Disk { id: 0, free })
         });
         let (_child, pid) = start("sleep 600", dir.path());
         let _first = guard.watch(pid, ["/dead".into(), "/alive".into()]);
@@ -603,8 +702,8 @@ mod tests {
     /// Nothing is looked at once no command runs.
     #[tokio::test]
     async fn the_guard_rests_when_nothing_runs() {
-        let dir = tempfile::tempdir().unwrap();
-        let guard = Disk::with(200 * GB).guard();
+        let dir = folder();
+        let guard = Space::with(200 * GB).guard();
         let (_child, pid) = start("sleep 600", dir.path());
         let watch = guard.watch(pid, ["/a".into(), "/b".into()]);
         assert_eq!(lock(&guard.0.folders).len(), 2);
@@ -614,8 +713,8 @@ mod tests {
 
     #[test]
     fn the_real_disk_says_what_is_free() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(free_space(dir.path()).is_some_and(|free| free > 0));
-        assert_eq!(free_space(&dir.path().join("missing")), None);
+        let dir = folder();
+        assert!(disk_of(dir.path()).is_some_and(|disk| disk.free > 0));
+        assert_eq!(disk_of(&dir.path().join("missing")), None);
     }
 }

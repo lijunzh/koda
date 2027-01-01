@@ -2639,11 +2639,19 @@ mod tests {
         }
     }
 
+    /// A project beside the test itself: `/tmp` can be in memory, and what goes
+    /// there isn't counted on Linux.
+    fn project_on_disk() -> tempfile::TempDir {
+        let test = std::env::current_exe().unwrap();
+        tempfile::tempdir_in(test.parent().unwrap()).unwrap()
+    }
+
     /// A registry for which the disk has 40 MB, less what is in `file`.
     fn bg_with_small_disk(file: std::path::PathBuf) -> BgRegistry {
         let free = move |_: &Path| {
             let taken = std::fs::metadata(&file).map_or(0, |about| about.len());
-            Some(40_000_000_u64.saturating_sub(taken))
+            let free = 40_000_000_u64.saturating_sub(taken);
+            Some(koda_sandbox::disk_guard::Disk { id: 0, free })
         };
         BgRegistry::with_disk_guard(koda_sandbox::disk_guard::DiskGuard::new(free))
     }
@@ -2669,7 +2677,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_command_that_fills_the_disk_is_stopped_and_told_why() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = project_on_disk();
         let bg = bg_with_small_disk(tmp.path().join("big"));
         let sink = crate::engine::sink::TestSink::new();
         let args = serde_json::json!({ "command": FILLS_THE_DISK });
@@ -2693,7 +2701,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_background_command_that_fills_the_disk_is_stopped() {
         use crate::tools::bg_process::BgProcessStatus;
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = project_on_disk();
         let bg = bg_with_small_disk(tmp.path().join("big"));
         for command in ["sleep 600", FILLS_THE_DISK] {
             let args = serde_json::json!({ "command": command, "background": true });
@@ -2716,7 +2724,7 @@ mod tests {
     async fn a_command_that_went_to_the_background_is_still_watched() {
         let later = format!("while [ ! -e go ]; do sleep 0.05; done; {FILLS_THE_DISK}");
         for (command, timeout) in [(format!("({later}) > /dev/null 2>&1 &"), 60), (later, 1)] {
-            let tmp = tempfile::tempdir().unwrap();
+            let tmp = project_on_disk();
             let bg = bg_with_small_disk(tmp.path().join("big"));
             let args = serde_json::json!({ "command": command, "timeout": timeout });
             let result = run_watched(&bg, tmp.path(), &args, None).await;
@@ -2727,11 +2735,44 @@ mod tests {
         }
     }
 
+    /// The model was told that the command had exited and left a job running.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_end_of_a_job_that_a_moved_command_left_is_told() {
+        let tmp = project_on_disk();
+        let bg = bg_with_small_disk(tmp.path().join("big"));
+        let wait = |file: &str| format!("while [ ! -e {file} ]; do sleep 0.05; done");
+        let (moved, go) = (wait("moved"), wait("go"));
+        let command = format!("({go}; {FILLS_THE_DISK}) > /dev/null 2>&1 & {moved}");
+        let args = serde_json::json!({ "command": command, "timeout": 1 });
+        run_watched(&bg, tmp.path(), &args, None).await;
+        std::fs::write(tmp.path().join("moved"), "").unwrap();
+        let exit = first_exit(&bg).await;
+        assert!(exit.left_running && exit.filled.is_none(), "{exit:?}");
+        std::fs::write(tmp.path().join("go"), "").unwrap();
+        let end = first_exit(&bg).await;
+        assert!(end.filled.is_some(), "{end:?}");
+        assert!(bg.take_exits().is_empty(), "told once");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_monitor_that_fills_the_disk_says_why_it_ended() {
+        use crate::tools::monitor::{MonitorEnd, notice_text};
+        let tmp = project_on_disk();
+        let bg = bg_with_small_disk(tmp.path().join("big"));
+        let minute = std::time::Duration::from_secs(60);
+        monitor_with(tmp.path(), &bg, FILLS_THE_DISK, minute).await;
+        let notices = notices_until_end(&bg, minute).await;
+        let end = notices.last().and_then(|notice| notice.end.clone());
+        assert!(matches!(end, Some(MonitorEnd::DiskFilled(_))), "{end:?}");
+        let text = notice_text(&notices);
+        assert!(text.contains("filling the disk"), "{text}");
+    }
+
     /// A job that fills the disk as its shell exits can be stopped before the
     /// call is done: the result says so, or else its exit does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_job_stopped_as_its_shell_exits_is_not_passed_over() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = project_on_disk();
         let bg = bg_with_small_disk(tmp.path().join("big"));
         let command = format!("({FILLS_THE_DISK}) > /dev/null 2>&1 &");
         let args = serde_json::json!({ "command": command });

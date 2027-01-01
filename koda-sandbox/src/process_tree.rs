@@ -5,15 +5,17 @@
 //! program that starts another in a session of its own (Python's
 //! `start_new_session`, Node's `detached`) gets out of both on macOS, and is
 //! found here by its parent. Once found, it is known by its session, also when
-//! the parent is gone. One whose parent was gone before the first look isn't
-//! found.
+//! the parent is gone. One whose parent was gone before anyone looked isn't
+//! found. On Linux bubblewrap ends those with the command.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What processes have done since they started.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Usage {
+    /// Whether any is alive.
+    pub(crate) alive: bool,
     /// Bytes written to files.
     pub(crate) written: u64,
     /// Processor time spent in the kernel, which is where files are written and
@@ -24,13 +26,16 @@ pub(crate) struct Usage {
 /// The processes of the command whose session `leader` leads.
 pub(crate) struct ProcessTree {
     leader: u32,
-    /// The sessions its processes are in. Nothing else is in one: a process is
-    /// in the session of the one that started it, or in one it made.
+    /// The sessions its processes are in: the command's, and those that its
+    /// processes made. Nothing else is in one, since a process is in the session
+    /// of the one that started it until it makes its own.
     sessions: HashSet<u32>,
     /// What each process had written when last looked at.
     each: HashMap<i32, u64>,
     /// What those that are gone had written.
     gone: u64,
+    /// When [`Self::usage`] last looked, and what it found.
+    seen: Option<(Instant, Usage)>,
 }
 
 /// A living process.
@@ -38,6 +43,9 @@ struct Member {
     pid: i32,
     parent: i32,
     session: u32,
+    /// When it started, where a process can have a parent that didn't start it:
+    /// on macOS a debugger is the parent of what it is attached to.
+    started: u64,
 }
 
 impl ProcessTree {
@@ -47,6 +55,7 @@ impl ProcessTree {
             sessions: HashSet::new(),
             each: HashMap::new(),
             gone: 0,
+            seen: None,
         }
     }
 
@@ -59,19 +68,23 @@ impl ProcessTree {
         self.sessions.insert(self.leader);
         let mut others = all();
         let mut members: Vec<Member> = Vec::new();
-        let mut pids = HashSet::new();
+        // When each one found started.
+        let mut found = HashMap::new();
         // A child can be listed before its parent.
         loop {
-            let (found, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|p: &Member| {
-                self.sessions.contains(&p.session) || pids.contains(&p.parent)
+            let (new, rest): (Vec<_>, Vec<_>) = others.into_iter().partition(|p: &Member| {
+                self.sessions.contains(&p.session)
+                    || found
+                        .get(&p.parent)
+                        .is_some_and(|parent| p.made_a_session(*parent))
             });
             others = rest;
-            if found.is_empty() {
+            if new.is_empty() {
                 break;
             }
-            pids.extend(found.iter().map(|p| p.pid));
-            self.sessions.extend(found.iter().map(|p| p.session));
-            members.extend(found);
+            found.extend(new.iter().map(|p| (p.pid, p.started)));
+            self.sessions.extend(new.iter().map(|p| p.session));
+            members.extend(new);
         }
         // The number of a session that has ended can be another's one day.
         self.sessions = members.iter().map(|p| p.session).collect();
@@ -79,14 +92,21 @@ impl ProcessTree {
     }
 
     /// What its processes have done. macOS forgets what one wrote when it
-    /// ends, so that counts only if it was seen here before.
-    pub(crate) fn usage(&mut self) -> Usage {
+    /// ends, so that counts only if it was seen here before. What was seen less
+    /// than `fresh` ago is good enough.
+    pub(crate) fn usage(&mut self, fresh: Duration) -> Usage {
+        if let Some((at, usage)) = self.seen
+            && at.elapsed() < fresh
+        {
+            return usage;
+        }
         let mut kernel = Duration::ZERO;
         let mut now = HashMap::new();
-        for member in self.members() {
-            if let Some(usage) = usage_of(member.pid) {
-                kernel += usage.kernel;
-                now.insert(member.pid, usage.written);
+        let members = self.members();
+        for member in &members {
+            if let Some((written, busy)) = usage_of(member.pid) {
+                kernel += busy;
+                now.insert(member.pid, written);
             }
         }
         // Linux adds what a process wrote to its parent's count when it ends.
@@ -100,7 +120,13 @@ impl ProcessTree {
         }
         let written = self.gone + now.values().sum::<u64>();
         self.each = now;
-        Usage { written, kernel }
+        let usage = Usage {
+            alive: !members.is_empty(),
+            written,
+            kernel,
+        };
+        self.seen = Some((Instant::now(), usage));
+        usage
     }
 
     /// SIGKILL all of them. What a process starts while it is being killed is
@@ -118,6 +144,15 @@ impl ProcessTree {
     }
 }
 
+impl Member {
+    /// Whether it leads a session, made after the process that is its parent
+    /// started, at `parent`. What is attached to a debugger is older, or in the
+    /// session it was in: to follow that would lead to all of the user's apps.
+    fn made_a_session(&self, parent: u64) -> bool {
+        u32::try_from(self.pid) == Ok(self.session) && self.started >= parent
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn all() -> Vec<Member> {
     crate::process_group::processes()
@@ -127,6 +162,7 @@ fn all() -> Vec<Member> {
             pid: p.pid,
             parent: p.parent,
             session: p.session,
+            started: 0,
         })
         .collect()
 }
@@ -155,6 +191,7 @@ fn all() -> Vec<Member> {
             pid,
             parent: i32::try_from(about.pbi_ppid).ok()?,
             session: u32::try_from(session).ok()?,
+            started: about.pbi_start_tvsec * 1_000_000 + about.pbi_start_tvusec,
         })
     };
     let pids = crate::process_group::all_pids();
@@ -166,19 +203,19 @@ fn all() -> Vec<Member> {
     Vec::new()
 }
 
-/// What `pid` has done. Bytes count when it writes them, not when they reach
-/// the disk.
+/// The bytes `pid` has written to files, counted when it writes them and not
+/// when they reach the disk, and its time in the kernel.
 #[cfg(target_os = "macos")]
-fn usage_of(pid: i32) -> Option<Usage> {
+fn usage_of(pid: i32) -> Option<(u64, Duration)> {
     // SAFETY: a struct of integers, for which zeros are a value.
     let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     // SAFETY: the struct that this flavor fills in.
     let told =
         unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut usage).cast()) } == 0;
     let ticks = usage.ri_system_time + usage.ri_child_system_time;
-    told.then(|| Usage {
-        written: usage.ri_logical_writes,
-        kernel: Duration::from_nanos(nanoseconds(ticks)),
+    told.then(|| {
+        let busy = Duration::from_nanos(nanoseconds(ticks));
+        (usage.ri_logical_writes, busy)
     })
 }
 
@@ -203,16 +240,14 @@ fn nanoseconds(ticks: u64) -> u64 {
     u64::try_from(u128::from(ticks) * numer / denom).unwrap_or(u64::MAX)
 }
 
-/// What `pid`, and those of its children that have ended, have done.
-/// `write_bytes` leaves out a file system in memory, as `/tmp` often is, so
-/// `wchar` counts when it is more, though that has what went into pipes too.
+/// The bytes that `pid`, and those of its children that have ended, have written
+/// to files, and their time in the kernel. What went to a file system in memory,
+/// as `/tmp` can be, isn't in `write_bytes`. `wchar` has it, but also all that
+/// went into pipes and sockets.
 #[cfg(target_os = "linux")]
-fn usage_of(pid: i32) -> Option<Usage> {
+fn usage_of(pid: i32) -> Option<(u64, Duration)> {
     let io = std::fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
-    let count = |name: &str| {
-        let value = io.lines().find_map(|line| line.strip_prefix(name))?;
-        value.trim().parse::<u64>().ok()
-    };
+    let written = io.lines().find_map(|l| l.strip_prefix("write_bytes:"))?;
     let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
     let stat = String::from_utf8_lossy(&stat);
     // What follows the name is `state ppid ... stime cutime cstime ...`.
@@ -220,13 +255,11 @@ fn usage_of(pid: i32) -> Option<Usage> {
     let ticks = |at: usize| fields.get(at)?.parse::<u64>().ok();
     // SAFETY: a plain integer in and out.
     let a_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
-    Some(Usage {
-        written: count("wchar:").max(count("write_bytes:"))?,
-        kernel: Duration::from_millis((ticks(12)? + ticks(14)?) * 1_000 / a_second.max(1)),
-    })
+    let busy = (ticks(12)? + ticks(14)?) * 1_000 / a_second.max(1);
+    Some((written.trim().parse().ok()?, Duration::from_millis(busy)))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn usage_of(_pid: i32) -> Option<Usage> {
+fn usage_of(_pid: i32) -> Option<(u64, Duration)> {
     None
 }

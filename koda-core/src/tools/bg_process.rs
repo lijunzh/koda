@@ -533,6 +533,8 @@ impl BgRegistry {
                     _ => BgProcessStatus::Exited { code },
                 };
                 entry.filled = entry.disk.take().and_then(|disk| disk.filled());
+                // The model was told that it left this running, not its end.
+                entry.reported &= entry.filled.is_none();
                 entry.exited_at = Some(Instant::now());
                 changed = true;
             }

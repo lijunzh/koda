@@ -77,8 +77,10 @@ you or the model to delete.
   command may write. It doesn't cover what you run in the app's Terminal, or MCP servers.
 - **Other commands go on.** Koda stops the one that wrote most of what went. If a download
   elsewhere takes the space, none is stopped, unless one is busy when half of that limit is
-  gone as well: Koda can't always see what a command wrote, and takes the busiest one.
-- **It can come too late** on a small disk that fills within a second or two.
+  gone as well: Koda can't always see what a command wrote, and takes the busiest one. Once
+  one is stopped, half of what is left then is the limit for the others.
+- **It can come too late** on a small disk that fills within a second or two. And on macOS
+  it can miss a program that detached itself from its command at once, as a daemon does.
 
 ## Background agents
 
