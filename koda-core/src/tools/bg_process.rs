@@ -965,13 +965,14 @@ impl BgRegistry {
     /// Whether one of the model's own background commands has exited by
     /// itself, or reached its time limit, and not been handed out by
     /// [`Self::take_exits`] yet. One a foreground call left running doesn't
-    /// count: its exit is handed out with the next turn, but starts none.
+    /// count: its exit is handed out with the next turn, but starts none,
+    /// unless it was stopped because it filled the disk.
     pub fn has_exits(&self) -> bool {
         self.reap();
         self.inner.lock().unwrap().values().any(|entry| {
             !entry.reported
                 && entry.spawner.is_none()
-                && !entry.adopted
+                && (!entry.adopted || entry.filled.is_some())
                 && entry.monitor.is_none()
                 && ((matches!(entry.status, BgProcessStatus::Exited { .. }) && entry.settled())
                     || entry.left_running()

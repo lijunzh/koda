@@ -2657,6 +2657,7 @@ mod tests {
                 id: 1,
                 size: 1,
                 free,
+                in_memory: false,
             })
         };
         BgRegistry::with_disk_guard(koda_sandbox::disk_guard::DiskGuard::new(free))

@@ -119,6 +119,8 @@ pub struct Disk {
     pub size: u64,
     /// The bytes that are free.
     pub free: u64,
+    /// It is in memory on Linux, which doesn't count what a command writes there.
+    pub in_memory: bool,
 }
 
 impl Disk {
@@ -229,11 +231,23 @@ impl Count {
     /// The bytes it took from this disk, when that is most of what went, and of
     /// what it wrote, with the part of it that this is.
     fn took(&self, look: Look, limit: u64) -> Option<(u64, f64)> {
-        // What it wrote to another disk was no part of what went here.
-        let took = (self.took as u64).saturating_sub(self.elsewhere(look));
         let went = self.start.free.saturating_sub(look.free);
-        let stayed = took as f64 / self.wrote(look).max(1) as f64;
+        let (took, wrote) = (self.took as u64, self.wrote(look));
+        // What it wrote to another disk was no part of what went here. When it
+        // wrote enough for both, `took` is right as it is.
+        let (took, wrote) = match self.elsewhere(look) {
+            there if self.fills_both(look) => (took, wrote.saturating_sub(there)),
+            there => (took.saturating_sub(there), wrote),
+        };
+        let stayed = took as f64 / wrote.max(1) as f64;
         (took >= (went / 2).max(limit / 10) && stayed >= STAYS).then_some((took, stayed))
+    }
+
+    /// Whether it wrote as much as went here and from other disks together.
+    fn fills_both(&self, look: Look) -> bool {
+        let went = self.start.free.saturating_sub(look.free);
+        let all = went.saturating_add(self.elsewhere(look));
+        self.wrote(look) as f64 >= STAYS * all as f64
     }
 
     /// How busy it is, when space goes as it is.
@@ -241,7 +255,8 @@ impl Count {
         let went = self.busy_from?.saturating_sub(look.free);
         // Unless it is busy writing to another disk.
         let elsewhere = self.elsewhere(look);
-        let writes_there = elsewhere >= limit / 10 && self.wrote(look) >= elsewhere / 2;
+        let writes_there =
+            elsewhere >= limit / 10 && self.wrote(look) >= elsewhere / 2 && !self.fills_both(look);
         (went >= limit / 10 && !writes_there).then_some(self.busy)
     }
 
@@ -411,7 +426,10 @@ impl Inner {
 fn elsewhere(folders: &HashMap<PathBuf, Folder>, disk: Disk, command: &Weak<Watched>) -> i64 {
     let mut others: Vec<(Disk, i64)> = Vec::new();
     for folder in folders.values() {
-        let Some(other) = folder.disk.filter(|other| !other.is(&disk)) else {
+        let Some(other) = folder
+            .disk
+            .filter(|other| !other.is(&disk) && !other.in_memory)
+        else {
             continue;
         };
         if folder.entries.iter().any(|e| e.command.ptr_eq(command)) {
@@ -534,6 +552,7 @@ fn disk_of(folder: &Path) -> Option<Disk> {
         id,
         size: bytes(disk.f_blocks),
         free: bytes(disk.f_bavail),
+        in_memory: false,
     })
 }
 
@@ -544,18 +563,19 @@ fn disk_of(folder: &Path) -> Option<Disk> {
     let id = std::fs::metadata(folder).ok()?.dev();
     let folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
     // SAFETY: a struct of integers, for which zeros are a value.
-    let mut disk: libc::statvfs64 = unsafe { std::mem::zeroed() };
+    let mut disk: libc::statfs64 = unsafe { std::mem::zeroed() };
     // SAFETY: a string that ends, and a struct to fill in, for the time of the call.
-    let told = unsafe { libc::statvfs64(folder.as_ptr(), &raw mut disk) } == 0;
+    let told = unsafe { libc::statfs64(folder.as_ptr(), &raw mut disk) } == 0;
     #[allow(
         clippy::unnecessary_cast,
-        reason = "its type differs between processors"
+        reason = "their types differ between processors"
     )]
     let bytes = |blocks: u64| blocks.saturating_mul(disk.f_frsize as u64);
     told.then(|| Disk {
         id,
         size: bytes(disk.f_blocks),
         free: bytes(disk.f_bavail),
+        in_memory: disk.f_type as i64 == libc::TMPFS_MAGIC as i64,
     })
 }
 
@@ -599,10 +619,14 @@ mod tests {
         }
     }
 
+    /// A file, and how many bytes each byte of it takes.
+    type Takes = (PathBuf, u64);
+
     /// A disk of which a test says how much is left, less what is in `big` in the
-    /// folders it is given, and how often that was asked.
+    /// folders it is given, and how often that was asked. Once it was, each of
+    /// them has a `looked`.
     #[derive(Clone, Default)]
-    struct Space(Arc<(AtomicU64, AtomicUsize, Vec<PathBuf>)>);
+    struct Space(Arc<(AtomicU64, AtomicUsize, Vec<Takes>)>);
 
     impl Space {
         fn with(free: u64) -> Self {
@@ -610,7 +634,13 @@ mod tests {
         }
 
         fn less(free: u64, folders: &[&Path]) -> Self {
-            let files = folders.iter().map(|folder| folder.join("big")).collect();
+            let files = folders.iter().map(|folder| (folder.join("big"), 1));
+            Self(Arc::new((free.into(), 0.into(), files.collect())))
+        }
+
+        /// Less half of what [`rewrites`] has written in `folder`.
+        fn less_half(free: u64, folder: &Path) -> Self {
+            let files = vec![(folder.join("count"), 500_000)];
             Self(Arc::new((free.into(), 0.into(), files)))
         }
 
@@ -620,13 +650,17 @@ mod tests {
 
         fn look(&self) -> Disk {
             self.0.1.fetch_add(1, Ordering::SeqCst);
-            let size = |file| std::fs::metadata(file).map_or(0, |about| about.len());
-            let taken = self.0.2.iter().map(size).sum::<u64>();
+            let size = |file: &Path| std::fs::metadata(file).map_or(0, |about| about.len());
+            let taken: u64 = self.0.2.iter().map(|(file, by)| size(file) * by).sum();
             let free = self.0.0.load(Ordering::SeqCst).saturating_sub(taken);
+            for (file, _) in &self.0.2 {
+                let _ = std::fs::write(file.with_file_name("looked"), "");
+            }
             Disk {
                 id: 1,
                 size: 1,
                 free,
+                in_memory: false,
             }
         }
 
@@ -805,48 +839,93 @@ mod tests {
         assert_eq!(watch.filled(), None);
     }
 
-    /// Writes the same file again and again, without end.
-    const REWRITES: &str =
-        "while :; do printf '%01000000d' 0 > same; touch begun; sleep 0.01; done";
+    /// Writes 1 MB to the same file again and again, and adds a byte to `count`
+    /// each time, `most` at most.
+    fn rewrites(most: usize) -> String {
+        format!(
+            "{WAIT_FOR_GO}; i=0; while :; do printf '%01000000d' 0 > same; \
+             if [ $i -lt {most} ]; then printf x >> count; i=$((i+1)); fi; done"
+        )
+    }
 
-    /// It writes as much as something else takes meanwhile.
+    /// Something else takes half as much as it writes meanwhile.
     #[tokio::test]
     async fn a_command_that_rewrites_a_file_is_not_stopped_for_a_download() {
         let dir = folder();
-        let disk = Space::with(60_000_000);
-        let (_child, pid) = start(REWRITES, dir.path());
+        let disk = Space::less_half(60_000_000, dir.path());
+        let (_child, pid) = start(&rewrites(86), dir.path());
         let watch = disk.guard().watch(pid, [dir.path().into()]);
         disk.looked_at().await;
-        made(dir.path(), "begun").await;
-        for left in (16..60).rev() {
-            disk.leave(left * 1_000_000);
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        go(dir.path());
+        let count = dir.path().join("count");
+        until("17 MB are left", || {
+            std::fs::metadata(&count).is_ok_and(|about| about.len() == 86)
+        })
+        .await;
         disk.looked_at().await;
         assert_eq!(watch.filled(), None);
     }
 
-    /// It was there first, and writes as much as the one that fills the disk.
+    /// It was there first, and writes twice as much as the one that fills the
+    /// disk.
     #[tokio::test]
     async fn a_command_that_rewrites_a_file_is_not_stopped_for_another() {
         let dirs = [folder(), folder()];
         let disk = Space::less(60_000_000, &[dirs[1].path()]);
         let guard = disk.guard();
-        let (_first, pid) = start(REWRITES, dirs[0].path());
-        let rewrites = guard.watch(pid, ["/a".into()]);
-        let script = format!("{WAIT_FOR_GO}; {}; sleep 600", writes(50));
+        let (_first, pid) = start(&rewrites(1_000), dirs[0].path());
+        let rewriter = guard.watch(pid, ["/a".into()]);
+        let count = dirs[0].path().join("count");
+        std::fs::write(&count, "").unwrap();
+        let script = format!(
+            "{WAIT_FOR_GO}; i=0; while [ $i -lt 100 ]; do \
+             while [ $(wc -c < '{}') -le $i ]; do sleep 0.01; done; \
+             printf '%0500000d' 0; i=$((i+1)); done > big; sleep 600",
+            count.display()
+        );
         let (_second, pid) = start(&script, dirs[1].path());
         let fills = guard.watch(pid, ["/a".into()]);
         disk.looked_at().await;
-        made(dirs[0].path(), "begun").await;
         go(dirs[1].path());
+        go(dirs[0].path());
         until("one is stopped", || {
-            fills.filled().is_some() || rewrites.filled().is_some()
+            fills.filled().is_some() || rewriter.filled().is_some()
         })
         .await;
         disk.looked_at().await;
-        assert_eq!(rewrites.filled(), None);
+        assert_eq!(rewriter.filled(), None);
         assert!(fills.filled().is_some());
+    }
+
+    /// It fills the disk, and writes as much to another that has room.
+    #[tokio::test]
+    async fn a_command_that_writes_to_two_disks_is_stopped() {
+        let dirs = [folder(), folder()];
+        let small = Space::less(60_000_000, &[dirs[0].path()]);
+        let large = Space::less(900 * GB, &[dirs[1].path()]);
+        let (here, there) = (small.clone(), large.clone());
+        let guard = DiskGuard::new(move |folder| {
+            if folder == Path::new("/small") {
+                return Some(here.look());
+            }
+            Some(Disk {
+                id: 2,
+                size: 2,
+                ..there.look()
+            })
+        });
+        let other = dirs[1].path().join("big");
+        let script = format!(
+            "{WAIT_FOR_GO}; i=0; while [ $i -lt 100 ]; do printf '%01000000d' 0; i=$((i+1)); \
+             sleep 0.05; done | tee '{}' > big; sleep 600",
+            other.display()
+        );
+        let (_child, pid) = start(&script, dirs[0].path());
+        let watch = guard.watch(pid, ["/small".into(), "/large".into()]);
+        small.looked_at().await;
+        large.looked_at().await;
+        go(dirs[0].path());
+        until("it is stopped", || watch.filled().is_some()).await;
     }
 
     /// The writer started with less space and may take more of it, and the busy
@@ -900,6 +979,7 @@ mod tests {
                 id: 1,
                 size: 1,
                 free,
+                in_memory: false,
             })
         });
         let script = format!("{WAIT_FOR_GO}; {}; touch done; sleep 600", writes(52));
@@ -1023,13 +1103,16 @@ mod tests {
     }
 
     /// What each of these programs wrote is known only until it ends on macOS.
+    /// Every 10 MB it waits until the guard has looked.
     #[tokio::test]
     async fn a_loop_of_short_programs_is_stopped() {
         let dir = folder();
         let disk = Space::less(60_000_000, &[dir.path()]);
         let script = format!(
             "{WAIT_FOR_GO}; printf '%0100000d' 0 > a; i=0; \
-             while [ $i -lt 5000 ]; do cat a >> big; i=$((i+1)); done; sleep 600"
+             while :; do cat a >> big; i=$((i+1)); \
+             if [ $((i % 100)) = 0 ]; then rm -f looked; while [ ! -e looked ]; do :; done; fi; \
+             done"
         );
         let (_child, pid) = start(&script, dir.path());
         let watch = disk.guard().watch(pid, [dir.path().into()]);
