@@ -62,6 +62,8 @@ pub enum MonitorEnd {
     Deadline(Duration),
     /// It sent [`MAX_EVENTS`] events and Koda stopped it.
     TooManyEvents,
+    /// Its command filled the disk and Koda stopped it.
+    DiskFilled(koda_sandbox::disk_guard::DiskFilled),
     /// Its command exited by itself.
     Exited(Option<i32>),
 }
@@ -288,6 +290,9 @@ pub fn notice_text(notices: &[MonitorNotice]) -> String {
                 "The monitor was stopped: it sent {MAX_EVENTS} events, the most a monitor \
                  may. Watch for fewer, more specific lines (filter with grep --line-buffered).\n"
             )),
+            Some(MonitorEnd::DiskFilled(filled)) => {
+                text.push_str(&format!("The monitor ended. {filled}\n"));
+            }
             Some(MonitorEnd::Exited(code)) => text.push_str(&match code {
                 Some(code) => format!("The monitor ended: its command exited with code {code}.\n"),
                 None => "The monitor ended: its command was ended by a signal.\n".to_string(),

@@ -64,6 +64,31 @@ its own, and the model types into it. In Plan it can't.
 `Monitor` is for watching: each line a command prints reaches the model as it comes, for up
 to 30 minutes.
 
+## A command that fills the disk
+
+One slip in a command can write without end, such as a `grep` whose output file is also one
+of the files it searches. Koda stops a command that fills the disk once less than 10 GB is
+free, or half of what was free when it ran, if that is less, so that commands still run on a
+disk that is nearly full. The model and you are told why; for a background command of a
+sub-agent, only the sub-agent is, when it looks at the command. What the command wrote stays,
+for you or the model to delete.
+
+- **It covers** the model's commands, in the background, in sub-agents and outside the
+  sandbox too, and the disks that hold the project, `/tmp`, `$TMPDIR` and other folders the
+  command may write. It doesn't cover what you run in the app's Terminal, or MCP servers.
+- **Other commands go on.** Koda stops the one that took most of what went, and normally none
+  if a download elsewhere takes the space. Once one is stopped, half of what is left then is
+  the limit for the others.
+- **It can stop the wrong one,** since Koda sees how much a command writes, but not where to.
+  One that writes as much as something else takes meanwhile can be taken for the cause. And
+  if none that still runs seems to have taken the space and half of that limit is gone as
+  well, Koda stops the busiest one.
+- **It can come too late or miss one:** on a small disk that fills within a second or two,
+  while about as much goes from another disk that the command can write, or on ZFS when
+  `/tmp` and the project are on datasets of their own. On macOS, and outside the sandbox on
+  Linux, it can miss a program that detached itself from its command, as a daemon does: when
+  it did so at once, or once the command has ended.
+
 ## Background agents
 
 A sub-agent can run in the background too, up to 6 at once. The model goes on, and gets the
