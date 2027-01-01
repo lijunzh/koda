@@ -210,8 +210,7 @@ fn all() -> Vec<Member> {
     Vec::new()
 }
 
-/// The bytes `pid` has written to files, counted when it writes them and not
-/// when they reach the disk, and its time in the kernel.
+/// The bytes `pid` has written to files, and its time in the kernel.
 #[cfg(target_os = "macos")]
 fn usage_of(pid: i32) -> Option<(u64, Duration)> {
     // SAFETY: a struct of integers, for which zeros are a value.
@@ -222,7 +221,10 @@ fn usage_of(pid: i32) -> Option<(u64, Duration)> {
     let ticks = usage.ri_system_time + usage.ri_child_system_time;
     told.then(|| {
         let busy = Duration::from_nanos(nanoseconds(ticks));
-        (usage.ri_logical_writes, busy)
+        // The first leaves out external drives. The second has what reached a
+        // disk, which comes later.
+        let written = usage.ri_logical_writes.max(usage.ri_diskio_byteswritten);
+        (written, busy)
     })
 }
 

@@ -76,13 +76,17 @@ for you or the model to delete.
 - **It covers** the model's commands, in the background, in sub-agents and outside the
   sandbox too, and the disks that hold the project, `/tmp`, `$TMPDIR` and other folders the
   command may write. It doesn't cover what you run in the app's Terminal, or MCP servers.
-- **Other commands go on.** Koda stops the one that took most of what went. If a download
-  elsewhere takes the space, none is stopped, unless one is busy when half of that limit is
-  gone as well: Koda can't always see what a command wrote, and takes the busiest one. Once
-  one is stopped, half of what is left then is the limit for the others.
-- **It can come too late** on a small disk that fills within a second or two. On macOS, and
-  outside the sandbox on Linux, Koda can also miss a program that detached itself from its
-  command, as a daemon does: when it did so at once, or once the command has ended.
+- **Other commands go on.** Koda stops the one that took most of what went, and normally none
+  if a download elsewhere takes the space. Once one is stopped, half of what is left then is
+  the limit for the others.
+- **It can stop the wrong one,** since Koda sees how much a command writes, but not where to.
+  One that writes as much as something else takes meanwhile can be taken for the cause. And
+  if none seems to have taken the space and half of that limit is gone as well, Koda stops
+  the busiest one.
+- **It can come too late or miss one:** on a small disk that fills within a second or two, or
+  on ZFS when `/tmp` and the project are on datasets of their own. On macOS, and outside the
+  sandbox on Linux, it can miss a program that detached itself from its command, as a daemon
+  does: when it did so at once, or once the command has ended.
 
 ## Background agents
 

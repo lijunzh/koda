@@ -2646,11 +2646,13 @@ mod tests {
         tempfile::tempdir_in(test.parent().unwrap()).unwrap()
     }
 
-    /// A registry for which the disk has 40 MB, less what is in `file`.
+    /// A registry for which the disk has 40 MB, less what is in `file`. Once that
+    /// was asked, there is a `looked` beside the file.
     fn bg_with_small_disk(file: std::path::PathBuf) -> BgRegistry {
         let free = move |_: &Path| {
             let taken = std::fs::metadata(&file).map_or(0, |about| about.len());
             let free = 40_000_000_u64.saturating_sub(taken);
+            std::fs::write(file.with_file_name("looked"), "").unwrap();
             Some(koda_sandbox::disk_guard::Disk {
                 id: 1,
                 size: 1,
@@ -2661,7 +2663,8 @@ mod tests {
     }
 
     /// Writes 150 MB to `big`, and then waits to be stopped.
-    const FILLS_THE_DISK: &str = "echo begun; i=0; while [ $i -lt 300 ]; do \
+    const FILLS_THE_DISK: &str = "echo begun; \
+         while [ ! -e looked ]; do sleep 0.05; done; i=0; while [ $i -lt 300 ]; do \
          printf '%0500000d' 0; i=$((i+1)); sleep 0.01; done > big; sleep 600";
 
     async fn run_watched(

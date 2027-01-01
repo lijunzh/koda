@@ -17,9 +17,11 @@
 //! at twice the limit, and compares, look by look, what went with what a command
 //! wrote.
 //!
-//! - **It took at least half of what went,** and a tenth of the limit. What
-//!   comes back is taken off, so writing the same file over and over, or a build
-//!   that deletes the last one, adds nothing.
+//! - **It took at least half of what went,** and a tenth of the limit, and most
+//!   of what it wrote is still taken. That tells it from a command that writes the
+//!   same file over and over, or deletes what it wrote, unless that happens to
+//!   write just as much as goes. Of several, it is the one that kept most of what
+//!   it wrote.
 //! - **Or no command took that much,** and half of the limit is gone as well.
 //!   It is then the command that keeps the kernel busiest while space goes.
 //!   macOS forgets what a process wrote when it ends, so a loop that runs `cat`
@@ -50,6 +52,10 @@ const PLENTY: u64 = 4 * LIMIT;
 /// the disk: this part of the time, over at least [`BUSY_FOR`].
 const BUSY: f64 = 0.1;
 const BUSY_FOR: Duration = Duration::from_secs(1);
+
+/// The part of what a command wrote that must still be taken for it to be the one
+/// that fills the disk.
+const STAYS: f64 = 0.75;
 
 /// What a command writes can take the disk's space a little later. What has no
 /// match yet is kept for the next looks, less of it each time.
@@ -143,8 +149,8 @@ struct Inner {
 struct Folder {
     /// The disk it is on, when last looked at.
     disk: Option<Disk>,
-    /// All that went from it between one look and the next.
-    went: u64,
+    /// How much less is free than in the first look.
+    went: i64,
     entries: Vec<Entry>,
 }
 
@@ -165,8 +171,8 @@ struct Look {
     free: u64,
     went: u64,
     came: u64,
-    /// All that went from other disks the command can write.
-    elsewhere: u64,
+    /// What went from other disks the command can write.
+    elsewhere: i64,
 }
 
 struct Count {
@@ -220,12 +226,14 @@ impl Count {
         }
     }
 
-    /// The bytes it took from this disk, when that is most of what went.
-    fn took(&self, look: Look, limit: u64) -> Option<u64> {
+    /// The bytes it took from this disk, when that is most of what went, and of
+    /// what it wrote, with the part of it that this is.
+    fn took(&self, look: Look, limit: u64) -> Option<(u64, f64)> {
         // What it wrote to another disk was no part of what went here.
         let took = (self.took as u64).saturating_sub(self.elsewhere(look));
         let went = self.start.free.saturating_sub(look.free);
-        (took >= (went / 2).max(limit / 10)).then_some(took)
+        let stayed = took as f64 / self.wrote(look).max(1) as f64;
+        (took >= (went / 2).max(limit / 10) && stayed >= STAYS).then_some((took, stayed))
     }
 
     /// How busy it is, when space goes as it is.
@@ -233,13 +241,20 @@ impl Count {
         let went = self.busy_from?.saturating_sub(look.free);
         // Unless it is busy writing to another disk.
         let elsewhere = self.elsewhere(look);
-        let wrote = look.usage.written.saturating_sub(self.start.usage.written);
-        let writes_there = elsewhere >= limit / 10 && wrote >= elsewhere / 2;
+        let writes_there = elsewhere >= limit / 10 && self.wrote(look) >= elsewhere / 2;
         (went >= limit / 10 && !writes_there).then_some(self.busy)
     }
 
+    /// The bytes it has written, to whatever disk.
+    fn wrote(&self, look: Look) -> u64 {
+        let before = self.start.usage.written;
+        look.usage.written.saturating_sub(before)
+    }
+
+    /// What went from other disks meanwhile.
     fn elsewhere(&self, look: Look) -> u64 {
-        look.elsewhere.saturating_sub(self.start.elsewhere)
+        let went = look.elsewhere.saturating_sub(self.start.elsewhere);
+        u64::try_from(went).unwrap_or(0)
     }
 }
 
@@ -357,7 +372,7 @@ impl Inner {
             };
             let before = here.disk.replace(disk).filter(|d| d.is(&disk));
             let before = before.map_or(disk.free, |before| before.free);
-            here.went += before.saturating_sub(disk.free);
+            here.went += before.cast_signed() - disk.free.cast_signed();
             // Out of the map, to look at the others.
             let mut entries = std::mem::take(&mut here.entries);
             let stop = filling(&mut entries, disk.free, before, |command| {
@@ -392,9 +407,9 @@ impl Inner {
     }
 }
 
-/// All that went from the disks other than `disk` that `command` can write.
-fn elsewhere(folders: &HashMap<PathBuf, Folder>, disk: Disk, command: &Weak<Watched>) -> u64 {
-    let mut others: Vec<(Disk, u64)> = Vec::new();
+/// What went from the disks other than `disk` that `command` can write.
+fn elsewhere(folders: &HashMap<PathBuf, Folder>, disk: Disk, command: &Weak<Watched>) -> i64 {
+    let mut others: Vec<(Disk, i64)> = Vec::new();
     for folder in folders.values() {
         let Some(other) = folder.disk.filter(|other| !other.is(&disk)) else {
             continue;
@@ -415,10 +430,10 @@ fn filling(
     entries: &mut [Entry],
     free: u64,
     before: u64,
-    elsewhere: impl Fn(&Weak<Watched>) -> u64,
+    elsewhere: impl Fn(&Weak<Watched>) -> i64,
 ) -> Option<(Arc<Watched>, DiskFilled)> {
-    // The one that took most, and the busiest one.
-    let mut taker: Option<(Arc<Watched>, u64)> = None;
+    // The one that took the space, and the busiest one.
+    let mut taker: Option<(Arc<Watched>, u64, f64)> = None;
     let mut busiest: Option<(Arc<Watched>, f64)> = None;
     // One took most of what went, be it within its own limit.
     let mut explained = false;
@@ -460,10 +475,10 @@ fn filling(
         let took = count.took(look, limit);
         explained |= took.is_some();
         if free < limit
-            && let Some(took) = took
-            && taker.as_ref().is_none_or(|(_, most)| *most < took)
+            && let Some((took, stayed)) = took
+            && taker.as_ref().is_none_or(|(_, _, most)| *most < stayed)
         {
-            taker = Some((command.clone(), took));
+            taker = Some((command.clone(), took, stayed));
         }
         if free < limit / 2
             && let Some(busy) = count.busy(look, limit)
@@ -473,7 +488,7 @@ fn filling(
         }
     }
     let (command, written) = match (taker, busiest) {
-        (Some((command, took)), _) => (command, Some(took)),
+        (Some((command, took, _)), _) => (command, Some(took)),
         (None, Some((command, _))) if !explained => (command, None),
         _ => return None,
     };
@@ -725,10 +740,12 @@ mod tests {
         });
         let stopped = || started.iter().filter(|s| s.1.filled().is_some()).count();
         disk.looked_at().await;
-        let mut left = 24_000_000;
+        let mut left = 14_900_000;
+        let deadline = Instant::now() + Duration::from_secs(30);
         while stopped() == 0 {
-            assert!(left > 1_000_000, "never: one is stopped");
-            left -= 200_000;
+            assert!(Instant::now() < deadline, "never: one is stopped");
+            // It goes on going, should they be slow to start.
+            left -= left / 100;
             disk.leave(left);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -786,6 +803,50 @@ mod tests {
         disk.looked_at().await;
         disk.looked_at().await;
         assert_eq!(watch.filled(), None);
+    }
+
+    /// Writes the same file again and again, without end.
+    const REWRITES: &str =
+        "while :; do printf '%01000000d' 0 > same; touch begun; sleep 0.01; done";
+
+    /// It writes as much as something else takes meanwhile.
+    #[tokio::test]
+    async fn a_command_that_rewrites_a_file_is_not_stopped_for_a_download() {
+        let dir = folder();
+        let disk = Space::with(60_000_000);
+        let (_child, pid) = start(REWRITES, dir.path());
+        let watch = disk.guard().watch(pid, [dir.path().into()]);
+        disk.looked_at().await;
+        made(dir.path(), "begun").await;
+        for left in (16..60).rev() {
+            disk.leave(left * 1_000_000);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        disk.looked_at().await;
+        assert_eq!(watch.filled(), None);
+    }
+
+    /// It was there first, and writes as much as the one that fills the disk.
+    #[tokio::test]
+    async fn a_command_that_rewrites_a_file_is_not_stopped_for_another() {
+        let dirs = [folder(), folder()];
+        let disk = Space::less(60_000_000, &[dirs[1].path()]);
+        let guard = disk.guard();
+        let (_first, pid) = start(REWRITES, dirs[0].path());
+        let rewrites = guard.watch(pid, ["/a".into()]);
+        let script = format!("{WAIT_FOR_GO}; {}; sleep 600", writes(50));
+        let (_second, pid) = start(&script, dirs[1].path());
+        let fills = guard.watch(pid, ["/a".into()]);
+        disk.looked_at().await;
+        made(dirs[0].path(), "begun").await;
+        go(dirs[1].path());
+        until("one is stopped", || {
+            fills.filled().is_some() || rewrites.filled().is_some()
+        })
+        .await;
+        disk.looked_at().await;
+        assert_eq!(rewrites.filled(), None);
+        assert!(fills.filled().is_some());
     }
 
     /// The writer started with less space and may take more of it, and the busy
@@ -966,10 +1027,14 @@ mod tests {
     async fn a_loop_of_short_programs_is_stopped() {
         let dir = folder();
         let disk = Space::less(60_000_000, &[dir.path()]);
-        let script = "printf '%0100000d' 0 > a; i=0; \
-                      while [ $i -lt 5000 ]; do cat a >> big; i=$((i+1)); done; sleep 600";
-        let (_child, pid) = start(script, dir.path());
+        let script = format!(
+            "{WAIT_FOR_GO}; printf '%0100000d' 0 > a; i=0; \
+             while [ $i -lt 5000 ]; do cat a >> big; i=$((i+1)); done; sleep 600"
+        );
+        let (_child, pid) = start(&script, dir.path());
         let watch = disk.guard().watch(pid, [dir.path().into()]);
+        disk.looked_at().await;
+        go(dir.path());
         until("it is stopped", || watch.filled().is_some()).await;
         until("it is gone", || !group_alive(pid)).await;
     }
