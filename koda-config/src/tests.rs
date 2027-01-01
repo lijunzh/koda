@@ -320,6 +320,27 @@ fn removing_an_entry_keeps_the_comment_above_it_however_it_is_written() {
 }
 
 #[test]
+fn a_kept_comment_does_not_follow_a_section_made_in_the_same_batch() {
+    let (_dir, file) = file_with(
+        "[mcp_servers.p]\ncommand = \"p\"\n\n[tui]\nx = 1\n\n# Ask Ann.\n\n[mcp_servers.old]\ncommand = \"old\"\n",
+    );
+    file.edit(
+        None,
+        &[
+            edit("mcp_servers.new", json!({"command": "new"})),
+            edit("mcp_servers.old", JsonValue::Null),
+        ],
+    )
+    .unwrap();
+    let left = text(&file);
+    assert!(left.ends_with("[tui]\nx = 1\n\n# Ask Ann.\n\n"), "{left}");
+    assert!(
+        left.contains("[mcp_servers.new]\ncommand = \"new\"\n"),
+        "{left}"
+    );
+}
+
+#[test]
 fn removing_the_first_setting_keeps_the_comment_above_it() {
     let (_dir, file) = file_with("# Ask Ann.\n\nmodel = \"a\"\nother = 1\n");
     file.edit(None, &[edit("model", JsonValue::Null)]).unwrap();

@@ -1412,7 +1412,7 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
                 }
                 let next = places[at..]
                     .iter()
-                    .find(|next| exists(doc.as_table(), &next.path));
+                    .find(|next| next.stays_put && exists(doc.as_table(), &next.path));
                 put_above(doc, next, kept);
             }
         }
@@ -1421,13 +1421,17 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
 }
 
 /// Something in the file that a comment can stand above: a `[header]`, or a
-/// value's key.
+/// value's key. Not a `[[header]]` or what is under it.
 struct Place {
     path: Vec<String>,
     is_header: bool,
     /// How many of `path`'s keys name the table that holds it: the one whose
     /// header or braces it is under. The rest is its key, dotted or not.
     holder: usize,
+    /// Whether the table that holds it was read from the file. One that an
+    /// earlier edit of the same batch made is printed after whichever table is
+    /// before it, so a removal can move it.
+    stays_put: bool,
     /// The text between it and what is before it.
     above: String,
 }
@@ -1445,7 +1449,7 @@ impl Place {
     }
 }
 
-/// Every [`Place`], from the top of the file down.
+/// Every [`Place`], in the order the file is printed in.
 fn places(doc: &DocumentMut) -> Vec<Place> {
     let mut tables = Vec::new();
     push_tables(doc.as_table(), &mut Vec::new(), &mut tables);
@@ -1453,16 +1457,18 @@ fn places(doc: &DocumentMut) -> Vec<Place> {
     let mut places = Vec::new();
     for (_, path, table) in tables {
         let values = table.get_values();
+        let stays_put = path.is_empty() || table.position().is_some();
         // As `toml_edit` prints it: only a header written in the file shows.
         if !path.is_empty() && !(table.is_implicit() && values.is_empty()) {
             places.push(Place {
                 path: path.clone(),
                 is_header: true,
                 holder: path.len() - 1,
+                stays_put,
                 above: prefix(table.decor()),
             });
         }
-        push_values(values, &path, &mut places);
+        push_values(values, &path, stays_put, &mut places);
     }
     places
 }
@@ -1491,6 +1497,7 @@ fn push_tables<'a>(
 fn push_values(
     values: Vec<(Vec<&toml_edit::Key>, &toml_edit::Value)>,
     holder: &[String],
+    stays_put: bool,
     out: &mut Vec<Place>,
 ) {
     for (keys, value) in values {
@@ -1504,10 +1511,11 @@ fn push_values(
             path: path.clone(),
             is_header: false,
             holder: holder.len(),
+            stays_put,
             above: prefix(key.leaf_decor()),
         });
         if let Some(inline) = value.as_inline_table() {
-            push_values(inline.get_values(), &path, out);
+            push_values(inline.get_values(), &path, stays_put, out);
         }
     }
 }
