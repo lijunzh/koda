@@ -193,4 +193,54 @@ describe.skipIf(!koda)('the thread list', () => {
     await refused('thread/delete', 'refused: archived delete', () => pick('Thread actions', 'Delete'), 'refused: list delete');
     await list.getByTestId('archived-list').getByText('refused: archived delete', { exact: true }).waitFor();
   });
+
+  it('shows why Rename, Archive or Delete failed on a thread that could not be opened, without the Electron prefix', async () => {
+    const home = scratch();
+    homes.push(home);
+    model = await scriptedModel([]);
+    useModel(home, model);
+    open = await openApp(home);
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
+    client = new KodaClient();
+    await client.connect(socketOf(home));
+    await client.request('initialize', { clientInfo: { name: 'other-client', version: '0' } });
+    const { thread } = await client.request<{ thread: { id: string } }>('thread/start', { cwd: folder(home, 'alpha') });
+    await client.request('thread/name/set', { threadId: thread.id, name: 'Alpha work' });
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox;
+    });
+
+    const row = page.getByRole('navigation').getByRole('listitem').filter({ hasText: 'Alpha work' });
+    await row.waitFor();
+    const refused = async (method: string, message: string, action: () => Promise<void>) => {
+      const held = await holdRequests(app, method);
+      await action();
+      await expect.poll(held.waiting, { timeout: 30_000 }).toBe(1);
+      await held.fail(message);
+    };
+    const pick = async (entry: string) => {
+      await page.getByRole('button', { name: 'Thread menu' }).click();
+      await page.getByRole('menuitem', { name: entry }).click();
+    };
+
+    // Opening the thread fails: the reason shows without Electron's prefix.
+    await refused('thread/resume', 'already has an active writer', () => row.getByRole('button', { name: /Alpha work/ }).click());
+    await page.getByText('already has an active writer', { exact: true }).waitFor();
+
+    // Rename, Archive and Delete failures each replace the previous message, without the prefix.
+    await refused('thread/name/set', 'refused: unopened rename', async () => {
+      await pick('Rename');
+      const field = page.getByRole('textbox', { name: 'Thread name' });
+      await field.fill('Other name');
+      await field.press('Enter');
+    });
+    await page.getByText('refused: unopened rename', { exact: true }).waitFor();
+
+    await refused('thread/archive', 'refused: unopened archive', () => pick('Archive'));
+    await page.getByText('refused: unopened archive', { exact: true }).waitFor();
+
+    await refused('thread/delete', 'refused: unopened delete', () => pick('Delete'));
+    await page.getByText('refused: unopened delete', { exact: true }).waitFor();
+  });
 });
