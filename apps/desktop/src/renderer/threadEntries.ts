@@ -1,6 +1,7 @@
 // What a thread's menu offers, in the sidebar and on a project's page.
 import type { Project, Thread } from '../protocol/types.gen';
 import { call } from './bridge';
+import { reason } from './jobs';
 import type { Entry } from './Menu';
 import type { ListedThread } from './threads';
 
@@ -12,12 +13,17 @@ export interface ThreadMenuDeps {
   /** Open a thread the server just made (a fork). */
   onOpenThread(thread: Thread): void;
   onRename(thread: ListedThread): void;
-  onError(message: string): void;
+  /** What an action said when it failed; null as a new one starts. */
+  onError(message: string | null): void;
 }
 
 export function threadEntries(thread: ListedThread, deps: ThreadMenuDeps): Entry[] {
-  const failed = (e: Error) => deps.onError(e.message);
-  const move = (projectId: string) => void call('thread/metadata/update', { threadId: thread.id, projectId }).catch(failed);
+  const failed = (e: unknown) => deps.onError(reason(e));
+  const run = (action: Promise<unknown>) => {
+    deps.onError(null);
+    void action.catch(failed);
+  };
+  const move = (projectId: string) => run(call('thread/metadata/update', { threadId: thread.id, projectId }));
   const projects = deps.projects ?? [];
   return [
     { type: 'item', id: 'open', label: 'Open', onPick: () => deps.onOpen(thread.id, false) },
@@ -34,7 +40,7 @@ export function threadEntries(thread: ListedThread, deps: ThreadMenuDeps): Entry
       type: 'item',
       id: 'fork',
       label: 'Fork',
-      onPick: () => void call('thread/fork', { threadId: thread.id }).then((answer) => deps.onOpenThread(answer.thread), failed),
+      onPick: () => run(call('thread/fork', { threadId: thread.id }).then((answer) => deps.onOpenThread(answer.thread))),
     },
     ...(projects.length
       ? [
@@ -57,8 +63,8 @@ export function threadEntries(thread: ListedThread, deps: ThreadMenuDeps): Entry
       id: 'archive',
       label: 'Archive',
       // Through the main process: a worktree with changes asks first.
-      onPick: () => void window.koda.archiveThread(thread.id).catch(failed),
+      onPick: () => run(window.koda.archiveThread(thread.id)),
     },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => run(window.koda.deleteThread(thread.id)) },
   ];
 }

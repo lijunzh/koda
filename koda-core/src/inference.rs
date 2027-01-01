@@ -2124,6 +2124,12 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
         let notice = crate::tools::bg_process::exit_notice(&exits);
         db.insert_message(thread_id, &Role::User, Some(&notice), None, None, None)
             .await?;
+        for exit in &exits {
+            if let Some(filled) = &exit.filled {
+                let message = filled.in_short(&exit.command);
+                sink.emit(EngineEvent::Warn { message });
+            }
+        }
         sink.emit(EngineEvent::BackgroundExited {
             exits: exits
                 .into_iter()
@@ -2139,6 +2145,12 @@ async fn deliver_pending_input(env: &LoopEnv<'_>, cmd_rx: &mut CommandInbox<'_>)
         let notice = crate::tools::monitor::notice_text(&monitor_notices);
         db.insert_message(thread_id, &Role::User, Some(&notice), None, None, None)
             .await?;
+        for notice in &monitor_notices {
+            if let Some(crate::tools::monitor::MonitorEnd::DiskFilled(filled)) = &notice.end {
+                let message = filled.in_short(&notice.description);
+                sink.emit(EngineEvent::Warn { message });
+            }
+        }
         sink.emit(EngineEvent::Info {
             message: format!(
                 "  Monitor: {lines} new line{} from {} monitor{}",

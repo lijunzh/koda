@@ -239,6 +239,108 @@ fn comments_kept_from_an_emptied_section_stay_in_their_order() {
 }
 
 #[test]
+fn removing_an_entry_keeps_the_comment_above_it_however_it_is_written() {
+    for (key, before, after) in [
+        // Dotted: alone, before another server, and before a section.
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\nmcp_servers.foo.command = \"foo\"\n",
+            "# Ask Ann.\n\n",
+        ),
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\n# Foo.\nmcp_servers.foo.command = \"foo\"\n# Args.\n\nmcp_servers.foo.args = []\n\n# Bar.\nmcp_servers.bar.command = \"bar\"\n",
+            "# Ask Ann.\n\n# Args.\n\n# Bar.\nmcp_servers.bar.command = \"bar\"\n",
+        ),
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\nmcp_servers.foo.command = \"foo\"\n\n# Look.\n[tui]\nx = 1\n",
+            "# Ask Ann.\n\n# Look.\n[tui]\nx = 1\n",
+        ),
+        // Inline: the whole section goes, or another server stays in it.
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\nmcp_servers = { foo = { command = \"foo\" } }\n",
+            "# Ask Ann.\n\n",
+        ),
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\nmcp_servers = { foo = { command = \"foo\" } }\n\nmodel = \"a\"\n",
+            "# Ask Ann.\n\nmodel = \"a\"\n",
+        ),
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\nmcp_servers = { foo = { command = \"foo\" }, bar = { command = \"bar\" } }\n",
+            "# Ask Ann.\n\nmcp_servers = { bar = { command = \"bar\" } }\n",
+        ),
+        // A quoted name with a dot in it, as a section and as a setting.
+        (
+            "mcp_servers.a.b",
+            "# Ask Ann.\n\n[mcp_servers.\"a.b\"]\ncommand = \"ab\"\n",
+            "# Ask Ann.\n\n",
+        ),
+        (
+            "mcp_servers.a.b",
+            "[mcp_servers]\n# Ask Ann.\n\n\"a.b\" = { command = \"ab\" }\nc = { command = \"c\" }\n",
+            "[mcp_servers]\n# Ask Ann.\n\nc = { command = \"c\" }\n",
+        ),
+        // A section inside the removed one, below it or without it.
+        (
+            "mcp_servers.foo",
+            "# Foo.\n\n[mcp_servers.foo]\ncommand = \"foo\"\n\n# Ask Ann.\n\n# Its keys.\n[mcp_servers.foo.env]\nK = \"x\"\n\n# Look.\n[tui]\nx = 1\n",
+            "# Foo.\n\n# Ask Ann.\n\n# Look.\n[tui]\nx = 1\n",
+        ),
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\n[mcp_servers.foo.env]\nK = \"x\"\n",
+            "# Ask Ann.\n\n",
+        ),
+        // Directly above, or on a setting inside the section: it goes too.
+        (
+            "mcp_servers.foo",
+            "# Foo.\nmcp_servers.foo.command = \"foo\"\n",
+            "",
+        ),
+        (
+            "mcp_servers.foo",
+            "[mcp_servers.foo]\ncommand = \"foo\"\n# Quiet.\n\nargs = []\n",
+            "",
+        ),
+        // Nothing is there to remove.
+        (
+            "mcp_servers.foo",
+            "# Ask Ann.\n\n[mcp_servers.bar]\ncommand = \"bar\"\n",
+            "# Ask Ann.\n\n[mcp_servers.bar]\ncommand = \"bar\"\n",
+        ),
+    ] {
+        let (_dir, file) = file_with(before);
+        file.edit(None, &[edit(key, JsonValue::Null)]).unwrap();
+        assert_eq!(text(&file), after, "{before:?}");
+    }
+}
+
+#[test]
+fn a_kept_comment_does_not_follow_a_section_made_in_the_same_batch() {
+    let (_dir, file) = file_with(
+        "[mcp_servers.p]\ncommand = \"p\"\n\n[tui]\nx = 1\n\n# Ask Ann.\n\n[mcp_servers.old]\ncommand = \"old\"\n",
+    );
+    file.edit(
+        None,
+        &[
+            edit("mcp_servers.new", json!({"command": "new"})),
+            edit("mcp_servers.old", JsonValue::Null),
+        ],
+    )
+    .unwrap();
+    let left = text(&file);
+    assert!(left.ends_with("[tui]\nx = 1\n\n# Ask Ann.\n\n"), "{left}");
+    assert!(
+        left.contains("[mcp_servers.new]\ncommand = \"new\"\n"),
+        "{left}"
+    );
+}
+
+#[test]
 fn removing_the_first_setting_keeps_the_comment_above_it() {
     let (_dir, file) = file_with("# Ask Ann.\n\nmodel = \"a\"\nother = 1\n");
     file.edit(None, &[edit("model", JsonValue::Null)]).unwrap();

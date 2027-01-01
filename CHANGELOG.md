@@ -8,8 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Koda stops a command that is filling the disk,** and says why. A command that wrote without end, such as a `grep` whose output file is also one of the files it searches, went on until its time was up or the disk was full. Now it is stopped with all it started, in the background too, once less than 10 GB is free, or half of what was free if that is less. Other commands go on. See [A command that fills the disk](https://lijunzh.github.io/koda/tools.html#a-command-that-fills-the-disk).
 - **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
 - **Compacting a long conversation on LM Studio or oMLX starts much sooner.** Koda told these servers that the summary may not call a tool, and they then left the tools out of the prompt and read the whole conversation again: 44 seconds in a conversation of 32,000 tokens, minutes in a long one. The summary request now goes without that setting. Its instruction still says not to call a tool, a call is never run, and Koda then asks for the summary again.
+- **Koda says in words why it didn't compact,** in the terminal and the desktop app, as in "Not compacting: there is too little to summarize yet." It showed a code such as `too_short`.
 
 ## [0.10.8] - 2026-12-31
 
