@@ -81,12 +81,13 @@ for you or the model to delete.
   the limit for the others.
 - **It can stop the wrong one,** since Koda sees how much a command writes, but not where to.
   One that writes as much as something else takes meanwhile can be taken for the cause. And
-  if none that still runs seems to have taken the space and half of that limit is gone as well, Koda stops
-  the busiest one.
-- **It can come too late or miss one:** on a small disk that fills within a second or two, or
-  on ZFS when `/tmp` and the project are on datasets of their own. On macOS, and outside the
-  sandbox on Linux, it can miss a program that detached itself from its command, as a daemon
-  does: when it did so at once, or once the command has ended.
+  if none that still runs seems to have taken the space and half of that limit is gone as
+  well, Koda stops the busiest one.
+- **It can come too late or miss one:** on a small disk that fills within a second or two,
+  while about as much goes from another disk that the command can write, or on ZFS when
+  `/tmp` and the project are on datasets of their own. On macOS, and outside the sandbox on
+  Linux, it can miss a program that detached itself from its command, as a daemon does: when
+  it did so at once, or once the command has ended.
 
 ## Background agents
 

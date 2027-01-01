@@ -22,8 +22,9 @@
 //!   same file over and over, or deletes what it wrote, unless that happens to
 //!   write just as much as goes. Of several, it is the one that kept most of what
 //!   it wrote.
-//! - **Or no command that still runs took that much,** and half of the limit is gone as well.
-//!   It is then the command that keeps the kernel busiest while space goes.
+//! - **Or no command that still runs took that much,** and half of the limit is
+//!   gone as well. It is then the command that keeps the kernel busiest while
+//!   space goes.
 //!   macOS forgets what a process wrote when it ends, so a loop that runs `cat`
 //!   over and over is found only this way. So is a command that fills a file
 //!   system in memory on Linux.
@@ -953,7 +954,10 @@ mod tests {
                 ..there.look()
             })
         });
-        let script = format!("{WAIT_FOR_GO}; {}; cat /dev/zero > /dev/null", writes(60));
+        let script = format!(
+            "{WAIT_FOR_GO}; cat /dev/zero > /dev/null & {}; wait",
+            writes(60)
+        );
         let (_child, pid) = start(&script, dir.path());
         let watch = guard.watch(pid, ["/small".into(), "/large".into()]);
         small.looked_at().await;

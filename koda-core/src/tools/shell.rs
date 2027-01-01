@@ -372,7 +372,7 @@ pub async fn run_shell_command(
             Ok(foreground_output(
                 exit_code,
                 &captured,
-                left_running,
+                left_running.map(|group| left_running_note(group, caller_spawner)),
                 policy,
             ))
         }
@@ -808,13 +808,13 @@ async fn adopt_left_running(
 fn foreground_output(
     exit_code: i32,
     captured: &Captured,
-    left_running: Option<u32>,
+    left_running: Option<String>,
     policy: &koda_sandbox::SandboxPolicy,
 ) -> ShellOutput {
     let Captured { stdout, stderr } = captured;
     let mut summary = format_summary(exit_code, stdout, stderr);
-    if let Some(leader) = left_running {
-        summary.push_str(&left_running_note(leader));
+    if let Some(note) = left_running {
+        summary.push_str(&note);
     }
     // Phase 5 PR-8 of #934: thread the policy-supplied output cap
     // into format_full_output. `None` keeps the historical 2 MB
@@ -872,14 +872,18 @@ async fn still_running_after(leader: u32, grace: std::time::Duration) -> bool {
 /// What a foreground call says about the processes it left running. It names
 /// the group, not the PIDs the command may have printed: on Linux those
 /// count in the sandbox's own namespace and are nobody's outside it.
-fn left_running_note(group: u32) -> String {
+fn left_running_note(group: u32, caller_spawner: Option<u32>) -> String {
+    // A sub-agent isn't told of any exit.
+    let unless = match caller_spawner {
+        None => ", unless it stops them because they fill the disk",
+        Some(_) => "",
+    };
     format!(
         "\n\nThe command left processes running (process group {group}). Koda now \
          tracks them as a background process: check it with Bash{{command: \"kill -0 {group}\"}} \
          and stop it with Bash{{command: \"kill {group}\"}}. Koda doesn't \
-         wait for them or tell you when they exit, unless it stops them because they fill the \
-         disk, and they stop when the thread ends. Next \
-         time, start long-running commands with background=true."
+         wait for them or tell you when they exit{unless}, and they stop when the thread \
+         ends. Next time, start long-running commands with background=true."
     )
 }
 
