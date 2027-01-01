@@ -24,6 +24,7 @@ import { PlanPane } from './PlanPane';
 import { HeldBack, Requests } from './RequestCards';
 import { answeredByUserOnly, asksBeforeCall, type Pending } from './requests';
 import { environmentRows } from './environment';
+import { reason } from './jobs';
 import { ChevronDownIcon, CloseIcon, FolderIcon, ListIcon, PanelIcon } from './Icons';
 import { ReviewPanel, type Walk } from './ReviewPanel';
 import { ThreadControls } from './ThreadControls';
@@ -325,7 +326,7 @@ export function ThreadView({
     updatePanel((p) => (p.plan === plan.turnId ? p : { ...p, plan: plan.turnId, side: withPane(p.side, 'plan'), shown: true }));
   }, [plan, updatePanel]);
   const shownStep = step && step.turnId !== closedStep ? step : null;
-  const failed = (e: Error) => setError(e.message);
+  const failed = (e: unknown) => setError(reason(e));
   // Said of a turn that has ended by now, it goes.
   useEffect(() => {
     if (!running) setError((now) => (now === COMPACT_LATER ? null : now));
@@ -492,7 +493,7 @@ export function ThreadView({
           // Through the main process: a worktree with changes asks first.
           onPick: () => void window.koda.archiveThread(selected.id).catch(failed),
         },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(selected.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(selected.id).catch(failed) },
   ];
 
   // The Activity panel, as Claude Code's: with the side panel closed, a
@@ -786,7 +787,7 @@ export function ThreadView({
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') setRenaming(null);
                       if (e.key === 'Enter' && renaming.trim() && !e.nativeEvent.isComposing) {
-                        void call('thread/name/set', { threadId: selected.id, name: renaming.trim() }).finally(() => setRenaming(null));
+                        void call('thread/name/set', { threadId: selected.id, name: renaming.trim() }).catch(failed).finally(() => setRenaming(null));
                       }
                     }}
                   />

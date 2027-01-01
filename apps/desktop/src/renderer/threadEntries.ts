@@ -1,6 +1,7 @@
 // What a thread's menu offers, in the sidebar and on a project's page.
 import type { Project, Thread } from '../protocol/types.gen';
 import { call } from './bridge';
+import { reason } from './jobs';
 import type { Entry } from './Menu';
 import type { ListedThread } from './threads';
 
@@ -16,7 +17,7 @@ export interface ThreadMenuDeps {
 }
 
 export function threadEntries(thread: ListedThread, deps: ThreadMenuDeps): Entry[] {
-  const failed = (e: Error) => deps.onError(e.message);
+  const failed = (e: unknown) => deps.onError(reason(e));
   const move = (projectId: string) => void call('thread/metadata/update', { threadId: thread.id, projectId }).catch(failed);
   const projects = deps.projects ?? [];
   return [
@@ -59,6 +60,6 @@ export function threadEntries(thread: ListedThread, deps: ThreadMenuDeps): Entry
       // Through the main process: a worktree with changes asks first.
       onPick: () => void window.koda.archiveThread(thread.id).catch(failed),
     },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id).catch(failed) },
   ];
 }

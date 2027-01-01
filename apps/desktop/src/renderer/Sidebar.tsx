@@ -217,7 +217,7 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
       onPick: () => void call('thread/unarchive', { threadId: thread.id }).catch(failed),
     },
     { type: 'separator' },
-    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id) },
+    { type: 'item', id: 'delete', label: 'Delete', danger: true, onPick: () => void window.koda.deleteThread(thread.id).catch(failed) },
   ];
   // A project's threads are on its page; a search looks through them too.
   const known = new Set(projects?.map((p) => p.id));
@@ -461,7 +461,7 @@ export function Sidebar({ threads, openIds, selectedId, canSplit, onOpen, onOpen
                       <RenameField
                         label="Thread name"
                         name={thread.name ?? ''}
-                        onName={(name) => call('thread/name/set', { threadId: thread.id, name })}
+                        onName={(name) => call('thread/name/set', { threadId: thread.id, name }).catch(failed)}
                         onDone={() => setRenaming(null)}
                       />
                     </li>

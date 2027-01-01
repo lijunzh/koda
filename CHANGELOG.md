@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
+- **The desktop app says why it couldn't delete or rename a thread,** as it does for Archive, for example while another Koda is writing it. Nothing happened, and a refused name just went back to the old one.
 
 ## [0.10.8] - 2026-12-31
 
