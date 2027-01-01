@@ -77,7 +77,10 @@ pub fn compaction_done(item: &Item) -> Option<(Tone, String)> {
                 format!("\u{26a0}\u{fe0f} Dropped {removed} older messages without a summary"),
             ),
         },
-        CompactionStatus::Skipped => (Tone::Info, format!("Not compacting: {reason}")),
+        CompactionStatus::Skipped => (
+            Tone::Info,
+            format!("Not compacting: {}", skip_reason(reason)),
+        ),
         CompactionStatus::Failed
             if matches!(
                 trigger,
@@ -88,6 +91,20 @@ pub fn compaction_done(item: &Item) -> Option<(Tone, String)> {
         }
         CompactionStatus::Failed => (Tone::Warn, format!("Compact failed: {reason}")),
     })
+}
+
+/// A skipped compaction's reason in words. One this version doesn't know is
+/// shown as it came.
+fn skip_reason(reason: &str) -> &str {
+    match reason {
+        "pending_tool_calls" => "tool calls are still pending.",
+        "too_short" => "there is too little to summarize yet.",
+        "history_too_large" => {
+            "the history is too large for this model to summarize. Switch to a model with a \
+             larger context window, or start a new thread."
+        }
+        other => other,
+    }
 }
 
 /// What happened to a declined tool call, read from what the model was told
@@ -256,6 +273,31 @@ mod tests {
                 .0,
             Tone::Warn
         );
+    }
+
+    #[test]
+    fn a_skipped_compaction_says_why_in_words() {
+        for (code, said) in [
+            (
+                "pending_tool_calls",
+                "Not compacting: tool calls are still pending.",
+            ),
+            (
+                "too_short",
+                "Not compacting: there is too little to summarize yet.",
+            ),
+            (
+                "history_too_large",
+                "Not compacting: the history is too large for this model to summarize. Switch \
+                 to a model with a larger context window, or start a new thread.",
+            ),
+        ] {
+            let mut item = compaction(CompactionStatus::Skipped, None);
+            if let Item::ContextCompaction { reason, .. } = &mut item {
+                *reason = Some(code.into());
+            }
+            assert_eq!(compaction_done(&item), Some((Tone::Info, said.into())));
+        }
     }
 
     /// A failed `/compact`, or one after a context overflow, is said once,

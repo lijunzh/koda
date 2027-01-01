@@ -101,7 +101,13 @@ describe('rows', () => {
       ],
       [compaction('completed', null), 'Dropped 14 older messages without a summary'],
       [compaction('failed', 'declined'), 'Compact failed: declined'],
-      [compaction('skipped', 'too_short'), 'Not compacting: too_short'],
+      [compaction('skipped', 'too_short'), 'Not compacting: there is too little to summarize yet.'],
+      [compaction('skipped', 'pending_tool_calls'), 'Not compacting: tool calls are still pending.'],
+      [
+        compaction('skipped', 'history_too_large'),
+        'Not compacting: the history is too large for this model to summarize. Switch to a model with a larger context window, or start a new thread.',
+      ],
+      [compaction('skipped', 'something_new'), 'Not compacting: something_new'],
     ] as const) {
       for (const view of ['normal', 'verbose'] as const) {
         expect(turnRows(turn([item]), view)).toMatchObject([{ kind: 'compaction', text }]);
