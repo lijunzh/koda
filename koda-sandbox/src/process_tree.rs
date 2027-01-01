@@ -28,8 +28,9 @@ pub(crate) struct ProcessTree {
     leader: u32,
     /// The sessions its processes are in: the command's, and those that its
     /// processes made. Nothing else is in one, since a process is in the session
-    /// of the one that started it until it makes its own.
-    sessions: HashSet<u32>,
+    /// of the one that started it until it makes its own. In the order found, so
+    /// a session comes after the one it was started from.
+    sessions: Vec<u32>,
     /// What each process had written when last looked at.
     each: HashMap<i32, u64>,
     /// What those that are gone had written.
@@ -52,7 +53,7 @@ impl ProcessTree {
     pub(crate) fn new(leader: u32) -> Self {
         Self {
             leader,
-            sessions: HashSet::new(),
+            sessions: vec![leader],
             each: HashMap::new(),
             gone: 0,
             seen: None,
@@ -65,7 +66,6 @@ impl ProcessTree {
             // Not a process: 0 would name our own session.
             return Vec::new();
         }
-        self.sessions.insert(self.leader);
         let mut others = all();
         let mut members: Vec<Member> = Vec::new();
         // When each one found started.
@@ -83,11 +83,17 @@ impl ProcessTree {
                 break;
             }
             found.extend(new.iter().map(|p| (p.pid, p.started)));
-            self.sessions.extend(new.iter().map(|p| p.session));
+            for member in &new {
+                if !self.sessions.contains(&member.session) {
+                    self.sessions.push(member.session);
+                }
+            }
             members.extend(new);
         }
         // The number of a session that has ended can be another's one day.
-        self.sessions = members.iter().map(|p| p.session).collect();
+        let alive: HashSet<u32> = members.iter().map(|p| p.session).collect();
+        self.sessions
+            .retain(|session| *session == self.leader || alive.contains(session));
         members
     }
 
@@ -129,12 +135,13 @@ impl ProcessTree {
         usage
     }
 
-    /// SIGKILL all of them. What a process starts while it is being killed is
-    /// found by its session in the next round.
+    /// SIGKILL all of them, the command itself first: a program that starts its
+    /// workers again when they end must be gone before they are. What a process
+    /// starts while it is being killed is found by its session in the next round.
     pub(crate) fn kill(&mut self) {
         for _ in 0..3 {
             let found = !self.members().is_empty();
-            for session in self.sessions.iter().chain([&self.leader]) {
+            for session in &self.sessions {
                 crate::process_group::kill_session(*session);
             }
             if !found {

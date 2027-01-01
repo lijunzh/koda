@@ -2651,14 +2651,14 @@ mod tests {
         let free = move |_: &Path| {
             let taken = std::fs::metadata(&file).map_or(0, |about| about.len());
             let free = 40_000_000_u64.saturating_sub(taken);
-            Some(koda_sandbox::disk_guard::Disk { id: 0, free })
+            Some(koda_sandbox::disk_guard::Disk { size: 1, free })
         };
         BgRegistry::with_disk_guard(koda_sandbox::disk_guard::DiskGuard::new(free))
     }
 
-    /// Writes `big` for a while, and ends by itself should nobody stop it.
-    const FILLS_THE_DISK: &str = "echo begun; i=0; while [ $i -lt 400 ]; do \
-         printf '%0500000d' 0; i=$((i+1)); sleep 0.01; done > big";
+    /// Writes 150 MB to `big`, and then waits to be stopped.
+    const FILLS_THE_DISK: &str = "echo begun; i=0; while [ $i -lt 300 ]; do \
+         printf '%0500000d' 0; i=$((i+1)); sleep 0.01; done > big; sleep 600";
 
     async fn run_watched(
         bg: &BgRegistry,

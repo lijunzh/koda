@@ -69,18 +69,20 @@ to 30 minutes.
 One slip in a command can write without end, such as a `grep` whose output file is also one
 of the files it searches. Koda stops a command that fills the disk once less than 10 GB is
 free, or half of what was free when it ran, if that is less, so that commands still run on a
-disk that is nearly full. The model and you are told why. What the command wrote stays, for
-you or the model to delete.
+disk that is nearly full. The model and you are told why; for a background command of a
+sub-agent, only the sub-agent is, when it looks at the command. What the command wrote stays,
+for you or the model to delete.
 
 - **It covers** the model's commands, in the background, in sub-agents and outside the
   sandbox too, and the disks that hold the project, `/tmp`, `$TMPDIR` and other folders the
   command may write. It doesn't cover what you run in the app's Terminal, or MCP servers.
-- **Other commands go on.** Koda stops the one that wrote most of what went. If a download
+- **Other commands go on.** Koda stops the one that took most of what went. If a download
   elsewhere takes the space, none is stopped, unless one is busy when half of that limit is
   gone as well: Koda can't always see what a command wrote, and takes the busiest one. Once
   one is stopped, half of what is left then is the limit for the others.
-- **It can come too late** on a small disk that fills within a second or two. And on macOS
-  it can miss a program that detached itself from its command at once, as a daemon does.
+- **It can come too late** on a small disk that fills within a second or two. On macOS Koda
+  can also miss a program that detached itself from its command, as a daemon does: when it
+  did so at once, or once the command has ended.
 
 ## Background agents
 
