@@ -777,6 +777,9 @@ mod tests {
         let (_child, pid) = start(&script, dir.path());
         let watch = disk.guard().watch(pid, [dir.path().into()]);
         disk.looked_at().await;
+        // Short of what was free at first, so that Koda counts all the time.
+        disk.leave(58_000_000);
+        disk.looked_at().await;
         go(dir.path());
         made(dir.path(), "done").await;
         disk.leave(37_000_000);
