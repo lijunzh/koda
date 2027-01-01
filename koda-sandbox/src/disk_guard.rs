@@ -953,8 +953,7 @@ mod tests {
                 ..there.look()
             })
         });
-        let script =
-            format!("{WAIT_FOR_GO}; head -c 60000000 /dev/zero > big; cat /dev/zero > /dev/null");
+        let script = format!("{WAIT_FOR_GO}; {}; cat /dev/zero > /dev/null", writes(60));
         let (_child, pid) = start(&script, dir.path());
         let watch = guard.watch(pid, ["/small".into(), "/large".into()]);
         small.looked_at().await;
