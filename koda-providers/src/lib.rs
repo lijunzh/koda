@@ -520,9 +520,8 @@ pub trait LlmProvider: Send + Sync {
     /// Whether a request with [`ModelSettings::no_tool_calls`] still reads
     /// the prompt cache that the same request without it wrote. True where
     /// barring tool calls leaves the prompt as it was: llama.cpp renders the
-    /// tools into the chat template whatever `tool_choice` says, and the
-    /// setting is no part of the prefix an OpenAI-compatible cache matches.
-    fn no_tool_calls_keeps_cache(&self) -> bool {
+    /// tools into the chat template whatever `tool_choice` says.
+    async fn no_tool_calls_keeps_cache(&self) -> bool {
         true
     }
 
@@ -627,7 +626,8 @@ pub struct ModelSettings {
     /// its summaries and an overflow's retry included.
     pub deferred_tools: Vec<String>,
     /// The reply may not call a tool. The tools are still sent, so the
-    /// request reads as the turn's own and a server's prompt cache holds;
+    /// request reads as the turn's own and a server's prompt cache holds,
+    /// on most of them ([`LlmProvider::no_tool_calls_keeps_cache`]);
     /// `tool_choice` says none may be called. A goal's evaluator asks this
     /// way (`koda_core::goal_judge`).
     pub no_tool_calls: bool,
