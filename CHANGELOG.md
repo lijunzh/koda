@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
+- **Koda says in words why it didn't compact,** in the terminal and the desktop app, as in "Not compacting: there is too little to summarize yet." It showed a code such as `too_short`.
 
 ## [0.10.8] - 2026-12-31
 

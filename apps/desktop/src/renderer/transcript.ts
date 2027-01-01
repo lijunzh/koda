@@ -932,11 +932,18 @@ function saidByTurnError(item: Extract<ItemView, { type: 'contextCompaction' }>)
   return (item.trigger === 'manual' || item.trigger === 'overflow') && item.status === 'failed';
 }
 
+/** Why a compaction was skipped, by the protocol's code, in the TUI's words. */
+const SKIP_REASONS: Partial<Record<string, string>> = {
+  pending_tool_calls: 'tool calls are still pending.',
+  too_short: 'there is too little to summarize yet.',
+  history_too_large: 'the history is too large for this model to summarize. Switch to a model with a larger context window, or start a new thread.',
+};
+
 /** What a compaction's line says; one that changed nothing says why, and one with no summary says so, in the TUI's words. */
 function compactionText(item: Extract<ItemView, { type: 'contextCompaction' }>): string {
   const reason = item.reason ?? 'no reason given';
   if (item.status === 'failed') return `Compact failed: ${reason}`;
-  if (item.status === 'skipped') return `Not compacting: ${reason}`;
+  if (item.status === 'skipped') return `Not compacting: ${SKIP_REASONS[reason] ?? reason}`;
   if (item.status === 'inProgress') return 'Compacting the conversation…';
   if (item.summaryTokens == null) return `Dropped ${item.messagesRemoved ?? 0} older messages without a summary`;
   if (item.messagesUncovered) return `Context compacted. The oldest ${item.messagesUncovered} messages didn’t fit: the summary was written without them`;
