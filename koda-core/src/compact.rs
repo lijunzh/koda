@@ -724,9 +724,11 @@ async fn ask_for_summary(
         // request, but its reply may not call one: a summary answered
         // with a tool call (Qwen through LM Studio does) has no summary.
         // Where barring them would itself lose the cache (Anthropic's
-        // messages cache keys on `tool_choice`), the instruction alone
-        // asks, and a reply with no summary goes as text below.
-        no_tool_calls: request.is_conversation() && provider.no_tool_calls_keeps_cache(),
+        // messages cache keys on `tool_choice`; LM Studio and oMLX then
+        // leave the tools out of the prompt), the instruction alone asks.
+        // A call is never run, and a reply with no summary goes as text
+        // below.
+        no_tool_calls: request.is_conversation() && provider.no_tool_calls_keeps_cache().await,
         ..model_settings.clone()
     };
     let call_started = std::time::Instant::now();

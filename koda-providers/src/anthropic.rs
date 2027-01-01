@@ -1142,7 +1142,7 @@ impl LlmProvider for AnthropicProvider {
     /// the messages one (the prompt caching guide's "What invalidates the
     /// cache": changes to it only affect message blocks), so a request that bars
     /// tool calls reads the whole conversation again.
-    fn no_tool_calls_keeps_cache(&self) -> bool {
+    async fn no_tool_calls_keeps_cache(&self) -> bool {
         false
     }
 

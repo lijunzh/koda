@@ -447,3 +447,61 @@ async fn compaction_and_the_overflow_retry_keep_the_turns_call_settings() {
         }
     }
 }
+
+/// On a server that drops barred tools from the prompt (oMLX here), the
+/// summary request leaves `tool_choice` out, so the model can answer it with
+/// a tool call. That call is never run, and the summary is asked for as text.
+/// The turn's own call, after it, does run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_in_answer_to_the_summary_request_never_runs() {
+    use koda_core::providers::openai_compat::OpenAiCompatProvider;
+    use koda_test_utils::{network::FakeLlmServer, openai};
+    use serde_json::json;
+
+    for (owner, tool_choice) in [("omlx", None), ("llamacpp", Some("none"))] {
+        let mut env = Env::builder().max_context_tokens(200_000).build().await;
+        env.config.auto_compact_token_limit = Some(30_000);
+        fill_history_with_pairs(&env, 7, &"x".repeat(8_000)).await;
+        env.insert_user_message("now make the file").await;
+
+        let server = FakeLlmServer::spawn().await;
+        let models = json!({"data": [{"id": "m", "owned_by": owner}]});
+        server.mount_ok("GET", r".*/v1/models$", models).await;
+        server
+            .mount_fn("POST", r".*/chat/completions$", |request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                let bash = |id, command| openai::tool_call(id, "Bash", json!({"command": command}));
+                let summary = openai::is_summary_request(&body);
+                let answered = body["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["role"] == "tool");
+                match (summary, body["stream"] == json!(true), answered) {
+                    (true, true, _) => bash("call_1", "touch from_summary.txt"),
+                    (true, false, _) => {
+                        openai::summary_reply(&body, "<summary>Seven questions.</summary>", 9, 9)
+                    }
+                    (false, _, false) => bash("call_2", "touch from_turn.txt"),
+                    (false, _, true) => openai::text("Made."),
+                }
+            })
+            .await;
+        let provider = OpenAiCompatProvider::new(&format!("{}/v1", server.url()), None);
+
+        let events = env.run_inference_dyn(&provider).await;
+
+        assert!(saw_compact_success(&events), "{owner}: {events:?}");
+        let requests = openai::chat_requests(&server).await;
+        let summaries: Vec<_> = requests
+            .iter()
+            .filter(|body| openai::is_summary_request(body))
+            .collect();
+        assert_eq!(summaries.len(), 2, "{owner}: the conversation, then text");
+        assert!(summaries[0]["tools"].is_array(), "{owner}: the tools stay");
+        assert_eq!(summaries[0]["tool_choice"].as_str(), tool_choice, "{owner}");
+        let made = |name: &str| env.root.join(name).exists();
+        assert!(made("from_turn.txt"), "{owner}: the turn's call didn't run");
+        assert!(!made("from_summary.txt"), "{owner}: the summary's call ran");
+    }
+}

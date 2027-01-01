@@ -762,7 +762,7 @@ impl Drop for ScriptedServer {
 /// A model server whose streamed reply never ends, and which says when the
 /// client hangs up.
 ///
-/// Every request is answered with an SSE body that sends `line` (an SSE
+/// Every POST is answered with an SSE body that sends `line` (an SSE
 /// `data:` payload in the provider's own format) and then, with `every`
 /// set, sends it again at that pace until the client closes the connection,
 /// as a model generating toward a large output cap does; without it, the
@@ -866,6 +866,12 @@ impl EndlessSseServer {
             }
         };
         let head = String::from_utf8_lossy(&request[..body_start]).to_ascii_lowercase();
+        // A question about the server, such as its model list, is no reply.
+        if head.starts_with("get ") {
+            let none = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            socket.write_all(none.as_bytes()).await.ok();
+            return;
+        }
         let length = head
             .lines()
             .find_map(|line| line.strip_prefix("content-length:"))

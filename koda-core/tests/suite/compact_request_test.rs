@@ -143,7 +143,7 @@ impl LlmProvider for Recording {
         Ok(Vec::new())
     }
 
-    fn no_tool_calls_keeps_cache(&self) -> bool {
+    async fn no_tool_calls_keeps_cache(&self) -> bool {
         !self.tool_choice_loses_cache
     }
 

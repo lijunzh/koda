@@ -885,6 +885,24 @@ impl LlmProvider for OpenAiCompatProvider {
             .collect())
     }
 
+    /// Not on LM Studio (seen on 0.4.32) and oMLX (0.8.9): told
+    /// `tool_choice: none`, they leave the tools out of the prompt. The tools
+    /// stand at its start, so the server reads the whole conversation again.
+    async fn no_tool_calls_keeps_cache(&self) -> bool {
+        if !super::provider_catalog::is_local_endpoint(&self.base_url) {
+            return true;
+        }
+        let listed = tokio::time::timeout(MODEL_LIST_TIMEOUT, self.list_models()).await;
+        let Ok(Ok(models)) = listed else {
+            return true;
+        };
+        // How each names itself in its model list; LM Studio says
+        // `organization_owner` for every model.
+        !models
+            .iter()
+            .any(|m| matches!(m.owned_by.as_deref(), Some("omlx" | "organization_owner")))
+    }
+
     fn provider_name(&self) -> &str {
         "openai-compat"
     }
@@ -2263,6 +2281,34 @@ mod tests {
             let (provider, ct) = spawn(list().route("/props", get(|| async { PROPS }))).await;
             let caps = provider.model_capabilities("m").await.unwrap();
             assert_eq!(caps.context_window, Some(32768));
+            ct.cancel();
+        }
+
+        /// LM Studio and oMLX drop the tools from the prompt of a request
+        /// that may not call one, and with them the cache. They are known by
+        /// their model lists.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn servers_that_drop_barred_tools_are_known_by_their_model_list() {
+            for (server, owner, keeps) in [
+                ("LM Studio", "organization_owner", false),
+                ("oMLX", "omlx", false),
+                ("llama.cpp", "llamacpp", true),
+                ("vLLM", "vllm", true),
+                ("Ollama", "library", true),
+            ] {
+                let list =
+                    serde_json::json!({"data": [{"id": "m", "owned_by": owner}]}).to_string();
+                let app = Router::new().route("/v1/models", get(move || async move { list }));
+                let (provider, ct) = spawn(app).await;
+                assert_eq!(
+                    provider.no_tool_calls_keeps_cache().await,
+                    keeps,
+                    "{server}"
+                );
+                ct.cancel();
+            }
+            let (provider, ct) = spawn(Router::new()).await;
+            assert!(provider.no_tool_calls_keeps_cache().await, "no model list");
             ct.cancel();
         }
 
