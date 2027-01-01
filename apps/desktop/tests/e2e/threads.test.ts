@@ -144,11 +144,12 @@ describe.skipIf(!koda)('the thread list', () => {
     const list = page.getByRole('navigation');
     const row = list.getByRole('listitem').filter({ hasText: 'Alpha work' });
     await row.waitFor();
-    /** Do `action`, whose `method` request the server refuses with `message`. */
-    const refused = async (method: string, message: string, action: () => Promise<void>) => {
+    /** Do `action`, whose `method` request the server refuses with `message`. What was `said` there before goes as it starts. */
+    const refused = async (method: string, message: string, action: () => Promise<void>, said?: string) => {
       const held = await holdRequests(app, method);
       await action();
       await expect.poll(held.waiting, { timeout: 30_000 }).toBe(1);
+      if (said) await page.getByText(said, { exact: true }).waitFor({ state: 'detached' });
       await held.fail(message);
     };
     const pick = async (menu: 'Thread actions' | 'Thread menu', entry: string) => {
@@ -169,7 +170,7 @@ describe.skipIf(!koda)('the thread list', () => {
     });
     await list.getByText('refused: list rename', { exact: true }).waitFor();
     await row.waitFor();
-    await refused('thread/delete', 'refused: list delete', () => pick('Thread actions', 'Delete'));
+    await refused('thread/delete', 'refused: list delete', () => pick('Thread actions', 'Delete'), 'refused: list rename');
     await list.getByText('refused: list delete', { exact: true }).waitFor();
 
     // From the open thread's menu: above its conversation.
@@ -182,14 +183,14 @@ describe.skipIf(!koda)('the thread list', () => {
     });
     await page.getByText('refused: title rename', { exact: true }).waitFor();
     await title.waitFor();
-    await refused('thread/delete', 'refused: title delete', () => pick('Thread menu', 'Delete'));
+    await refused('thread/delete', 'refused: title delete', () => pick('Thread menu', 'Delete'), 'refused: title rename');
     await page.getByText('refused: title delete', { exact: true }).waitFor();
 
     // An archived thread's Delete, in the Archived list.
     await client.request('thread/archive', { threadId: thread.id });
     await list.getByRole('button', { name: 'Archived', exact: true }).click();
     await row.waitFor();
-    await refused('thread/delete', 'refused: archived delete', () => pick('Thread actions', 'Delete'));
+    await refused('thread/delete', 'refused: archived delete', () => pick('Thread actions', 'Delete'), 'refused: list delete');
     await list.getByTestId('archived-list').getByText('refused: archived delete', { exact: true }).waitFor();
   });
 });

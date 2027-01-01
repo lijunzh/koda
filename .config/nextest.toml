@@ -48,3 +48,12 @@ test-group = "pty"
 [[profile.default.overrides]]
 filter = 'package(koda-core) & binary(all) & test(/^suite::perf_test::/)'
 threads-required = "num-test-threads"
+
+# These run commands that write or keep the kernel busy for seconds, which
+# slows what runs beside them.
+[test-groups.disk]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = 'package(koda-sandbox) & kind(lib) & test(/^disk_guard::/)'
+test-group = "disk"

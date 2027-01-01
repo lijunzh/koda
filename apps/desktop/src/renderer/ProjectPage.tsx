@@ -196,7 +196,10 @@ function Threads(props: Props) {
                         now={now}
                         entries={threadEntries(thread, deps)}
                         renaming={renaming === thread.id}
-                        onName={(name) => call('thread/name/set', { threadId: thread.id, name }).catch((e: unknown) => setError(reason(e)))}
+                        onName={(name) => {
+                          setError(null);
+                          return call('thread/name/set', { threadId: thread.id, name }).catch((e: unknown) => setError(reason(e)));
+                        }}
                         onRenamed={() => setRenaming(null)}
                         onOpen={(beside) => (beside ? menu.onOpen(thread.id, true) : onOpen(thread.id, false))}
                       />
