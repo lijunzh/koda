@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Removing an entry of `config.toml` keeps the comment above it however it is written:** inline, with dotted keys, or with a dot in its quoted name, and also the one above a section inside it, such as `[mcp_servers.notes.env]`. Only a comment directly above goes with what is removed.
 - **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
 
 ## [0.10.8] - 2026-12-31
