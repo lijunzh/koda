@@ -791,6 +791,11 @@ async fn adopt_left_running(
     };
     // Also of a job that was stopped after the shell had exited.
     let filled = disk.filled();
+    if filled.is_some() {
+        // What is left is dying.
+        group.kill();
+        return (None, filled);
+    }
     if let Some(leader) = left_running {
         bg.adopt(leader, command.to_string(), caller_spawner);
         bg.set_disk_watch(leader, disk);
@@ -872,7 +877,8 @@ fn left_running_note(group: u32) -> String {
         "\n\nThe command left processes running (process group {group}). Koda now \
          tracks them as a background process: check it with Bash{{command: \"kill -0 {group}\"}} \
          and stop it with Bash{{command: \"kill {group}\"}}. Koda doesn't \
-         wait for them or tell you when they exit, and they stop when the thread ends. Next \
+         wait for them or tell you when they exit, unless it stops them because they fill the \
+         disk, and they stop when the thread ends. Next \
          time, start long-running commands with background=true."
     )
 }

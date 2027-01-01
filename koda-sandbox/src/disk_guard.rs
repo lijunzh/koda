@@ -22,7 +22,7 @@
 //!   same file over and over, or deletes what it wrote, unless that happens to
 //!   write just as much as goes. Of several, it is the one that kept most of what
 //!   it wrote.
-//! - **Or no command took that much,** and half of the limit is gone as well.
+//! - **Or no command that still runs took that much,** and half of the limit is gone as well.
 //!   It is then the command that keeps the kernel busiest while space goes.
 //!   macOS forgets what a process wrote when it ends, so a loop that runs `cat`
 //!   over and over is found only this way. So is a command that fills a file
@@ -253,10 +253,13 @@ impl Count {
     /// How busy it is, when space goes as it is.
     fn busy(&self, look: Look, limit: u64) -> Option<f64> {
         let went = self.busy_from?.saturating_sub(look.free);
-        // Unless it is busy writing to another disk.
+        // Unless it is busy writing to another disk, as far as that can be told
+        // when something else takes space there too. At the last, it goes.
         let elsewhere = self.elsewhere(look);
-        let writes_there =
-            elsewhere >= limit / 10 && self.wrote(look) >= elsewhere / 2 && !self.fills_both(look);
+        let writes_there = look.free >= limit / 4
+            && elsewhere >= limit / 10
+            && self.wrote(look) >= elsewhere / 2
+            && !self.fills_both(look);
         (went >= limit / 10 && !writes_there).then_some(self.busy)
     }
 
@@ -772,7 +775,7 @@ mod tests {
         let dirs = [folder(), folder()];
         let disk = Space::with(60_000_000);
         let guard = disk.guard();
-        let busy = "while :; do cat /dev/null; done";
+        let busy = "cat /dev/zero > /dev/null";
         let started = dirs.each_ref().map(|dir| {
             let (child, pid) = start(busy, dir.path());
             (child, guard.watch(pid, ["/a".into(), "/b".into()]))
@@ -933,6 +936,33 @@ mod tests {
         until("it is stopped", || watch.filled().is_some()).await;
     }
 
+    /// As much goes from another disk that it can write, but not by its doing.
+    #[tokio::test]
+    async fn a_command_is_stopped_though_another_disk_fills_too() {
+        let dir = folder();
+        let small = Space::less(60_000_000, &[dir.path()]);
+        let large = Space::less(900 * GB, &[dir.path()]);
+        let (here, there) = (small.clone(), large.clone());
+        let guard = DiskGuard::new(move |folder| {
+            if folder == Path::new("/small") {
+                return Some(here.look());
+            }
+            Some(Disk {
+                id: 2,
+                size: 2,
+                ..there.look()
+            })
+        });
+        let script =
+            format!("{WAIT_FOR_GO}; head -c 60000000 /dev/zero > big; cat /dev/zero > /dev/null");
+        let (_child, pid) = start(&script, dir.path());
+        let watch = guard.watch(pid, ["/small".into(), "/large".into()]);
+        small.looked_at().await;
+        large.looked_at().await;
+        go(dir.path());
+        until("it is stopped", || watch.filled().is_some()).await;
+    }
+
     /// The writer started with less space and may take more of it, and the busy
     /// one isn't stopped in its place.
     #[tokio::test]
@@ -940,7 +970,7 @@ mod tests {
         let dirs = [folder(), folder()];
         let disk = Space::less(60_000_000, &[dirs[1].path()]);
         let guard = disk.guard();
-        let busy = format!("{WAIT_FOR_GO}; while :; do cat /dev/null; done");
+        let busy = format!("{WAIT_FOR_GO}; cat /dev/zero > /dev/null");
         let (_busy, pid) = start(&busy, dirs[0].path());
         let busy = guard.watch(pid, ["/a".into()]);
         disk.looked_at().await;
