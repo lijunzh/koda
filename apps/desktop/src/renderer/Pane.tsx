@@ -9,6 +9,7 @@ import { call, type RpcMessage } from './bridge';
 import { type ControlsState, controlsFor, withControls } from './controls';
 import { type TurnDiffs, withDiffs } from './diffs';
 import { editDraft, type Held, withBack } from './drafts';
+import { reason } from './jobs';
 import { useReconnects } from './reconnects';
 import { forThread, type Pending } from './requests';
 import { join } from './joining';
@@ -148,7 +149,7 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
         call('turn/start', { threadId: id, input: prompt.input }).catch((error: Error) => {
           unsent = prompt;
           giveBack();
-          if (open) setSelected({ id, thread, error: error.message });
+          if (open) setSelected({ id, thread, error: reason(error) });
         });
       }
     };
@@ -157,7 +158,7 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
       // still be read.
       call('thread/read', { threadId: id, includeTurns: true }).then(
         (answer) => opened(answer.thread),
-        (error: Error) => open && setSelected({ id, error: error.message }),
+        (error: Error) => open && setSelected({ id, error: reason(error) }),
       );
       return () => {
         open = false;
@@ -167,7 +168,7 @@ export function Pane({ id, initial, firstPrompt, archived, at, subscribe, listed
     else {
       join(id, () => open).then(opened, (error: Error) => {
         giveBack();
-        if (open) setSelected({ id, error: error.message });
+        if (open) setSelected({ id, error: reason(error) });
       });
     }
     return () => {

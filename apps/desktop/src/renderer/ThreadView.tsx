@@ -831,7 +831,7 @@ export function ThreadView({
               </button>
             )}
           </header>
-          {(selected.error || error) && <p className="problem">{selected.error ?? error}</p>}
+          {(error || selected.error) && <p className="problem">{error ?? selected.error}</p>}
           {!thread && !selected.error && <p className="detail">Opening…</p>}
           <div className="thread-body">
         <div className="conversation-column">
