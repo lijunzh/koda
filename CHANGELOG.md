@@ -10,7 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **Koda stops a command that is filling the disk,** and says why. A command that wrote without end, such as a `grep` whose output file is also one of the files it searches, went on until its time was up or the disk was full. Now it is stopped with all it started, in the background too, once less than 10 GB is free, or half of what was free if that is less. Other commands go on. See [A command that fills the disk](https://lijunzh.github.io/koda/tools.html#a-command-that-fills-the-disk).
 - **Removing the last MCP server keeps the comment above a bare `[mcp_servers]` header** in `config.toml`. It went with the section, which the removal left empty. Only a comment directly above the header goes with it. Thanks to [jay23606](https://github.com/jay23606).
-- **Koda says in words why it didn't compact,** in the terminal and the desktop app, as in "Not compacting: there is too little to summarize yet." It showed a code such as `too_short`.
+- **Koda says in words why it didn't compact,** in the terminal and the desktop app, as in "Not compacting: there is too little to summarize yet." It showed a code such as `too_short`. Thanks to [kr1shhna](https://github.com/kr1shhna).
+- **The desktop app says why it couldn't delete or rename a thread,** as it does for Archive, for example while another Koda is writing it. Nothing happened, and a refused name just went back to the old one. What such a message said goes when you do something else to a thread. Thanks to [dinhkarate](https://github.com/dinhkarate).
+- **Removing an entry of `config.toml` keeps the comment above it however it is written:** inline, with dotted keys, or with a dot in its quoted name, and also the one above a section inside it, such as `[mcp_servers.notes.env]`. Thanks to [dinhkarate](https://github.com/dinhkarate).
 
 ## [0.10.8] - 2026-12-31
 

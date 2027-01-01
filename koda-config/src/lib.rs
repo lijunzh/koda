@@ -1428,9 +1428,9 @@ struct Place {
     /// How many of `path`'s keys name the table that holds it: the one whose
     /// header or braces it is under. The rest is its key, dotted or not.
     holder: usize,
-    /// Whether the table that holds it was read from the file. One that an
-    /// earlier edit of the same batch made is printed after whichever table is
-    /// before it, so a removal can move it.
+    /// Whether its table, the one it heads or the one that holds it, was read
+    /// from the file. One that an earlier edit of the same batch made is
+    /// printed after whichever table is before it, so a removal can move it.
     stays_put: bool,
     /// The text between it and what is before it.
     above: String,
