@@ -1420,8 +1420,9 @@ fn apply(doc: &mut DocumentMut, edit: &Edit) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Something in the file that a comment can stand above: a `[header]`, or a
-/// value's key. Not a `[[header]]` or what is under it.
+/// Something in the file that a comment can stand above: a `[header]`, a
+/// `[[header]]` (its first entry), or a value's key. Not what is under a
+/// `[[header]]`.
 struct Place {
     path: Vec<String>,
     is_header: bool,
@@ -1453,13 +1454,17 @@ impl Place {
 fn places(doc: &DocumentMut) -> Vec<Place> {
     let mut tables = Vec::new();
     push_tables(doc.as_table(), &mut Vec::new(), &mut tables);
-    tables.sort_by_key(|(position, path, _)| (!path.is_empty(), *position));
+    tables.sort_by_key(|(position, path, _, _)| (!path.is_empty(), *position));
     let mut places = Vec::new();
-    for (_, path, table) in tables {
-        let values = table.get_values();
+    for (_, path, table, is_array) in tables {
         let stays_put = path.is_empty() || table.position().is_some();
+        let values = if is_array {
+            Vec::new()
+        } else {
+            table.get_values()
+        };
         // As `toml_edit` prints it: only a header written in the file shows.
-        if !path.is_empty() && !(table.is_implicit() && values.is_empty()) {
+        if !path.is_empty() && (is_array || !(table.is_implicit() && values.is_empty())) {
             places.push(Place {
                 path: path.clone(),
                 is_header: true,
@@ -1473,22 +1478,45 @@ fn places(doc: &DocumentMut) -> Vec<Place> {
     places
 }
 
-/// `table` and the ones inside it that have their own header, each with its
-/// position. One made by an edit has none, and is printed after the one before.
+/// `table` and the ones inside it that have their own header (including the
+/// first entry of a `[[section]]`), each with its position and whether it is
+/// an array-of-tables entry. One made by an edit has none, and is printed
+/// after the one before.
 fn push_tables<'a>(
     table: &'a toml_edit::Table,
     path: &mut Vec<String>,
-    out: &mut Vec<(isize, Vec<String>, &'a toml_edit::Table)>,
+    out: &mut Vec<(isize, Vec<String>, &'a toml_edit::Table, bool)>,
 ) {
     if !table.is_dotted() {
         let before = out.last().map_or(0, |(position, ..)| *position);
-        out.push((table.position().unwrap_or(before), path.clone(), table));
+        out.push((
+            table.position().unwrap_or(before),
+            path.clone(),
+            table,
+            false,
+        ));
     }
     for (key, item) in table.iter() {
-        if let Item::Table(inner) = item {
-            path.push(key.to_string());
-            push_tables(inner, path, out);
-            path.pop();
+        match item {
+            Item::Table(inner) => {
+                path.push(key.to_string());
+                push_tables(inner, path, out);
+                path.pop();
+            }
+            Item::ArrayOfTables(array) => {
+                if let Some(first) = array.get(0) {
+                    path.push(key.to_string());
+                    let before = out.last().map_or(0, |(position, ..)| *position);
+                    out.push((
+                        first.position().unwrap_or(before),
+                        path.clone(),
+                        first,
+                        true,
+                    ));
+                    path.pop();
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1566,8 +1594,8 @@ fn put_above(doc: &mut DocumentMut, next: Option<&Place>, kept: &str) {
     };
     match next {
         Some(next) if next.is_header => {
-            if let Some(table) = table_mut(doc, &next.path) {
-                above(table.decor_mut());
+            if let Some(decor) = header_decor_mut(doc, &next.path) {
+                above(decor);
             }
         }
         Some(next) => {
@@ -1592,13 +1620,20 @@ fn put_above(doc: &mut DocumentMut, next: Option<&Place>, kept: &str) {
     }
 }
 
-fn table_mut<'a>(doc: &'a mut DocumentMut, path: &[String]) -> Option<&'a mut toml_edit::Table> {
+fn header_decor_mut<'a>(
+    doc: &'a mut DocumentMut,
+    path: &[String],
+) -> Option<&'a mut toml_edit::Decor> {
     let (last, parents) = path.split_last()?;
     let mut table: &mut dyn TableLike = doc.as_table_mut();
     for part in parents {
         table = table.get_mut(part)?.as_table_like_mut()?;
     }
-    table.get_mut(last)?.as_table_mut()
+    match table.get_mut(last)? {
+        Item::Table(table) => Some(table.decor_mut()),
+        Item::ArrayOfTables(array) => Some(array.get_mut(0)?.decor_mut()),
+        _ => None,
+    }
 }
 
 /// Set `key` to `item`, keeping what a person wrote around the old one: a
