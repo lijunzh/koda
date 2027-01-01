@@ -574,7 +574,7 @@ export function ThreadView({
    */
   const runCommand = (command: Command, args: string): string | null => {
     const id = selected.id;
-    const shown = (p: Promise<unknown>) => void p.catch(failed);
+    const shown = (p: Promise<unknown>) => void run(p);
     switch (command.name) {
       case 'side':
         // As Claude Code's `/btw` and Codex's `/side`: with a question, it is asked there.

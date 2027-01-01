@@ -126,6 +126,9 @@ function Threads(props: Props) {
   const [archived, setArchived] = useState<{ threads: ListedThread[]; more: boolean } | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<Group | 'archived'>>(new Set(['archived']));
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** Why the threads couldn't be listed, which stays until they are. */
+  const [unlisted, setUnlisted] = useState<string | null>(null);
+  /** What the last action on a thread said. */
   const [error, setError] = useState<string | null>(null);
   const unread = useUnread();
   const now = useNow();
@@ -136,8 +139,9 @@ function Threads(props: Props) {
       (page) => {
         onThreads(page.data);
         setCursor(page.nextCursor ?? null);
+        setUnlisted(null);
       },
-      (e: Error) => setError(e.message),
+      (e: Error) => setUnlisted(e.message),
     );
   useEffect(() => void list(), [id, fresh]);
   useEffect(() => {
@@ -179,6 +183,7 @@ function Threads(props: Props) {
           onStarted={onStarted}
           onResume={onOpen}
         />
+        {unlisted && <p className="problem">{unlisted}</p>}
         {error && <p className="problem">{error}</p>}
         {groups.map(
           ({ group, name, threads: list }) =>
