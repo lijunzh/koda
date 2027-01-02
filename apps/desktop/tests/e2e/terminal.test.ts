@@ -3,7 +3,7 @@
 // (Codex's `command/exec`), typed into from the page; one outside the
 // sandbox only after the user confirms it in a system dialog. The shell
 // outlives a load the window refuses, and closes when the page loads again.
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scratch } from '../helpers';
@@ -75,6 +75,41 @@ describe.skipIf(!koda)('the terminal', () => {
     await expect.poll(() => screen.innerText(), { timeout: 15_000 }).toContain("Outside Koda's sandbox");
     confirms.push(...(await app.evaluate(() => (globalThis as unknown as { asked: string[] }).asked)));
     expect(confirms).toEqual(["Open a terminal outside Koda's sandbox?", "Open a terminal outside Koda's sandbox?"]);
+  });
+
+  it.skipIf(process.platform !== 'linux')('promises no sandbox in its menu where Koda has none', async () => {
+    const home = scratch();
+    homes.push(home);
+    const project = path.join(home, 'project');
+    mkdirSync(project);
+    // Koda finds its sandbox by running `bwrap`: this one comes first and fails.
+    const bin = path.join(home, 'bin');
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, 'bwrap'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    // The app asks the login shell for its PATH, which a profile may set anew: this shell reads none.
+    const shell = path.join(bin, 'shell');
+    writeFileSync(shell, '#!/bin/sh\n[ "$1" = -l ] && exec /bin/sh\neval "$2"\n', { mode: 0o755 });
+    model = await scriptedModel([{ text: 'Hello.' }]);
+    useModel(home, model);
+    open = await openApp(home, { PATH: `${bin}:${process.env.PATH}`, SHELL: shell });
+    const { app, page } = open;
+    await page.getByRole('button', { name: 'New thread' }).waitFor({ timeout: 30_000 });
+    await app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
+      dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as unknown as typeof dialog.showMessageBox;
+    }, realpathSync(project));
+    await page.getByRole('button', { name: 'New thread' }).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Hi');
+    await prompt.press('Enter');
+    await page.getByTestId('agent-message').filter({ hasText: 'Hello.' }).waitFor({ timeout: 30_000 });
+
+    await page.keyboard.press('Meta+j');
+    const screen = page.getByTestId('terminal-pane').locator('.xterm-accessibility-tree');
+    await expect.poll(() => screen.innerText(), { timeout: 15_000 }).toContain("Outside Koda's sandbox");
+    await page.getByRole('button', { name: 'Terminal settings' }).click();
+    const restart = page.getByRole('menuitem', { name: /^Restart/ });
+    await expect.poll(() => restart.innerText()).toMatch(/A new shell$/);
   });
 
   it('keeps its shell through a load the window refuses, and closes it when the page loads again', async () => {

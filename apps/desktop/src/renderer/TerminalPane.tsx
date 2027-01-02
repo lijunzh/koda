@@ -23,6 +23,7 @@ import type { RpcMessage } from './bridge';
 import { CloseIcon, MoreIcon } from './Icons';
 import { type Entry, MenuButton } from './Menu';
 import { useReconnects } from './reconnects';
+import { useSandbox } from './sandboxed';
 import { onPaneEnd } from './sidePanels';
 
 export type CursorStyle = 'block' | 'bar' | 'underline';
@@ -51,6 +52,9 @@ export function loadTerminalPrefs(storage: Pick<Storage, 'getItem'>): TerminalPr
     return DEFAULT_TERMINAL;
   }
 }
+
+/** What Restart opens: a shell in the sandbox, where Koda has one. */
+export const restartDescription = (sandbox: boolean) => (sandbox ? "A new shell in Koda's sandbox" : 'A new shell');
 
 /** The bytes in a `command/exec/outputDelta` for `processId`, if it is one. */
 export function outputFor(message: RpcMessage, processId: string): Uint8Array | null {
@@ -221,6 +225,7 @@ export function TerminalPane({ threadId, onActions }: Props) {
   // reconnected, a shell that was running has ended.
   const lostShell = useRef<(() => void) | null>(null);
   const reconnects = useReconnects();
+  const sandbox = useSandbox();
   useEffect(() => {
     if (reconnects > 0) lostShell.current?.();
   }, [reconnects]);
@@ -384,7 +389,7 @@ export function TerminalPane({ threadId, onActions }: Props) {
       ),
     },
     { type: 'separator' },
-    { type: 'item', id: 'restart', label: 'Restart', description: "A new shell in Koda's sandbox", onPick: () => restart(false) },
+    { type: 'item', id: 'restart', label: 'Restart', description: restartDescription(sandbox), onPick: () => restart(false) },
     {
       type: 'item',
       id: 'outside',
@@ -402,9 +407,9 @@ export function TerminalPane({ threadId, onActions }: Props) {
       </MenuButton>,
     );
     return () => onActions(null);
-    // `menu` is rebuilt each render from `prefs`.
+    // `menu` is rebuilt each render from `prefs` and `sandbox`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefs]);
+  }, [prefs, sandbox]);
 
   return (
     <div className="terminal-pane" data-testid="terminal-pane">
