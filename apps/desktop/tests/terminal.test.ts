@@ -3,7 +3,7 @@
 // window opened; a thread archived or deleted takes its shells with it.
 import { describe, expect, it } from 'vitest';
 import { type TerminalDeps, Terminals } from '../src/main/terminal';
-import { loadTerminalPrefs, outputFor } from '../src/renderer/TerminalPane';
+import { loadTerminalPrefs, outputFor, restartDescription } from '../src/renderer/TerminalPane';
 
 function deps(confirm: boolean, sandbox = true) {
   const asked: Array<{ method: string; params: Record<string, unknown> }> = [];
@@ -110,6 +110,11 @@ describe("the terminal's page side", () => {
     const delta = (processId: string) => ({ jsonrpc: '2.0' as const, method: 'command/exec/outputDelta', params: { processId, deltaBase64: btoa('hi') } });
     expect(new TextDecoder().decode(outputFor(delta('a'), 'a')!)).toBe('hi');
     expect(outputFor(delta('b'), 'a')).toBeNull();
+  });
+
+  it('says what Restart opens, with a sandbox and without one', () => {
+    expect(restartDescription(true)).toBe("A new shell in Koda's sandbox");
+    expect(restartDescription(false)).toBe('A new shell');
   });
 
   it("starts with Claude's settings", () => {
